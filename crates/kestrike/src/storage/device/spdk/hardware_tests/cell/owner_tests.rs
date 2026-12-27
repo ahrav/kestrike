@@ -325,8 +325,8 @@ enum Seen {
     Records,
 }
 
-struct Tight<'a, const POLLS: usize> {
-    sim: Sim<'a>,
+pub(super) struct Tight<'a, const POLLS: usize> {
+    pub(super) sim: Sim<'a>,
     steps: usize,
     fail_at: Option<usize>,
     seen: std::cell::RefCell<Vec<Seen>>,
@@ -336,8 +336,10 @@ struct Tight<'a, const POLLS: usize> {
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
 
+pub(super) const INSTANT: usize = 0;
+
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
-    fn over(sim: Sim<'a>) -> Self {
+    pub(super) fn over(sim: Sim<'a>) -> Self {
         Self {
             sim,
             steps: 0,
@@ -351,7 +353,10 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
 impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
     type Disk = Capped<SimDisk>;
 
-    const PATIENCE: Patience = Patience::Polls(POLLS);
+    const PATIENCE: Patience = match POLLS {
+        INSTANT => Patience::Wall(std::time::Duration::from_nanos(1)),
+        polls => Patience::Polls(polls),
+    };
 
     fn attach<'s>(
         &mut self,
@@ -2406,7 +2411,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 6;
+const COLD_STEPS: usize = 15;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
 #[test]
@@ -2641,7 +2646,7 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
 }
 
 super::binding::head_form! {
-    const DEEP_STEPS: usize = 199;
+    const DEEP_STEPS: usize = 200;
 
     /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
     fn deep_shape() -> Shape {
@@ -4263,7 +4268,7 @@ fn fills_in_flight_stage_no_more_bytes_than_the_seam_allows() {
 }
 
 #[test]
-fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file() {
+fn a_warm_attach_no_plan_fits_reads_refused_for_its_envelope_and_keeps_the_owner_file() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -4288,6 +4293,9 @@ fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file
     let mut found = None;
     while found.is_none() && rig.budget > 4096 {
         rig.budget -= rig.budget / 64;
+        if cold_fits(rig.budget) {
+            continue;
+        }
         let stops = rig.stops;
         let storages = Storages::default();
         let (record, tenure) = open(
@@ -4297,16 +4305,10 @@ fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file
             &storages,
             &mut || Ok(()),
         );
-        match tenure {
-            Some(tenure) => {
-                assert_eq!(record.open, Opened::Warm, "{}", rig.budget);
-                stop(&mut rig, tenure).unwrap();
-            }
-            None => found = Some((record, stops)),
-        }
+        assert!(tenure.is_none(), "{}: {record:?}", rig.budget);
+        found = Some((record, stops));
     }
-    let (record, stops) = found.expect("a budget the warm attach passes");
-    assert!(cold_fits(rig.budget), "the cold attach fits {}", rig.budget);
+    let (record, stops) = found.expect("a budget the cold attach passes");
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
         (Opened::Refused, "Envelope", false)
@@ -10104,21 +10106,43 @@ fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     let mut rig = Sim::new(arena, broad().bytes);
     let fitted = filled(&mut rig, control.path(), charge).unwrap();
     assert_eq!(fitted.captured, file.captured);
-    let standing = kept(&rig, control.path());
-    rig.budget = charge - 1;
-    let record = reopened(&mut rig, control.path());
-    assert_eq!(
-        (record.open, record.reason_code.as_str(), record.fallback),
-        (Opened::Refused, "Envelope", false),
-        "the attach's own charge is the planned one"
-    );
-    assert!(kept(&rig, control.path()) == standing);
     rig.budget = charge;
     let record = reopened(&mut rig, control.path());
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
         (Opened::Warm, "Open", false)
     );
+    rig.budget = charge - 1;
+    let storages = Storages::default();
+    let (record, tenure) = open(
+        &mut rig,
+        control.path(),
+        &broad(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Cold, "Unloadable", true),
+        "the attach's own charge is the planned one"
+    );
+    let mut tenure = tenure.expect("the cold tenure");
+    let run = (SEED, &broad().classes[..]);
+    let get = |fill: Request| Request {
+        op: Op::Get,
+        ..fill
+    };
+    let gets: Vec<Request> = broad_fills().into_iter().map(get).collect();
+    let missed = drive_with(&mut rig, control.path(), &mut tenure, run, &gets[..1]);
+    assert_eq!(missed, [Outcome::Miss], "the cold tenure holds no object");
+    let acked = drive_with(&mut rig, control.path(), &mut tenure, run, &broad_fills());
+    let hits = drive_with(&mut rig, control.path(), &mut tenure, run, &gets);
+    assert!(
+        acked.iter().all(|&outcome| outcome == Outcome::Acked)
+            && hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "the cold tenure serves each fill and its hit: {acked:?} {hits:?}"
+    );
+    stop(&mut rig, tenure).unwrap();
     (file, charge)
 }
 

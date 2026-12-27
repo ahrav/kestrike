@@ -1,0 +1,92 @@
+//! [`pick`] selects a listed disk for a replacement receipt.
+//!
+//! - DISK-PICK considers unpicked disks in `record.reach`, ordered by ascending volume within each group, with disks
+//!   on `record.owner` last. A disk whose record `left_by_create` accepts wins on any host. Next is the first disk
+//!   with no record whose units hold the layout and whose host `takes_role` admits.
+//! - UNREAD-DISK: an `Issued` receipt's create may have written an unread record, so an unread record at `Issued`
+//!   yields [`NoDisk::Unread`] before a disk with no record is considered.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::failover::loss::{Phase, Receipt};
+use crate::failover::records::{Host, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::directory::{Directory, DiskEntry, ReconcilerProjection};
+use crate::failover::zone_loop::observe::{Source, present};
+use crate::net::ownership::Shard;
+use crate::storage::PAYLOAD_UNIT_MIN;
+use crate::storage::store::{Key, Store, WatermarkLog};
+
+/// `Ok(None)` marks a disk with no record.
+pub type DiskRecords = BTreeMap<VolumeId, Result<Option<VolumeRecord>, Source>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoDisk {
+    /// The first unread disk in the order of DISK-PICK.
+    Unread(VolumeId),
+    Unfit {
+        /// The fewest units of a disk that holds the receipt's layout.
+        needed: u64,
+        /// The units of the largest disk with no record, on any host.
+        largest: Option<u64>,
+    },
+}
+
+fn left_by_create(held: &VolumeRecord, shard: Shard, layout: Layout) -> bool {
+    held.state == VolumeState::Provisioning
+        && held.shard == Some(shard)
+        && held.layout == layout
+        && held.events.is_empty()
+}
+
+/// Applies DISK-PICK to `listed`, which is ascending by volume. A disk absent from `read` counts as unread.
+///
+/// # Errors
+///
+/// [`NoDisk::Unread`] under UNREAD-DISK, and at `Open` when a record is unread and no other disk fits; otherwise
+/// [`NoDisk::Unfit`].
+pub fn pick(
+    listed: &[DiskEntry],
+    read: &DiskRecords,
+    (record, receipt): (&ShardRecord, &Receipt),
+    picked: &BTreeSet<VolumeId>,
+    takes_role: impl Fn(Host) -> bool,
+) -> Result<DiskEntry, NoDisk> {
+    let ours = |disk: &&DiskEntry| disk.reach == record.reach && !picked.contains(&disk.volume);
+    let (owners, others): (Vec<&DiskEntry>, Vec<&DiskEntry>) =
+        (listed.iter().filter(ours)).partition(|disk| disk.host == record.owner);
+    let (mut unread, mut free) = (None, Vec::new());
+    for disk in others.into_iter().chain(owners) {
+        match read.get(&disk.volume) {
+            Some(Ok(None)) => free.push(disk),
+            Some(Ok(Some(held))) if left_by_create(held, record.shard, receipt.layout) => {
+                return Ok(*disk);
+            }
+            Some(Ok(Some(_))) => {}
+            Some(Err(_)) | None => unread = unread.or(Some(disk.volume)),
+        }
+    }
+    let largest = free.iter().map(|disk| disk.units).max();
+    let needed = receipt.layout.units.saturating_add(PAYLOAD_UNIT_MIN);
+    let answer = unread.map_or(NoDisk::Unfit { needed, largest }, NoDisk::Unread);
+    if unread.is_some() && receipt.phase == Phase::Issued {
+        return Err(answer);
+    }
+    let holds = |disk: &DiskEntry| receipt.layout.check_created_on(disk.units).is_ok();
+    let fits = |disk: &&DiskEntry| holds(disk) && takes_role(disk.host);
+    free.into_iter().find(fits).copied().ok_or(answer)
+}
+
+impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    /// `disk_records` issues one volume-record read per listed disk and continues after each read error.
+    pub fn disk_records(&mut self, directory: &Directory<ReconcilerProjection>) -> DiskRecords {
+        let mut records = DiskRecords::new();
+        for disk in directory.disks() {
+            let read = self
+                .reconciler
+                .read::<VolumeRecord>(Key::Volume(disk.volume));
+            records.insert(disk.volume, present(read));
+        }
+        records
+    }
+}

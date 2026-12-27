@@ -17,6 +17,7 @@ use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
+use crate::host::time_namespace::Source;
 use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
 use crate::net::{DatagramError, Datagrams, Outgoing, Owner, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
@@ -142,7 +143,7 @@ fn acquired_on<'a>(
     let fencer = Fencer::new(gate, connected(disk, fresh_own()), limits, arena, clock);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     tenure(recover(
-        gate,
+        (gate, &Source::INITIAL),
         (Role::Fresh, reached_over(&store)),
         (&inputs(), &[]),
         Sources {
@@ -170,7 +171,7 @@ fn brought_up<'s, 'a, 'm>(
     let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
-            gate,
+            (gate, &Source::INITIAL),
             tenure,
             attachment,
             endpoint,
@@ -819,7 +820,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
         let brought = catch_unwind(AssertUnwindSafe(|| {
             inline(|| {
                 bring_up(
-                    &gate,
+                    (&gate, &Source::INITIAL),
                     tenure,
                     attachment(&storage, EBS.table_depth),
                     endpoint(&wire, &receive),
@@ -868,8 +869,8 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
     }
 }
 
-/// The volume's attach reads the driver's reservation limits six times in its checks, ahead of its claim of the
-/// storage, and four times in its command table's build, behind the claim; the shape's admission reads none.
+/// Volume attach reads the driver's reservation limits twice during pre-claim checks and four times during
+/// post-claim command-table construction.
 /// A read that unwinds is no refusal: the caller of the start-up receives the read's own payload, and the
 /// authority's serving clock drops once, while its thread is not panicking, under a clock whose drop unwinds and
 /// under one that drops in quiet. Ahead of the claim the authority stayed with the start-up, which dropped it
@@ -881,9 +882,9 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
 /// recovery reads the limits too, so the case sets the driver's plant behind the recovery.
 #[test]
 fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_authority_s_drop() {
-    // The reads of the limits the attach answers ahead of the one that unwinds, and whether that one stands
-    // behind the claim: none to five of the checks' six, then none to three of the build's four.
-    let reads = (0..10).map(|passes| (passes, passes >= 6));
+    // `passes` counts successful reservation-limit reads before the next read unwinds. `claimed` distinguishes a
+    // command-table build unwind from a pre-claim check unwind.
+    let reads = (0..6).map(|passes| (passes, passes >= 2));
     for ((passes, claimed), unwinds) in reads.flat_map(|read| [(read, true), (read, false)]) {
         let gate = HostGate::serving();
         let registry = shared_table(Vec::new());
@@ -1049,6 +1050,10 @@ impl<'a> Datagrams<'a> for RingUnwinds<'a> {
 
     fn rx_ring(&self) -> u32 {
         std::panic::resume_unwind(Box::new("the transport's ring read unwound"))
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.0.rx_drawn()
     }
 
     fn reclaim(&mut self) {

@@ -394,7 +394,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         let periods = Periods::new(&world.bounds, view_us, view_us, (1, ROUND_US));
         // `policy_bounded` builds the policy at time zero of the turn clock, so its ceiling is a time on that clock.
         let ceiling_ns = (c.time() + ceiling * ROUND_US) * 1_000;
-        let duties = capturing_duties(
+        let mut duties = capturing_duties(
             c,
             c_host(),
             client.expect("the duties' store client"),
@@ -403,6 +403,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
                 policy_bounded(ceiling_ns, 1 << 12),
             ),
         );
+        duties.period_only = true;
         Self { c, duties, sent }
     }
 

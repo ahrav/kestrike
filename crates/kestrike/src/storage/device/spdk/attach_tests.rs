@@ -1082,9 +1082,16 @@ fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
             LABEL_AT_OPEN,
         ],
         (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => [cached, cached, SINGLE_REACH, NO_MECHANISM],
-        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => [durable, ACCEPTED[1], SINGLE_REACH, NO_MECHANISM],
+        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => [durable, ACCEPTED[1], SINGLE_REACH, LABEL_AT_OPEN],
         (kind, pci) => panic!("{kind} on {pci:04x?} is no recorded row"),
     }
+}
+
+fn labelled(recorded: &Recorded) -> bool {
+    matches!(
+        (recorded.kind, recorded.pci),
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) | (DeviceKind::Hdd, (0x1d0f, 0x8061))
+    )
 }
 
 fn unsupplied_record() -> DeviceAcceptance {
@@ -1176,7 +1183,7 @@ fn local_cases() -> [Local; 7] {
             registrants: 2048,
             report_bytes: 131_200,
             ownership: reads(false, false, true),
-            verdicts: [durable, atomic, SINGLE_REACH, NO_MECHANISM],
+            verdicts: [durable, atomic, SINGLE_REACH, LABEL_AT_OPEN],
         },
         Local {
             name: "hdd 8061 with CTRATT bit 0 and ONCS bit 5",
@@ -1191,13 +1198,13 @@ fn local_cases() -> [Local; 7] {
             registrants: 2048,
             report_bytes: 131_200,
             ownership: reads(true, true, true),
-            verdicts: [durable, atomic, SINGLE_REACH, NO_MECHANISM],
+            verdicts: [durable, atomic, SINGLE_REACH, LABEL_AT_OPEN],
         },
     ]
 }
 
 #[test]
-fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_accepts_and_the_hdd_record_ends_unsupplied()
+fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_and_st1_records_accept_and_the_cd02_record_ends_unsupplied()
  {
     use crate::failover::admission::AdmissionError;
     let mut wrong = Vec::new();
@@ -1264,7 +1271,7 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_acc
                 && holds(record, (cache, atomic, case.ownership), case.verdicts)
         };
         let connect = [Call::ConnectOptions, Call::Connect];
-        let nvme = recorded.kind == DeviceKind::Nvme;
+        let nvme = labelled(recorded);
         let (held, refusal) = match (name, ended) {
             (
                 "fresh" | "restart",
@@ -1297,6 +1304,123 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_acc
         Vec::<String>::new(),
         "an admission that follows the table attaches nvme under an authority and confirms nothing of its owner, and one that refuses behind the device lock reads the lock the case holds"
     );
+}
+
+#[test]
+fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each_hdd_row_ahead_of_the_device_lock()
+ {
+    use crate::failover::admission::AdmissionError;
+    let unattached = SpdkAttachError::Authority(AdmissionError::Unattached);
+    let connect = [Call::ConnectOptions, Call::Connect];
+    let mut wrong = Vec::new();
+    let cases = local_cases();
+    let each = |case| [(case, false), (case, true)];
+    let entries = cases.iter().enumerate().flat_map(each);
+    for (entry, ((index, case), soak)) in entries.enumerate() {
+        let recorded = &case.recorded;
+        let bdf = format!("0000:ad:0{index}.{}", entry % 2);
+        let setup = recorded_setup(recorded, &bdf);
+        let authority = std::fs::read(setup.state.join("authority")).unwrap();
+        let host = setup.host().clone();
+        let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        SCRIPT.take();
+        script_recorded(&bdf, recorded, super::super::identify_fixture::SECTORS);
+        assert!(attached().remove(&bdf));
+        let connects = soak && recorded.kind == DeviceKind::Nvme;
+        let held_lock = (!connects).then(|| super::connect_tests::held_device_lock(&setup, &bdf));
+        let placement = crate::bind::authority_tests::Placement;
+        let ended = if soak {
+            let admitted = (None, &mapped, None);
+            SpdkDisk::<Scripted>::attach_mapped(
+                &host,
+                &setup.lock,
+                &placement,
+                &mut registration,
+                CONFIG,
+                admitted,
+            )
+        } else {
+            let limits =
+                crate::storage::ReservationLimits::new(case.registrants, 2, 10, 10).unwrap();
+            SpdkDisk::<Scripted>::attach(
+                &host,
+                &setup.lock,
+                &placement,
+                &mut registration,
+                CONFIG,
+                limits,
+            )
+        };
+        drop(held_lock);
+        let order = calls();
+        let (as_stated, refusal) = match ended {
+            Ok(disk) if connects => {
+                let record = disk.acceptance();
+                let judged = record.kind() == DeviceKind::Nvme
+                    && record.accepted()
+                    && record.verdicts() == case.verdicts;
+                let connected = order == [&connect[..], &ATTACHED_UNIDENTIFIED].concat();
+                stop(disk, registration);
+                (judged && connected, None)
+            }
+            Err(refusal) if !connects => (refusal == unattached && order.is_empty(), Some(refusal)),
+            other => (false, other.err()),
+        };
+        if !as_stated
+            || attached().contains(&bdf)
+            || std::fs::read(setup.state.join("authority")).unwrap() != authority
+        {
+            let entry = if soak { "attach_mapped" } else { "attach" };
+            wrong.push(format!(
+                "{} {entry} {bdf}: {refusal:?} {order:?}",
+                case.name
+            ));
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "a soak attach that asks `serves_kind` alone refuses nvme, and one that follows the table or the reach alone connects an hdd row"
+    );
+}
+
+#[test]
+fn the_soak_s_attach_of_an_nvme_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none()
+{
+    use crate::failover::admission::AdmissionError;
+    let bdf = "0000:ae:00.0";
+    let recorded = &RECORDED[1];
+    assert_eq!(recorded.kind, DeviceKind::Nvme, "premise: the nvme row");
+    let setup = recorded_setup(recorded, bdf);
+    let authority = setup.state.join("authority");
+    std::fs::remove_file(&authority).unwrap();
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    SCRIPT.take();
+    script_recorded(bdf, recorded, super::super::identify_fixture::SECTORS);
+    assert!(attached().remove(bdf));
+    let held_lock = super::connect_tests::held_device_lock(&setup, bdf);
+    let ended = SpdkDisk::<Scripted>::attach_mapped(
+        setup.host(),
+        &setup.lock,
+        &crate::bind::authority_tests::Placement,
+        &mut registration,
+        CONFIG,
+        (None, &mapped, None),
+    );
+    drop(held_lock);
+    assert_eq!(
+        (ended.err(), calls()),
+        (
+            Some(SpdkAttachError::Authority(AdmissionError::Record)),
+            vec![]
+        ),
+        "a soak attach that needs no local record connects, and one that refuses behind the device lock reads the lock the case holds"
+    );
+    assert!(!authority.exists(), "the attach writes no local record");
 }
 
 #[test]
@@ -1625,14 +1749,14 @@ fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach
                     }
                     stop(disk, registration);
                 }
-                (DeviceKind::Nvme, Ok(disk)) => {
+                (kind @ (DeviceKind::Nvme | DeviceKind::Hdd), Ok(disk)) if labelled(recorded) => {
                     let judged = [derive, derive, SINGLE_REACH, LABEL_AT_OPEN];
                     if !undecodable(disk.acceptance(), judged)
                         || disk.acceptance().accepted()
                         || order != ATTACHED_UNIDENTIFIED
                     {
                         wrong.push(format!(
-                            "{malformed:?} nvme: {:?} {order:?}",
+                            "{malformed:?} {kind}: {:?} {order:?}",
                             disk.acceptance()
                         ));
                     }
@@ -1764,7 +1888,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             let order = calls();
             let refused = match outcome {
                 Ok(disk) => {
-                    let judged = recorded.kind == DeviceKind::Nvme
+                    let judged = labelled(recorded)
                         && name == "share"
                         && order == ATTACHED_UNIDENTIFIED
                         && holds(
@@ -2089,6 +2213,45 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_dr
 fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_device_lock() {
     let control = SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock);
     checked_reads_refuse_ahead_of("0000:ab:1f.7", crate::bind::VFIO, true, control);
+}
+
+#[test]
+fn an_inspection_of_an_attached_address_refuses_behind_its_free_device_lock_with_no_native_call() {
+    use crate::storage::Provenance;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1e.6";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let provenance = Provenance {
+        instance: mappings.instance.as_str(),
+        boot: mappings.boot.as_str(),
+    };
+    let nvme = mappings.nvme.as_ref().unwrap();
+    assert!(attached().insert(bdf.to_owned()));
+    SCRIPT.take();
+    let refused = SpdkDisk::<Scripted>::inspect(
+        &host,
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        nvme,
+        limits,
+    );
+    let order = calls();
+    let kept = attached().remove(bdf);
+    assert_eq!(
+        (refused.err(), order, kept),
+        (Some(SpdkAttachError::AlreadyAttached), vec![], true)
+    );
+    drop(DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock"));
 }
 
 #[test]
@@ -2468,7 +2631,7 @@ fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_a
         script(&bdf, recorded);
         let at = format!("{} on {:04x?}", recorded.kind, recorded.pci);
         let (record, loss, order) = match formed(&recorded.binding(&bdf, 1 << 30), limits) {
-            (Formed::Attached(record), order) if recorded.kind == DeviceKind::Nvme => {
+            (Formed::Attached(record), order) if labelled(recorded) => {
                 assert_eq!(order, ATTACHED_UNIDENTIFIED, "{at}");
                 assert!(!record.accepted(), "{at}: {record}");
                 (record, LABEL_AT_OPEN, order)

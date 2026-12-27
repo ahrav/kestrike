@@ -18,6 +18,7 @@ use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
 use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
+use crate::net::link::rx_drawn_stands;
 use crate::net::{
     DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
     Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
@@ -589,7 +590,7 @@ fn a_registration_unverified_under_a_live_burst_ends_retained_sends() {
     );
 }
 
-/// A failed recheck leaves the registration unverified; a burst whose link is still up then refuses every receive with `ESTALE` before it asks the device for frames, so the driver refills its ring with no arena buffer and no frame the device wrote is leased. A receive over the verified registration leases its frame first.
+/// A failed recheck leaves the registration unverified; a burst whose link is still up then refuses every receive with `ESTALE` before it asks the device for frames, so the driver refills its ring with no arena buffer and no frame the device wrote is leased. A receive over the verified registration leases its frame first, and the count of drawn frames holds that one frame behind the refused receive.
 #[test]
 fn a_registration_unverified_under_a_live_burst_ends_receives() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -654,6 +655,8 @@ fn a_registration_unverified_under_a_live_burst_ends_receives() {
         before,
         "the refusal asks the device for no frame"
     );
+    let drawn = burst.rx_drawn();
+    assert_eq!(drawn, 1, "a receive refused ahead of its draw counts none");
 }
 
 /// An accepted datagram is one header mbuf holding the wire headers, the frame header and its inline piece, chained to one payload descriptor per retained piece at its source's address and IOVA, each holding one device reference; once the device frees it, every header buffer, reference and descriptor is back.
@@ -1152,7 +1155,7 @@ fn cleanup_counts_are_inert_and_its_returns_release_their_chains() {
     );
 }
 
-/// On an idle device, `reclaim` only services the device. While the device holds any sent chain, `reclaim` requests cleanup every turn, including after a partial return, and stops once every chain is back.
+/// On an idle device, `reclaim` only services the device. While the device holds any sent chain, `reclaim` requests cleanup every turn, including after a partial return, and stops once every chain is back. The two accepted sends and the cleanups that return their chains draw no frame: the count of drawn frames stays zero.
 #[test]
 fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
     let mut f = fixture();
@@ -1193,6 +1196,7 @@ fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
         4,
         "once every chain is back, turns stop asking"
     );
+    assert_eq!(f.burst.rx_drawn(), 0, "sends and cleanups draw no frame");
 }
 
 /// Takes a receive buffer through the ops as the device's refill does and writes `frame` into it with the descriptor fields `meta`, at `headroom`.
@@ -1219,7 +1223,7 @@ fn arrive(f: &Fixture, frame: &[u8], meta: RxMeta, next: *mut sys::rte_mbuf) -> 
     arrive_at(f, frame, meta, next, sys::RTE_PKTMBUF_HEADROOM as u16)
 }
 
-/// A valid frame becomes a lease over exactly its UDP payload; a BAD checksum field, a frame spanning two buffers, a single segment with a chained next, a frame off the headroom and a buffer the pool never posted are dropped with their own reasons, and every other buffer this pool posted is back on its free stack by the end of the call, while the foreign buffer stays posted. A receive through another view fails with nothing taken.
+/// A valid frame becomes a lease over exactly its UDP payload; a BAD checksum field, a frame spanning two buffers, a single segment with a chained next, a frame off the headroom and a buffer the pool never posted are dropped with their own reasons, and every other buffer this pool posted is back on its free stack by the end of the call, while the foreign buffer stays posted. A receive through another view fails with nothing taken. The count of drawn frames holds the five heads the descriptor check refused with the one leased.
 #[test]
 fn receive_leases_validated_payloads_and_returns_every_other_buffer() {
     let mut f = fixture();
@@ -1293,9 +1297,11 @@ fn receive_leases_validated_payloads_and_returns_every_other_buffer() {
             code: Some(libc::EINVAL)
         })
     );
+    let drawn = f.burst.rx_drawn();
+    assert_eq!(drawn, 6, "each head the port returned, ahead of its check");
 }
 
-/// Frames whose bytes fail validation between accepted frames leave the accepted leases in the leading slots, in arrival order, with every refused buffer back on the free stack.
+/// Frames whose bytes fail validation between accepted frames leave the accepted leases in the leading slots, in arrival order, with every refused buffer back on the free stack. The count of drawn frames holds the three refused frames with the three handed over, and a receive into no slot, a reclaim and a send of no datagram leave it there.
 #[test]
 fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     let mut f = fixture();
@@ -1356,6 +1362,8 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     );
     drop(leases);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+    // The port returned six frames: the receive counted each ahead of its checks.
+    rx_drawn_stands(&mut f.burst, f.receive, 6);
 }
 
 /// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.
@@ -1584,7 +1592,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
     }
 }
 
-/// A foreign head's chained segments this pool posted return to the free stack, and a frame longer than the data room is refused for its length with the buffer returned.
+/// A foreign head's chained segments this pool posted return to the free stack, and a frame longer than the data room is refused for its length with the buffer returned. The receive hands over none, and the count of drawn frames holds the two heads the port returned.
 #[test]
 fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     let mut f = fixture();
@@ -1613,6 +1621,7 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
         f.burst.receive(f.receive, &mut leases, &mut meta_out),
         Ok(0)
     );
+    assert_eq!(f.burst.rx_drawn(), 2, "two heads drawn, none handed over");
     let dropped = f.burst.report().dropped;
     assert_eq!(
         (
@@ -2019,7 +2028,7 @@ fn a_pending_reset_recovers_in_place() {
     assert_eq!(containment.count(), 0);
 }
 
-/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison.
+/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison. That recovery leaves the link up, so the reclaim that ran it reads as recovered until the next reclaim.
 #[test]
 fn an_uncertain_post_recovers_on_the_next_turn() {
     let mut f = fixture();
@@ -2040,6 +2049,15 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
     assert!(!f.burst.poisoned());
     assert_eq!(f.burst.report().recoveries, 1);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 0);
+    assert!(
+        f.burst.recovered(),
+        "the reclaim whose recovery left the link up reads as recovered"
+    );
+    f.burst.reclaim();
+    assert!(
+        !f.burst.recovered(),
+        "the next reclaim, which recovers nothing, clears the answer"
+    );
 }
 
 /// Sends one datagram with `slices` retained payload slices, from one source buffer, into a port that takes nothing and reports the refused chain uncertain, keeping it only when `retain` is set.
