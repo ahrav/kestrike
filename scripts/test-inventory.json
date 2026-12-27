@@ -7509,6 +7509,7 @@
             "storage::maintain_tests::placeable_eviction_stops_when_every_member_is_leased",
             "storage::maintain_tests::the_escrow_counts_against_placeable_units_and_bounds_their_drop",
             "storage::maintain_tests::the_minimum_runs_one_stage_and_less_runs_none",
+            "storage::os::fault_tests::a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area",
             "storage::os::fault_tests::every_frozen_os_case_has_an_ordered_syscall_witness",
             "storage::os::fault_tests::node_4096_bytes_are_accepted_at_eof",
             "storage::os::fault_tests::node_4097_bytes_fail_before_another_read",
