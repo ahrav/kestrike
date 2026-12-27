@@ -2098,13 +2098,16 @@ fn answered_over_a_pipe(line: &[&str]) -> (Option<u8>, String) {
 }
 
 /// A lab build's answer, as `main` gives it, to three command lines in a child whose standard error is a
-/// pipe for each. For a first word that is none of the five lab words, with a lab word behind it, and for
-/// no word, the answer is the status of a refused command line and two lines, the lab line and the lab
-/// build's refusal. For `reset` with no further word it is the same status and, behind the lab line, the
-/// lab module's usage and no refusal: the status alone does not tell a word that its module answered from
-/// a command line the entry refused. The lab line is put together here from the entry's own words and the
-/// pair of the build's digests, since the closed-gates rule lets no source outside its list state the lab
-/// cfg's name; the lane's start of the built program holds that line's words and the pair's form.
+/// pipe for each, and to a fourth over the full device. For a first word that is none of the five lab
+/// words, with a lab word behind it, and for no word, the answer is the status of a refused command line
+/// and two lines, the lab line and the lab build's refusal. For `reset` with no further word it is the
+/// same status and, behind the lab line, the lab module's usage and no refusal: the status alone does not
+/// tell a word that its module answered from a command line the entry refused. The lab line is put
+/// together here from the entry's own words and the pair of the build's digests, since the closed-gates
+/// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
+/// holds that line's words and the pair's form. With `/dev/full` in standard error's place, which takes
+/// no byte of either line, the answer to no word is still that status: a refusal that its stream refuses
+/// changes no status and ends no process.
 fn unanswered() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
     let lab_line = format!("{}{pair}\n", crate::LAB);
@@ -2116,6 +2119,13 @@ fn unanswered() {
     let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
     let answer = answered_over_a_pipe(&["reset"]);
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let full = full.expect("the full device");
+    let unwritten = {
+        let _full = swapped(full.as_fd(), io::stderr().as_fd());
+        crate::answered(&words(&[]))
+    };
+    assert_eq!(unwritten, Some(2), "no word, over the full device");
 }
 
 /// Starts a child of this target while no case holds an owner lock.
@@ -2344,7 +2354,8 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
 /// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
 /// a lab word behind the first word, one that writes the refusal ahead of the lab line or for a lab word
-/// as well, and one that hands `reset` to no module. The child's deadline runs from its start.
+/// as well, one that hands `reset` to no module, and one whose refusal, where its stream refuses the
+/// line, panics or gives another status. The child's deadline runs from its start.
 #[test]
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
     let deadline = Duration::from_secs(60);
