@@ -6582,7 +6582,7 @@ const HELD: [(&str, [(usize, &str); 2]); 25] = [
     ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
     ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
     ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
-    ("recovery.check", [(47, "ec0612ebe1217492"), (48, "fb8350552233cde3")]),
+    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3")]),
     ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
     ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
     ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
@@ -6769,15 +6769,11 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         assert_eq!(pinned(&planted), Err(refusal));
     }
     let mut reordered = contract.clone();
-    let checks = reordered["labels"]["recovery.check"]
-        .as_array_mut()
-        .unwrap();
-    checks.swap(0, 1);
+    let exits = reordered["labels"]["exit"].as_array_mut().unwrap();
+    exits.swap(0, 1);
     let refusal = pinned(&reordered).unwrap_err();
     assert!(
-        refusal.starts_with(
-            "the first 47 labels of `recovery.check` are not the labels that schema 9 holds"
-        ),
+        refusal.starts_with("the first 15 labels of `exit` are not the labels that schema 9 holds"),
         "{refusal}"
     );
 }

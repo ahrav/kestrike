@@ -121,19 +121,6 @@ fn a_schema_9_entry_refuses_what_schema_10_adds() {
         ),
         (
             VolumeEntry {
-                recovery: Recovery {
-                    kind: Some(RecoveryKind::Fresh),
-                    outcome: Some(RecoveryOutcome::Refused),
-                    check: Some(RecoveryCheck::Window),
-                    next: Some(RecoveryNext::Stop),
-                    ..Recovery::UNAVAILABLE
-                },
-                ..plain
-            },
-            ReportError::Flag,
-        ),
-        (
-            VolumeEntry {
                 ended_exit: Some(ended(ExitStatus::Exited)),
                 ..plain
             },
@@ -150,6 +137,34 @@ fn a_schema_9_entry_refuses_what_schema_10_adds() {
         assert_eq!((accepted.schema, accepted.entries), (10, vec![entry]));
     }
     assert!(plain.encode_as::<ENTRY_9>().is_ok());
+}
+
+#[test]
+fn a_schema_9_entry_with_the_check_window_reads_whole_and_names_the_label() {
+    let plain = bare("vol-0a", RecordedRole::Owner);
+    let parked = VolumeEntry {
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Fresh),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Window),
+            next: Some(RecoveryNext::Stop),
+            ..Recovery::UNAVAILABLE
+        },
+        ..plain
+    };
+    let bytes = parked.encode_as::<ENTRY_9>().unwrap();
+    assert_eq!(bytes[196], 48);
+    let read = VolumeEntry::decode_as(&bytes).unwrap();
+    assert_eq!(read.recovery.check, Some(RecoveryCheck::Window));
+    assert_eq!(read, parked);
+    let mut past = bytes;
+    past[196] = 49;
+    assert_eq!(VolumeEntry::decode_as(&past), Err(ReportError::Flag));
+    let other = bare("vol-0b", RecordedRole::Standby);
+    let entries = [parked, other];
+    let sealed = sealed_as::<ENTRY_9>(9, (host(1), &KEY, [9; 16]), &state(), &entries, (1, 0));
+    let accepted = Reader::default().accept(&sealed, key).unwrap();
+    assert_eq!((accepted.schema, accepted.entries), (9, entries.to_vec()));
 }
 
 #[test]

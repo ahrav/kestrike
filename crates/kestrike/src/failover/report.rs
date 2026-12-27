@@ -1429,7 +1429,7 @@ impl Tables {
             load_refusals: first(LOAD_REFUSALS, schema, [12, 12]),
             kinds: first(KINDS, schema, [4, 4]),
             outcomes: first(OUTCOMES, schema, [3, 3]),
-            checks: first(CHECKS, schema, [47, 48]),
+            checks: first(CHECKS, schema, [48, 48]),
             nexts: first(NEXTS, schema, [4, 4]),
             stores: first(STORE_CLASSES, schema, [13, 13]),
             phases: first(PHASES, schema, [8, 8]),

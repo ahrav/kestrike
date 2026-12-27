@@ -438,6 +438,7 @@
           "tests": [
             "failover::report::form_tests::a_reader_accepts_schema_9_and_schema_10_and_refuses_the_versions_beside_them",
             "failover::report::form_tests::a_schema_9_entry_refuses_what_schema_10_adds",
+            "failover::report::form_tests::a_schema_9_entry_with_the_check_window_reads_whole_and_names_the_label",
             "failover::report::form_tests::an_ended_exit_decodes_in_one_form_alone",
             "failover::report::form_tests::a_held_restart_s_entry_keeps_its_kind_beside_an_ended_exit",
             "failover::report::form_tests::a_schema_10_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknown",
