@@ -411,8 +411,8 @@ mod interface {
     use std::fs;
 
     use super::{
-        FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, ladder, probe, program, scripted, shipped, unbudgeted,
+        FIRST, FetchConfig, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied,
+        declared, exported, include, ladder, probe, program, scripted, shipped, unbudgeted,
     };
 
     /// The crate's root, as the checkout under test holds it: read where the
@@ -517,6 +517,24 @@ mod interface {
     fn the_header_s_fetch_ladder_numbers_are_the_engine_s_own() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
         assert_eq!(ladder(&header), [Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn the_header_s_words_state_the_engine_s_least_resends_for_three_retry_times() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        let least = FetchConfig::least_attempts;
+        let counts = format!(
+            " * {} resends at 1000 microseconds, {} at 3000, and {} from 16667 on.",
+            least(1_000),
+            least(3_000),
+            least(16_667)
+        );
+        assert!(header.contains(&counts), "the header states `{counts}`");
+        assert_eq!(
+            (least(16_666), least(16_667), least(u64::MAX)),
+            (4, 3, FetchConfig::MIN_ATTEMPTS),
+            "16,667 microseconds is the first retry time that takes the least count"
+        );
     }
 
     /// Each check fails on its planted defect. A header with a member named
