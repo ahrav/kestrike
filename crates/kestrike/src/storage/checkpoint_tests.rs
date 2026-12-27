@@ -6045,7 +6045,7 @@ fn windowed_load(windows: usize) -> Windowed {
                 }
             }
             let read = &bytes[range.start() as usize..range.end() as usize];
-            if let Some(job) = reader.completed_copy(range, read) {
+            if let Some(job) = reader.completed_copy(range, read).job() {
                 reader.decode().landed(run(job));
             }
         }
