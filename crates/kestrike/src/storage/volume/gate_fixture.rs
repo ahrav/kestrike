@@ -1006,3 +1006,73 @@ fn a_report_tally_by_issuer_refuses_a_command_logged_with_no_issuer() {
     table.log.push(ReservationCommand::Report { not_before: 0 });
     let _ = table.reports_by(own());
 }
+
+/// A reservation completion that the registry's budget lets out, and that a pick left out because the simulated
+/// device's completions took every place of the sink, goes out first in the next pick, once, and the device's
+/// completion it displaces there goes out in the pick behind, once. Eight reads stand ready here, enough to fill
+/// two picks of four places: a double that hands a reservation completion over into the room the device's
+/// completions leave in the sink leaves the Report out of the second pick as well.
+#[test]
+fn a_reservation_completion_a_full_pick_left_out_goes_out_first_in_the_next_pick_and_once() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    const ROOM: usize = 4;
+    let mut pages = [[0u8; 4096]; 9];
+    let memory: [DmaRange; 9] = std::array::from_fn(|n| {
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
+    });
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut driver, registry) = reserving(disk);
+    let pick = |driver: &mut Reserving| {
+        let mut out = Vec::with_capacity(ROOM);
+        driver.pick_completions(&mut CompletionSink::new(&mut out, ROOM));
+        let tokens = out.iter().map(|completion: &Completion| completion.token);
+        let tokens: Vec<u64> = tokens.map(CommandToken::raw).collect();
+        (tokens, driver.drained())
+    };
+    registry.borrow_mut().budget = Some(0);
+    let report = ReservationCommand::Report { not_before: 0 };
+    // SAFETY: page 0 backs this Report alone, no reference to `pages` is live, and the pages outlive `driver`,
+    // whose second pick below delivers the Report's completion.
+    unsafe { driver.submit_reservation(CommandToken::from_raw(100), report, memory[0]) }
+        .expect("premise: the driver accepts a Report");
+    for read in 1..=8 {
+        let token = CommandToken::from_raw(read);
+        // SAFETY: page `read` backs this read alone, no reference to `pages` is live, and the pages outlive
+        // `driver`, whose picks below deliver every read's completion.
+        unsafe { driver.submit_read(token, device, memory[read as usize]) }
+            .expect("premise: the driver accepts a read");
+        control.post(token);
+    }
+    assert_eq!(
+        pick(&mut driver),
+        (vec![1, 2, 3, 4], false),
+        "premise: while the budget holds the Report, a pick takes four of the eight reads that stand ready"
+    );
+    for read in [1, 2, 3, 4] {
+        let token = CommandToken::from_raw(read + 8);
+        // SAFETY: the pick above delivered the completion of the read that page `read` backed, so the page backs
+        // this read alone; no reference to `pages` is live, and the pages outlive `driver`, whose picks below
+        // deliver this read's completion.
+        unsafe { driver.submit_read(token, device, memory[read as usize]) }
+            .expect("premise: the driver accepts a read");
+        control.post(token);
+    }
+    registry.borrow_mut().budget = None;
+    assert_eq!(
+        pick(&mut driver),
+        (vec![5, 6, 7, 8], false),
+        "eight reads stand ready for the pick's four places, and the released Report finds no room behind them"
+    );
+    assert_eq!(
+        pick(&mut driver),
+        (vec![100, 9, 10, 11], false),
+        "the Report that the pick before had no room for goes out first, and three of the four reads that stand ready follow it"
+    );
+    assert_eq!(
+        pick(&mut driver),
+        (vec![12], true),
+        "the read the Report displaced goes out in the next pick, and neither the Report nor a read goes out twice"
+    );
+    assert_eq!(pick(&mut driver), (Vec::new(), true));
+}
