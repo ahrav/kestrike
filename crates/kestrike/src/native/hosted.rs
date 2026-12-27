@@ -1003,6 +1003,7 @@ const COUNT_BYTES: u64 = 21;
 /// `root` names the kernel's hugepage pool directory.
 /// `free_hugepages` returns `None` unless `root` opens as a directory on sysfs and every entry is a pool directory `hugepages-<size>kB` whose count file `free_hugepages` parses as a count.
 /// `free_hugepages` returns `None` if any count file exceeds [`COUNT_BYTES`].
+/// It returns `None` as well where a pool or a count is a symbolic link, where one stands on another mount than the directory above it or the two mounts cannot be compared, and where the kernel reports no mount ID.
 pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
     let pools = HeldDirectory::open(root).ok()?;
     if pools.file_system_type().ok()? != libc::SYSFS_MAGIC {

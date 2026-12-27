@@ -320,7 +320,11 @@
 //! backing pages among its facts). It exits 0
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
-//! descriptor open for reading alone does.
+//! descriptor open for reading alone does. Behind the `RESULT` line the
+//! step waits at most two seconds in all for the error stream to take its
+//! lines: a line that stream did not take in that time can still go out
+//! before the process exits, and the step's status is the `RESULT` line's
+//! alone.
 //!
 //! A request word is a short process: it sends one line, its step and its
 //! own words, over the Unix stream socket `requests` of the state

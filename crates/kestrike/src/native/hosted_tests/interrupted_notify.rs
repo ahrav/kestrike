@@ -1,3 +1,5 @@
+//! A stop that interrupts the send of the ready datagram leaves ready reported: the notify loop sends again.
+
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
