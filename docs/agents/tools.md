@@ -2436,7 +2436,8 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   the code that ends in `exec` or `env`, one space or tab or more behind it in the source's bytes,
   and the executable's word by the same test, read in those bytes. The name of such a word is a
   piece of the source, so a name that stands in a comment is none (`env //python3`). A comment
-  holds no form of either reading, and the first form is read in a string literal's text alone.
+  of the Rust source holds no form of either reading, and the first form is read in a string
+  literal's text alone.
 
   A form of the second kind stands on the line of the source that holds it, once for a line,
   so a row of the port list for one line of a literal covers no start on another: two forms on
@@ -2556,7 +2557,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   which the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of the class on a
   program's name, and the second form of a literal's text takes both;
 - in the text of a string literal of a Rust source, or in its code, a start in another way than
-  the two forms. A
+  the two forms. What the items above say passes is said of the class on a program's name: the two
+  forms read each line by themselves, and a line that holds one is a starting line whatever that
+  class passes on it. A
   line of a shell text that calls a file named `python3` by its bare name or by its path, with
   neither `exec` nor `env` ahead of it, as `"#!/bin/sh\n/opt/scratch/python3 \"$@\"\n"`: a form
   that refused it would read a path and a name with an argument behind them, and would take path
@@ -2612,10 +2615,11 @@ The list is a constant of the rule's source: no option, other file of the tree o
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
 together with its row passes the hooks and the build script, which read one tree. The hosted step
-fails it: a row enters the port list of a commit of the range it reads only for a line that the tree
-of the commit's first parent, read by the same tool, already holds as a starting line at that path,
-once for each occurrence. Where the base already reaches the commit, the range holds no commit and
-the step reads the commit's tree by its own list alone, with no comparison.
+fails it where the commit's first parent holds a port list: a row enters the port list of a commit
+of the range it reads only for a line that the tree of the commit's first parent, read by the same
+tool, already holds as a starting line at that path, once for each occurrence. Where the base
+already reaches the commit, the range holds no commit and no row is compared, as the paragraph on
+the hosted step's range says below.
 
 Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
 a tree is held to its own list whatever checkout built the tool: a change that stages a new line
@@ -2660,9 +2664,9 @@ start holds no form and counts as none. To tell, the
 tool reads of the parent the
 file at the row's path, by the reading it was built with, and no other file, and reads that
 file's bytes a second time where the first read finds in it a line that names a program to
-start: for a commit whose list
-gains no row it asks nothing more of the parent than its port list and the shell files below, so a
-file of the parent that the tool cannot hold keeps no such commit from its verdict. So the list only
+start: for a commit whose list gains no row it asks nothing more of the parent than its port list
+and the shell files below, so a file of the parent that the comparison does not read keeps no such
+commit from its verdict. So the list only
 loses rows along the chain, except
 that a row may enter for a line the first parent's tree already holds: a row for a line the parent
 lacks at that path is a fault, so is a second row for a line the parent holds once, and so is the
@@ -2691,7 +2695,7 @@ where the path names one, as the sentences above on a row that enters state. For
 lists the parent's tree once more, and holds that listing to 16,777,216 bytes: a parent whose
 listing takes more, or for whose listing the memory is refused, gives the range no verdict. The
 cap is on that one listing: the listing of a tree that the tool judges, and the listing of a first
-parent for its port list and its shell files, have none. A
+parent for its port list and its shell files, are held to 67,108,864 bytes each. A
 commit that a merge brings in behind its second parent is outside the range. Two kinds of change get no run of the step: a
 pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
 replaces while it waits behind a running one of the workflow's concurrency group; the run of the later
@@ -2753,7 +2757,10 @@ bytes as written and a fixed charge for its record, and in the tool's run with t
 its tree, and a run whose charges take more has no verdict.
 The lists read from a port list are charged against 134,217,728 bytes for each tree that is judged:
 the rows of its list, the view and the count that its verdict makes of them and, under `--since`,
-the rows of its first parent's list and the count made of them. A tree whose lists take more, or
+the rows of its first parent's list and the count made of them. For a commit whose list holds a row
+that its first parent's list lacks, that room pays for the lists of the row's comparison as well:
+the rows that the parent's list lacks, their paths, the starting lines that the parent's tree holds
+in the files at those paths, and the count of those lines. A tree whose lists take more, or
 for which the memory is refused, has no verdict in one line.
 The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
 held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
@@ -2764,10 +2771,13 @@ The lists that the reader makes of a source's pieces are charged to the same roo
 name for each rename it follows, the words that may end the path of a `use` with a repetition and,
 for a source with a start, or a `$(` of a `use`, that asks where a group ends, two indexes for each
 piece, and one more where a `>` stands directly behind a start's `Command` ahead of a list that the
-two readings end apart.
+two readings end apart. Each of the two readings of a Rust source, that of the class on a program's
+name and that of the two forms, is given that room whole: the bound holds for each reading, and
+neither is charged what the other took.
 A fault shows its path and its line within 4,096 bytes each,
 counted as the fault writes them, and a gained row of the range check shows its path and its line
-the same way.
+the same way. The comparison with the first parent writes a line for a row of the commit's port
+list only where the row is beyond those that the parent allows.
 Three refusals that name a path of the tree show it within 4,096 bytes the same way, counted ahead
 of the tool's escape of the whole line: of a record that repeats a path or breaks Git's order, of a
 file or a first line larger than the bound on one file, and of a Rust source whose pieces and lists
@@ -2807,7 +2817,7 @@ index is outside every entry until `git add` stages it.
 | --- | --- | --- |
 | 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by, a commit's but for a pushed annotated tag, whose own id it is |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or more than 16,777,216 bytes of the listing of a first parent's tree that a gained row has it read, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
