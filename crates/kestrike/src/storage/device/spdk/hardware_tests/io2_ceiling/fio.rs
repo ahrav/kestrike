@@ -94,7 +94,7 @@ fn held_alone(path: &Path) -> Result<(), String> {
                 _ => {
                     at.push(&part);
                     let entry = std::fs::symlink_metadata(&at)?;
-                    if !kept(&holder, &entry) || links == 40 {
+                    if !kept(&holder, &entry) || (entry.is_symlink() && links == 40) {
                         return Ok(false);
                     }
                     if entry.is_symlink() {

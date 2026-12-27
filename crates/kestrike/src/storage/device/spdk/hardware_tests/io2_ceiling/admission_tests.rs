@@ -406,6 +406,8 @@ fn a_path_on_which_another_account_can_put_a_program_is_refused_as_fio_s() {
     let [shared, own] = ["shared", "own"].map(|name| dir.path().join(name));
     std::fs::create_dir(&shared).unwrap();
     std::fs::create_dir(&own).unwrap();
+    // The mode that `create_dir` gives follows the process's umask, which can leave the group its write.
+    std::fs::set_permissions(&own, PermissionsExt::from_mode(0o755)).unwrap();
     let (file, link) = (shared.join("fio"), own.join("link"));
     std::fs::write(&file, b"\x7fELF").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
