@@ -630,6 +630,13 @@ impl Reserving {
         }
     }
 
+    pub(crate) fn with_medium_open(self) -> Self {
+        Self {
+            admitted: true,
+            ..self
+        }
+    }
+
     pub(crate) fn into_disk(self) -> SimDisk {
         self.inner
     }
