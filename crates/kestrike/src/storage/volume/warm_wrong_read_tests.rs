@@ -714,7 +714,7 @@ fn one_changed_read_of_a_slot_b_candidate_leaves_a_held_refusal_held_on_a_sealed
 }
 
 #[test]
-fn one_changed_read_of_another_root_position_leaves_other_device_held_on_an_atomic_area() {
+fn one_changed_read_of_another_root_position_leaves_format_mismatch_held_on_an_atomic_area() {
     held_behind_one_changed_read(false, Labeled::Committed);
 }
 

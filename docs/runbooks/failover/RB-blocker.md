@@ -1531,10 +1531,10 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   first read; a unit that fails that read stays unread, so a lost unit holds no start beside a unit of its window
   that fails a check. One read window's units may be lost in a load; above that the units
   stay unread and the start holds. A device that fails many units at once is no device with a bad unit. The
-  number is assumed (`LOST_WINDOWS` in `storage/checkpoint.rs`), and behind the first unread unit, or the loss of
+  number is assumed (`LOST_WINDOWS` in `storage/checkpoint.rs`), and behind the first read that leaves a unit unread, or the loss of
   unit 0, the load reads no further unit alone. The load installs the other
   entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units` and names an
-  unread unit as its first damage, and the row `retention-damage` fires. A GET of a restored entry answers
+  unread unit as its first damage where no unit of the slot failed a check, and the row `retention-damage` fires. A GET of a restored entry answers
   `Contended` until the tenure's Publish names another slot, and a FILL is refused meanwhile, with the status
   that a FILL below `Live` takes; the entry reads a
   publication due until then, and the row `publication-stuck` fires where that Publish stays away, as behind a
@@ -2925,7 +2925,9 @@ of `Exit::Refused`, HOST-LOSS-KEEPS-VOLUME): the process releases the device, ke
   read is a warm open whose read nominal slot holds a valid root of the label's ID beside an unread nominal slot,
   where the bytes read clear each other layout's position in one of two ways: its returned first piece rules out a
   root by the magic, the recorded unit or the other layout's version, or its slot, returned whole, fails
-  verification; with an unread nominal slot only a unit of 16,384 bytes allows that. A whole candidate of the same
+  verification; on an atomic area, with an unread nominal slot only a unit of 16,384 bytes allows that. On a sealed
+  area a warm start goes on past an unread nominal slot beside the label's root, also where that slot holds another
+  ID's root at or above it. A whole candidate of the same
   check that verifies ends the open with its typed refusal ahead of an unread position.
 - `entries.metadata` `blank-device` (`MetadataOutcome::BlankDevice`): the record holds a committed label and
   every byte of both slots reads zero (a slot of another version or layout reads its own validation code, and a
@@ -2997,7 +2999,10 @@ held behind both persisted RESET roots, with no further device write, replay or 
 `entries.metadata` `open`. In both, `entries.phase` reads held and the next incarnation decides again from the
 record and the roots with no operator act.
 
-An open that goes on rests on two readings of each block that showed it no root. A cold open that would format
+An open that goes on rests on two readings of each block that showed it no root. So does an open that ends
+`other-device` or `blank-device` under a committed label: either name rests on blocks that showed the open no root
+of the label, so the open reads each such block a second time before it takes the name, at most eight further
+reads of one block each, and one read that returns other bytes with success ends it `slot-unreadable`. A cold open that would format
 or reset, a warm open whose nominal pair a committed label admits, and the cold answer behind a refused load
 each read such a block a second time: a nominal slot's block that decoded no valid root, and each block read at
 another position (`again` and `read_again` in `storage/volume/metadata.rs`). A block that two reads of the same open already returned with the
@@ -3009,7 +3014,7 @@ with no write to the device and no write of the record's label: the entry reads 
 Behind a refused load the differing read stores no cold answer, so the record keeps its checkpoint. Two readings
 that return the same wrong bytes pass this check. A record whose pending label already names another ID than its
 device's roots carry reads `other-device` or `format-mismatch` as the items above state, and this runbook holds
-no step that repairs it. An open that ends with a refusal reads each block once. Under a record of shared reach
+no step that repairs it. An open that ends with another refusal reads each block once. Under a record of shared reach
 on an atomic area an open looks at no other position: a cold open that would format or reset reads a second
 time each nominal slot that decoded no valid root, a warm load reads each slot once, and the second readings
 stand ahead of a true cold answer alone, as the cold fallback's item on the root decision states. A slot whose
