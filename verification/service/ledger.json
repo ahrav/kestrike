@@ -88,27 +88,27 @@
     {
       "property": "On the host pair, a release of a second network interface in the same subnet ends at status 0 and removes its mappings file.",
       "reason": "no-lane",
-      "detail": "No lane credits a run on the host pair. The missing lane is a hardware lane, with an arm of the row judge, that releases a second network interface of one subnet on a host of the pair and reads the release's exit status and its mappings file."
+      "detail": "No job of the obligation catalog judges a run on the host pair. The missing lane is a job of the hardware lane that verify-receipts credit judges, with an arm of the row judge, that releases a second network interface of one subnet on a host of the pair and reads the release's exit status and its mappings file."
     },
     {
       "property": "On the host pair, a bind of a volume no process holds succeeds while the host's services run.",
       "reason": "no-lane",
-      "detail": "No lane credits a run on the host pair. The missing lane is a hardware lane, with an arm of the row judge, that binds a volume no process holds on a host of the pair while that host's services start their tasks."
+      "detail": "No job of the obligation catalog judges a run on the host pair. The missing lane is a job of the hardware lane that verify-receipts credit judges, with an arm of the row judge, that binds a volume no process holds on a host of the pair while that host's services start their tasks."
     },
     {
       "property": "A gp3 volume and a plain io2 volume report bit 0 of the controller attributes clear, and a Multi-Attach io2 volume reports it set.",
       "reason": "no-lane",
-      "detail": "No lane attaches a volume of each of the three types. The missing lane is a hardware lane, with an arm of the row judge, that reads the controller attributes of an attached gp3 volume, an attached plain io2 volume and an attached Multi-Attach io2 volume."
+      "detail": "No job of the obligation catalog attaches a volume of each of the three types. The missing lane is a job of the hardware lane that verify-receipts credit judges, with an arm of the row judge, that reads the controller attributes of an attached gp3 volume, an attached plain io2 volume and an attached Multi-Attach io2 volume."
     },
     {
       "property": "The SPDK bindings build against a real install at a second prefix.",
       "reason": "no-lane",
-      "detail": "Each lane builds the bindings against the one SPDK install that its host holds at the prefix of that install's record. The missing lane is a build of the bindings against a real install at a second prefix, with a receipt that the row judge has an arm for."
+      "detail": "A case of the workspace lane builds the bindings against a copy of an install under a second prefix, and no lane builds them against an install that was built at one. The missing lane is that build, with a job that verify-receipts credit judges and an arm of the row judge."
     },
     {
       "property": "A release eventually removes its record.",
       "reason": "no-lane",
-      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends. The missing lane is a check of a temporal property of the binder model under a fairness assumption, with a record of the catalog and an arm of the row judge."
+      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends. What is missing is a case of that lane that checks a temporal property of the binder model under a fairness assumption, with its record in the catalog."
     }
   ]
 }
