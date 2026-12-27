@@ -317,6 +317,8 @@ impl Scene {
                 directory,
                 hosts,
                 terminated: Vec::new(),
+                late_instances: false,
+                late_volumes: false,
                 volumes: Ok(self.volumes.clone()),
                 sighted: Vec::new(),
                 census: Ok(self.census.clone()),

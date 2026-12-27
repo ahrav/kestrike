@@ -474,7 +474,10 @@ fn unvalued() -> VolumeCondition {
 #[test]
 fn a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volume() {
     type Fault = fn(&mut Cell);
-    let faults: [(&str, Fault); 2] = [
+    let faults: [(&str, Fault); 3] = [
+        ("a late listing of volumes", |cell| {
+            cell.fixture.world.faults.late.1 = true;
+        }),
         ("a whole listing without the volume", |cell| {
             let volumes = &mut cell.fixture.world.volumes;
             volumes.retain(|listed| listed.volume != volume(1));
@@ -497,7 +500,14 @@ fn a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volu
             assert_eq!(evidence.is_some(), reach == Reach::Instance, "{row}");
             cell.fixture.world.volumes = whole;
             cell.fixture.world.faults.volumes = false;
+            cell.fixture.world.faults.late.1 = false;
         }
+        cell.fixture.world.faults.late.0 = true;
+        let row = format!("{reach:?}: a late listing of instances");
+        none_over(&mut cell, own, 1, &row);
+        cell.fixture.world.faults.late.0 = false;
+        let evidence = next(&mut cell, own);
+        provisions(&cell, evidence, &format!("{row}: behind it"));
         cell.clean();
     }
 }
