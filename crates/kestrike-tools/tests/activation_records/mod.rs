@@ -261,10 +261,10 @@ const TABLE: [Row; 37] = [
         "is unread: the Action item of step 9: it names no role slot",
     ], ..STRICT },
     Row { name: "names the page does not show, signed by both", runbook: &[("`{approver}` rechecks", "<span title=\"`relay-agent` `build-agent`\"></span>`{approver}` rechecks")], edits: &[(SIGNED, Some(r#"["relay-agent", "build-agent"]"#))], code: 2, out: "", err: &[
-        "is unread: it holds a `<` that opens raw HTML",
+        "is unread: line 78: the mark `<`",
     ], ..STRICT },
     Row { name: "names in a link reference definition behind a quote's mark, signed by both", runbook: &[("- **Evidence:** the signed record.", "  > [x]: /u \"`relay-agent` `build-agent`\"\n- **Evidence:** the signed record.")], edits: &[(SIGNED, Some(r#"["relay-agent", "build-agent"]"#))], code: 2, out: "", err: &[
-        "is unread: it holds `]:`, which closes the label of a link reference definition",
+        "is unread: line 80: the mark `>`",
     ], ..STRICT },
     Row { runbook: &[SECOND_MARK, ("IRREVERSIBLE, TWO-PERSON-REQUIRED\n", "IRREVERSIBLE\n"), ("(step 9, the", "(step 8, the"), ("read the clock's contract", "`{approver}` reads the clock's contract")],
         ..refusal("the mark moved to another step", &[], &[
@@ -490,9 +490,9 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let bare = scratch.repo.git(&["rev-parse", "HEAD"]);
     let bytes = scratch.repo.commit(&[(PATH, &b"\xff"[..])]);
     let large = scratch.repo.commit(&[(PATH, " ".repeat((1 << 22) + 1))]);
-    // A runbook of exactly the most bytes the tool takes: the fixture, its last line padded
-    // with blanks.
-    let brim = format!("{RUNBOOK}{}", " ".repeat((1 << 22) - RUNBOOK.len()));
+    // A runbook of exactly the most bytes the tool takes: the fixture with empty lines behind
+    // its last line.
+    let brim = format!("{RUNBOOK}{}", "\n".repeat((1 << 22) - RUNBOOK.len()));
     let brim = scratch.repo.commit(&[(PATH, brim)]);
     // A symbolic link at the runbook's path whose target text is the runbook's own: the entry
     // is no regular file, though Git would hand its bytes over as a blob.
@@ -504,12 +504,6 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let link = scratch.repo.git(&["rev-parse", "HEAD"]);
     // Bare carriage returns end the runbook's lines as line feeds do.
     let returns = scratch.repo.commit(&[(PATH, RUNBOOK.replace('\n', "\r"))]);
-    // A revision with a path behind a colon names a tree and no commit. Git reads
-    // `X:Y^{commit}` as the path `Y^{commit}` in the tree of X, and here that path is a
-    // submodule's entry, whose commit holds the runbook.
-    scratch.repo.stage("160000", &returns, b"Y^{commit}");
-    let nested = scratch.repo.commit(&[("Y/file", "\n")]);
-    let tree = format!("{nested}:Y");
     // An entry of a file's mode whose object is a tag of the runbook's blob: Git lists the
     // tag's size and would hand over the blob's bytes.
     let label = ["tag", "-a", "-m", "a tag of a blob", "peeled", &blob];
@@ -568,7 +562,7 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         (vec!["--record", &record, "--commit", &bare], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &bytes], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", link.trim_end()], "holds no text file docs/runbooks/failover/RB-activation.md"),
-        (vec!["--record", &record, "--commit", &tree], "names no single commit"),
+        (vec!["--record", &record, "--commit", "HEAD^{tree}"], "names no single commit"),
         (vec!["--record", &record, "--commit", &tagged], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &large], "holds more than 4194304 bytes"),
         (vec!["--record", &record, "--commit", "no-such-ref"], "the runbook is unread: git -c core.useReplaceRefs=false rev-parse"),
@@ -594,8 +588,11 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     for args in [&["-h"][..], &["check", "-h"]] {
         let help = passed(finished(spawn_with_input(&mut tool(args), "")));
         let usage = "usage: activation-records [-h] {check} ...\n";
-        let option = "--partial      check the steps";
-        assert!(help.starts_with(usage) && help.contains(option), "{help}");
+        assert!(help.starts_with(usage), "{help}");
+        // The help is its usage lines, the whole of its text and the whole of the form's table.
+        let text = include_str!("../../src/tools/activation_records/help.md");
+        let form = include_str!("../../src/tools/activation_records/form.md");
+        assert!(help.ends_with(&format!("\n\n{text}\n{form}")), "{help}");
     }
     let full = || {
         let full = fs::File::options().write(true).open("/dev/full");
@@ -771,13 +768,16 @@ fn record_of(text: &str, signers: &[&str]) -> String {
 /// The checkout's runbook holds the word in its header row and in one Effect item. The reader
 /// marks the step of that Effect item, which this case finds by the lines themselves, and reads
 /// role slots alone in its Action item, so a full record of the runbook is handed over unsigned
-/// and refused under every signer. Its steps ahead are those the lines themselves count: the
+/// and, with no operator file, refused under every signer; with one, two persons it lists for
+/// the slots sign it. Its steps ahead are those the lines themselves count: the
 /// full record without its first or its last of them is refused by that step.
 #[test]
 fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file()
  {
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
-    // The file's line ends read as line feeds, as the tool reads a commit's text.
+    // This case cuts the file's lines with `str::lines`, which ends no line at a carriage
+    // return alone, so it reads the file's line ends as line feeds first. The reader splits
+    // each line end itself, and the tool hands it a commit's text as the blob holds it.
     let text = newlines(text);
     let runbook = read_runbook(&text).expect("the checkout's runbook reads");
     let holding = |lead: &str| {
@@ -806,7 +806,7 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
         (runbook.steps.len(), runbook.ahead().len()),
         (headings.len(), ahead - 1)
     );
-    assert!(ahead > 1 && !runbook.slots.is_empty());
+    assert!(ahead > 1);
     // The record below is built from the reader's revision, numbers, titles and role slots, so
     // each is first held to the runbook's own lines.
     let revision = text
@@ -815,7 +815,7 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
     assert_eq!(revision, Some(runbook.revision.to_string().as_str()));
     for (number, ((_, line), step)) in (1u64..).zip(headings.iter().zip(&runbook.steps)) {
         let heading = format!("### Step {number}: {}", step.title);
-        assert_eq!((step.number, line.trim_end()), (number, heading.as_str()));
+        assert_eq!((step.number, *line), (number, heading.as_str()));
     }
     let (from, to) = (
         headings[ahead - 1].0,
@@ -887,4 +887,116 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
         );
         assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
+}
+
+/// A revision with a path behind a colon names an entry of a tree, and a submodule's entry
+/// names a commit, which can hold a runbook of its own. The tool refuses every revision that
+/// holds a colon, with a path behind it or with none, ahead of the first Git child it can
+/// start: a trace of Git's events, which each Git child of the tool appends to, stays unwritten
+/// behind such a revision, and is written behind a revision that the tool resolves and in a
+/// copy of the tree below the repository's top, where the first Git child refuses the start.
+#[test]
+fn a_revision_with_a_colon_is_refused() {
+    let scratch = Runbooks::new("activation-records-colon");
+    let inner = scratch.repo.commit(&[(PATH, RUNBOOK)]);
+    scratch.repo.stage("160000", &inner, b"module");
+    let outer = scratch.repo.commit(&[(PATH, "no runbook\n")]);
+    let named = scratch.repo.git(&["rev-parse", &format!("{outer}:module")]);
+    assert_eq!(
+        named, inner,
+        "Git reads the submodule's entry as its commit"
+    );
+    let file = scratch.repo.temp.join("record.json");
+    fs::write(&file, FULL).expect("the record is written");
+    let copy = scratch.repo.repo.join("copy");
+    fs::create_dir(&copy).expect("the copy is made");
+    let trace = scratch.repo.temp.join("git-events");
+    let check = |top: &std::path::Path, rev: &str| {
+        let mut command = scratch.repo.command(BINARY);
+        command
+            .arg(top)
+            .args([NAME, "check", "--record"])
+            .arg(&file);
+        command.args(["--commit", rev]);
+        command.env("GIT_TRACE2_EVENT", &trace);
+        if top == copy {
+            command.current_dir(top);
+        }
+        let run = finished(spawn_with_input(&mut command, ""));
+        (run.code, run.stdout, run.stderr)
+    };
+    let colon = |rev: &str| {
+        let rule = "--commit takes a revision that holds no colon";
+        let line =
+            format!("activation-records: the runbook is unread: {rule}, and {rev:?} holds one\n");
+        (Some(2), String::new(), line)
+    };
+    let top = scratch.repo.temp.as_path();
+    let (module, file_at) = (format!("{outer}:module"), format!("{outer}:{PATH}"));
+    let (module, file_at) = (module.as_str(), file_at.as_str());
+    let revs = [
+        module,
+        file_at,
+        "HEAD:docs",
+        "HEAD:",
+        ":0:module",
+        "no-such-ref:x",
+        ":/runbook",
+        "HEAD@{2026-12-26 10:00:00}",
+    ];
+    // Whether a Git child of the last run wrote its events, with the trace cleared for the next.
+    let started = || {
+        let written = fs::read(&trace).is_ok_and(|events| !events.is_empty());
+        if written {
+            fs::remove_file(&trace).expect("the trace is cleared");
+        }
+        written
+    };
+    for rev in revs {
+        assert_eq!(check(top, rev), colon(rev), "{rev}");
+        assert!(!started(), "{rev} starts no Git child");
+    }
+    assert_eq!(
+        check(top, &inner),
+        (Some(0), "handed over\n".to_owned(), String::new())
+    );
+    assert!(started(), "a revision without a colon is Git's to resolve");
+    // Started in the copy, the tool's first Git child finds the repository above the copy and
+    // the start is refused; a revision with a colon is refused ahead of that child.
+    let (code, _, refusal) = check(&copy, "HEAD");
+    let above = "is not the top level of its repository";
+    assert!(code == Some(2) && refusal.contains(above), "{refusal}");
+    assert!(
+        started(),
+        "the first Git child refuses the start in the copy"
+    );
+    assert_eq!(check(&copy, "HEAD:module"), colon("HEAD:module"));
+    assert!(!started(), "the colon is refused ahead of that child");
+}
+
+/// A stated limit of the record's form: a member the form does not name is not read. A signed
+/// member under `step_11` beside the unsigned member `step11` changes no pass under either
+/// check, and no reader of the record reads it: the record's other reader takes the marked
+/// step's member under `step11` alone.
+#[test]
+fn a_signed_member_under_another_key_is_unread_beside_an_unsigned_step11() {
+    let mut scratch = Runbooks::new("activation-records-other-key");
+    let signed = r#"{"step": 9, "record": "r", "decides": "d", "handed_to": ["approver"],
+        "signed_by": ["relay-agent", "build-agent"]}"#;
+    let beside = edited(FULL, &[(&["step_11"], Some(signed))]);
+    assert_eq!(beside.matches("relay-agent").count(), 1);
+    for (args, pass) in [(&[][..], "handed over\n"), (&["--partial"][..], ALL_CLOSED)] {
+        assert_eq!(passed(scratch.checked(RUNBOOK, &beside, args)), pass);
+        assert_eq!(passed(scratch.bound(APART, RUNBOOK, &beside, args)), pass);
+    }
+}
+
+/// The checkout's runbook and the fixture stand in the reader's one strict form as their files
+/// hold them, with their own line ends: the reader takes each. What the reader reads from the
+/// checkout's runbook is held to that runbook's own lines by the case of its marked step.
+#[test]
+fn the_checkouts_runbook_and_the_fixture_pass_unchanged() {
+    read_runbook(RUNBOOK).expect("the fixture stands in the form");
+    let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
+    read_runbook(&text).expect("the checkout's runbook stands in the form");
 }
