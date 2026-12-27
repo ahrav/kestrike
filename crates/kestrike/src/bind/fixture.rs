@@ -2791,4 +2791,4 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
 
 #[cfg(test)]
 #[path = "fixture_base_tests.rs"]
-mod base_tests;
+pub(super) mod base_tests;

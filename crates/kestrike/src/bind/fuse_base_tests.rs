@@ -6,16 +6,22 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::binder::STAND_IN_TYPE;
+use super::binder::{BindError, BindRequest, STAND_IN_TYPE, mappings_path};
+use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed};
 use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
-use super::fixture::{euid, not_run, run_body, temp_base};
+use super::fixture::base_tests::private_home_base;
+use super::fixture::{
+    BDF, Fixture, ReplayScratch, StandInType, VOLUME, euid, not_run, run_body, temp_base,
+};
+use super::kind::DeviceRequest;
 use super::local_fs::{Magic, type_of};
+use super::mappings::MappingsError;
 use crate::bind::{prepare_state_dir, private_state_dir};
-use crate::scratch::{HOME_BASE, checked, own_dir, select};
+use crate::scratch::{checked, own_dir, select};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -205,12 +211,12 @@ pub(super) fn mount_fuse(over: &Path, device: &File) -> bool {
     result == 0
 }
 
-fn under_fuse(root: &Path, case: Case) -> i32 {
+fn mounted(root: &Path) -> Result<File, i32> {
     if own_user_namespace(libc::CLONE_NEWNS).is_err() {
-        return NO_NAMESPACE;
+        return Err(NO_NAMESPACE);
     }
     if mount_code(Path::new("none"), root, c"tmpfs", 0).is_err() {
-        return NO_TMPFS;
+        return Err(NO_TMPFS);
     }
     fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, mode) in [
@@ -224,14 +230,18 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     }
     let flags = libc::MS_BIND | libc::MS_REC;
     if mount_code(Path::new("/proc"), &root.join("proc"), c"", flags).is_err() {
-        return NO_PROC;
+        return Err(NO_PROC);
     }
     let Ok(device) = OpenOptions::new().read(true).write(true).open("/dev/fuse") else {
-        return NO_FUSE;
+        return Err(NO_FUSE);
     };
     if !mount_fuse(&root.join("fuse"), &device) {
-        return NO_FUSE;
+        return Err(NO_FUSE);
     }
+    Ok(device)
+}
+
+fn served(device: File, root: &Path, case: Case) -> i32 {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let served = Arc::clone(&seen);
     let unread_root = matches!(case, Case::UnreadMount);
@@ -309,13 +319,10 @@ fn judged_in_root(case: Case) -> i32 {
     }
 }
 
-/// [`under_fuse`] returns these outcomes before it spawns its server.
-const UNSERVED: [i32; 4] = [NO_NAMESPACE, NO_TMPFS, NO_PROC, NO_FUSE];
-
-/// `kept` checks the copy after [`under_fuse`] has dropped its locals. After the server spawns,
+/// `kept` checks the copy after [`served`] has dropped its locals. After the server spawns,
 /// `SERVERS.keep([])` must report exactly one retained handle.
 fn kept(outcome: i32) -> i32 {
-    if !UNSERVED.contains(&outcome) && SERVERS.keep([]) != 1 {
+    if SERVERS.keep([]) != 1 {
         return SERVER_UNKEPT;
     }
     outcome
@@ -325,7 +332,10 @@ fn outcome_of(case: Case) -> i32 {
     let dir = own_dir(&temp_base(), "bind-fuse", 0o700);
     let root = dir.join("root");
     fs::create_dir(&root).unwrap();
-    let outcome = in_a_copy(|| kept(under_fuse(&root, case)));
+    let outcome = in_a_copy(|| match mounted(&root) {
+        Ok(device) => kept(served(device, &root, case)),
+        Err(unserved) => unserved,
+    });
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }
@@ -423,10 +433,11 @@ fn held_link(path: &Path) -> File {
 
 #[test]
 fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
-    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
-    let base = home.join(HOME_BASE);
-    prepare_state_dir(&base, euid()).expect("premise: the home fallback is private");
-    let dir = own_dir(&base, "bind-served-state", 0o700);
+    let base = Some(temp_base())
+        .filter(|base| private_state_dir(base, euid()).is_ok())
+        .unwrap_or_else(private_home_base);
+    let scratch = ReplayScratch::create(&base, "bind-served-state");
+    let dir = scratch.path().to_owned();
     let state = dir.join("state");
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
@@ -456,7 +467,7 @@ fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
     let prepared = prepare_state_dir(&made, euid());
     STAND_IN_TYPE.set(None);
     let made_exists = made.exists();
-    fs::remove_dir_all(&dir).unwrap();
+    drop(scratch);
     assert_eq!(
         premise,
         Ok(()),
@@ -482,4 +493,76 @@ fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
         "preparation under a served type is refused, and its message names the file system type"
     );
     assert!(!made_exists, "the refused preparation made nothing");
+}
+
+#[test]
+fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ahead_of_its_record()
+{
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let other = fixture.root.join("other-owner");
+    fs::create_dir(&other).unwrap();
+    fs::copy(mappings_path(&fixture.state_dir()), mappings_path(&other)).unwrap();
+    binder.release(&[]).unwrap();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let bind = || {
+        let bound = binder.bind(&BindRequest {
+            device: Some(DeviceRequest::ebs(VOLUME)),
+            eni: None,
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: std::slice::from_ref(&other),
+        });
+        match bound {
+            Err(BindError::Mappings(MappingsError::Io(error))) => {
+                Ok((error.kind(), error.to_string()))
+            }
+            Err(BindError::OtherOwner { state_dir, .. }) => Err(Some(state_dir)),
+            _ => Err(None),
+        }
+    };
+    let control = bind();
+    let reader = StandInType::set(stand_in_type);
+    SERVED_AT.set(Some(link_identity(&other)));
+    let served = bind();
+    SERVED_AT.set(None);
+    UNREAD_AT.set(Some(link_identity(&other)));
+    let unread = bind();
+    UNREAD_AT.set(None);
+    drop(reader);
+    assert_eq!(
+        control,
+        Err(Some(other.clone())),
+        "control: on the kernel's own type the consult reads the record that names the controller"
+    );
+    assert_eq!(
+        served,
+        Ok((
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                other.display()
+            )
+        )),
+        "a directory on a served type is refused in the state directory's words"
+    );
+    let unread_type = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        unread,
+        Ok((
+            unread_type.kind(),
+            format!("{}: {unread_type}", other.display())
+        )),
+        "a directory whose type read fails is refused with that read's error"
+    );
+    assert!(
+        !mappings_path(&fixture.state_dir()).exists(),
+        "no refused bind left a record"
+    );
+    assert_eq!(
+        observed(&fixture, BDF).0.as_deref(),
+        Some("nvme"),
+        "no refused bind moved the controller"
+    );
 }

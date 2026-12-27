@@ -396,6 +396,9 @@ impl fmt::Display for BindError {
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
             Self::Host => f.write_str("Host"),
+            Self::Mappings(MappingsError::Io(error)) if StateDirRefusal::of(error).is_some() => {
+                write!(f, "{error}")
+            }
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
@@ -1979,6 +1982,11 @@ impl<K: Kernel> Binder<K> {
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
     /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
     /// finds an entry at the record's name and the read returns `NotFound`.
+    ///
+    /// KERNEL-LOCAL applies to the binder's own state directory and each entry in `others`. `check_unrecorded`
+    /// reads the file system type on the opened descriptor before any other read of the entry, and returns
+    /// `Mappings(Io(..))` carrying the entry's [`StateDirRefusal`] when `local_fs::local` refuses the type or
+    /// the read fails.
     fn check_unrecorded(
         &self,
         lock: &OwnerLock,
@@ -1999,6 +2007,14 @@ impl<K: Kernel> Binder<K> {
                     Ok(_) if error.kind() == io::ErrorKind::NotADirectory => replaced(),
                     _ => io(error),
                 })?;
+            let fault = match held.file_system_type() {
+                Ok(kind) if local_fs::local(kind) => None,
+                Ok(kind) => Some(StateDirFault::Untrusted(PathFault::FileSystem(kind))),
+                Err(error) => Some(StateDirFault::Unexamined(PathFault::Unread, error)),
+            };
+            if let Some(fault) = fault {
+                return Err(io(StateDirRefusal::new(state_dir.clone(), fault).into()));
+            }
             if held.is(&own).map_err(io)? {
                 continue;
             }

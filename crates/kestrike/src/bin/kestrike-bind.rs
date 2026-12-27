@@ -348,13 +348,9 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
             planted("another user"),
         ),
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => Slip::of(
-            format!(
-                "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
-                 ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
-            ),
-            ruled,
-        ),
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
+            Slip::of(refused_type(&at, *kind), ruled)
+        }
         StateDirFault::Unexamined(PathFault::Unread, made) | StateDirFault::Create(made)
             if made.kind() == io::ErrorKind::NotADirectory =>
         {
@@ -387,6 +383,30 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         StateDirFault::Untrusted(PathFault::Proc | PathFault::Unread)
         | StateDirFault::Create(_) => None,
     }
+}
+
+fn refused_type(at: &str, kind: i64) -> String {
+    format!(
+        "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, ext2/3/4, XFS, \
+         Btrfs, F2FS, bcachefs and overlayfs alone"
+    )
+}
+
+fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
+    let at = format!("the --other-state-dir {}", escaped_path(refusal.path()));
+    let cause = match refusal.fault() {
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => refused_type(&at, *kind),
+        StateDirFault::Unexamined(PathFault::Unread, error) => {
+            format!("the file system type of {at} was not read: {error}")
+        }
+        _ => return None,
+    };
+    Slip::of(
+        cause,
+        "give each --other-state-dir another owner's state directory; where this directory is \
+         one, escalate with this output to the owner of the host's bindings, and change no entry \
+         at it: its record was not read",
+    )
 }
 
 fn escaped(path: &Path) -> String {
@@ -1117,6 +1137,9 @@ fn bind_slip(
             ),
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
+        BindError::Mappings(MappingsError::Io(read)) if StateDirRefusal::of(read).is_some() => {
+            other_state_dir_slip(StateDirRefusal::of(read)?)
+        }
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             let unlicensed = match arguments.earlier_boot {
                 true => {
@@ -4746,6 +4769,40 @@ mod tests {
         );
         let denied = BindError::Mappings(MappingsError::Io(io::ErrorKind::PermissionDenied.into()));
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
+    }
+
+    #[test]
+    fn an_other_state_directory_on_a_refused_or_an_unread_type_prints_the_state_directory_s_line() {
+        let other = ["--other-state-dir", "/run/b"];
+        let served = StateDirFault::Untrusted(PathFault::FileSystem(0x6573_5546));
+        let served = BindError::Mappings(MappingsError::Io(refused_at("/run/b", served)));
+        let remedy = [
+            "give each --other-state-dir another owner's state directory",
+            "escalate with this output to the owner of the host's bindings",
+        ];
+        for arguments in [bind_request(&other), release_request(&other)] {
+            assert_slip(
+                &bind_lines(&served, &arguments, None),
+                "kestrike-bind: /run/b must be root's or the owner's, writable by them alone, on a local file system type",
+                &[
+                    "the --other-state-dir /run/b stands on a file system of type 0x65735546",
+                    "tmpfs, ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone",
+                ],
+                &remedy,
+            );
+        }
+        let unread = io::Error::from_raw_os_error(libc::EIO);
+        let first = format!("kestrike-bind: /run/b: {unread}");
+        let cause =
+            format!("the file system type of the --other-state-dir /run/b was not read: {unread}");
+        let unread = StateDirFault::Unexamined(PathFault::Unread, unread);
+        let unread = BindError::Mappings(MappingsError::Io(refused_at("/run/b", unread)));
+        assert_slip(
+            &bind_lines(&unread, &bind_request(&other), None),
+            &first,
+            &[&cause],
+            &remedy,
+        );
     }
 
     /// A release that names its volume and meets a record of another format could not compare a

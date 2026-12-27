@@ -141,6 +141,10 @@ Each `--other-state-dir` names another owner's state directory on this
 host; a bind or release of a device its mappings file records refuses
 before any driver write or record change. A read error on such a
 mappings file also fails the bind or release before any driver write.
+For each such directory the kernel must report a local file system type,
+as for the state directory: the tool reads the type on the directory it
+opened, ahead of the mappings file, and another type or a failed read of
+the type also fails the bind or release before any driver write.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
 `O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
@@ -900,7 +904,9 @@ that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list, that a call
 could not examine, whose error the cause repeats, whose path does not
 resolve, or that is no directory; a release whose state directory does
-not stand and a bind whose state directory has no directory above it; a
+not stand and a bind whose state directory has no directory above it; an
+`--other-state-dir` that stands on a file system type outside the tool's
+list or whose file system type could not be read; a
 manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
@@ -982,7 +988,9 @@ lines:
 - `<path> must be root's or the owner's, writable by them alone, on a local file system type`:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
-  creation.
+  creation. An `--other-state-dir` on a file system type outside the
+  tool's list prints the line with that directory as `<path>`, behind
+  the state directory's own check and its locks.
 - `the state directory "<directory>" does not stand, and a release makes none`:
   a release reads the state directory it is given and creates neither it
   nor a directory above it. The line prints the directory's bytes with
@@ -998,7 +1006,9 @@ lines:
   its metadata, or the read of the path's canonical form, of the current
   directory or of a link's target. Only a lookup that answers
   `No such file or directory` reads as a level to create; a lookup that
-  answers another error refuses the level ahead of every creation.
+  answers another error refuses the level ahead of every creation. The
+  line also stands for an `--other-state-dir` whose file system type
+  could not be read, with that directory as `<path>`.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
   could not be opened or read (`file`), stands on a file system type
   outside the list above (`file system`), grants its group or other users
