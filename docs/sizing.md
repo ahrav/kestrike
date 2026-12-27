@@ -194,7 +194,11 @@ make a roll due:
   ceiling finds no slot: about 4 minutes. A tenure that starts warm finds
   none at the fifth: about 5. A pass that the suffix asks brings either
   sooner. An owner with no change behind its last checkpoint starts no pass.
-  No case runs a tenure of that length for this page.
+  Runs of this journal on a simulated device, for a sizing of 5,400 keys,
+  ended the first tenure of an empty volume 240.6 s behind its open. They
+  ended a tenure that started warm 300.2 to 300.4 s behind its open, where
+  the blocks did not end it sooner. Such a tenure rolls with no publication,
+  and the next start replays up to 60 seconds of changes.
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A

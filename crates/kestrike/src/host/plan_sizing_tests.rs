@@ -468,6 +468,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner."
     ));
+    page.states(
+        "for a sizing of 5,400 keys, ended the first tenure of an empty volume 240.6 s behind its open. They \
+         ended a tenure that started warm 300.2 to 300.4 s behind its open, where the blocks did not end it \
+         sooner.",
+    );
     page.states(&format!(
         "The roll is due {margin} blocks ahead of the last."
     ));
