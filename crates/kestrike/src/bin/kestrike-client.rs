@@ -273,6 +273,7 @@
 //! directory keeps one `end` record: a start that begins there between the
 //! words' return and the step's read of it removes it, and the stop of a
 //! start that met its rule then exits 1.
+//! `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
 //! It takes the words of a `serve`, reads the same key file and builds the same client, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.

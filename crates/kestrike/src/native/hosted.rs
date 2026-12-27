@@ -78,6 +78,7 @@
 //!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
 //!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
 //!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the arena count is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
+//!   `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
 //!   `stop` runs its words for every command line it takes and ends at 0
 //!   only where they ended at 0, a whole ready record stood ahead of them
 //!   and no end record did, and the end record behind them reads a
@@ -1264,28 +1265,45 @@ fn kernel_run(run: &str) -> bool {
     run.len() == 36 && run.bytes().enumerate().all(spelled)
 }
 
-/// The run `state`'s ready record names, where the record is one a `serve`
-/// published: it holds the word `serve`, a run, the first and second
-/// counts and `start_us`, each as the writer spells it, and its last pair
-/// is the time of the bring-up's last stage, which the writer puts last.
-/// `None` for every other record, so a ready record cut behind its run or
-/// at the end of any pair ahead of its last, and another record that
-/// holds a run, name no start.
-pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
+/// A `serve` ready record identifies its start by run and both counts.
+struct Up {
+    run: String,
+    /// `None` where the record holds `unread`.
+    first: Option<Free>,
+    /// `None` where the record holds `unread`.
+    second: Option<Free>,
+}
+
+/// `served_start` returns the run and both counts when the ready record has `word=serve`, a valid run, valid counts, canonical `start_us`, and a final `us.Burst` pair. The writer emits `us.Burst` last, so a prefix ending at an earlier pair yields `None`.
+fn served_start(state: &HeldDirectory, trusted: Trusted) -> Option<Up> {
     let (pairs, last) = Record::read(state, READY, trusted).ok()?;
     served(&pairs, &last)
 }
 
-fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
+    served_start(state, trusted).map(|up| up.run)
+}
+
+fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<Up> {
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| kernel_run(run))?;
-    let counted = count_of(text("first")?).is_some() && count_of(text("second")?).is_some();
+    let (first, second) = (count_of(text("first")?)?, count_of(text("second")?)?);
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
     // RECORDS: a `serve` publishes its ready record behind the bring-up's last stage, so that stage's time is the record's last pair.
     let whole = last == format!("us.{:?}", bringup::Stage::Burst);
-    (served && counted && timed && whole).then(|| run.to_owned())
+    let run = run.to_owned();
+    (served && timed && whole).then_some(Up { run, first, second })
+}
+
+/// The end record distinguishes an unrequested count (`unasked`) from a requested but unread count (`unread`).
+fn asked(count: &Option<Option<Free>>) -> String {
+    match count {
+        Some(count) => counted(count.as_ref()),
+        None => "unasked".to_owned(),
+    }
 }
 
 /// How one start ended, as its end record holds it.
@@ -1428,10 +1446,6 @@ impl End {
     }
 
     fn record(&self, times: &[(bringup::Stage, u64)]) -> Record {
-        let asked = |count: &Option<Option<Free>>| match count {
-            Some(count) => counted(count.as_ref()),
-            None => "unasked".to_owned(),
-        };
         Record::default()
             .with("format", FORMAT)
             .with("word", self.kind.word())
@@ -2689,23 +2703,17 @@ pub(crate) fn native_stages() -> Native {
     Native::keeping_log()
 }
 
-/// `stop`: runs `program` with `arguments` as the service manager's stop
-/// of the unit, whatever the state directory and its records read, so a
-/// unit that is still coming up gets its stop too, then reads the end
-/// record by STATUS. Ahead of the words it notes the run a whole ready
-/// record names, by [`served_run`], and whether an end record stands; only an entry the
-/// lookup finds absent counts as absent. A stop that found no run ahead of
-/// its words has no start to bind the end record to and ends at 1. The
-/// words run ahead of every line the step writes on the error stream, so a
-/// reader that takes none of that stream holds no stop back. The state
-/// directory keeps one end record: a start that begins there between the
-/// words' return and this step's read removes it, and the stop of a start
-/// that met its rule then ends at 1.
+/// `stop` runs `program` with `arguments` as the service manager's stop of the unit, whatever the state directory and its records read, so a unit that is still coming up gets its stop too.
+/// Before running `program`, `stop` reads the run and both counts of a complete ready record with [`served_start`]. It treats the end record as absent only when the lookup reports a missing entry.
+/// `stop` reads the end record by STATUS when `program` exits 0 and the pre-run checks found a complete ready record and a missing end entry. The end record must match the ready record on `run`, `first`, and `second`.
+/// A stop that found no complete ready record before `program` has no start to bind the end record to and ends at 1.
+/// `program` runs before every line `stop` writes on the error stream, so a reader that takes none of that stream delays no stop.
+/// The state directory keeps one end record: a start that begins there between `program`'s return and the read of the end record removes it, and the stop of a start that met its rule then ends at 1.
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let state = held(state);
     let before = state.as_ref().map(|(state, trusted)| {
-        let run = served_run(state, *trusted);
-        (state, *trusted, run, state.link_metadata(OsStr::new(END)))
+        let up = served_start(state, *trusted);
+        (state, *trusted, up, state.link_metadata(OsStr::new(END)))
     });
     let ran = Command::new(program).args(arguments).status();
     let before = match before {
@@ -2720,7 +2728,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         Ok(status) => return failed(format_args!("the stop's words ended at {status}")),
         Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
     }
-    let Some((state, trusted, run, stood)) = before else {
+    let Some((state, trusted, up, stood)) = before else {
         return 1;
     };
     match stood {
@@ -2734,16 +2742,26 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             ));
         }
     }
-    let Some(run) = run else {
+    let Some(up) = up else {
         return failed(
             "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start",
         );
     };
     match End::read(state, trusted) {
-        Ok(end) if end.run != run => failed(format_args!(
-            "the end record is another start's than the one that was up: it names run={}, and the ready record named run={run}",
-            end.run
+        Ok(end) if end.run != up.run => failed(format_args!(
+            "the end record is another start's than the one that was up: it names run={}, and the ready record named run={}",
+            end.run, up.run
         )),
+        // A start records the same `first` and `second` counts in its ready and end records.
+        Ok(end) if end.first != up.first || end.second.as_ref() != Some(&up.second) => {
+            failed(bounded(format!(
+                "the end record is another start's than the one that was up: it holds first={} second={}, and the ready record held first={} second={}",
+                counted(end.first.as_ref()),
+                asked(&end.second),
+                counted(up.first.as_ref()),
+                counted(up.second.as_ref())
+            )))
+        }
         Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
         Ok(end) => failed(bounded(format!(
             "the end record reads no stop that freed: {}: {}",
@@ -2867,7 +2885,10 @@ fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
         Err(Unread::Absent) => "no end record and no ready record stand".to_owned(),
         Err(Unread::Unmade(why)) => format!("no end record stands, and {why}"),
         Ok((pairs, last)) => match served(&pairs, &last) {
-            Some(run) => format!("no end record stands, and the ready record names run={run}"),
+            Some(up) => format!(
+                "no end record stands, and the ready record names run={}",
+                up.run
+            ),
             None => "no end record stands, and the ready record is none a `serve` published whole"
                 .to_owned(),
         },

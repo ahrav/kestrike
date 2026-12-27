@@ -1053,6 +1053,10 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         )
     };
     let is_ready = |run: &str| written(&ready, &whole(run));
+    let ready_with = |first: &str, second: &str| {
+        let up = whole(A).replacen(ten, first, 1).replacen(six, second, 1);
+        written(&ready, &up);
+    };
     plant(A);
     // No ready record: the unit is still coming up and its stop reaches it, and the end record the words leave is bound to no start.
     let unbound = |what: &str| {
@@ -1197,7 +1201,9 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
             [ten, "unasked", ten],
             "none",
             false,
-            format!("{freed}a count is unread: END format=1 "),
+            format!(
+                "the end record is another start's than the one that was up: it holds first={ten} second=unasked, and the ready record held first={ten} second={six}\n"
+            ),
         ),
         // A verdict the record's own counts do not give.
         (
@@ -1210,6 +1216,12 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
             ),
         ),
     ] {
+        let second = if counts[1] == "unasked" {
+            six
+        } else {
+            counts[1]
+        };
+        ready_with(counts[0], second);
         end_record(&planted, (word, A), counts, held, ok);
         let (status, said) = stop(&ended);
         assert_eq!(status, Some(1), "{word} {counts:?} {held}");
@@ -1220,6 +1232,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
     let many = [ten, six, ten].map(|count| format!("{sizes}{count}"));
     let many = [many[0].as_str(), many[1].as_str(), many[2].as_str()];
+    ready_with(many[0], many[1]);
     end_record(&planted, ("serve", A), many, "PortStop", false);
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "a record of 152 page sizes");
@@ -1231,6 +1244,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         "{said}"
     );
     fs::remove_file(&end).unwrap();
+    is_ready(A);
     plant(A);
     let unready = fs::read_to_string(&planted)
         .unwrap()
@@ -1262,6 +1276,10 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         )
     };
     let largest = (1_u64 << 33) - 1;
+    ready_with(
+        &format!("2048kB:10,1048576kB:{}", largest + 1),
+        "2048kB:10,1048576kB:1",
+    );
     written(&planted, &backed(largest));
     let fits = stop(&ended);
     assert_eq!(fits.0, Some(0), "the control: 2^33 - 1 pages: {}", fits.1);
@@ -1271,6 +1289,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(status, Some(1), "a backing of 2 to the 63rd bytes");
     assert!(said.contains("no whole end record"), "{said}");
     fs::remove_file(&end).unwrap();
+    is_ready(A);
     plant(A);
     // A pair behind the verdict, which the writer puts last: no record the program wrote.
     let behind = fs::read_to_string(&planted).unwrap() + "us.Arena=5\n";
