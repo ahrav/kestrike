@@ -707,6 +707,12 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         let admit = || super::super::hosted::admitted_on(&Host::system(), &client.start, TRIES);
         let stood = files(&client.state);
         assert!(!stood.is_empty(), "premise: an earlier start's records");
+        let locks = || [&client.state, &client.bound].map(|held| held.join("bind.lock").exists());
+        assert_eq!(
+            locks(),
+            [false; 2],
+            "premise: a fresh client holds no lock file"
+        );
         let judged = Rc::new(std::cell::Cell::new(false));
         let asked = Rc::clone(&judged);
         super::super::hosted::JUDGED.set(Some(Box::new(move |_: &std::fs::Metadata| {
@@ -723,6 +729,11 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
             "{rule}: the records stand"
         );
         assert!(!judged.get(), "{rule}: the file was not opened for data");
+        assert_eq!(
+            locks(),
+            [true; 2],
+            "{rule}: the refused start left both lock files, so its refusal came behind the lock step"
+        );
         assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
         let (_locks, given, _) = admit().expect("the control: the pin's own type");
         assert_eq!(given, inventory, "the control decodes the pinned file");
@@ -743,10 +754,16 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         let entry = client.bound.join("mappings");
         let inventory = mappings(false);
         inventory.write(&entry).unwrap();
+        let lock = client.bound.join("bind.lock");
+        assert!(!lock.exists(), "premise: a fresh client holds no lock file");
         crate::bind::STAND_IN_TYPE.set(Some(reader));
         let refused = linked_start(&config).map(drop);
         crate::bind::STAND_IN_TYPE.set(None);
         assert_eq!(refused, Err(format!("{entry:?} {rule}")));
+        assert!(
+            lock.exists(),
+            "{rule}: the refused start left the lock file, so its refusal came behind the lock step"
+        );
         assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
         let rig = linked_start(&config).expect("the control: the pin's own type");
         assert_eq!(

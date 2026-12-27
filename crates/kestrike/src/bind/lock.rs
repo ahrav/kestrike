@@ -77,8 +77,9 @@
 //! descriptor table and binds the lookup to the checked directory when
 //! procfs is mounted at `/proc`. An entry that stands there is pinned and
 //! opened as the owner lock's is, for writing alone behind the pin's read
-//! of its type, and an absent one is made by a create that fails where an
-//! entry stands by then.
+//! of its type, with no change of its mode ahead of the open: the owner
+//! lock alone gives its file's owner the write bit there. An absent one is
+//! made by a create that fails where an entry stands by then.
 //! The kernel reports both user IDs in the caller's user namespace, and
 //! every user that namespace leaves unmapped reads as the kernel's overflow
 //! user ID, so `acquire` refuses an expected owner equal to that ID. The
@@ -449,6 +450,12 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
+    /// - The error of the held directory's metadata read. Then, each carrying [`OverflowUserRefusal`] and
+    ///   ahead of any `bind.lock` entry: the kind of the error of the open of
+    ///   `/proc/sys/kernel/overflowuid`, of the read of its file system type or of the read of its text;
+    ///   `InvalidData` where the opened file stands on another file system than procfs, or where its text
+    ///   is no user ID in decimal digits with one line feed; and `PermissionDenied` where the directory's
+    ///   owner is the kernel's overflow user ID.
     /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
     ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
     ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
@@ -1205,7 +1212,7 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
 ///
 /// `overflow_uid_held` reports both failures through [`OverflowUserRefusal`]. A filesystem type mismatch sets
 /// the cause to `OverflowUserCause::Unread(io::ErrorKind::InvalidData)`; an `fstatfs` error sets it to
-/// `OverflowUserCause::Unread(error.kind())`.
+/// `OverflowUserCause::Unread(error.kind())`, where [`Opened::read`] returns `error`.
 pub(super) fn overflow_uid_held(path: &Path) -> io::Result<u32> {
     overflow_uid_read(path, Some(libc::PROC_SUPER_MAGIC))
 }
@@ -1229,7 +1236,8 @@ fn overflow_uid_read(path: &Path, kind: Option<super::local_fs::Magic>) -> io::R
     let bytes = HeldDirectory::regular_at(path, false)
         .and_then(|file| {
             if let Some(kind) = kind {
-                let found = super::local_fs::type_of(file.as_fd())?;
+                let type_of = || super::local_fs::type_of(file.as_fd());
+                let found = Opened::Named(path.as_os_str()).read("fstatfs", type_of)?;
                 if found != kind {
                     let other = format!(
                         "its file system's type reads {found:#x}, and the kernel's file stands on type {kind:#x}"

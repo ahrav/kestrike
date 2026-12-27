@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::behind_open_tests::StandIn;
 use super::fixture::{BDF, Live};
 use super::lock::{DeviceLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid_at};
 
@@ -1243,4 +1244,33 @@ fn the_overflow_user_id_is_read_from_a_file_of_a_proc_file_system_alone() {
     );
     let own = own.expect("the kernel's own file passes the hold");
     assert_eq!(Ok(own), plain, "the kernel's file under no hold");
+}
+
+/// Callers can distinguish a missing overflow UID file from a failure to inspect the open file.
+#[test]
+fn the_overflow_user_id_read_reports_a_not_found_of_the_type_s_read_as_an_error_of_that_read() {
+    let dir = scratch("lock-directory-overflow-type");
+    let kernel = Path::new("/proc/sys/kernel/overflowuid");
+    let shown = kernel.display().to_string();
+    let held = |path: &Path| {
+        super::lock::overflow_uid_held(path).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let control = held(kernel);
+    let absent = held(&dir.join("absent")).map_err(|(kind, _)| kind);
+    let stand_in = StandIn::not_found("fstatfs", &shown, 0);
+    let behind = held(kernel);
+    let asked = stand_in.asked_of(&shown);
+    drop(stand_in);
+    fs::remove_dir_all(&dir).unwrap();
+    control.expect("the control: the kernel's own file with no stand-in");
+    assert_eq!(absent, Err(io::ErrorKind::NotFound), "an absent path");
+    let (kind, message) = behind.expect_err("the type's read answers `ENOENT`");
+    assert_eq!(kind, io::ErrorKind::Other, "{message}");
+    let named = format!("{shown}: fstatfs of {shown} behind its open: ");
+    assert!(message.starts_with(&named), "{message}");
+    assert_eq!(
+        asked,
+        [("fstat", false), ("fstatfs", true)],
+        "the reads the stand-in was asked for the kernel's file"
+    );
 }
