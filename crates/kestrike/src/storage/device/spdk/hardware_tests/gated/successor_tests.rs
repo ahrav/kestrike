@@ -1878,3 +1878,105 @@ fn a_restart_admits_the_start_records_a_refused_bind_left_and_no_start_that_ente
         assert_eq!(again.drivers, 0, "{what}");
     }
 }
+
+/// `restart_behind` is the restart at start 3 of a successor whose accepted takeover is start 1, behind what
+/// `lay` leaves in its state directory for start 2. It returns the restart with the count of device commands
+/// that it issued.
+fn restart_behind(lay: impl FnOnce(&Setup)) -> (Succeeded, usize) {
+    let (former, mut doubled, took, record) = taken_over();
+    lay(&took.setup);
+    let before = doubled.registry().borrow().log.len();
+    let again = restarted_at((&former, &mut doubled, took, &record), 3);
+    let issued = doubled.registry().borrow().log.len() - before;
+    (again, issued)
+}
+
+/// `refused_behind` holds a restart to the refusal of one that follows no accepted takeover, for the reason
+/// `why`: a refused open under the code `carried`, no device command and no driver, and a record that names
+/// no takeover and counts no try.
+fn refused_behind((again, issued): &(Succeeded, usize), why: &str, what: &str) {
+    let tenured = &again.tenured;
+    let reason = format!("a restart follows an accepted takeover: {why}");
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (Opened::Refused, "carried", Some(reason.as_str())),
+        "{what}: {tenured:?}"
+    );
+    assert_eq!((*issued, again.drivers), (0, 0), "{what}");
+    let (value, parsed) = successor_record(&again.setup, 3);
+    assert_eq!(
+        (&value["tries"], &parsed.behind),
+        (&serde_json::Value::Null, &None),
+        "{what}: {value}"
+    );
+}
+
+/// Takeover 1 is accepted. Start 2 then opened and served an operation with its endings record armed, and
+/// the directory lost that start's tenure record and open record: its start record and `cell-endings.2`
+/// stand. The entry proves, by its name, an owner that entered start 2, so start 2 is no try that a refused
+/// bind left. The restart at start 3 is refused by the entry's name ahead of its count of tries, whatever
+/// the entry holds: a whole line, nothing, a cut line or a directory.
+#[test]
+fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_endings_entry() {
+    let unentered = "cell-endings.2 stands with no tenure record of its start";
+    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":2,\"seq\":0}\n"[..];
+    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+        let restart = restart_behind(|setup| {
+            started(setup, 2, SECOND_BOOT);
+            std::fs::write(setup.state.join("cell-endings.2"), held).unwrap();
+        });
+        refused_behind(&restart, unentered, what);
+    }
+    let restart = restart_behind(|setup| {
+        started(setup, 2, SECOND_BOOT);
+        std::fs::create_dir(setup.state.join("cell-endings.2")).unwrap();
+    });
+    refused_behind(&restart, unentered, "a directory");
+}
+
+/// The same history with another record of start 2's owner as the one that survives, alone and empty: the
+/// ready record behind its accepted open, the took record of an owner that held the device when it was cut,
+/// or the end record of one that ended. Each proves an entered owner of start 2 by its name and refuses the
+/// restart by that name.
+#[test]
+fn a_restart_is_refused_by_each_record_that_the_owner_of_a_start_between_left() {
+    for kind in ["ready", "took", "end"] {
+        let name = format!("cell-{kind}.2");
+        let restart = restart_behind(|setup| {
+            started(setup, 2, SECOND_BOOT);
+            std::fs::write(setup.state.join(&name), b"").unwrap();
+        });
+        let unentered = format!("{name} stands with no tenure record of its start");
+        refused_behind(&restart, &unentered, kind);
+    }
+}
+
+/// Controls on directories that lost no record. Start 2 with its tenure record and its open record beside
+/// its ready and endings records is a tenure that left no takeover's record, and the restart is refused as
+/// before. Start 2 with its start record alone is a try that a refused bind left: the restart is admitted
+/// and counts it.
+#[test]
+fn a_restart_answers_as_before_where_the_start_between_lost_no_record() {
+    let whole = restart_behind(|setup| {
+        started(setup, 2, SECOND_BOOT);
+        entered(setup, 2);
+        let open = std::fs::read(setup.state.join("cell-open.1")).unwrap();
+        std::fs::write(setup.state.join("cell-open.2"), open).unwrap();
+        for kind in ["ready", "endings"] {
+            std::fs::write(setup.state.join(format!("cell-{kind}.2")), b"{}\n").unwrap();
+        }
+    });
+    refused_behind(&whole, "cell-successor.2 is absent", "an entered tenure");
+    let (tried, _) = restart_behind(|setup| started(setup, 2, SECOND_BOOT));
+    assert_eq!(tried.tenured.open, Opened::Warm, "{:?}", tried.tenured);
+    let (value, _) = successor_record(&tried.setup, 3);
+    assert_eq!(
+        (&value["behind"]["ordinal"], &value["tries"]),
+        (&1.into(), &1.into()),
+        "one try stands between the takeover and the restart: {value}"
+    );
+}
