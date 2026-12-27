@@ -3296,11 +3296,13 @@ controls from `verification/obligations.json`.
   whatever the text shows. The summary line's counts stay a second reading: where they differ from the
   record's, the refusal adds `; its record lacks [...]` with the listed cases that have no outcome
   there. Each target judged on a record gains the count `unread_lines` in the report, the outcomes of
-  its record that the text's lines did not give. A `Running` line's program with no record or with
+  its record that the text's lines did not give. Two programs of one target, a `failed` line of a
+  target that has no summary, a `Running` line's program with no record or with
   several, a record whose program no `Running` line starts with libtest's harness, an `.outcomes` name
   of another form, and a record with a name on two lines, with a last line that lacks its line feed or
-  with a line of another form are each an execution mismatch that names the file or the program. The
-  judge reads two kinds of target from the text's lines as before, since neither has a libtest log
+  with a line of another form are each an execution mismatch that names the file, the program or the
+  failed cases. A record with no `failed` line whose target has no summary changes nothing: the judge
+  refuses a listed target without a summary and reads no other. The judge reads two kinds of target from the text's lines as before, since neither has a libtest log
   tied to a `Running` line: a `doc:` target, whose cases rustdoc runs through executables it names
   itself under a `Doc-tests` line, and a target whose `[[test]]` table in `crates/<crate>/Cargo.toml`
   holds `harness = false`. A case of such a target that writes to its descriptors can still break its
