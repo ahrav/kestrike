@@ -4413,6 +4413,61 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
 }
 
+/// The owner attempts three page writes: the first is acknowledged, the second commits and its reply times out,
+/// and the third times out uncommitted. The takeover's fence writes commit each page's stored value under the
+/// takeover's session, and the fencing it returns answers `acknowledged_blocks` for exactly the two entries the
+/// stored pages hold under that session.
+#[test]
+fn a_takeovers_fencing_answers_exactly_the_entries_its_fence_writes_committed() {
+    use crate::storage::page_coverage::{Fencing, Interval, Progress, decode_entries, page_of};
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let record = shard_now(&store);
+    let owner = crate::storage::session_at(record.generation.get(), record.attempts - 1);
+    assert_eq!(owner.target().attempts, record.attempts);
+    let mut lane = client(&store);
+    let mut predecessor = Fencing::new(&record, &owner, 4).unwrap();
+    assert_eq!(predecessor.fence_all(&mut lane), Ok(Progress::Done));
+    let versions = Interval::new(
+        crate::storage::CacheVersion(3),
+        crate::storage::CacheVersion(5),
+    );
+    let [acknowledged, unanswered, lost] = [1, 2, 3].map(|n| ([n; 32], versions.unwrap()));
+    assert_eq!(
+        predecessor.cover_page(&mut lane, &[acknowledged]),
+        Ok(Progress::Done)
+    );
+    for (entry, commit) in [(unanswered, true), (lost, false)] {
+        store.schedule(Arm::Timeout { commit });
+        assert_eq!(
+            predecessor.cover_page(&mut lane, &[entry]),
+            Ok(Progress::Unresolved)
+        );
+    }
+    let taken = takeover_of(&store, c_host())
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    assert!(taken.session().get() > owner.get());
+    let stored = |entry: &([u8; 32], Interval)| {
+        let value = crate::storage::store_tests::page(&store, page_of(&entry.0, record.pages));
+        value.fence == taken.session().get()
+            && decode_entries(&value.entries).is_some_and(|entries| entries.contains(entry))
+    };
+    assert_eq!(
+        [acknowledged, unanswered, lost].map(|entry| stored(&entry)),
+        [true, true, false],
+        "premise: the stored pages under the takeover's session"
+    );
+    assert_eq!(
+        [acknowledged, unanswered, lost].map(|entry| taken.fencing().acknowledged_blocks(entry)),
+        [true, true, false]
+    );
+}
+
 /// The passing sibling of the page cap's refusal: a cap at the encoded empty page, one byte above the refused one,
 /// passes step 1 and the fence, so the takeover reads its host-local record once, runs every device step and
 /// returns its capability at the own tenure.

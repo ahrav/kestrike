@@ -4972,7 +4972,7 @@ fn a_wait_whose_status_the_cell_refused_sends_no_takeover_until_the_cell_takes_o
         let registry = own_holds();
         let witness = witness_of(&store);
         let now = Cell::new(0);
-        let link: &'static super::Link = Box::leak(Box::default());
+        let link = &super::Link::default();
         let guard = RefCell::new(None);
         let stood = stood(
             &store,
@@ -5009,7 +5009,7 @@ fn a_wait_whose_cell_took_one_status_takes_over_in_the_period_whose_refresh_the_
     let registry = own_holds();
     let witness = witness_of(&store);
     let now = Cell::new(0);
-    let link: &'static super::Link = Box::leak(Box::default());
+    let link = &super::Link::default();
     let guard = RefCell::new(None);
     let fenced = store.clone();
     let stood = stood(

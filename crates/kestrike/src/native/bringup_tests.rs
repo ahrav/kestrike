@@ -1590,6 +1590,16 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted_start_observed(config, latch, prepare, || Box::new(()))
+}
+
+/// [`hosted_start`] under the observer `observer` gives on the polling thread, where a case watches the start as a caller in this crate does.
+pub(super) fn hosted_start_observed(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
@@ -1602,7 +1612,7 @@ pub(super) fn hosted_start(
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
-            observer: Box::new(()),
+            observer: observer(),
             hold: None,
             between,
             crossed: Box::new(|_, _| {}),

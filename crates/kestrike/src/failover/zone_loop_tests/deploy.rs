@@ -8963,6 +8963,92 @@ fn a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time() {
     assert_eq!(cancels_of(&zone, id).len(), 1);
 }
 
+type End = fn(&mut Zone, ExitOperation);
+
+fn owner_answers(zone: &mut Zone, id: ExitOperation) {
+    zone.resume_in_place(cancel_identity(id));
+}
+
+fn owner_s_instance_ends(zone: &mut Zone, _: ExitOperation) {
+    zone.instance_state(OWNER, InstanceState::Terminated);
+    zone.silent.push(OWNER);
+}
+
+fn directory_s_instance_ends_beside_a_reporting_owner(zone: &mut Zone, _: ExitOperation) {
+    zone.instance_state(OWNER, InstanceState::Terminated);
+}
+
+/// An abandoned handoff whose shard the directory then omits, with the owner in service and no end of the request
+/// read: a removal sent while the directory listed the shard read `Busy`, and behind the directory's change the
+/// phase sends no further cancel request.
+fn omitted_beside_an_abandoned_handoff(name: &str) -> (Zone, ExitOperation, usize) {
+    let (mut zone, id) = abandoned_handoff();
+    let shard = zone.record().shard;
+    let directory = zone.fixture.listing.as_ref().unwrap().version;
+    let removal = Command::Removed { shard, directory };
+    zone.fixture.zone.phased(removal).unwrap();
+    zone.step();
+    let listed = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        listed.decisions,
+        [Decision::Refused(Reason::Busy)],
+        "{name}"
+    );
+    let sent = cancels_of(&zone, id).len();
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards.clear();
+    zone.unlisted = true;
+    for _ in 0..6 {
+        let survey = zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)], "{name}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{name}");
+        let reading = survey.status().gate.as_ref().unwrap();
+        let rows = (reading.abandoned.len(), reading.abandoned_rows);
+        assert_eq!(rows, (1, 1), "{name}");
+    }
+    (zone, id, sent)
+}
+
+/// The ticks from `write` to the first outcome that lists no abandoned action, up to `most`.
+fn ticks_to_the_end(zone: &mut Zone, most: usize) -> Option<usize> {
+    (1..=most).find(|_| {
+        zone.step();
+        held_slots(zone).is_empty()
+    })
+}
+
+#[test]
+fn a_removal_ahead_of_a_request_s_end_reads_busy_and_an_omitted_shard_s_action_ends_by_its_owner() {
+    let ends: [(&str, End, bool); 2] = [
+        ("the owner answered", owner_answers, true),
+        (
+            "the owner's instance terminated",
+            owner_s_instance_ends,
+            false,
+        ),
+    ];
+    for (name, end, at_once) in ends {
+        let (mut zone, id, sent) = omitted_beside_an_abandoned_handoff(name);
+        end(&mut zone, id);
+        let ticks = ticks_to_the_end(&mut zone, 40).expect(name);
+        assert_eq!(ticks == 1, at_once, "{name}: {ticks} ticks");
+        let survey = zone.step();
+        let reading = survey.status().gate.as_ref().unwrap();
+        assert_eq!(reading.abandoned, [], "{name}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{name}");
+    }
+}
+
+#[test]
+fn a_terminated_directory_instance_ends_no_action_of_an_owner_that_still_reports() {
+    let name = "the owner reports beside a terminated directory instance";
+    let (mut zone, id, _) = omitted_beside_an_abandoned_handoff(name);
+    directory_s_instance_ends_beside_a_reporting_owner(&mut zone, id);
+    assert_eq!(ticks_to_the_end(&mut zone, 40), None);
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
+}
+
 #[test]
 fn the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives() {
     let mut zone = Zone::new();
