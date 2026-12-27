@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-agent-probe-reply-bound-to-its-request-answering-probers-keep-a-place",
+  "kind": "contract-change",
+  "changed": "Two invariants of verification/obligations.json, with Agent::probers, Agent::request, Agent::judge and Agent::take in crates/kestrike/src/host/agent.rs. agent-probe-reply-bound-to-its-request states whom a probe request goes to: first the probers whose DEAD answer to the last request about the suspect the detector took, one per partition and at most the quorum's count, then the other candidates by groups, a partition's retired hosts as a group of their own behind the others, with the bound that follows and the time the rotation still takes to reach a prober that has not answered. host-agent-takes-its-peers-keys-with-each-accepted-sync states that an accepted sync also takes which zone hosts the directory lists retired, and that a directory at the version in force that lists another retired state for a zone host is refused Divergent.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "agent-probe-reply-bound-to-its-request",
+    "reason": "Its invariant states the new selection and its bound, and lists the cases: host::agent::tests::a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_each_of_two_partitions nominates by 290 for every pair of places of two answering probers among 30 silent hosts, which the rotation without kept places fails for 80 of the 256 pairs; host::agent::tests::a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind holds the hand-worked recipients of nine histories; host::agent::tests::requests_beside_two_kept_probers_still_ask_every_other_host holds the rotation beside two kept places. The row of host 31 listed retired in host::agent::keys_tests::a_sync_that_names_the_version_in_force_with_another_placement_or_other_keys_is_refused holds the second record's clause."
+  }
+}

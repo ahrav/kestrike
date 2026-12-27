@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::tests::{
-    OWN, REPORT_US, agent, at, beat_to, boot_of, dead_votes, directory, directory_keyed, fired,
-    host_key, keys, nominations, placement, planted, record, reporting, sent_request, slices,
-    status, synced,
+    OWN, REPORT_US, agent, at, beat_to, boot_of, dead_votes, directory, directory_keyed,
+    directory_stated, fired, host_key, keys, nominations, placement, planted, record, reporting,
+    sent_request, slices, status, synced,
 };
 use super::{Agent, Inputs, Keys, Outputs, Synced};
 use crate::failover::arbiter::Partition;
@@ -781,6 +781,16 @@ fn a_sync_that_names_the_version_in_force_with_another_placement_or_other_keys_i
         (
             "a host 99 of another zone",
             Listed::beside(1, &placement(), &[99]),
+        ),
+        (
+            "host 31 listed retired",
+            Listed(directory_stated(
+                1,
+                (&placement(), &[]),
+                &[31],
+                host_key,
+                host_key,
+            )),
         ),
     ];
     for (name, other) in &others {
