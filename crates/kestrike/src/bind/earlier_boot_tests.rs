@@ -429,6 +429,7 @@ fn a_refused_bind_that_kept_its_own_record_keeps_it() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     rebooted(&fixture, &binder, (true, true));
+    recorded_at(&binder, EMPTY_BDF);
     let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
     binder.kernel.fail.replace(Some("ena/unbind=0000:00:06.0"));
     binder.kernel.ignore.replace(Some("nvme/bind"));
@@ -437,7 +438,24 @@ fn a_refused_bind_that_kept_its_own_record_keeps_it() {
         matches!(refused, Err(BindError::Unrestored(_))),
         "{refused:?}"
     );
-    assert_eq!(recorded_boot(&binder).as_deref(), Some(LATER_BOOT));
+    let kept = Mappings::read(&mappings_path(&binder.state_dir)).expect("the bind's own record");
+    let addresses = (kept.nvme.as_ref()).map(|nvme| nvme.bdf.as_str());
+    let addresses = (addresses, kept.eni.as_ref().map(|eni| eni.eni.bdf.as_str()));
+    assert_eq!(
+        (kept.boot.as_str(), addresses, drivers(&fixture)),
+        (
+            LATER_BOOT,
+            (Some(BDF), Some(ENI_BDF)),
+            [None, Some("ena".to_owned())]
+        ),
+        "the record names this boot and the addresses this run resolved, over a controller on no driver"
+    );
+    binder.kernel.ignore.replace(None);
+    binder.release(&[]).expect("a release over the kept record");
+    assert_eq!(
+        (record(&binder), drivers(&fixture)),
+        (None, kernel_drivers())
+    );
 }
 
 #[test]
@@ -588,6 +606,30 @@ fn a_publication_and_an_earlier_record_s_write_that_both_fail_report_both_and_ke
 }
 
 #[test]
+fn a_publication_and_an_earlier_record_s_write_that_both_fail_ahead_of_their_rename_keep_the_earlier_record()
+ {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    rebooted(&fixture, &binder, (true, false));
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
+    let both = [
+        (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        (RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
+    ];
+    let (refused, _) = scripted_run(&both, |_| {}, || earlier(&binder, &request));
+    let step = matches!(&refused, Err(BindError::Step { step: "mappings", error: Some(error), .. })
+        if error.kind() == kind_of(libc::ENOSPC));
+    assert!(step, "{refused:?}");
+    assert_eq!(
+        (recorded(&binder), drivers(&fixture)),
+        (standing(BOOT, BDF), kernel_drivers())
+    );
+    let next = earlier(&binder, &request);
+    assert_eq!(next.ok().map(|(cleared, _)| cleared).as_deref(), Some(BOOT));
+}
+
+#[test]
 fn an_unwind_at_each_step_of_the_publication_leaves_the_earlier_record_or_the_bind_s_own() {
     for (index, step) in WRITE.into_iter().enumerate() {
         let fixture = Fixture::new(4096);
@@ -729,10 +771,16 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
         ),
         (BOOT, Some(BDF), Some(VFIO))
     );
+    assert_eq!(
+        recorded(&binder),
+        standing(LATER_BOOT, BDF),
+        "the record file names this boot and the address the controller stands at"
+    );
 }
 
 #[test]
-fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
+fn a_command_with_no_serial_or_with_another_volume_id_binds_nothing_over_a_record_of_a_stated_serial()
+ {
     let mut stated = 0;
     for (case, fixture, device, _, serial) in admitted() {
         if device.serial.is_none() {
@@ -759,6 +807,19 @@ fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
             ),
             "{case}, recorded serial {serial}: {refused:?}"
         );
+        let renamed = DeviceRequest {
+            volume: OTHER_VOLUME,
+            ..device
+        };
+        let refused = earlier(&binder, &volume(renamed, &manifest));
+        let devices = matches!(
+            refused,
+            Err(BindError::EarlierRecord(EarlierRecord::Devices))
+        );
+        assert!(
+            devices,
+            "{case}, {serial} under another volume ID: {refused:?}"
+        );
         assert_eq!(
             (
                 record(&binder),
@@ -770,6 +831,59 @@ fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
         );
     }
     assert_eq!(stated, 2, "premise: the rows of a stated serial");
+}
+
+#[test]
+fn a_record_of_one_hdd_row_binds_nothing_for_a_command_of_the_other_row_under_the_same_serial_text()
+{
+    type Row = (&'static str, u16, Option<&'static str>);
+    const SERIAL: &str = "vol0123456789abcdef0";
+    let direct: Row = ("Amazon EC2 NVMe Instance Storage", 0xcd02, Some(SERIAL));
+    let ebs: Row = ("Amazon Elastic Block Store", 0x8061, None);
+    for (case, recorded, later) in [
+        ("the direct disk, then the EBS controller", direct, ebs),
+        ("the EBS controller, then the direct disk", ebs, direct),
+    ] {
+        let fixture = Fixture::new(4096);
+        let retype = |(model, device, _): Row| {
+            fixture.file("sys/class/nvme/nvme1/model", &format!("{model:<40}\n"));
+            let id = format!("0x{device:04x}\n");
+            fixture.file(&format!("sys/bus/pci/devices/{BDF}/device"), &id);
+        };
+        let hdd = |(_, _, serial): Row| DeviceRequest {
+            kind: DeviceKind::Hdd,
+            volume: VOLUME,
+            serial,
+        };
+        retype(recorded);
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        let first = binder.bind(&volume(hdd(recorded), &manifest));
+        first.expect("premise: the controller carries the serial under the recorded row");
+        let stale = record(&binder).expect(case);
+        binder.release(&[]).expect(case);
+        fs::write(mappings_path(&binder.state_dir), &stale).unwrap();
+        boot_id(&fixture, LATER_BOOT);
+        retype(later);
+        let logs = kernel_logs(&binder);
+        let refused = earlier(&binder, &volume(hdd(later), &manifest));
+        assert!(
+            matches!(
+                refused,
+                Err(BindError::EarlierRecord(EarlierRecord::Devices))
+            ),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            (
+                record(&binder),
+                kernel_logs(&binder),
+                observed(&fixture, BDF).0.as_deref()
+            ),
+            (Some(stale), logs, Some("nvme")),
+            "{case}"
+        );
+    }
 }
 
 #[test]

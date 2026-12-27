@@ -97,7 +97,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
         "The tool gives `patch` no meaning: it takes any text of that form and compares it with nothing on the host, so a deployment whose kernel carries no patch revision still writes the line, with a label of its own.",
         "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it, as where the volume is not attached, where the serial looked up is another than the one its controller reports, or where its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
-        "a record of another format than this build writes (`Mappings(Version)`), at a release, at a bind with `--earlier-boot` and, for the record of an `--other-state-dir`, at every bind; a record of another instance or of another boot at a release and at a bind with `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`); `EarlierRecord(..)`;",
+        "a record of another format than this build writes (`Mappings(Version)`, and `Mappings(OtherVersion { record: <n>, build: <m> })` where the record's one `format` line names the format `<n>` and this build reads and writes the format `<m>`), at a release, at a bind with `--earlier-boot` and, for the record of an `--other-state-dir`, at every bind; a record of another instance or of another boot at a release and at a bind with `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`); `EarlierRecord(..)`;",
         "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, and a bind without `--earlier-boot` in that directory refuses with `AlreadyBound`.",
         "A release of such a directory clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, which the record names as its original driver, the release removes the record and moves no device: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
         "The release takes the state directory's lock, whose taking removes a whole or empty staging file of the directory's records as for every bind and release, and the lock of each recorded device, and refuses a device that the record of an `--other-state-dir` names, as every release does: on a host with other owners, give it their directories as the bind gives them.",
@@ -121,10 +121,10 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "once for each staging entry the lock removed, as `removed the staging entry \"<name>\" in <state-dir>: a file of user <uid> with one name, empty`, or with `<n> bytes that its record's proof accepts` in the place of `empty`,",
         "The line of a removed entry reports a removal that is made and names no step.",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
-        "while another error of its open, file system type read, `fstat` or read prints `Manifest(\"file\")` alone and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
+        "while another error of its open, file system type read, `fstat` or read prints the failed call and its error as the cause and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
-        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",
+        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, a manifest whose open, file system type read, `fstat` or read fails, and one that holds more than 1,048,576 bytes.",
         "The state directory's file system must take an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one, and refuses at its `mappings` step, before any driver write, where the file system refuses that open.",
         "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
         "`--kind` and `--serial` each need `--volume`.",
@@ -138,7 +138,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`the version text: <error>`: standard output refused the answer to `--version` or `-V`; exit 1.",
         "`this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: the answer to `--version` or `-V` of a build that recorded none, behind the answer's lines on standard output; exit 1.",
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
-        "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
+        "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry. A network service that configures every `ena` device, as `amazon-ec2-net-utils` does on Amazon Linux 2023, writes such entries and writes them again when the ENI returns to `ena` at a release, until the deployment takes the ENI out of that service, as RB-bind-volume states.",
         "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
         "`--move-kept --state-dir <dir>` moves each entry at a staging name of the state directory, and of its `soak-store`, to a name that ends in `.legacy` in the same directory. It binds and releases nothing, reads no device and no driver file, writes no record and keeps every entry in its directory.",
         "Where a bind, a release, a client, a soak or an owner holds the lock, the run refuses with `Lock(Kind(WouldBlock))`, as a second bind does, and moves nothing.",
@@ -155,7 +155,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "The record of the earlier boot stands until the bind's own record takes its name at the bind's `mappings` step, ahead of the first driver write, so a bind that refuses ahead of that step leaves it byte for byte.",
         "Each record write of a bind with the option replaces the entry at the record's name by one rename, under the state directory's lock, so the directory holds a record at every moment of the run.",
         "A bind that refuses behind that step with its devices on their kernel drivers, and a bind whose `mappings` step fails, writes in the place of its own record a record of the earlier boot's ID that names the devices this run resolved, at the addresses whose locks the run holds, so the next run with the option binds over it.",
-        "Where that write failed ahead of its rename, the bind's own record stands, of this boot and over devices on their kernel drivers, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`.",
+        "Where that write failed ahead of its rename, the record that stood at the record's name ahead of it stands. That is the bind's own record, of this boot and over devices on their kernel drivers, where the `mappings` step had put it there, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`. It is the record of the earlier boot where the `mappings` step had failed ahead of its own rename, and the next run with the option binds over it.",
+        "One command line takes neither answer: where the first word is `--earlier-boot`, each of `--help`, `-h`, `--version` and `-V`, at any place, exits 2 with the usage line and no answer.",
         "The same holds behind a power cut on XFS and on ext4 with its journal and its write barriers, where a rename replaces an entry whole; on another file system the tool states nothing for a power cut.",
         "The cases behind these sentences end a run by an unwind in the test's process on a running host, and no run cut a host's power.",
         "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
@@ -1077,6 +1078,19 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
 }
 
 #[test]
+fn an_empty_state_directory_word_exits_with_usage_ahead_of_the_privilege_check() {
+    let empty: [&OsStr; 3] = ["--release".as_ref(), "--state-dir".as_ref(), "".as_ref()];
+    let output = bind(&empty);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-bind: --state-dir needs a path; give --wc-manifest"),
+        "{stderr}"
+    );
+    assert_usage_lines(&stderr);
+}
+
+#[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");
     let state = dir.join("state");
@@ -1783,16 +1797,24 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
         "/kestrike-bind.service"
     ))
     .unwrap();
-    let kept: Vec<&str> = (unit.lines())
-        .filter_map(|line| line.strip_prefix("RestartPreventExitStatus="))
+    let settings = || unit.lines().filter_map(|line| line.split_once('='));
+    let kept: Vec<&str> = settings()
+        .filter(|(key, _)| key.trim() == "RestartPreventExitStatus")
+        .map(|(_, value)| value)
         .collect();
+    assert!(
+        !settings().any(|(key, _)| key.trim() == "SuccessExitStatus"),
+        "the unit names an exit status of a refusal a success"
+    );
     let [kept] = kept[..] else {
         panic!(
             "the unit holds {} RestartPreventExitStatus= lines",
             kept.len()
         );
     };
-    let kept: i32 = kept.parse().expect("one exit status");
+    let kept: Vec<i32> = (kept.split_whitespace())
+        .map(|status| status.parse().expect("an exit status"))
+        .collect();
     let dir = scratch("unit-exit");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
@@ -1828,7 +1850,8 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     for (at, slip) in slips.into_iter().enumerate() {
         let unset = bind(&words(Some(at)));
         let stderr = String::from_utf8_lossy(&unset.stderr);
-        assert_eq!(unset.status.code(), Some(kept), "{slip}: {stderr}");
+        assert_eq!(unset.status.code(), Some(2), "{slip}: {stderr}");
+        assert!(kept.contains(&2), "{kept:?}");
         assert!(
             stderr.starts_with(&format!("kestrike-bind: {slip}; give --wc-manifest")),
             "{slip}: {stderr}"
@@ -1841,7 +1864,7 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let refused = bind(&words(None));
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert_ne!(kept, 1);
+    assert!(!kept.contains(&1), "{kept:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1850,8 +1873,12 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
     let dir = scratch("unit-answers");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
-    for answer in ["--help", "-h", "--version", "-V"] {
-        let words: Vec<&OsStr> = vec![
+    let behind = [None, Some("--allow-no-iommu")];
+    for (answer, behind) in ["--help", "-h", "--version", "-V"]
+        .into_iter()
+        .flat_map(|answer| behind.map(|behind| (answer, behind)))
+    {
+        let mut words: Vec<&OsStr> = vec![
             "--earlier-boot".as_ref(),
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
@@ -1863,9 +1890,14 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "ebs".as_ref(),
             answer.as_ref(),
         ];
+        words.extend(behind.map(OsStr::new));
         let output = bind(&words);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{answer}: {stderr}");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{answer} ahead of {behind:?}: {stderr}"
+        );
         assert!(output.stdout.is_empty(), "{answer} printed an answer");
         assert!(
             stderr.starts_with(
@@ -1874,8 +1906,7 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "{answer}: {stderr}"
         );
         assert!(!state.exists(), "{answer} created the state directory");
-        let behind: Vec<&OsStr> = words[1..].to_vec();
-        let answered = bind(&behind);
+        let answered = bind(&words[1..]);
         assert!(
             !answered.stdout.is_empty(),
             "{answer}: premise: the same words with no leading --earlier-boot answer"

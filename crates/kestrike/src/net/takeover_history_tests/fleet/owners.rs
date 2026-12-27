@@ -32,6 +32,7 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::incarnation::Begun;
 use crate::host::link::Run;
+use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -47,7 +48,7 @@ use crate::storage::{EngineBudget, ServingClock};
 
 use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
-use super::super::super::owner_tests::{Mux, OWNER, PRINCIPALS, entries};
+use super::super::super::owner_tests::{Mux, PRINCIPALS, composed_owner, entries};
 use super::super::{Grounds, Pools, ROUND_US, Serving};
 use super::supervised::{HAND_OVER_TRIES, Supervised, Wire};
 use super::topology::Member;
@@ -388,7 +389,7 @@ where
     };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
-            (&gate, &standby),
+            (&gate, &standby, &Source::INITIAL),
             &announce,
             (&inputs, &fleet_instance, execution, vet),
             sources,
@@ -654,7 +655,7 @@ where
         let _planted = host::incarnation::Early::set(early);
         keeping(cell, || {
             host::incarnation::standby(
-                (&gate, &standby),
+                (&gate, &standby, &Source::INITIAL),
                 (&link, run),
                 (&inputs, &fleet_instance),
                 (client, local),
@@ -827,7 +828,7 @@ impl Fleet<'_> {
         };
         let entries = entries();
         let endpoint = host::Endpoint {
-            config: OWNER,
+            config: composed_owner(),
             keys: Keys {
                 principals: &PRINCIPALS[..1],
                 entries: &entries[..1],

@@ -2130,6 +2130,20 @@ fn a_retirement_passes_over_the_empty_stages_that_cut_empty_publishes_of_its_two
         !device.join(&entry).exists(),
         "the authorization is revoked"
     );
+    let stage = dir.join("record.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    drop(options.open(&stage).unwrap());
+    let (file, answered) = state::published(&scratch.anchored(), "record", b"one\n");
+    assert_eq!(
+        (
+            file.is_some(),
+            answered.map_err(|error| error.to_string()),
+            stage.exists()
+        ),
+        (true, Ok(()), false),
+        "(the answered write hands its file back, its answer, an entry at the record's staging name)"
+    );
 }
 
 #[test]

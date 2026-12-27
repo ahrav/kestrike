@@ -347,10 +347,7 @@ fn a_function_with_no_reset_entry_takes_the_clear_through_its_command_register()
 #[test]
 fn an_unreadable_or_a_malformed_mount_table_is_refused() {
     for (table, said) in [
-        (
-            None,
-            "the mount table is unreadable: No such file or directory (os error 2)",
-        ),
+        (None, "the mount table is unreadable"),
         (
             Some("a record with no separator\n"),
             "the mount table is malformed",
@@ -363,8 +360,16 @@ fn an_unreadable_or_a_malformed_mount_table_is_refused() {
             None => fs::remove_file(records).unwrap(),
         }
         fs::remove_dir_all(scratch.host.pci(BDF)).unwrap();
+        let said = match table {
+            Some(_) => said.to_owned(),
+            None => format!(
+                "{said}: {}: {}",
+                scratch.host.proc.join("thread-self/mountinfo").display(),
+                io::Error::from_raw_os_error(libc::ENOENT)
+            ),
+        };
         let opened = scratch.opened(Function::open);
-        assert_eq!(opened, Err((io::ErrorKind::Other, said.to_owned())));
+        assert_eq!(opened, Err((io::ErrorKind::Other, said)));
     }
 }
 

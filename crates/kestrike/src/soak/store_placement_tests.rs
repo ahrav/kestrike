@@ -21,16 +21,22 @@ fn class(unopened: Unopened) -> (&'static str, String) {
 
 #[test]
 fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() {
-    let other = "the file shard-1 stands on another mount than its directory";
+    let other =
+        "the file shard-1 stands on another mount (mount ID 812) than its directory (mount ID 640)";
     let unread = "the kernel reports no mount ID for the file shard-1 or for its directory";
     let failed =
         "the mount of the file shard-1 or of its directory could not be read: entity not found";
     let unopened_parent: fn(std::ffi::OsString) -> Misplaced =
         |name| Misplaced::Unread(name, io::ErrorKind::NotFound.into());
+    let other_mount: fn(std::ffi::OsString) -> Misplaced = |name| Misplaced::OtherMount {
+        name,
+        file: 812,
+        directory: 640,
+    };
     let seen = [
-        class(unopened(placed(Misplaced::OtherMount), Path::new("store"))),
+        class(unopened(placed(other_mount), Path::new("store"))),
         class(unopened(placed(Misplaced::NoMountId), Path::new("store"))),
-        class(Unopened::unread(&placed(Misplaced::OtherMount))),
+        class(Unopened::unread(&placed(other_mount))),
         class(Unopened::unread(&placed(Misplaced::NoMountId))),
         class(unopened(placed(unopened_parent), Path::new("store"))),
         class(Unopened::unread(&placed(unopened_parent))),
