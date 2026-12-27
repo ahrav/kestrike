@@ -656,6 +656,11 @@ pub(crate) fn hold_once(why: &str) -> ! {
 /// refused write leaves pending is never delivered. A thread whose mask call fails skips every notice. A notice
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
+///
+/// Under a period the thread waits in [`crate::bind::idle`], on no path through the standard library's sleep,
+/// which panics on an error answer of its system call, as a host's system call policy can give one. Where that
+/// wait answers an error the thread waits in `std::thread::park`, as a park with no period does, so a refused
+/// wait is followed by no attempt until that park returns.
 fn parked(why: &str, period: Option<Duration>) -> ! {
     #[cfg(test)]
     if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
@@ -678,9 +683,8 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
             if let Some(held) = HELD.take() {
                 held(why);
             }
-            match period {
-                Some(period) => std::thread::sleep(period),
-                None => std::thread::park(),
+            if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
+                std::thread::park();
             }
         },
     )
@@ -691,7 +695,9 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
 /// writes to the stream `open` gives for it, and `open` gives no stream where the thread must not write. The
 /// first attempt that has a stream writes `ahead`, the lines left for the park, ahead of its notice, and no
 /// later attempt writes them. A write the stream refuses is dropped, and the loop itself neither returns nor
-/// unwinds.
+/// unwinds. The loop makes its next attempt behind each return of `wait`, so a `wait` whose timed wait fails
+/// holds the thread otherwise and neither unwinds nor returns at once: an unwind would end the park, and a
+/// return at once would write notices with no wait between them.
 fn noticed<W: Write>(
     why: &str,
     period: Option<Duration>,
