@@ -681,13 +681,7 @@ fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_a
         assert_ne!(periodic, line, "premise: the parked owner's last status");
         cycle.publish("cell-status.2", &periodic);
     };
-    let shared: [(&str, Spoils<'_>); 9] = [
-        ("the status of an earlier start", &|cycle| {
-            let line = state::read(&cycle.setup.state, "cell-status.1")
-                .unwrap()
-                .unwrap();
-            cycle.publish("cell-status.2", &line);
-        }),
+    let shared: [(&str, Spoils<'_>); 8] = [
         ("a host key that another user can read", &|cycle| {
             use std::os::unix::fs::PermissionsExt;
             let key = cycle.setup.state.join(crate::bind::HOST_KEY_NAME);
@@ -752,6 +746,31 @@ fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_a
     serving.lost(&disk);
     let asked = serving.looped(&[("EVENT", "replace")]);
     assert_eq!(asked, (2, None), "an entry that asks for no replacement");
+    let mut restarted = Cycle::new(DeviceKind::Nvme);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut disk, _) = rig(&arena);
+    for ordinal in [1, 2] {
+        assert_ne!(
+            restarted.started(ordinal, &mut disk, &put).open,
+            Opened::Refused
+        );
+    }
+    let state = restarted.setup.state.clone();
+    let status = |name: &str| state::read(&state, name).unwrap().expect(name);
+    let own = status("cell-status.2");
+    restarted.publish("cell-status.2", &status("cell-status.1"));
+    assert_eq!(
+        restarted.looped(&[]),
+        (2, None),
+        "the status of an earlier start"
+    );
+    restarted.publish("cell-status.2", &own);
+    assert_eq!(
+        restarted.looped(&[]).0,
+        0,
+        "premise: the last start's own status"
+    );
+
     let mut killed = parked_cycle(DeviceKind::Nvme);
     unended(&mut killed);
     gone("cell-end.2")(&mut killed);
@@ -921,6 +940,69 @@ fn a_survey_is_whole_only_where_the_loop_holds_the_owner_s_entry_and_both_listin
             "{what}"
         );
         assert_eq!(shard_record(&cycle.setup), record, "{what}");
+    }
+}
+
+#[test]
+fn a_survey_names_the_successor_by_its_volume_generation_owner_and_no_attempt() {
+    use crate::failover::records::Host;
+    use crate::net::ownership::ShardGeneration;
+    let before = crate::storage::store_tests::record();
+    let second = VolumeId::new(SECOND).unwrap();
+    let entry = sealed_entry(&parked_at(&before, before.active)).unwrap();
+    let watched = Watched {
+        before,
+        second,
+        entry,
+    };
+    let next = before.generation.get() + 1;
+    let after = ShardRecord {
+        active: second,
+        generation: ShardGeneration::new(next).unwrap(),
+        attempts: 0,
+        ..before
+    };
+    assert!(watched.succeeded(&after));
+    let other = Host::new(before.owner.get() + 1).unwrap();
+    let rows = [
+        (
+            "the lost volume",
+            ShardRecord {
+                active: before.active,
+                ..after
+            },
+        ),
+        (
+            "the former's generation",
+            ShardRecord {
+                generation: before.generation,
+                ..after
+            },
+        ),
+        (
+            "a later generation",
+            ShardRecord {
+                generation: ShardGeneration::new(next + 1).unwrap(),
+                ..after
+            },
+        ),
+        (
+            "another owner",
+            ShardRecord {
+                owner: other,
+                ..after
+            },
+        ),
+        (
+            "an owner that opened already",
+            ShardRecord {
+                attempts: 1,
+                ..after
+            },
+        ),
+    ];
+    for (what, read) in rows {
+        assert!(!watched.succeeded(&read), "{what}");
     }
 }
 

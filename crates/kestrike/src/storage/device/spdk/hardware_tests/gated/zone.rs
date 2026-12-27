@@ -440,7 +440,7 @@ impl Watched {
         listed && read && counted && records(survey).is_some()
     }
 
-    fn succeeded(&self, record: &ShardRecord) -> bool {
+    pub(crate) fn succeeded(&self, record: &ShardRecord) -> bool {
         record.active == self.second
             && Some(record.generation.get()) == self.before.generation.get().checked_add(1)
             && (record.owner, record.attempts) == (self.before.owner, 0)
