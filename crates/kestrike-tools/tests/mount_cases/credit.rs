@@ -226,7 +226,7 @@ fn output(outcomes: &[String], bodies: &[String]) -> String {
     for case in bodies {
         text.push_str(&format!("    {case}\n"));
     }
-    text.push_str("\ntest result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 11493 filtered out; finished in 0.13s\n");
+    text.push_str("\ntest result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 11492 filtered out; finished in 0.13s\n");
     text
 }
 
@@ -322,7 +322,7 @@ fn assert_refused_as(bench: &mut Bench, cases: &[String], name: &str, outcomes: 
 }
 
 #[test]
-fn the_thirteen_case_output_credits_on_each_path_and_the_receipt_binds_it() {
+fn the_fourteen_case_output_credits_on_each_path_and_the_receipt_binds_it() {
     let cases = cases();
     let mut bench = Bench::new();
     let green = output(&passing(&cases), &cases);
