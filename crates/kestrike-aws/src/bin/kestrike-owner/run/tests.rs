@@ -1148,12 +1148,12 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         let plan = Plan::of(config, recovery, None).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
-    assert_eq!(entries(&loaded), Ok(1_026));
+    assert_eq!(entries(&loaded), Ok(1_056));
     let wider = Config {
         object_bytes: 253_889,
         ..loaded
     };
-    assert_eq!(entries(&wider), Ok(2_052));
+    assert_eq!(entries(&wider), Ok(2_112));
     removed([files, state]);
 }
 

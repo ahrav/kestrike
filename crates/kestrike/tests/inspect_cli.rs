@@ -2754,7 +2754,7 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
-             layout units=1144 slots=4 slot_units=27 entries=1026 delta_blocks=1027\n\
+             layout units=1144 slots=4 slot_units=27 entries=1056 delta_blocks=1027\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
@@ -2765,7 +2765,7 @@ mod plan_word {
         );
         let five_extents = format!(
             "sizing volume_bytes=1073741824 keys_max=64 object_bytes=1048576\n\
-             layout units=308 slots=4 slot_units=10 entries=330 delta_blocks=259\n\
+             layout units=320 slots=4 slot_units=13 entries=480 delta_blocks=259\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              rest objects=64 placed_bytes=253952\n",
             charge(1 << 30, 64, 1 << 20)
@@ -2785,8 +2785,8 @@ mod plan_word {
             (ended, lines[1], lines[3]),
             (
                 Some(0),
-                "layout units=1240 slots=4 slot_units=51 entries=2048 delta_blocks=1027",
-                "rest objects=1022 placed_bytes=64"
+                "layout units=1144 slots=4 slot_units=27 entries=1056 delta_blocks=1027",
+                "rest objects=1024 placed_bytes=64"
             )
         );
     }
@@ -2814,7 +2814,7 @@ mod plan_word {
             (Some(1), typed.to_owned(), String::new())
         );
         let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
-            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1240, max: 0 }\n";
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1144, max: 0 }\n";
         assert_eq!(
             plan("0", "1024", "4096"),
             (Some(1), unheld.to_owned(), String::new())
@@ -2822,7 +2822,7 @@ mod plan_word {
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
-            2048 object slots and 4503599627369255 payload units passes its limit of 67108864 bytes";
+            1056 object slots and 4503599627369351 payload units passes its limit of 67108864 bytes";
         let refusal = widest.lines().nth(1).expect("the refusal's line");
         assert!(refusal.starts_with(guard), "{refusal}");
     }

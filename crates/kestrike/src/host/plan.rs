@@ -146,12 +146,6 @@
 //! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
 //! follower caps, two a fill, two a peer and four in all.
 //!
-//! The plan funds the storage's maintenance from its PUT cap. The storage's configuration holds watermarks, whose
-//! rules `watermarked` states where it sets them: a retired allowance and a free-slot floor sized from the cap,
-//! and a low-unit mark at the structural floor the storage states for them. The caps' maintenance work is the
-//! storage's minimum, the least allowance a maintenance call accepts: with it a call that takes the root gate
-//! completes one decision in the stage its cursor stands in, and a serving owner makes at most one call a poll.
-//!
 //! What the terms cost, and what stands open:
 //!
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
@@ -240,6 +234,8 @@ const CHANGES_A_KEY: u64 = 4;
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
 const JOURNAL_MAX: u64 = 1024;
+/// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
+const SPARE: u32 = 32;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
@@ -247,7 +243,7 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, `keys_max` and the PUT cap times the extents of `object_bytes` and its metadata, and with the units of \
+    cap, `keys_max` and the spare slots times the extents of `object_bytes` and its metadata, and with the units of \
     `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
     a workload that needs all three as they are needs more than one owner";
 /// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
@@ -368,9 +364,9 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
 /// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
 /// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
 /// of four.
-fn layout(keys: u64, largest: u64, puts: u32) -> Result<Layout, String> {
+fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
     let extents = largest.div_ceil(EXTENT_PAYLOAD);
-    let cap = (keys.checked_add(u64::from(puts)))
+    let cap = (keys.checked_add(u64::from(spare)))
         .and_then(|objects| objects.checked_mul(extents))
         .ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
@@ -504,7 +500,6 @@ fn owner(endpoint: u32) -> OwnerConfig {
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
-/// The deployer sizes two storage terms from the PUT cap `puts`:
 ///
 /// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
 ///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
@@ -656,8 +651,7 @@ impl Plan {
         let (body, largest) =
             largest.ok_or_else(|| typed(&OBJECT, "the largest object passes its type"))?;
         let caps = owner(config.endpoint);
-        let layout =
-            layout(config.keys_max, largest as u64, caps.put.puts).map_err(refused(&ENTRIES))?;
+        let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -979,11 +973,25 @@ impl Plan {
         }
         if volume.layout != self.layout {
             let (recorded, planned) = (volume.layout, self.layout);
+            let way = match self.keys_of(&recorded) {
+                Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
+                None => "no `keys_max` plans the recorded layout at this `object_bytes`".to_owned(),
+            };
             return Err(format!(
-                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}"
+                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
             ));
         }
         Ok(())
+    }
+
+    /// Returns the `keys_max` whose layout at this plan's largest object equals `recorded`, or `None`.
+    fn keys_of(&self, recorded: &Layout) -> Option<u64> {
+        let largest = (self.storage.body_cap()).checked_add(self.storage.metadata_cap())? as u64;
+        let objects = u64::from(recorded.entries) / largest.div_ceil(EXTENT_PAYLOAD).max(1);
+        let keys = objects
+            .checked_sub(u64::from(SPARE))
+            .filter(|keys| *keys > 0)?;
+        (layout(keys, largest, SPARE).ok()? == *recorded).then_some(keys)
     }
 }
 

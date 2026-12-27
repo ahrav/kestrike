@@ -42,7 +42,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
         units: 1144,
         slots: 4,
         slot_units: 27,
-        entries: 1026,
+        entries: 1056,
     };
     assert_eq!((keys_bind.layout, keys_bind.delta_blocks), (layout, 1027));
     assert_eq!((keys_bind.rest, keys_bind.placed_bytes), (1024, 253_952));
@@ -57,10 +57,10 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
 
     let five_extents = sized(GIB, 64, 1 << 20);
     let layout = Layout {
-        units: 308,
+        units: 320,
         slots: 4,
-        slot_units: 10,
-        entries: 330,
+        slot_units: 13,
+        entries: 480,
     };
     assert_eq!(
         (five_extents.layout, five_extents.delta_blocks),
@@ -94,9 +94,9 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 1_830_691, 20_000).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_830_661, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, SIZING);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438736 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438760 }; \
         the engine budget is the plan's and no key sets it";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -119,13 +119,16 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             0,
             4096,
             &SIZING[..],
-            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 2 }",
+            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 32 }",
         ),
     ] {
         let refused = Sizing::of(volume, keys, object).unwrap_err();
         assert_eq!((refused.keys, refused.refusal.as_str()), (named, words));
         let config = configured(volume, keys, object).unwrap();
-        assert_eq!(Plan::of(&config, CpuSet::empty(), None).unwrap_err(), refused);
+        assert_eq!(
+            Plan::of(&config, CpuSet::empty(), None).unwrap_err(),
+            refused
+        );
     }
 }
 
@@ -311,7 +314,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let metadata = plan.storage.metadata_cap() as u64;
     let (one, two) = (EXTENT_PAYLOAD - metadata, EXTENT_PAYLOAD - metadata + 1);
     let entries = |object| sized(GIB, 1024, object).layout.entries;
-    assert_eq!((entries(one), entries(two)), (1024 + 2, 2 * (1024 + 2)));
+    assert_eq!((entries(one), entries(two)), (1024 + 32, 2 * (1024 + 32)));
     page.states(&format!(
         "The largest object an owner stores is {} bytes, metadata and body together,",
         grouped(EXTENT_PAYLOAD)
@@ -425,13 +428,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A checkpoint pass is due every {ceiling} seconds on an owner whose objects change"
     ));
-    let minutes = (slots + 2) * ceiling / 60;
+    assert_eq!(slots, 4, "the fourth ceiling and the fifth");
+    let (first, warm) = (slots * ceiling / 60, (slots + 1) * ceiling / 60);
     page.states(&format!(
-        "the passes at the second ceiling to the fifth spend the {slots} slots and the start at the sixth \
-         finds none: the roll is due about {minutes} minutes into the tenure"
+        "its start at the fourth ceiling finds no slot: about {first} minutes. A tenure that starts warm \
+         finds none at the fifth: about {warm}."
     ));
     page.states(&format!(
-        "So an owner that rolls under a steady load restarts about every {minutes} minutes."
+        "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner."
     ));
     let margin = SUFFIX.margin;
     page.states(&format!(
@@ -465,9 +469,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(small.layout, large.layout);
     assert_ne!(small.layout, sized(4 * GIB, 1024, two).layout);
     assert_ne!(small.layout, sized(4 * GIB, 1025, 4096).layout);
+    page.states("The new volume takes the shard's `layout` of the directory file");
     page.states(
-        "with one `keys_max` and one extent count of `object_bytes`, from which the layout follows",
+        "An owner refuses a volume whose layout differs from its plan's, so change the two together. \
+         Shards of one zone may differ.",
     );
+    let spare = u64::from(example.layout.entries) - most_keys(64 * GIB, 20_000);
+    page.states(&format!(
+        "The layout's `entries` are `keys_max` and {spare} more for each extent of `object_bytes`"
+    ));
+    assert_eq!(
+        u64::from(sized(GIB, 400, two).layout.entries),
+        2 * (400 + spare)
+    );
+    page.states("so more of them rest, up to `keys_max`. Each count is the rule's upper bound");
 
     let (wanted, owners) = (200_000_000_u64, 200_000_000_u64.div_ceil(example.rest));
     page.states(&format!(
@@ -482,6 +497,27 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "That is {owners} volumes of 64 GiB and {roles} processes with a standby for each shard, on \
          {hosts} hosts or more at a `host_roles_max` of {HOST_ROLES_MAX}."
     ));
+    let max = u64::from(HOST_ROLES_MAX);
+    let spared = hosts + u64::from((hosts - 1) * max < roles);
+    page.states(&format!(
+        "{hosts} hosts leave {} roles free. To keep a standby for each shard with one host lost takes \
+         {spared}.",
+        hosts * max - roles
+    ));
+    let role = (example.engine_budget + 2 * BUDGET) as u64;
+    page.states(&format!(
+        "A host of {max} roles takes {} network interfaces, {} CPUs, {max} volume attachments, {} bytes \
+         of memory and {} hugepages of 2 MiB",
+        max + 1,
+        max + 1,
+        grouped(max * role),
+        max * (backing / huge)
+    ));
+    page.states(&format!(
+        "from 100 to 256,000 and at most 1,000 for each GiB (`crates/kestrike-aws/src/ec2/actions.rs`), \
+         so at most {} on 64 GiB",
+        grouped(64 * 1_000)
+    ));
     page.states(&format!(
         "At most {} client processes read the zone, {admitted} for each owner. A host that reads every \
          owner runs {owners} client processes, with {owners} network interfaces and {owners} polling \
@@ -489,15 +525,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         admitted as u64 * owners
     ));
     page.states(&format!(
-        "so the first standbys of {owners} shards take {} such windows",
+        "so the first standbys of {owners} shards take at least {} such windows",
         owners.div_ceil(u64::from(ATTACH_STARTS_PER_WINDOW))
     ));
     page.states(&format!(
-        "an owner of {} objects takes {} tenures, and {} where each rolls {margin} blocks ahead of the \
-         last",
+        "an owner of {} objects takes at least {} tenures, and {} where each rolls {margin} blocks ahead of \
+         the last",
         grouped(example.rest),
-        example.rest.div_ceil(delta),
-        example.rest.div_ceil(delta - margin)
+        grouped(example.rest.div_ceil(delta)),
+        grouped(example.rest.div_ceil(delta - margin))
     ));
     page.states(&format!(
         "2 changes an object, so {} PUTs fill a tenure's blocks",

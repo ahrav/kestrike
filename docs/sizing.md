@@ -10,8 +10,8 @@ test target `failover_unit` reads this page. It fails for a figure of three
 digits or more that the case did not compute, and for a sentence that the
 case builds from the code and the page does not hold.
 
-**What exists today: no program of this tree serves a volume, in a default
-build or in a lab build.** `kestrike-owner` refuses every invocation with
+**What exists today: no program of this tree starts an owner that a client
+can reach, in a default build or in a lab build.** `kestrike-owner` refuses every invocation with
 exit status 2 unless it is built under the cfg `kestrike_lab`, which no
 manifest, Cargo configuration, workflow or unit file sets
 (`crates/kestrike-aws/src/bin/kestrike-owner/main.rs`). Under that cfg its
@@ -33,10 +33,13 @@ An owner's start is planned from three keys of its configuration:
 `volume_bytes`, `keys_max` and `object_bytes`. `keys_max` is the key count
 the owner is sized for: the layout's entries, its delta blocks and the floor
 of free slots follow from it. Maintenance evicts down to the lesser of
-`keys_max` and the objects that the volume's units hold.
+`keys_max` and the objects that the volume's units hold. The layout's
+`entries` are `keys_max` and 32 more for each extent of `object_bytes`: on a
+full cache those slots stay free, and a PUT takes one while the slot of the
+object it evicts waits for the journal's block.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817674 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817644 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -62,12 +65,12 @@ filled for this page.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,835,006 | 434,249 | 173,696 | 51,083 | 13,780 |
-| 16 GiB | 1,831,865 | 1,831,865 | 802,903 | 236,144 | 63,717 |
-| 20 GiB | 1,830,690 | 1,830,690 | 1,012,641 | 297,832 | 80,363 |
-| 64 GiB | 1,817,674 | 1,817,674 | 1,817,674 | 976,397 | 263,468 |
-| 256 GiB | 1,760,922 | 1,760,922 | 1,760,922 | 1,760,922 | 1,062,471 |
-| 1 TiB | 1,533,920 | 1,533,920 | 1,533,920 | 1,533,920 | 1,533,920 |
+| 4 GiB | 1,834,976 | 434,249 | 173,696 | 51,083 | 13,780 |
+| 16 GiB | 1,831,834 | 1,831,834 | 802,903 | 236,144 | 63,717 |
+| 20 GiB | 1,830,660 | 1,830,660 | 1,012,641 | 297,832 | 80,363 |
+| 64 GiB | 1,817,644 | 1,817,644 | 1,817,644 | 976,397 | 263,468 |
+| 256 GiB | 1,760,892 | 1,760,892 | 1,760,892 | 1,760,892 | 1,062,471 |
+| 1 TiB | 1,533,890 | 1,533,890 | 1,533,890 | 1,533,890 | 1,533,890 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
   larger volume.** The storage's memory, with its index, is charged to an
@@ -84,7 +87,7 @@ filled for this page.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. A larger `object_bytes`
-  still plans, with fewer keys: 366,371 on 16 GiB at 1,048,576 bytes. The
+  still plans, with fewer keys: 366,341 on 16 GiB at 1,048,576 bytes. The
   owner then refuses each fill of two extents or more. The command prints
   the size the storage places as `placed_bytes`.
 
@@ -174,12 +177,11 @@ make a roll due:
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
   checkpoint pass is due every 60 seconds on an owner whose objects change,
-  and a start that finds no free slot makes the roll due. By the plan's
-  text a change inside a fresh tenure's first pass ends that pass
-  unpublished, so under a steady load the passes at the second ceiling to
-  the fifth spend the 4 slots and the start at the sixth finds none: the
-  roll is due about 6 minutes into the tenure, however few changes it
-  takes. An owner with no change behind its last checkpoint starts no pass.
+  and a start that finds no free slot makes the roll due. The first tenure
+  on an empty volume publishes at its open, and its start at the fourth
+  ceiling finds no slot: about 4 minutes. A tenure that starts warm finds
+  none at the fifth: about 5. A pass that the suffix asks brings either
+  sooner. An owner with no change behind its last checkpoint starts no pass.
   No case runs a tenure of that length for this page.
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks: 1,027 for a sizing of 256 keys or more, and 259 for one of 64
@@ -197,7 +199,8 @@ stops.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
 
-So an owner that rolls under a steady load restarts about every 6 minutes.
+So an owner that rolls under a steady load restarts about every 5 minutes,
+or sooner.
 No document gives the time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
@@ -244,14 +247,25 @@ whoever creates a shard needs that figure first.
   volume. [The durability guarantees](durability-guarantees.md) state what a
   write keeps across it. The shard then has no standby until the zone loop
   designates one. The loop admits 16 new attach starts in 600 s, and a shard
-  that has no standby for 600 s raises the alarm `no-standby-past-target`.
+  that has no standby for 600 s is meant to raise the alarm
+  `no-standby-past-target`. On this tree that alarm stays quiet behind the
+  warm-up hold for a run whose every directory lists a host in the zone
+  ([RB-route-standby-capacity](runbooks/failover/RB-route-standby-capacity.md),
+  last paragraph).
+
+  From the takeover on the shard answers at its standby's address, and so it
+  does behind a planned handoff and a drain of its owner's host. A client
+  process names one owner's address, so each client process of the shard
+  reads nothing until the shard returns, the process is started again
+  toward the successor, or a second client process stood ready toward the
+  standby; no record prints the successor's address
+  ([RB-handoff](runbooks/failover/RB-handoff.md), step C1).
 - **A volume.** The zone loop replaces it, 1 replacement at a time in the
   zone, and the shard starts cold on the new volume: the objects of the lost
-  volume are gone. The new volume takes the zone's one `replacement` layout
-  ([Configuration file](agents/reconciler.md#configuration-file)), and an
-  owner refuses a volume whose layout differs from its plan's. So every
-  shard of a zone is planned with one `keys_max` and one extent count of
-  `object_bytes`, from which the layout follows.
+  volume are gone. The new volume takes the shard's `layout` of the
+  directory file ([Directory file](agents/reconciler.md#directory-file)). An
+  owner refuses a volume whose layout differs from its plan's, so change the
+  two together. Shards of one zone may differ.
 
 [The failover runbooks](runbooks/failover/README.md) hold the operator's
 steps for both.
@@ -272,24 +286,34 @@ steps for both.
   saturated page refuses its keys for the shard's life.
 - Move a shard to a standby or replace a volume in a program of this tree:
   both run in the crate's test builds alone.
+- Keep a client reading across a takeover, a handoff or a drain: the shard
+  then answers at another address than the one its clients name.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,674
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,644
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,680 objects, under 4 percent of the workload.
+1 TiB rest 6,135,560 objects, under 4 percent of the workload.
 
+- **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
+  with one host lost takes 24. A host of 10 roles takes 11 network
+  interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
+  and 190 hugepages of 2 MiB, beside what the native environment takes.
+- **Volumes.** An `io2` volume is created with a provisioned IOPS count
+  from 100 to 256,000 and at most 1,000 for each GiB
+  (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
+  No document states what an owner needs.
 - **Clients.** At most 222 client processes read the zone, 2 for each
   owner. A host that reads every owner runs 111 client processes, with 111
   network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
-  the first standbys of 111 shards take 7 such windows.
+  the first standbys of 111 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,674 objects takes 1,770 tenures, and 1,827 where each rolls 32
-  blocks ahead of the last. On a full owner each PUT also brings an
+  1,817,644 objects takes at least 1,770 tenures, and 1,827 where each rolls
+  32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction: 2 changes an object, so 513 PUTs fill a tenure's blocks.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
   gives the reads that each shard adds to a tick of the reconciler. No

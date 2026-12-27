@@ -1341,9 +1341,7 @@ the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
 the fewest over which any suffix bounds are admitted, and its prefix fits a
 volume. The load reads no owner's suffix bounds either: an owner's bounds need
-a region at or above their step and above their margin, so size `units` for
-the widest bounds an owner of the shard runs, within the prefix and the
-payload the volume holds. A shard whose layout passes the floor and cannot be
+a region at or above their step and above their margin. A shard whose layout passes the floor and cannot be
 created starts and serves. Where its active volume is then lost, the loop
 makes no replacement: its replace step ends each tick with the alarm
 `Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
