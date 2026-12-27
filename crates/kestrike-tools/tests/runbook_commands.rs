@@ -159,26 +159,36 @@ enum Side {
 
 type Place = (&'static str, &'static str, Side);
 
-const ELSEWHERE: &[(&str, &[Place])] = &[(
-    "kestrike-client",
-    &[
-        (
-            "crates/kestrike/src/native/hosted.rs",
+const ELSEWHERE: &[(&str, &[Place])] = &[
+    (
+        "kestrike-client",
+        &[
+            (
+                "crates/kestrike/src/native/hosted.rs",
+                "parse",
+                Side::Pattern,
+            ),
+            (
+                "crates/kestrike/src/native/hosted.rs",
+                "Kind::word",
+                Side::Value,
+            ),
+            (
+                "crates/kestrike/src/native/hosted/words.rs",
+                "Ask::known",
+                Side::Pattern,
+            ),
+        ],
+    ),
+    (
+        "kestrike-reconciler",
+        &[(
+            "crates/kestrike-reconciler/src/cli.rs",
             "parse",
             Side::Pattern,
-        ),
-        (
-            "crates/kestrike/src/native/hosted.rs",
-            "Kind::word",
-            Side::Value,
-        ),
-        (
-            "crates/kestrike/src/native/hosted/words.rs",
-            "Ask::known",
-            Side::Pattern,
-        ),
-    ],
-)];
+        )],
+    ),
+];
 
 /// The command words of the match arms a source file holds.
 #[derive(Default)]

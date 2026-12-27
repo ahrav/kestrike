@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-agent-probe-reply-bound-to-its-request-a-placed-prober-holds-its-keys",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of the obligation record agent-probe-reply-bound-to-its-request, and its tests. The record read that the agent sends a request only to probers outside the suspect's partition that hold a probe key, and that an agent keyed from a directory's host projection checks a peer's probe tags with that peer's probe key. The agent no longer takes its peers' keys when it is built: each accepted sync brings one checked directory, from which the agent takes the version, the zone's hosts as its placement and the two keys of every listed host together, and Directory::new refuses a listed host that lacks a key of either kind (DirectoryRefusal::MissingKey). So Agent::probers in crates/kestrike/src/host/agent.rs no longer passes over a placed host that has no probe key, since no placement holds one. The record now reads that the agent sends a request only to probers of the last sync's placement outside the suspect's partition, each of which holds a probe key since the placement is the zone's hosts of one checked directory, which holds both keys of every host it lists, and that an agent that synced a directory's host projection checks a peer's probe tags with that peer's probe key. The test requests_spread_over_partitions_before_a_second_prober_of_one_and_skip_a_host_without_a_probe_key loses its keyless host and the words behind 'one' in its name, and an_agent_refuses_a_key_list_that_names_a_host_twice is removed with the key list of Agent::new, whose place the directory takes: Directory::new refuses a host's second key of one kind as DuplicateKey.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "agent-probe-reply-bound-to-its-request",
+    "reason": "Its invariant states the new contract for the two clauses. The record host-agent-takes-its-peers-keys-with-each-accepted-sync, new with this change, states the rule the clauses rest on, and its case host::agent::keys_tests::a_key_list_that_lacks_a_listed_host_builds_no_directory_to_sync holds the refusal; host::agent::tests::keys_from_a_host_projection_check_a_peers_probe_tags holds the second clause through a sync of the directory."
+  }
+}

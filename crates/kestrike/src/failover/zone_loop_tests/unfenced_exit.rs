@@ -793,7 +793,12 @@ fn an_impaired_volume_that_no_shard_names_holds_the_exit_s_start() {
     let (mut cell, named) = replaced_zone(released());
     let orphan = VolumeId::new("vol-0e").unwrap();
     reconciler(cell.store())
-        .provision(shard(2), orphan, layout())
+        .provision(
+            shard(2),
+            orphan,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
     cell.fixture.world.volume(orphan, impaired);

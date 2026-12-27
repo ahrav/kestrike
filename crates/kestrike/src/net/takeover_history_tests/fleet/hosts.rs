@@ -39,6 +39,9 @@ use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim, ReconcilerActor, Repair, S
 use super::zones::ZONE_DOWN_ROUNDS;
 use super::{Fleet, Live, Plant, Purpose, Recovered, Slots, Stopped};
 use crate::failover::standbys::{Need, Zone};
+use crate::failover::zone_loop::directory::{
+    Color, DerivedKey, Directory, DirectoryState, HostEntry, HostProjection, Listing, Placement,
+};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -4136,31 +4139,39 @@ impl<'c> Fleet<'c> {
         due && self.hosts[member].up == Up::Running
     }
 
-    /// The zone's placement as `member`'s agent syncs it.
-    fn placement(&self, member: usize) -> Vec<(Host, crate::failover::arbiter::Partition)> {
-        let zone = self.topology.members[member].zone;
-        (self.topology.members.iter())
+    fn host_directory(&self, zone: Zone) -> Directory<HostProjection> {
+        let hosts: Vec<HostEntry> = (self.topology.members.iter())
             .filter(|of| of.zone == zone)
-            .map(|of| (of.host, of.partition))
-            .collect()
-    }
-
-    /// `member`'s agent keys: its own heartbeat and probe keys and those of every other host of its zone, each
-    /// derived from the host's key.
-    fn agent_keys(&self, member: usize) -> Keys {
-        let of = self.topology.members[member];
-        let peers: Vec<Host> = (self.topology.members.iter())
-            .filter(|peer| peer.zone == of.zone && peer.host != of.host)
-            .map(|peer| peer.host)
+            .map(|of| HostEntry {
+                host: of.host,
+                instance: of.instance,
+                placement: Placement {
+                    zone,
+                    partition: of.partition,
+                    color: Color(of.partition.0 as u16),
+                },
+                state: DirectoryState::Active,
+            })
             .collect();
-        let beat = |host: Host| self.beat_keys[&host.get()];
-        let probe = |host: Host| ProbeKey::derive(&host_key(host));
-        Keys {
-            own: beat(of.host),
-            probe: probe(of.host),
-            peers: peers.iter().map(|&host| (host, beat(host))).collect(),
-            probers: peers.iter().map(|&host| (host, probe(host))).collect(),
-        }
+        let keys = (hosts.iter())
+            .flat_map(|entry| {
+                let key = host_key(entry.host);
+                [
+                    (entry.host, DerivedKey::Heartbeat(BeatKey::derive(&key))),
+                    (entry.host, DerivedKey::Probe(ProbeKey::derive(&key))),
+                ]
+            })
+            .collect();
+        let listing = Listing {
+            version: 1,
+            zone,
+            zone_hold: false,
+            host_roles_max: self.config.shape.roles_max,
+            hosts,
+            shards: Vec::new(),
+            disks: Vec::new(),
+        };
+        Directory::new(listing, keys).expect("the fleet's host directory")
     }
 
     /// The build every agent's reports carry: in a scenario whose duties take planned requests, the wave's digest
@@ -4179,7 +4190,7 @@ impl<'c> Fleet<'c> {
     /// agent addressed its standby processes ([`Fleet::witnessed`]) are dropped: [`Fleet::unsent`] reads the running
     /// agent's alone.
     pub(super) fn boot_host(&mut self, member: usize) {
-        let keys = self.agent_keys(member);
+        let keys = Keys::of(&host_key(self.topology.members[member].host));
         let build = self.agent_build();
         let host = &mut self.hosts[member];
         host.boot += 1;
@@ -4248,6 +4259,9 @@ impl<'c> Fleet<'c> {
             .collect();
         self.beat_keys = (self.topology.members.iter())
             .map(|of| (of.host.get(), BeatKey::derive(&host_key(of.host))))
+            .collect();
+        self.directories = (1..=self.config.shape.zones)
+            .map(|zone| (zone, self.host_directory(Zone(zone))))
             .collect();
         if self.config.scenario.repairs() {
             self.seed_census();
@@ -4332,16 +4346,13 @@ impl<'c> Fleet<'c> {
         }
         let statuses = self.statuses(live, member, t);
         let resync = std::mem::take(&mut self.hosts[member].resync);
-        let placement = match resync {
-            true => self.placement(member),
-            false => Vec::new(),
-        };
         let zone = self.topology.members[member].zone;
         let headroom = self.headroom(live, member);
         let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
         let round = self.round;
         let since = round - self.host_start;
         let probe_keys = &self.probe_keys;
+        let directory = &self.directories[&zone.0];
         let host = &mut self.hosts[member];
         let own = host.host;
         let (heartbeats, later): (Vec<_>, Vec<_>) =
@@ -4371,7 +4382,7 @@ impl<'c> Fleet<'c> {
         let probe_bytes: Vec<&[u8]> = probes.iter().map(|(_, b)| b.as_slice()).collect();
         let sync = resync.then_some(Synced {
             records: &host.records,
-            placement: &placement,
+            directory,
         });
         // The report codec carries a known gauge only at or below its limit, so the writer refuses a due report
         // of the planted sample.
@@ -4532,7 +4543,8 @@ impl<'c> Fleet<'c> {
             let at_us = self.round * ROUND_US;
             (self.alarms).receive(super::alarms::Source::Report, at_us, &bytes);
             let key = |host: Host| Some(report::ReportKey::derive(&host_key(host)));
-            match self.reader.accept(&bytes, key) {
+            let read = self.reader.accept(&bytes, key);
+            match &read {
                 Ok(accepted) => {
                     self.log.reports += 1;
                     let h = accepted.host.headroom;
@@ -4587,7 +4599,7 @@ impl<'c> Fleet<'c> {
             // A forged report reaches the zone loop with its tag's last byte flipped; under `ForgeUndelivered` it does
             // not reach the loop, which keeps the host's earlier report.
             let forged = (self.forging.iter()).position(|&of| of == member);
-            let mut bytes = bytes;
+            let mut bytes = self.sealed_for(own, bytes, read.as_ref().ok());
             let mut delivered = true;
             if let Some(index) = forged {
                 self.forging.swap_remove(index);
@@ -5910,8 +5922,7 @@ impl<'c> Fleet<'c> {
     /// `failover::zone_loop::plan`), some report periods after the loss, and its plans before that tick hold no
     /// step for the attach; the `Ended` entry its write leaves makes the reclaim due ([`Fleet::unwinding`]). The
     /// takeovers of the lost host's shards can serve with their new standbys inside that wait, so a count that
-    /// started on the empty plan would hold the loop's end, detach and release of each such attach. A host that
-    /// runs or is paused owes no end by this reading.
+    /// started on the empty plan would hold the loop's end, detach and release of each such attach.
     ///
     /// The end is due for [`LOSS_ROUNDS`](super::reconcile::LOSS_ROUNDS) rounds behind the host's crash and for none
     /// after. Inside them a loop that ran before the crash reads the host lost. Past them, with the host not read
@@ -5934,8 +5945,9 @@ impl<'c> Fleet<'c> {
             })
         };
         let retired = |host: Host| self.recon.retired.contains(&host.get());
+        let draining = |host: Host| self.draining.contains(&host.get());
         self.leftover_at(at, &|_, _, _, host, event| {
-            event.kind == EventKind::Attach && (down(host) || retired(host))
+            event.kind == EventKind::Attach && (down(host) || retired(host) || draining(host))
         })
     }
 
@@ -6412,11 +6424,12 @@ impl<'c> Fleet<'c> {
         let mut period_client = period_client.expect("a host's store client");
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
         let tried = self.cells[at].marked(of.host).recovery(0).attempts;
+        let mut plane = self.takeover_plane(at, member);
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
             ((self.round, self.run_or_start(member, at)), &self.store),
             ground.0,
-            (&mut period_client, &local),
+            (&mut period_client, &mut plane, &local),
             (Some((witness, read_at)), early, Some(&acked)),
             persist,
         );

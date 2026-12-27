@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -125,9 +125,9 @@
     [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
     sends an EC2 denial. `ResourceNotFoundException`: the store found no table under the name at that read;
     escalate to `{escalation_store}` at once with the line and the provider's check of this step, go on to
-    step 2, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
+    step 2 where that check or the hosts' entries show an outage, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
     code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
-    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired.
+    count, and go on to step 2 where the provider's check or the hosts' entries show an outage. `ExpiredTokenException`: the store read the service's credentials as expired.
     `InvalidSignatureException` or `UnrecognizedClientException`: the store refused the request's signature,
     its date or its key, which the host's clock or its credentials give. For each of the three
     escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
@@ -171,7 +171,7 @@
       be read shows: take the lock, read the file through the locked descriptor, and release it. This step's fields show neither
       a hold nor its end: a clean stop exits 0 and leaves a `status.json` whose `client` reads `Admitted`.
       Do not start or repair a unit under a hold and do not follow RB-control-plane step 3 for it; go on to
-      step 2 with the hosts' entries. The same goes for a unit whose lock another run holds, and for a unit
+      step 2 with the hosts' entries where they or the provider's check show an outage. The same goes for a unit whose lock another run holds, and for a unit
       whose file stands as a hold by that rule, an absent file among them: for that one, also record that step R1's
       disposition of the unit is unknown, and never that none was recorded, and escalate to
       `{escalation_store}` with what was read. This read stops no unit, and a unit that starts again by
@@ -210,7 +210,8 @@
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
-      hosts. Issue no start and stop nothing for a unit that ended on such a line. A unit that reads `inactive`
+      hosts where their entries or that check show an outage. Issue no start and stop nothing for a unit that
+      ended on such a line. A unit that reads `inactive`
       behind a line of this branch, of the one above or of the one below has no restart of its own:
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states its start, once the
       line's party reports the cause ended.
@@ -236,10 +237,11 @@
     readings name no fault of the host's network path, and none of its name service where the host holds an
     IPv6 address beyond its loopback's: on a host with none, `getent` can answer at once while the run waits
     for an IPv6 query that the name server drops, and the line's `step` of `lookup` then names the fault.
-  - `shard-unserved` opened this step, `complete.store` reads true and the provider's check of this step passes: the
-    owner's host alone cannot read the store, since an owner withholds only beside a peer of its zone that could.
-    Escalate to `{escalation_owner}` with the shard, the owner's host and its `entries.store` counters over
-    several reports. The shard is served again once the entry reads `entries.withheld` false.
+  - `shard-unserved` opened this step, `complete.store` reads true and the provider's check of this step
+    passes: the owner's host alone cannot read the store, since an owner withholds only beside a peer of its
+    zone that could. Escalate to `{escalation_owner}` with the shard, the owner's host and its `entries.store`
+    counters over several reports. The shard is served again once the entry reads `entries.serving` `serving`,
+    `entries.withheld` false and `entries.refusal` null.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}`, and,
@@ -284,7 +286,8 @@
   `Invalidated` carries; each client counts its request fields from zero, so a field settles a call of the
   client that returned it alone. A caller of the hosted client reads each invalidate's completion and takes no
   acknowledgment itself: the driver ends an invalidate `Acknowledged` where the client of its own endpoint
-  received an INVALIDATED whose request field, key and both bounds equal that invalidate's (`acknowledge` in
+  received an INVALIDATED whose request field, key and both bounds equal that invalidate's and that the client
+  admitted under the epoch of the session that sent the INVALIDATE (`acknowledge` in
   `net/driver/mod.rs`), and every other ending of a sent invalidate, `Failed`, `Expired` at the caller's
   `deadline_us`, a cancel or the stop, reads as one that may have applied
   ([the hosted client guide](../../agents/hosted-client.md#invalidates)). An acknowledgment

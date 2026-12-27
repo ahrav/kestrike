@@ -74,13 +74,14 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
-    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, tick_evidence,
+    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, terminated,
+    tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard};
-use crate::storage::store::{Key, Read, Store, StoreError, Tracked, WatermarkLog};
+use crate::storage::store::{Key, Read, Store, StoreError, Tracked, Version, WatermarkLog};
 
 pub const RESENDS_A_TICK: u32 = 16;
 
@@ -150,6 +151,7 @@ pub struct ShardRecords {
     /// The record of the spare the shard record names.
     pub spare: Option<VolumeRecord>,
     pub receipt: Option<Receipt>,
+    pub receipt_version: Option<Version>,
     pub replacement: Option<VolumeRecord>,
     pub page_zero: Option<Result<PageZero, StoreError>>,
     /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
@@ -168,6 +170,7 @@ pub struct ShardRecords {
     /// An earlier restart's bump of unknown outcome can commit after the unsent hold, leaving `record.attempts` one
     /// higher than when the hold began.
     pub unsent: bool,
+    /// An `Instance` or `Attached` shard also owns each looked-up volume whose record names it.
     /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
     /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
@@ -203,6 +206,7 @@ pub struct ZoneView {
     pub directory: Directory<ReconcilerProjection>,
     /// The hosts of the directory's zone, ascending.
     pub hosts: Vec<HostView>,
+    pub terminated: Vec<InstanceId>,
     pub volumes: Result<Vec<ListedVolume>, Unlisted>,
     /// `sighted` preserves attachment entries by volume when `volumes` is `Err(Unlisted)`.
     pub sighted: Vec<(VolumeId, Vec<String>)>,
@@ -342,7 +346,7 @@ impl RefusedReports {
 }
 
 /// A store read for an observation: `Ok(None)` for an absent record, `Err` for any other failure.
-fn present<R>(read: Result<Read<R>, StoreError>) -> Result<Option<R>, Source> {
+pub(super) fn present<R>(read: Result<Read<R>, StoreError>) -> Result<Option<R>, Source> {
     match read {
         Ok(read) => Ok(Some(read.into_value())),
         Err(StoreError::Absent) => Ok(None),
@@ -360,6 +364,8 @@ fn live(record: &VolumeRecord) -> bool {
 /// reread.
 struct Lookup {
     named: BTreeSet<VolumeId>,
+    /// The looked-up volumes in `named`, by the shard their record names.
+    owned: BTreeMap<Shard, BTreeSet<VolumeId>>,
     /// The looked-up volumes that read impaired or lost and whose record reads short of retired.
     unnamed: u32,
     /// A looked-up volume has no record in the store.
@@ -406,6 +412,7 @@ impl Lookup {
     ) -> Self {
         Self {
             named: Self::named(read, listed).0,
+            owned: BTreeMap::new(),
             unnamed: 0,
             recordless: false,
             undecoded: false,
@@ -713,6 +720,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
+        let terminated = match listed {
+            Ok(rows) if instances && !late => terminated(rows),
+            _ => Vec::new(),
+        };
         if late {
             self.instances.late();
         }
@@ -805,14 +816,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let zone = ZoneView {
             directory,
             hosts,
+            terminated,
             volumes,
             sighted,
             census,
             shards,
             unnamed,
         };
-        let rows = zone.volumes.iter().flatten();
-        self.forget_relisted(&zone, rows.map(|row| (row.volume, &row.attachments[..])));
         Observation {
             id,
             complete,
@@ -979,7 +989,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let active = self.volume(record.active)?;
         self.owe_mark(&record, &active);
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
-        let receipt = present(self.read::<Receipt>(Key::Replacement(shard)))?;
+        let (receipt_version, receipt) = match self.read::<Receipt>(Key::Replacement(shard)) {
+            Ok(read) => (Some(read.version()), Some(read.into_value())),
+            Err(StoreError::Absent) => (None, None),
+            Err(error) => return Err(Source::Store(error)),
+        };
         let named = |id: &VolumeId| {
             *id == record.active || record.spare.is_some_and(|(spare, _)| spare == *id)
         };
@@ -1025,6 +1039,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             active,
             spare,
             receipt,
+            receipt_version,
             replacement,
             page_zero,
             entries,
@@ -1068,6 +1083,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = read().any(|records| {
             let record = &records.record;
             self.volumes.erring(record.active, tick)
+                || (record.reach == Reach::Attached
+                    && self.volumes.error_views(record.active, tick) > Some(0))
                 || created_generation(record, records.receipt.as_ref())
                 || records.page_zero.is_some()
         });
@@ -1090,12 +1107,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read: Vec<&mut ShardRecords> = (shards.iter_mut())
             .filter_map(|shard| shard.records.as_mut().ok()?.as_mut())
             .collect();
-        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>)> = (read.iter())
+        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>, Reach)> = (read.iter())
             .map(|records| {
                 let record = &records.record;
                 let repair = created(record, records.receipt.as_ref());
+                let owned =
+                    (lookup.owned.get(&record.shard)).filter(|_| record.reach != Reach::Shared);
                 let own = [Some(record.active), repair, lookup.unrecorded(records)];
-                (record.active, own.into_iter().flatten().collect())
+                let own = own.into_iter().flatten();
+                let own = own.chain(owned.into_iter().flatten().copied());
+                (record.active, own.collect(), record.reach)
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);
@@ -1211,6 +1232,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
             .collect();
         let (mut recordless, mut undecoded, mut answered) = (false, false, true);
+        let mut owned: BTreeMap<Shard, BTreeSet<VolumeId>> = BTreeMap::new();
         let mut provisioning = Vec::new();
         let mut orphans = 0u32;
         let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
@@ -1231,6 +1253,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
                 Ok(Some(record)) if live(&record) => {
                     named.insert(volume);
+                    if let Some(shard) = record.shard {
+                        owned.entry(shard).or_default().insert(volume);
+                    }
                     orphans = orphans.saturating_add(u32::from(self.unsound(volume, tick)));
                     let creator = record
                         .shard
@@ -1247,6 +1272,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         Lookup {
             named,
+            owned,
             unnamed: orphans,
             recordless,
             undecoded,

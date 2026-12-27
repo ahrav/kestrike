@@ -12,6 +12,7 @@ use super::wait_tests::keyed;
 use super::{Exit, HostGate, Inputs, Rerun, role};
 use crate::failover::admission::AdmissionError;
 use crate::failover::assignment_tests::record as local_record;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::fresh::tests::store as store_with_spare;
@@ -108,6 +109,7 @@ struct Stood {
     asked: Vec<u32>,
     /// The writes of the shard record the store denied.
     denied: u32,
+    listings: Vec<usize>,
     /// The part the volume's recovery status reads [`AGE_US`] after the run's last clock reading. Each run starts
     /// from the status its [`Standby::found`] names.
     recovery: crate::failover::report::Recovery,
@@ -179,6 +181,24 @@ struct Standby<'t> {
     refusal: &'t dyn Fn(u32) -> Option<restart::Local>,
     /// Runs at each read of the host's local record.
     on_local: Option<&'t dyn Fn()>,
+    listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+}
+
+struct Asked<'t> {
+    listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+    volume: VolumeId,
+    own: InstanceId,
+    issued: &'t dyn Fn() -> usize,
+    asked: &'t RefCell<Vec<usize>>,
+}
+
+impl ControlPlane for Asked<'_> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        assert_eq!(*volume, self.volume, "the listed volume");
+        self.asked.borrow_mut().push((self.issued)());
+        let own = || Ok(vec![self.own.as_str().to_owned()]);
+        self.listed.map_or_else(own, |listed| listed())
+    }
 }
 
 /// The host-local record of one `stand_by` run, read through [`Standby::refusal`] of the view period it falls in.
@@ -243,6 +263,7 @@ fn standby<'t>(
         step_us: 0,
         refusal: &|_| None,
         on_local: None,
+        listed: None,
     }
 }
 
@@ -302,6 +323,14 @@ fn stood(
     let pending = Cell::new(None);
     let persists = RefCell::new(Vec::new());
     let marks = RefCell::new(Vec::new());
+    let listings = RefCell::new(Vec::new());
+    let mut plane = Asked {
+        listed: run.listed,
+        volume: run.volume,
+        own: instance_of(run.host),
+        issued: &issued,
+        asked: &listings,
+    };
     let holder = holder_on(run.volume, run.host, instance_of(run.host));
     let own_link = super::Link::default();
     let link = run.link.unwrap_or(&own_link);
@@ -326,7 +355,7 @@ fn stood(
         (&inputs, &|peer| {
             (Some(peer) != run.unresolved).then(|| instance_of(peer))
         }),
-        &mut traced,
+        (&mut traced, &mut plane),
         &Reading {
             run,
             periods: &periods,
@@ -426,6 +455,7 @@ fn stood(
         persists: persists.into_inner(),
         asked: asked.into_inner(),
         denied: denied.get(),
+        listings: listings.into_inner(),
         recovery: attempts.recovery(run.now.get() + AGE_US),
         locals: locals.get(),
         status: attempts,
@@ -2515,16 +2545,15 @@ fn a_named_standby_whose_attach_ended_starts_no_takeover() {
 /// The agent of host C over `store`'s shard, owned by A with C named standby, tracking A and the probers 21 and 22
 /// in partitions other than A's, with a detector window of 10.
 fn c_agent(store: &Shared) -> super::Agent {
-    use super::agent::tests::{REPORT_US, keys, reporting};
+    use super::agent::tests::{REPORT_US, directory, keys, reporting};
     use crate::failover::arbiter::Partition;
     use crate::failover::detect::tests::{bounds, clock};
     use crate::failover::sim::host;
-    let peers = [owner_host(), host(21), host(22)];
     let mut agent = super::Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (c_host(), super::agent::tests::boot_of(c_host()), 500),
         bounds(),
-        keys(c_host(), &peers),
+        keys(c_host()),
         reporting(c_host(), REPORT_US),
     )
     .unwrap();
@@ -2540,7 +2569,7 @@ fn c_agent(store: &Shared) -> super::Agent {
         super::agent::Inputs {
             sync: Some(super::agent::Synced {
                 records: &records,
-                placement: &placement,
+                directory: &directory(1, &placement),
             }),
             clock: clock(0),
             ..super::agent::Inputs::NONE
@@ -4747,3 +4776,6 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
     );
     assert!(oldest.iter().all(|&age| age < silent_us));
 }
+
+#[path = "standby_listing_tests.rs"]
+mod listing;

@@ -1442,6 +1442,128 @@ fn retirement_over(foreign: MetadataOutcome) {
     );
 }
 
+#[test]
+fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_that_outcome() {
+    use crate::failover::report::tests::authority;
+    use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, VolumeEntry};
+    use crate::failover::serving::{Cause, State};
+    use crate::host::Refusal;
+    use crate::host::link::tests::run;
+    use crate::host::recover::device_status;
+    use crate::storage::{AuthorityReport, Basis, GateRefusal, LoadRefusal, Slot};
+    let fixed = crate::host::recover_tests::inputs();
+    let key = (fixed.holder(), fixed.shard(), run(2));
+    let tenure = Target::of(&fresh_tests::shard_record(3));
+    let (slot, version) = (Slot::B, 0x8003);
+    let outcomes = [
+        (MetadataOutcome::OtherDevice, Some(Metadata::OtherDevice)),
+        (MetadataOutcome::BlankDevice, Some(Metadata::BlankDevice)),
+        (MetadataOutcome::Bootstrapping, None),
+        (MetadataOutcome::Unformatted, None),
+        (MetadataOutcome::Open, None),
+        (MetadataOutcome::SlotUnreadable { slot }, None),
+        (MetadataOutcome::Unsupported { slot, version }, None),
+        (MetadataOutcome::ForeignFormat { slot, version }, None),
+        (MetadataOutcome::FormatMismatch, None),
+        (MetadataOutcome::TiedRoots, None),
+        (MetadataOutcome::StaleSession, None),
+        (MetadataOutcome::Unfenced(GateRefusal::NotHolder), None),
+        (MetadataOutcome::EntropyUnavailable, None),
+        (MetadataOutcome::MetadataFailed, None),
+        (MetadataOutcome::Collided, None),
+        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), None),
+    ];
+    let _every: fn(MetadataOutcome) = |outcome| match outcome {
+        MetadataOutcome::OtherDevice
+        | MetadataOutcome::BlankDevice
+        | MetadataOutcome::Bootstrapping
+        | MetadataOutcome::Unformatted
+        | MetadataOutcome::Open
+        | MetadataOutcome::SlotUnreadable { .. }
+        | MetadataOutcome::Unsupported { .. }
+        | MetadataOutcome::ForeignFormat { .. }
+        | MetadataOutcome::FormatMismatch
+        | MetadataOutcome::TiedRoots
+        | MetadataOutcome::StaleSession
+        | MetadataOutcome::Unfenced(_)
+        | MetadataOutcome::EntropyUnavailable
+        | MetadataOutcome::MetadataFailed
+        | MetadataOutcome::Collided
+        | MetadataOutcome::Unloadable(_) => {}
+    };
+    let flip = Target {
+        attempts: 4,
+        ..tenure
+    };
+    let report = |state, flip| AuthorityReport {
+        basis: Some(Basis::Record),
+        flip,
+        ..authority(state, 6, None)
+    };
+    for (outcome, read) in outcomes {
+        for state in [
+            State::PreBoundary,
+            State::Recovering,
+            State::Withdrawn,
+            State::Closed,
+        ] {
+            let stands = matches!(state, State::PreBoundary | State::Recovering);
+            let exit = short_of_live(&report(state, None), outcome, tenure);
+            let row = format!("{outcome:?} under {state:?}");
+            let Some(metadata) = read.filter(|_| stands) else {
+                let foreign = matches!(outcome, MetadataOutcome::ForeignFormat { .. });
+                let ends = match stands && foreign {
+                    true => Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned()),
+                    false => Exit::Held { recovery: tenure },
+                };
+                assert_eq!(exit, ends, "{row}");
+                assert_eq!(device_status(key, &exit), None, "{row}");
+                continue;
+            };
+            assert_eq!(
+                exit,
+                Exit::Refused(Refusal::Device { outcome, tenure }),
+                "{row}"
+            );
+            assert!(exit.parks(), "{row}");
+            let status = device_status(key, &exit).expect("a parked status");
+            let epoch = crate::net::ownership::ActivatedEpoch::new(6);
+            let entry = VolumeEntry {
+                role: Some(RecordedRole::Owner),
+                tenure: epoch.map(|epoch| (tenure.generation, epoch)),
+                metadata: Some(metadata),
+                phase: Some(Phase::Parked),
+                ended: Some(Ended::Refused),
+                ..VolumeEntry::unobserved(fixed.holder().volume, fixed.shard())
+            };
+            assert_eq!(status.entry, Some(entry), "{row}");
+            assert_eq!(
+                (status.phase, status.ended, status.tenure, status.target),
+                (Phase::Parked, Some(Ended::Refused), None, Some(tenure)),
+                "{row}"
+            );
+        }
+        let withdrawn = AuthorityReport {
+            withdrawal: Some(Cause::ForceDetach),
+            ..report(State::Withdrawn, Some(flip))
+        };
+        assert_eq!(
+            short_of_live(&withdrawn, outcome, tenure),
+            Exit::Retire(flip),
+            "{outcome:?}: a withdrawal's flip request ranks ahead"
+        );
+    }
+    let unbumped = Target {
+        attempts: 0,
+        ..tenure
+    };
+    let ahead = Exit::Refused(Refusal::Device {
+        outcome: MetadataOutcome::OtherDevice,
+        tenure: unbumped,
+    });
+    assert_eq!(device_status(key, &ahead), None, "E = 0 names no tenure");
+}
+
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves
 /// with the turns, so every owner poll sends a Report. The reservation table names C's recorded pair the holder from
 /// the Report of turn `changed` on, which withdraws the authority with no flip request. Returns each turn's end with
@@ -2206,7 +2328,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     use crate::failover::restart::tests::{host as a_host, volume_id};
     use crate::failover::sim::host;
     use crate::failover::takeover::tests::{c_host, holder_of};
-    use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
+    use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
     use crate::host::agent::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
     use crate::host::link::tests::run;
     use crate::host::link::{Link, Status};
@@ -2253,7 +2375,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
-        keys(a_host(), &[c_host(), host(21), host(22)]),
+        keys(a_host()),
         reporting(a_host(), 3 * H),
     )
     .unwrap();
@@ -2261,9 +2383,10 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     let turn = |agent: &mut Agent, now: u64, synced: bool| {
         let statuses: Vec<Status> = std::iter::from_fn(|| link.status.take()).take(2).collect();
         let records = [shard_now(&store)];
+        let listed = directory(1, &placement);
         let sync = synced.then_some(Synced {
             records: &records,
-            placement: &placement,
+            directory: &listed,
         });
         let inputs = Inputs {
             statuses: &statuses,
@@ -2454,7 +2577,7 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
                 .expect("the account the load's stage recorded");
             assert_eq!(
                 (kept.suffix_damage, kept.suffix_unread, kept.installed),
-                (1, unread, 0),
+                (1, unread, Some(0)),
                 "{at}"
             );
             assert!(entry.held_load() && entry.serving.is_none(), "{at}");
@@ -2674,7 +2797,7 @@ fn a_bring_up_held_on_a_collided_or_metadata_failed_load_hands_over_its_decided_
             .expect("the account the load's stage recorded");
         assert_eq!(
             (kept.first_damage, kept.installed, kept.omitted),
-            (None, 0, 0),
+            (None, Some(0), Some(0)),
             "{block:?}"
         );
         assert_eq!(
