@@ -165,6 +165,14 @@ pub(super) fn clean_listing() -> Vec<String> {
 type ViewDuties<'w> = Duties<'w, Logged, MemLog, TestPlatform>;
 
 fn view_duties<'w>(stage: &Stage<'w>, plane: Option<Listing>) -> (ViewDuties<'w>, Logged) {
+    view_duties_under(stage, plane, (bounds(), periods()))
+}
+
+fn view_duties_under<'w>(
+    stage: &Stage<'w>,
+    plane: Option<Listing>,
+    (bounds, periods): (crate::storage::checkpoint::SuffixBounds, Periods),
+) -> (ViewDuties<'w>, Logged) {
     let events = plane
         .as_ref()
         .map_or_else(Events::default, |plane| Arc::clone(&plane.1));
@@ -193,8 +201,8 @@ fn view_duties<'w>(stage: &Stage<'w>, plane: Option<Listing>) -> (ViewDuties<'w>
         lane,
         records(),
         plane,
-        bounds(),
-        periods(),
+        bounds,
+        periods,
     );
     (duties, store)
 }
@@ -396,6 +404,89 @@ fn a_takeover_ends_a_running_open_at_its_next_write_and_the_next_view_deposes() 
             "the Confirm, and the one write the Open issued after the takeover"
         );
         let views_before = taken.get().expect("the takeover ran inside the Open");
+        assert_eq!(
+            reads.borrow().len(),
+            views_before + 1,
+            "the first view after the takeover ended the tenure"
+        );
+    });
+}
+
+#[test]
+fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
+    use super::step_tests::{Churn, wide};
+    staged_over(warm_volume_certified(0), |mut stage| {
+        designate(&stage.store, Some(b_host()));
+        let stepping = crate::storage::checkpoint::SuffixBounds { step: 16, ..wide() };
+        let never = periods().with_step(std::num::NonZeroU64::new(1 << 40).unwrap());
+        let (mut duties, logged) = view_duties_under(&stage, None, (stepping, never));
+        let (store, registry) = (stage.store.clone(), stage.registry.clone());
+        let storage = stage.storage;
+        let (writes, reads) = (
+            Rc::clone(&logged.shard_writes),
+            Rc::clone(&logged.shard_reads),
+        );
+        let taken = Rc::new(Cell::new(None::<(usize, usize)>));
+        let at_takeover = Rc::clone(&taken);
+        let (viewed, written) = (Rc::clone(&reads), Rc::clone(&writes));
+        let takeover = move || {
+            enroll_b(&store);
+            let mut b = store_client(&store);
+            let read = b.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            b.take_over(&read, Target::of(read.value()), b_host())
+                .expect("B's takeover write");
+            registry.borrow_mut().entries = vec![
+                registrant(own(), 1, true),
+                registrant(c_pair(), 2, false),
+                registrant(b_pair(), 3, false),
+            ];
+            at_takeover.set(Some((viewed.borrow().len(), written.get())));
+        };
+        let mut takeover = Some(Box::new(takeover) as Box<dyn FnOnce()>);
+        duties.lane.inline_mut().hold();
+        let mut churn = Churn::new();
+        let (mut sooner, mut met, mut deferred, mut ended) = (0_u32, false, false, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let (early, at) = (now < duties.step_at, duties.step_at);
+                let before = taken.get().is_some();
+                let exit = duties.turn(owner, now);
+                let stepped = early && duties.stepping && duties.step_at != at;
+                sooner += u32::from(stepped && !before);
+                met |= stepped && !before && taken.get().is_some();
+                if sooner >= 2
+                    && let Some(takeover) = takeover.take()
+                {
+                    *logged.before_shard_write.borrow_mut() = Some((writes.get() + 1, takeover));
+                }
+                deferred |= taken.get().is_some() && owner.authority_report().pending;
+                if taken.get().is_none() || deferred {
+                    duties.lane.inline_mut().release();
+                }
+                if exit.is_some() {
+                    ended = Some(owner.authority_report());
+                } else if duties.open == Open::Opened {
+                    churn.step(owner, storage, now);
+                }
+                exit
+            },
+        );
+        assert!(met, "the takeover ran inside no step by need");
+        assert!(deferred, "the authority deferred B's registration");
+        assert_eq!(served.exit, Exit::Deposed, "no retirement request");
+        let ended = ended.expect("the duty returned the exit");
+        assert_eq!(
+            (ended.state, ended.withdrawal, ended.flip),
+            (State::Withdrawn, Some(Cause::Flipped), None)
+        );
+        assert_eq!(shard_now(&stage.store).owner, b_host());
+        let (views_before, written) = taken.get().expect("the takeover ran");
+        assert_eq!(
+            writes.get(),
+            written,
+            "the one write the step issued after the takeover"
+        );
         assert_eq!(
             reads.borrow().len(),
             views_before + 1,
