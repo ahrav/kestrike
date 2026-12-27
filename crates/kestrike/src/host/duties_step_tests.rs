@@ -4000,15 +4000,11 @@ fn a_pass_that_cannot_end_ahead_of_the_capacity_starts_at_the_margin_and_not_ahe
 
 struct Ahead {
     started_with_blocks_left: Option<u64>,
-    lost_tries_under_the_held_mutex: usize,
     single_free_slot: bool,
 }
 
-const QUIET_TURNS: u32 = 5;
-
 fn a_tenure_behind_publications_made_by_hand(
     publications: u64,
-    held_turns: u32,
     mut measure: impl FnMut(u64, u64) -> (u64, u64),
 ) -> Ahead {
     use crate::failover::takeover::tests::designate;
@@ -4021,8 +4017,8 @@ fn a_tenure_behind_publications_made_by_hand(
             let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US);
             duties.margin_only = false;
             let storage = stage.storage;
-            let (mut churn, mut turn, mut quiet) = (Churn::new(), 0_u32, 0_u32);
-            let (mut started, mut lost, mut single) = (None, 0_usize, false);
+            let (mut churn, mut turn) = (Churn::new(), 0_u32);
+            let (mut started, mut single) = (None, false);
             stage.serve_until(
                 |_, _, _| {},
                 |owner, now| {
@@ -4039,20 +4035,10 @@ fn a_tenure_behind_publications_made_by_hand(
                     }
                     let ready = idle && capture.published == publications;
                     if ready {
-                        quiet += 1;
                         let (from_us, from_head) = capture.paced.unwrap_or((now, head));
                         capture.measured = Some(measure(head - from_head, now - from_us));
                     }
-                    let held = (QUIET_TURNS + 1..=QUIET_TURNS + held_turns).contains(&quiet);
-                    let exit = match held {
-                        true => {
-                            let before = storage.capture_lost();
-                            let exit = storage.with_suffix(|_| duties.turn(owner, now));
-                            lost += storage.capture_lost() - before;
-                            exit.expect("the case holds the capture mutex")
-                        }
-                        false => duties.turn(owner, now),
-                    };
+                    let exit = duties.turn(owner, now);
                     let pass = &duties.capture.as_ref().unwrap().pass;
                     if ready && !matches!(pass, Pass::Idle) {
                         started = left;
@@ -4061,7 +4047,7 @@ fn a_tenure_behind_publications_made_by_hand(
                         let set = duties.here();
                         single = set.free_slot().is_some() && !set.spare_slot();
                     }
-                    if ready && quiet > QUIET_TURNS + held_turns && started.is_none() {
+                    if ready && started.is_none() {
                         churn.step(owner, storage, now);
                     }
                     let ended = started.is_some() || (ready && left == Some(0)) || turn > 3_000;
@@ -4070,7 +4056,6 @@ fn a_tenure_behind_publications_made_by_hand(
             );
             Ahead {
                 started_with_blocks_left: started,
-                lost_tries_under_the_held_mutex: lost,
                 single_free_slot: single,
             }
         })
@@ -4084,7 +4069,7 @@ fn a_first_block_whose_pace_reads_a_pass_of_more_than_half_the_region_starts_no_
         region() / 2 < 16 && 16 + margin >= region() - 2,
         "the premise"
     );
-    let ahead = a_tenure_behind_publications_made_by_hand(1, 0, |blocks, spent| match blocks {
+    let ahead = a_tenure_behind_publications_made_by_hand(1, |blocks, spent| match blocks {
         0 => (0, 0),
         1 => (0, 16 * spent),
         blocks => (0, 2 * spent / blocks),
@@ -4102,7 +4087,7 @@ fn a_first_block_whose_pace_reads_a_pass_of_more_than_half_the_region_starts_no_
 fn a_publication_ahead_of_the_bound_leads_by_the_margin_the_time_beside_the_units_and_each_unit() {
     const UNITS: u64 = 2;
     let margin = wide().margin;
-    let ahead = a_tenure_behind_publications_made_by_hand(1, 0, |blocks, spent| {
+    let ahead = a_tenure_behind_publications_made_by_hand(1, |blocks, spent| {
         let a_block_us = spent.checked_div(blocks).unwrap_or(0);
         (4 * a_block_us / UNITS, 2 * a_block_us)
     });
@@ -4116,23 +4101,9 @@ fn a_publication_ahead_of_the_bound_leads_by_the_margin_the_time_beside_the_unit
 }
 
 #[test]
-fn a_turn_with_no_move_of_the_log_s_ends_tries_no_capture_mutex_for_the_publication_ahead() {
-    let ahead = a_tenure_behind_publications_made_by_hand(1, 10, |_, _| (0, 0));
-    assert_eq!(
-        ahead.lost_tries_under_the_held_mutex, 0,
-        "ten turns with the capture mutex held, behind five idle turns with no block"
-    );
-    assert_eq!(
-        ahead.started_with_blocks_left,
-        Some(wide().margin),
-        "behind the held turns the tenure's blocks bring the publication due at the margin"
-    );
-}
-
-#[test]
 fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
     for (publications, single, started) in [(1, false, Some(wide().margin)), (2, true, None)] {
-        let ahead = a_tenure_behind_publications_made_by_hand(publications, 0, |_, _| (0, 0));
+        let ahead = a_tenure_behind_publications_made_by_hand(publications, |_, _| (0, 0));
         assert_eq!(
             ahead.single_free_slot, single,
             "the premise: behind {publications} publications of the tenure, of three slots"

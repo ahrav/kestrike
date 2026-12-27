@@ -60,7 +60,7 @@ use crate::storage::checkpoint::{
     self, Checkpoint, Cut, PER_UNIT, PossiblyNamed, ReserveRefusal, StageRefusal, StagedCheckpoint,
     Units, WriteRefused,
 };
-use crate::storage::store::{Read, Store, Version, WatermarkLog};
+use crate::storage::store::{Read, Store, WatermarkLog};
 use crate::storage::{
     CaptureError, CapturePolicy, Disk, Encode, Encoded, EngineBudget, Leftovers, Panicked,
     Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
@@ -137,7 +137,6 @@ pub(super) struct Capture {
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     pub(super) paced: Option<(u64, u64)>,
-    ahead_seen: Option<(u64, Option<Version>)>,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
@@ -378,7 +377,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             paced: None,
-            ahead_seen: None,
             #[cfg(test)]
             encoded_on: None,
         });
@@ -641,13 +639,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(());
         }
         let storage = owner.storage();
-        let seen = (
-            storage.suffix_stamp(),
-            self.read.as_ref().map(Read::version),
-        );
-        let here = matches!(&self.possible, Set::Here(_));
         let capture = self.counts();
-        if capture.publish_due || capture.ahead_seen == Some(seen) {
+        if capture.publish_due {
             return Ok(());
         }
         let read =
@@ -657,7 +650,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
             Err(_) => return Ok(()),
         };
-        capture.ahead_seen = here.then_some(seen);
         let Some((left, short)) = room else {
             return Ok(());
         };
