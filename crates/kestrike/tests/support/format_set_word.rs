@@ -1,9 +1,9 @@
 //! What a program's word `format-set` owes, for the case of each program beside the inspector that has the
 //! word. A test target includes this file by path and gives [`printed_set`] the program it built.
 //! The helper creates directories under `scratch::temp_base()`. The test target defines `scratch` and
-//! `local_fs` at its crate root.
+//! `local_fs` at its crate root. The child-side setup of each run under a file size limit is `capped` of
+//! `file_size_limit.rs`, which this file includes by path, so both format helpers share one ([`run_limited`]).
 
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
@@ -11,6 +11,9 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+#[path = "file_size_limit.rs"]
+mod file_size_limit;
 
 /// The name [`printed_set`] starts its program under: the path of the shell, a file of the host that is no
 /// program of this workspace, which [`at_the_file_size_limit`] starts as well.
@@ -45,9 +48,9 @@ fn hashed(file: File) -> String {
     line.split(' ').next().unwrap().to_owned()
 }
 
-/// A new, empty directory of the helper's own, closed to other users, under the scratch base that
+/// A new, empty directory of a helper's own, closed to other users, under the scratch base that
 /// `crate::scratch` checks for the case's effective user: each directory above it is root's or that user's.
-fn working_directory() -> PathBuf {
+pub fn working_directory() -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
     crate::scratch::own_dir(&crate::scratch::temp_base(owner), "format-set-word", 0o700)
@@ -66,17 +69,25 @@ pub fn not_run(reason: &str) {
     eprintln!("not run: {reason}");
 }
 
+/// The run of `command` in `dir` under a file size limit of `bytes`, with an empty environment and no standard
+/// input: a control shell and a limited program alike. Between fork and exec the child sets that limit, the
+/// default action of the limit's signal, that signal unblocked and a core limit of zero (`capped`), so a test
+/// runner that ignores or blocks the signal hands neither to the child, and a child the signal ends leaves no
+/// core file in `dir`.
+pub fn run_limited(command: &mut Command, dir: &Path, bytes: u64) -> Output {
+    let command = command.env_clear().current_dir(dir).stdin(Stdio::null());
+    file_size_limit::capped(command, bytes).output().unwrap()
+}
+
 /// Starts `program` with the word on a standard output that is a regular file under a file size limit of
-/// `blocks` blocks, and returns the run, the bytes its file holds behind it, and the limit in bytes. A shell
-/// sets that limit, `ulimit -f` with `blocks`, and becomes the program. Each file has no name, in the
-/// directory `dir`. The spawned child restores the default `SIGXFSZ` disposition before executing `/bin/sh`,
-/// so the shell starts with that disposition even when the test runner ignores `SIGXFSZ`. `write` supplies a
-/// shell command that attempts to exceed the file size limit on a control file. That file's length gives the
-/// effective limit in bytes: zero for `blocks = 0` and the shell's block size for `blocks = 1`.
+/// `bytes`, and returns the run, the bytes its file holds behind it, and the limit a control met. Each file
+/// has no name, in the directory `dir`, where both children start ([`run_limited`]). The control is a shell that
+/// runs `write`, a command that attempts to pass the limit on a file of its own: it ends by the limit's
+/// signal, and that file's length is the limit it met.
 fn at_the_file_size_limit(
     dir: &Path,
     program: &Path,
-    blocks: u32,
+    bytes: u64,
     write: &str,
 ) -> (Output, Vec<u8>, u64) {
     let nameless = || {
@@ -87,36 +98,20 @@ fn at_the_file_size_limit(
             .open(dir)
             .unwrap()
     };
-    let limited = |file: &File, script: &str, words: &[&OsStr]| -> Output {
-        let mut shell = Command::new("/bin/sh");
-        shell
-            .env_clear()
-            .args(["-c", script, "sh"])
-            .args(words)
-            .stdin(Stdio::null())
-            .stdout(file.try_clone().unwrap());
-        // SAFETY: `signal` is async-signal-safe between `fork` and `exec`; the error path captures `errno`
-        // without allocating.
-        unsafe {
-            shell.pre_exec(|| match libc::signal(libc::SIGXFSZ, libc::SIG_DFL) {
-                libc::SIG_ERR => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
-            });
-        }
-        shell.output().unwrap()
-    };
     let (probe, mut file) = (nameless(), nameless());
-    let premise = limited(&probe, &format!("ulimit -f {blocks}; {write}"), &[]);
+    let mut control = Command::new(CALLED);
+    control
+        .args(["-c", write])
+        .stdout(probe.try_clone().unwrap());
+    let premise = run_limited(&mut control, dir, bytes);
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
         "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
     );
-    let output = limited(
-        &file,
-        &format!("ulimit -f {blocks}; exec \"$@\""),
-        &[program.as_os_str(), "format-set".as_ref()],
-    );
+    let mut word = Command::new(program);
+    word.arg("format-set").stdout(file.try_clone().unwrap());
+    let output = run_limited(&mut word, dir, bytes);
     let mut held = Vec::new();
     file.seek(SeekFrom::Start(0)).unwrap();
     file.read_to_end(&mut held).unwrap();
@@ -136,7 +131,7 @@ fn at_the_file_size_limit(
 /// reading alone, where a program that printed through the process's own handle, which reports such a write
 /// as done, would end 0; a device that takes no byte; a regular file at the process's file size limit,
 /// where a word that kept the limit's signal at its default disposition would end by the signal, with no
-/// status; and a regular file whose size limit, one block, lies inside the set, which then holds the set's
+/// status; and a regular file whose size limit, 512 bytes, lies inside the set, which then holds the set's
 /// first bytes up to the limit and nothing else: a word that took the count of one `write` for the whole set
 /// would end 0 there, behind a set that is cut short. The runs with a working directory start in
 /// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
@@ -160,7 +155,7 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
     let full = run(Some(full.unwrap()));
     let (limited, taken, _) = at_the_file_size_limit(&dir, program, 0, "echo line");
-    let (short, prefix, room) = at_the_file_size_limit(&dir, program, 1, "printf '%02000d' 0");
+    let (short, prefix, room) = at_the_file_size_limit(&dir, program, 512, "printf '%02000d' 0");
     let output = run(None);
     let left: Vec<_> = (fs::read_dir(&dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -221,7 +216,7 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let room = usize::try_from(room).unwrap();
     assert!(
         0 < room && room < expected.len(),
-        "premise: the limit of one block, {room} bytes, lies inside the set's {} bytes",
+        "premise: the limit of {room} bytes lies inside the set's {} bytes",
         expected.len()
     );
     assert_eq!(
@@ -272,8 +267,8 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
 }
 
 /// A program that cannot read its own file prints no set and ends 2 with the line
-/// `<name>: format-set: reading /proc/self/exe failed: no set`: a copy of `program`, named `name`, that its
-/// owner may execute and not read. The copy is started under the name of `program`, the original, which the
+/// `<name>: format-set: reading /proc/self/exe failed: no set`: a copy of `program` that its
+/// owner may execute and not read, where `name` is the program's name in that line. The copy is started under the name of `program`, the original, which the
 /// case's user can read: a word that fell back to the file it was called by, where it could not read the
 /// file the kernel started, would print the original's set and end 0. A child writes the copy: a descriptor
 /// that this process held open for
@@ -283,7 +278,7 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
 /// case whose body cannot run does.
 pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
     let dir = working_directory();
-    let copy = dir.join(name);
+    let copy = dir.join("copy");
     let copied = Command::new("/bin/cp").arg(program).arg(&copy).status();
     assert!(copied.unwrap().success(), "the copy of the program");
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
