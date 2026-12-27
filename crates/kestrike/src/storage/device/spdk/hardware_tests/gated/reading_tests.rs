@@ -31,7 +31,7 @@ use super::commands::{
 };
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{
-    Lingering, Raised, SECOND_BOOT, acts, judge, killed, rebooted, served,
+    Lingering, Raised, SECOND_BOOT, UNBOUNDED_US, acts, awaiting, judge, killed, rebooted, served,
 };
 use super::hold::{
     self, Armed, Arming, Header, PIECE, Recording, TRIP, Tenure, Trip, WRITES, Writes,
@@ -8523,11 +8523,13 @@ fn hung_by(
     }
     let mut recording = Recording::new(Doubled::new(), writes);
     let (pattern, dir) = (counted(&acts), setup.state.clone());
+    let ended = AtomicBool::new(false);
+    super::ops::PLANT.with(|planted| planted.borrow_mut().wait_us = Some(UNBOUNDED_US));
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = (!instant.opens()).then(|| {
             threads.spawn(|| {
                 let _stop = Raised(&stop);
-                let mut remote = super::commands_tests::remote(&dir)?;
+                let mut remote = awaiting(&dir, &ended)?;
                 let opened = super::commands_tests::opening(&dir, 1);
                 let session = opened.session.ok_or("no session")?;
                 let ledger = super::commands_tests::header();
@@ -8541,10 +8543,14 @@ fn hung_by(
             patience_us: 200_000,
             ..Run::of(1)
         };
-        let tenured = tenured_by(rig, &mut recording, setup, run);
+        let tenured = {
+            let _ended = Raised(&ended);
+            tenured_by(rig, &mut recording, setup, run)
+        };
         let filled = client.map(|client| client.join().expect("the client's thread"));
         (tenured, filled)
     });
+    super::ops::PLANT.with(|planted| planted.borrow_mut().wait_us = None);
     assert!(!recording.latched(), "{tenured:?}");
     let at_park = found.borrow_mut().take();
     if let Some(Err(why)) = filled {
@@ -9312,7 +9318,7 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
 /// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
 /// bytes. Over a root area of zeros the start formats anew:
 /// the first root slot's write is held with two images, a cycle of a fill's state opens cold and is held,
-/// and the suffix block it holds is not the block the earlier cycle left at the same place.
+/// and its suffix write is held over the unit the format zeroed.
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
     let stale = "MetadataOutcome::StaleSession";
@@ -9358,13 +9364,16 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
             assert_eq!(held.tenured.open, Opened::Cold, "{row}");
         }
         if instant == Instant::SuffixWrite {
-            // The earlier cycle's landed block stands where this cycle's is held, with other bytes.
+            // The format zeroed the earlier cycle's landed block, so this cycle's block is held over a zero unit.
             let left = block.as_ref().expect("the earlier cycle's trip record");
             assert_eq!((left.start, left.len), (trip.start, trip.len), "{row}");
-            assert_eq!(
+            assert_ne!(
                 left.new, trip.old,
-                "{row}: the earlier cycle's block stands"
+                "{row}: the earlier cycle's block is gone"
             );
+            // SHA-256 of 4,096 zero bytes.
+            let zeros = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
+            assert_eq!(trip.old, [zeros], "{row}: the format zeroed the unit");
         }
     }
 }
