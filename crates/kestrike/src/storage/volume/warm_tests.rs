@@ -3255,11 +3255,14 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                 .all(|entry| entry.lifetime_ms > 0 && entry.deadline_ns > TEST_EARLIEST + 2_000_000),
         "premise: four entries of one unit each, whose pairs outlive the fixture's reading: {alive:?}"
     );
+    alive.sort_by_key(CaptureEntry::slot);
     let fourth = alive.pop().expect("premise: four entries");
+    assert!(
+        alive.windows(2).all(|pair| pair[0].slot() < pair[1].slot()),
+        "premise: the three entries of the loads ascend by slot: {alive:?}"
+    );
     let mut lapsed = alive.clone();
     (lapsed[0].deadline_ns, lapsed[0].lifetime_ms) = (TEST_EARLIEST - 1, 1_000);
-    let mut passing = alive.clone();
-    (passing[0].deadline_ns, passing[0].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
     let mut mixed = lapsed.clone();
     mixed.push(fourth.clone());
     let within = |at: usize| {
@@ -3267,6 +3270,9 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
         (passing[at].deadline_ns, passing[at].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
         passing
     };
+    let passing = within(0);
+    let mut rounded = alive.clone();
+    (rounded[0].deadline_ns, rounded[0].lifetime_ms) = (TEST_EARLIEST + 2_001_000, 1_000);
     let mut crowded = passing.clone();
     crowded.push(fourth);
     let ended_as = |entries: &[CaptureEntry], untrusted: bool, pieces: Pieces| {
@@ -3382,6 +3388,13 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
         waits,
         "with the three entries in one piece in descending slot order, the expired member is the last of the \
          piece's late entries, and its unit is taken off the total as an ascending entry's is"
+    );
+    assert_eq!(
+        ended(&rounded, false),
+        waits,
+        "an entry whose deadline lies a microsecond past the reading's latest bound reads expired by the \
+         rounding to the sample's whole second alone and is kept as an expired member, and its unit is taken \
+         off the total as well"
     );
     assert_eq!(
         ended(&crowded, false),

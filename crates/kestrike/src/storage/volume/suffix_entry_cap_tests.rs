@@ -3712,17 +3712,25 @@ fn judge_held(seen: &OmittedEntry) {
     let asked: Vec<u8> = (1..=3).chain(fills.iter().copied()).collect();
     let found = || {
         let mut reader = storage.register().expect("premise: a reader registers");
-        let hit = |n: &u8| !matches!(lookup(&mut reader, &key(*n), 4), Err(LookupError::Missing));
-        asked.iter().copied().filter(hit).collect::<Vec<u8>>()
+        let answer = |n: &u8| match lookup(&mut reader, &key(*n), 4) {
+            Ok(_) => (*n, Some(true)),
+            Err(LookupError::Missing) => (*n, Some(false)),
+            Err(_) => (*n, None),
+        };
+        asked.iter().map(answer).collect::<Vec<_>>()
     };
     let (warm, readiness, installed, admits, found) =
         Host::cold(world, &storage, read(seen.readings[0]), &covered, found);
+    let leased: Vec<(u8, Option<bool>)> = (asked.iter())
+        .map(|n| (*n, Some(fills.contains(n))))
+        .collect();
     assert_eq!(
         (warm, readiness, installed, found),
-        (true, crate::storage::Readiness::Live, 2, fills),
+        (true, crate::storage::Readiness::Live, 2, leased),
         "the next start of the host, under the second load's reading, takes the warm source the record still \
-         names, omits the entry again, reaches Live with the two fills installed, and finds those two keys and \
-         none of the first tenure's"
+         names, omits the entry again and reaches Live with the two fills installed; a lookup of each of those \
+         two keys returns a lease, a lookup of each key of the first tenure answers missing, and none ends in \
+         another error"
     );
     assert_eq!(
         admits,
