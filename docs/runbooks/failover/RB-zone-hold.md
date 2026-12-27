@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |

@@ -6591,7 +6591,9 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
         leave();
         assert_eq!(taken(), busy, "{way}: a second command beside the holder");
         let stands = std::fs::metadata(&name).unwrap();
-        assert!(stands.is_file() && stands.ino() != first, "{way}");
+        // A file system may give the removed file's inode number to the next file.
+        let another = way == "removed" || stands.ino() != first;
+        assert!(stands.is_file() && another, "{way}");
         assert_eq!(taken(), busy, "{way}: a third command, over the new file");
         drop(held);
         assert_eq!(taken(), Ok(()), "{way}: behind the holder's end");

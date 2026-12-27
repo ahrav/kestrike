@@ -3237,7 +3237,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         let run = AssertUnwindSafe(|| {
             stand_by(
                 (&gate, &StandbyGate::qualified(), &Source::INITIAL),
-                (&inputs(), &|_| None),
+                (&inputs(), &|_| None, &mut |_, _, _, _| Ok(())),
                 (
                     &mut client(&store),
                     &mut crate::failover::sim::Plane::default(),
@@ -3258,6 +3258,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
                     run: crate::host::link::tests::run(7),
                     window_us: 2 * super::duties::STATUS_US,
                     recovery: &mut attempts,
+                    settling: &mut crate::host::Settling::new(false),
                 },
             )
             .map(drop)
