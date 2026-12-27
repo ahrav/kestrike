@@ -27,7 +27,7 @@ use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena
 use crate::net::ownership::Shard;
 use crate::net::{
     Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
-    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes, Status,
+    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes,
     SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::TestPlatform;
@@ -186,7 +186,7 @@ struct Step {
     seen: Option<Seen>,
     retire: Option<Retire>,
     verified: Option<Verified>,
-    refused_as: Option<Status>,
+    refused_as: Option<String>,
 }
 
 impl Step {
@@ -439,15 +439,21 @@ pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
     }
 }
 
-/// The status the owner's reply states beside a fill it refused: the failed put's, where the put ended at its
-/// BEGIN, with no PREPARE taken by the client. The owner reads a version's coverage at the BEGIN, and the check
-/// of a covered fill reads the stated status as that answer. A put that failed behind its BEGIN, at the owner's
-/// reservation or later, states none, whatever its status: a reservation is refused `Contended` for other
-/// causes, a suffix log that cannot record the fill among them. Every other end states none.
-pub(super) fn refused_as(outcome: UploadOutcome, phase: Option<Phase>) -> Option<Status> {
+/// The word the owner's reply states beside a fill it refused: the failed put's status, at every stage the put
+/// had reached, so the caller of a fill reads the cause of each refusal. A put that ended at its BEGIN, with no
+/// PREPARE taken by the client, states the status alone, as `Contended`: the owner reads a version's coverage
+/// at the BEGIN, and the check of a covered fill passes that bare word alone. A put that failed behind its
+/// BEGIN, at the owner's reservation or later, states the status with a mark, as `Contended behind the BEGIN`:
+/// a reservation is refused `Contended` for other causes than coverage, a suffix log that cannot record the
+/// fill among them. A failed put with no stage states none, since the client admitted no such put, and so does
+/// every other end.
+pub(super) fn refused_as(outcome: UploadOutcome, phase: Option<Phase>) -> Option<String> {
     match (outcome, phase) {
-        (UploadOutcome::Failed(status), Some(Phase::Begin)) => Some(status),
-        (UploadOutcome::Failed(_), Some(Phase::Reserve | Phase::Data) | None) => None,
+        (UploadOutcome::Failed(status), Some(Phase::Begin)) => Some(format!("{status:?}")),
+        (UploadOutcome::Failed(status), Some(Phase::Reserve | Phase::Data)) => {
+            Some(format!("{status:?} behind the BEGIN"))
+        }
+        (UploadOutcome::Failed(_), None) => None,
         (UploadOutcome::Published | UploadOutcome::NotStarted | UploadOutcome::Unknown, _) => None,
     }
 }
@@ -512,7 +518,7 @@ pub(super) struct Wire<'m, 'c> {
     /// tenure with no endings record never takes it, and the next end replaces it.
     ending: Option<Ended>,
     verified: Option<Verified>,
-    refused_as: Option<Status>,
+    refused_as: Option<String>,
     retiring: Vec<Retire>,
     /// The fills and invalidations the wire took, and those of them the owner acknowledged.
     taken: u64,
@@ -631,7 +637,7 @@ impl<'m, 'c> Wire<'m, 'c> {
     }
 
     pub(super) fn take_refused_as(&mut self) -> Option<String> {
-        (self.refused_as.take()).map(|status| format!("{status:?}"))
+        self.refused_as.take()
     }
 
     fn note(&self, seen: Seen) {

@@ -2209,12 +2209,16 @@ that ended with 0. Where the cell's result passed, the step judges the start the
   refused fill, read `check:covered-fill`, name the key on standard error and end the step with no further
   request. A fill that the owner refuses with another status or with none, as a device error, a pressure or
   a closed gate ends it, ends the check with exit 1, and so does another answer. A fill that the owner
-  refuses behind its BEGIN states no status, one refused as `Contended` included, and so ends the check with
-  exit 1: a reservation is refused as `Contended` for other causes than coverage, a suffix log that cannot
-  record the fill among them.
+  refuses behind its BEGIN states its status with a mark, as `Contended behind the BEGIN`, and the step
+  holds the whole stated word against `Contended`, so such a fill ends the check with exit 1, one refused as
+  `Contended` included: a reservation is refused as `Contended` for other causes than coverage, a suffix log
+  that cannot record the fill among them.
 
-The owner states the status of a fill it refused at the BEGIN, ahead of the put's PREPARE, in the reply's
-member `refused_as`, and states none beside a fill it refused behind the BEGIN. The step appends no row to
+The owner states the status of a fill it refused in the reply's member `refused_as`, whatever stage the fill
+had reached: the status alone, as `Contended`, beside a fill it refused at the BEGIN, ahead of the put's
+PREPARE, and the status with the mark `behind the BEGIN`, as `ObjectPressure behind the BEGIN`, beside a fill
+it refused behind the BEGIN, at its reservation or later. The cell's `fill` names the stated word in its
+error for a fill the owner refused, and so does the step. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
 which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no

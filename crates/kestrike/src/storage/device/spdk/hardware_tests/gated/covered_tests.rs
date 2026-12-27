@@ -412,14 +412,13 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
     use super::ops::refused_as;
     use crate::net::{Status, UploadOutcome};
     let begin = Some(Phase::Begin);
-    let contended = refused_as(UploadOutcome::Failed(Status::Contended), begin);
     assert_eq!(
-        contended.map(|status| format!("{status:?}")),
+        refused_as(UploadOutcome::Failed(Status::Contended), begin),
         Some("Contended".to_owned())
     );
     assert_eq!(
         refused_as(UploadOutcome::Failed(Status::DeviceError), begin),
-        Some(Status::DeviceError)
+        Some("DeviceError".to_owned())
     );
     for other in [
         UploadOutcome::Published,
@@ -462,9 +461,7 @@ impl Call for Contending {
         let outcome = match request.op {
             Op::Fill => {
                 let failed = UploadOutcome::Failed(Status::Contended);
-                let stated =
-                    refused_as(failed, Some(self.phase)).map(|status| format!("{status:?}"));
-                self.desk.stating(stated);
+                self.desk.stating(refused_as(failed, Some(self.phase)));
                 uploaded(failed)
             }
             Op::Get | Op::Invalidate => Outcome::Miss,
@@ -515,7 +512,7 @@ fn stated(status: crate::net::Status, phase: super::endings::Phase) -> Option<St
     use super::ops::{refused_as, uploaded};
     let failed = crate::net::UploadOutcome::Failed(status);
     let mut desk = Desk::new(RUN, CYCLE, BEHIND);
-    desk.stating(refused_as(failed, Some(phase)).map(|status| format!("{status:?}")));
+    desk.stating(refused_as(failed, Some(phase)));
     let line = desk.ended(uploaded(failed), None, None);
     let (_, stated) = stated_reply(line.trim_end(), 0).expect("the desk's line is a reply");
     stated
