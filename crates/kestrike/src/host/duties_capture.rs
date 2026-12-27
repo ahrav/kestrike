@@ -30,7 +30,8 @@
 //!   further, and a layout of the format's least slots gives the ceiling each of them. A start with a publication
 //!   due and a start that a planned exit asks take a slot wherever one stands free.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
-//!   changed membership waits until a record view submitted after the start's first read of the log completes. A
+//!   changed membership, and that `CeilingLeavesSpare` does not defer, waits until a record view submitted after
+//!   the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
 //!   due, and a start that a roll requests, proceed on the views completed so far.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
@@ -479,7 +480,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// defers restarts the policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log
     /// keeps the start owed.
     /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
-    /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
+    /// over a changed membership, while `publish_due` is clear, the set holds a free slot and `CeilingLeavesSpare`
+    /// defers nothing, until a view submitted
     /// after the start's first read of the log completes. Each turn between that read and the completion returns
     /// before the slot list and the capture mutex. A halted tenure
     /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an

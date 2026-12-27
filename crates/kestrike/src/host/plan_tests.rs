@@ -1985,27 +1985,38 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
 }
 
 /// An owner started from the plan keeps the checkpoint slot its layout holds above the format's least from the
-/// capture policy's time ceiling (`CeilingLeavesSpare`). One client PUTs an object each ten seconds from the
-/// suffix's opening on, so each ceiling finds a change above the cut of the checkpoint the record names. A fresh
-/// tenure names a checkpoint at its open and one at each of its next two ceilings, which leaves one of the
-/// layout's four slots free, and at the two ceilings behind those it names none: the record still names the
-/// third checkpoint a thousand rounds behind the fourth ceiling, and the tenure serves until the case stops it.
+/// capture policy's time ceiling (`CeilingLeavesSpare`), and its roll at the journal's bound publishes into that
+/// slot. One client PUTs an object each quarter of a second from the suffix's opening on, a block a PUT, so each
+/// ceiling finds changes above the cut of the checkpoint the record names, and the journal stands at its handoff
+/// margin, 32 blocks ahead of its bound of 1,027, behind 995 PUTs and four ceilings.
 ///
-/// The shard record names a standby, so a tenure whose ceiling took the fourth slot would find none free one
-/// ceiling later, set its roll due there and end in the roll's planned restart inside the case's rounds. The case
-/// rejects that tenure by the four checkpoints it names and by its exit.
+/// A fresh tenure names a checkpoint at its open and one at each of its next two ceilings, which leaves one of
+/// the layout's four slots free, and at the two ceilings behind those it names none. The shard record names a
+/// standby, so the handoff that comes due at the margin starts a roll, and the roll's pass takes the fourth slot:
+/// the tenure ends in the roll's planned restart with each of the 995 PUTs published, and the record names the
+/// tenure's fourth capture at a cut of 995 blocks.
+///
+/// A tenure whose ceiling takes the fourth slot names it at the third ceiling, finds no slot free at the fourth,
+/// sets its roll due there and restarts with a part of its journal unused, behind a roll that publishes nothing.
+/// The case rejects that tenure by the checkpoint it names at the third ceiling, by its count of published PUTs
+/// and by the record's cut.
 #[test]
-fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_from_the_time_ceiling() {
+fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_for_the_roll_at_its_journal_s_bound()
+ {
     use crate::failover::takeover::tests::designate;
 
-    const EVERY: u64 = 100_000;
+    const EVERY: u64 = 2_500;
     let (config, plan) = lab();
-    assert_eq!(u64::from(plan.layout().slots), MIN_SLOTS + 1);
+    let layout = plan.layout();
+    assert_eq!(u64::from(layout.slots), MIN_SLOTS + 1);
+    let changes = delta_blocks(&layout) - SUFFIX.margin;
+    assert_eq!(changes, 995);
     let volume = Volume::fresh(&plan, config.volume_bytes);
     designate(&volume.store, Host::new(9));
     let object = vec![0x5A_u8; 1024];
     let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), None);
-    let (mut upload, mut next, mut outcomes) = (None, 0_u64, Vec::new());
+    let (mut upload, mut next, mut published) = (None, 0_u64, 0_u64);
+    let mut others = Vec::new();
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if rounds % 100 == 0 {
@@ -2015,30 +2026,30 @@ fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_from_the_time_
                 last = record.checkpoint;
             }
         }
-        if rounds == 4 * CEILING_ROUNDS + 2_000 {
-            round.stop.store(true, Ordering::Relaxed);
-            return;
-        }
         let open = round.storage.with_suffix(|log| log.is_open());
-        if !matches!(open, Ok(true)) || (upload.is_none() && rounds < next) {
+        let resting = upload.is_none() && (rounds < next || published == changes);
+        if !matches!(open, Ok(true)) || resting {
             return;
         }
-        let key = (object_key(1), outcomes.len() as u64);
+        let key = (object_key(1), published);
         let client = &mut round.clients[0];
-        if let Some(outcome) = put(client, &mut upload, key, &object, round.now).0 {
-            outcomes.push(outcome);
-            next = rounds + EVERY;
+        match put_for(client, &mut upload, key, (&object, 600_000), round.now).0 {
+            None => {}
+            Some(UploadOutcome::Published) => (published, next) = (published + 1, rounds + EVERY),
+            Some(other) => others.push(other),
         }
     };
     let fresh = (Role::Fresh, &volume);
     let (exit, warm) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
     assert_eq!(
         (exit, warm),
-        (Exit::Stopped, false),
+        (Exit::Rerun(Rerun::Planned), false),
         "the checkpoints: {named:?}"
     );
-    let [first, second, third] = named[..] else {
-        panic!("the tenure names three checkpoints in four ceilings: {named:?}");
+    assert!(others.is_empty(), "each PUT is published: {others:?}");
+    assert_eq!(published, changes, "the checkpoints: {named:?}");
+    let [first, second, third, ref later @ ..] = named[..] else {
+        panic!("the tenure names three checkpoints from its open and its ceilings: {named:?}");
     };
     assert!(first <= 1_000, "the checkpoint from the open: {named:?}");
     for (at, ceilings) in [(second, 1), (third, 2)] {
@@ -2048,11 +2059,17 @@ fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_from_the_time_
             "a checkpoint at each of the next two ceilings: {named:?}"
         );
     }
-    // A PUT each ten seconds over 240 seconds, the first behind the open: a change ahead of each ceiling.
-    assert!(outcomes.len() >= 24, "{} PUTs ended", outcomes.len());
+    // The script reads the record each hundredth round, so it may or may not read the roll's checkpoint.
     assert!(
-        (outcomes.iter()).all(|outcome| *outcome == UploadOutcome::Published),
-        "{outcomes:?}"
+        later.iter().all(|&at| at > 4 * CEILING_ROUNDS),
+        "no checkpoint at the third ceiling or the fourth: {named:?}"
+    );
+    let record = volume.shard();
+    let capture = record.checkpoint.map(|named| named.capture);
+    assert_eq!(
+        (capture, record.cut),
+        (Some(4), changes),
+        "the roll's pass publishes the tenure's fourth capture at the handoff margin"
     );
 }
 

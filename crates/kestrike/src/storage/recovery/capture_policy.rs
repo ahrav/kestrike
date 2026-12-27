@@ -2,7 +2,7 @@
 //!
 //! # Triggers
 //!
-//! While the policy is idle, a pass is due when the byte count reaches `byte_trigger`, `time_ceiling_ns` elapses, or a planned restart stops fills. Both thresholds measure from the most recent `started` call or idle `unchanged` call, whichever came later. A caller calls `unchanged` in place of starting a pass when its membership matches the last published pass.
+//! While the policy is idle, a pass is due when the byte count reaches `byte_trigger`, `time_ceiling_ns` elapses, or a planned restart stops fills. Both thresholds measure from the most recent `started` call or idle `unchanged` call, whichever came later. A caller calls `unchanged` in place of starting a pass when its membership matches the last published pass, or when it leaves the pass's slot to another start.
 //!
 //! # Pacing and the boost
 //!

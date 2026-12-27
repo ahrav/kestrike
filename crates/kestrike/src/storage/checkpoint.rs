@@ -224,10 +224,11 @@ impl PossiblyNamed {
             .flatten()
     }
 
-    /// Whether a reservation that neither a due publication nor a planned exit asks finds a slot to take: the set
-    /// holds more free slots than its layout holds above [`MIN_SLOTS`]. A layout of `MIN_SLOTS` slots gives such
-    /// a reservation every free slot, and each slot a layout holds above that least stays free for the other two.
-    /// `false` where [`free_slot`](Self::free_slot) reads none.
+    /// Whether the set holds more free slots than its layout holds above [`MIN_SLOTS`], and so a slot for a
+    /// reservation that neither a due publication nor a planned exit asks. A layout of `MIN_SLOTS` slots gives
+    /// such a reservation every free slot; of a layout that holds more, the slots above that least stay out of
+    /// its count. `false` where [`free_slot`](Self::free_slot) reads none. No reservation reads this: the caller
+    /// that starts a pass asks it ahead of the start.
     pub fn elective_slot(&self) -> bool {
         let unavailable = self.unavailable();
         let outside = |slot: &u32| !unavailable.contains(slot);

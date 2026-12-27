@@ -296,8 +296,9 @@ const SHARDS: usize = 1;
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
-/// not named before, so the count bounds a tenure's publications. The capture policy's time ceiling leaves the
-/// slot above the least to a due publication and to the pass a planned exit asks.
+/// not named before, so the count bounds a tenure's publications. Once a tenure has named a checkpoint of its
+/// own, the capture policy's time ceiling leaves the slot above the least to a due publication and to the pass
+/// a planned exit asks.
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
