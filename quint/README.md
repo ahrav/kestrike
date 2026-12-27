@@ -8887,13 +8887,15 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The 37 cases took 423 case-seconds, the sum of the cases' own times, in
-one run at eight workers, one case at a time, on a 32-vCPU Graviton4
-(Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
-aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
-`loss-unfenced-safety-replaced` took 72 seconds of them. The string Quint
-hands Apalache holds 19.1 million characters for the case with the longest
-prefix, against the bound of 20,000,000 the loss model's section states,
+The 49 cases took 662 case-seconds, the sum of the cases' own times, in
+one run of the whole loss family (267 cases, 6,230 case-seconds) at eight
+workers, one case at a time, on a 32-vCPU Graviton4 (Neoverse V2) host
+that also built and tested this tree during the run, under Quint 0.33.0
+and Apalache 0.62.1 with that host's aarch64 builds of Node.js v24.22.3
+and Temurin 21.0.12.1; `loss-unfenced-safety-replaced` took 74 seconds of
+them. The string Quint hands Apalache holds 19.9 million characters for
+the largest case, the run `refused-flip-retried` (19,886,083), against the
+bound of 20,000,000 the loss model's section states,
 since each case carries both modules. These are finite checks at the
 stated bounds. They check the order of the step's requests against the
 owner's; the store's contract and the listing's settle period are outside
