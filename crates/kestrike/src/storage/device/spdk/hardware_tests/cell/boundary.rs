@@ -707,7 +707,7 @@ pub(crate) fn boundary<'r>(
     record: &'r Record,
     base: &Base,
     (last, open): (u64, &Opening),
-    peer: Option<(&Ledger, &std::path::Path)>,
+    peer: Option<(&Ledger, &(u64, String))>,
 ) -> Result<Boundary<'r>, String> {
     let name = Reader::name(BOUNDARY);
     let named = |why: String| format!("{name}: {why}");
@@ -732,8 +732,8 @@ pub(crate) fn boundary<'r>(
             ));
         }
     };
-    if let Some((former, path)) = peer.filter(|_| succeeding) {
-        if closed(path).ok() != *ledger {
+    if let Some((former, read)) = peer.filter(|_| succeeding) {
+        if Some(read) != ledger.as_ref() {
             return Err(named(
                 "the peer's ledger is another file than the one the former's probe closed, by its length or its SHA-256"
                     .to_owned(),

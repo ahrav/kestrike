@@ -48,7 +48,7 @@ fn taken_over(open: Opened, named: bool) -> (Cell, Mem) {
 }
 
 fn former(cell: &Cell) -> Ledger {
-    peer(&cell.exercise).unwrap().unwrap().1
+    peer(&cell.exercise).unwrap().unwrap().0.1
 }
 
 fn probed(cell: &Cell, replies: &[(Op, Outcome)]) -> Record {
@@ -391,12 +391,11 @@ fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_
     record.last_acknowledged.as_mut().unwrap().seq = beyond;
     given(&mut cell, &record);
     let base = cell.exercise.base.clone();
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), pair) = peer(&cell.exercise).unwrap().unwrap();
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
     let read = read(&cell.exercise).unwrap().unwrap();
-    let path = cell.exercise.peer.clone().unwrap().1;
-    let marked = boundary(&read, &base, (1, &open), Some((&acknowledged, &path))).unwrap();
+    let marked = boundary(&read, &base, (1, &open), Some((&acknowledged, &pair))).unwrap();
     let former = Peer {
         open: &theirs,
         ledger: &acknowledged,
@@ -414,6 +413,35 @@ fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_
     );
     let mut mem = Mem::new();
     refused(&cell, &mut mem, "a last_seq the peer's ledger lacks");
+}
+
+#[test]
+fn a_peer_ledger_that_gains_a_row_behind_the_check_s_read_of_it_is_held_to_the_bytes_that_read_took()
+ {
+    let (mut cell, _) = taken_over(Opened::Warm, true);
+    let last = former(&cell).lines.len() - 1;
+    let record = marked_at(&cell, last - 1, &ANSWERED);
+    given(&mut cell, &record);
+    let base = cell.exercise.base.clone();
+    let path = cell.exercise.peer.clone().unwrap().1;
+    let whole = std::fs::read(&path).unwrap();
+    let rows = &whole[..whole.len() - 1];
+    let cut = rows.iter().rposition(|byte| *byte == b'\n').unwrap() + 1;
+    std::fs::write(&path, &whole[..cut]).unwrap();
+    let ((_, part), pair) = peer(&cell.exercise).unwrap().unwrap();
+    assert_eq!(part.lines.len(), last, "the read ahead of the last row");
+    std::fs::write(&path, &whole).unwrap();
+    let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
+    let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
+    let read = read(&cell.exercise).unwrap().unwrap();
+    let judged = boundary(&read, &base, (1, &open), Some((&part, &pair)));
+    let refused = judged.map(drop).unwrap_err();
+    let other = "the peer's ledger is another file than the one the former's probe closed";
+    assert!(refused.contains(other), "{refused}");
+    let ((_, all), pair) = peer(&cell.exercise).unwrap().unwrap();
+    assert_eq!(all.lines.len(), last + 1, "the read of the whole file");
+    let judged = boundary(&read, &base, (1, &open), Some((&all, &pair)));
+    assert_eq!(judged.map(drop), Ok(()), "the bytes the probe closed");
 }
 
 #[test]

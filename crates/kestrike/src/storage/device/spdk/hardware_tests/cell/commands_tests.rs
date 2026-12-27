@@ -200,7 +200,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
 fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
     let scratch = Scratch::new();
     let matched = successor(&scratch, "peer-run", "peer-run");
-    let (opening, ledger) = peer(&matched).unwrap().unwrap();
+    let ((opening, ledger), _) = peer(&matched).unwrap().unwrap();
     assert_eq!(
         (opening.open, ledger.header.run.as_str()),
         (Opened::Warm, "peer-run")
@@ -13990,7 +13990,7 @@ fn the_peer_reader_takes_the_cycle_of_the_peer_open_record_and_reads_a_long_ledg
     assert!(text.len() > state::TEXT_LIMIT);
     let (_, ledger_path) = cell.exercise.peer.clone().unwrap();
     std::fs::write(&ledger_path, &text).unwrap();
-    let (opening, ledger) = peer(&cell.exercise).unwrap().unwrap();
+    let ((opening, ledger), _) = peer(&cell.exercise).unwrap().unwrap();
     assert_eq!(
         (opening.cycle, ledger.header, ledger.lines.len()),
         (9, header, rows as usize)
@@ -23612,7 +23612,7 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
     let peered = cell.exercise.peer.clone();
     mem.held.insert(0, 1);
 
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), _) = peer(&cell.exercise).unwrap().unwrap();
     assert_eq!(
         (theirs.composition, theirs.open, theirs.session),
         (
@@ -23825,7 +23825,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
     gated_former(&mut cell);
     mem.held.insert(0, 1);
     let (base, header) = (cell.exercise.base.clone(), cell.exercise.header());
-    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let ((theirs, acknowledged), _) = peer(&cell.exercise).unwrap().unwrap();
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let unread = parsed.clone();
     assert!(unread.unread(), "{unread:?}");
