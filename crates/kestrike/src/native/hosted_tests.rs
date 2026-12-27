@@ -5138,14 +5138,20 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
 #[test]
 fn a_job_that_returns_past_its_deadline_sends_nothing_and_one_far_ahead_of_it_sends_its_value() {
     let (done, returned) = mpsc::sync_channel(1);
-    let until = Instant::now() + Duration::from_millis(5);
+    let began = std::cell::Cell::new(None);
+    let until = Instant::now() + Duration::from_millis(200);
     let late = || {
+        began.set(Some(Instant::now()));
         while Instant::now() <= until {
             std::thread::sleep(Duration::from_millis(1));
         }
         "late"
     };
     answered(until, late, &done);
+    assert!(
+        began.get().is_some_and(|began| began <= until),
+        "premise: the late job began ahead of its deadline"
+    );
     let unsent = Err(mpsc::TryRecvError::Empty);
     assert_eq!(returned.try_recv(), unsent, "a job past its deadline");
     answered(Instant::now() + DEADLINE, || "timely", &done);
@@ -5163,7 +5169,8 @@ fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
         move || ran.store(true, Ordering::SeqCst)
     };
     assert_eq!(within(Duration::MAX, job), None);
-    assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+    let ran = Arc::into_inner(ran).expect("the job was dropped");
+    assert!(!ran.into_inner(), "the job did not run");
 }
 
 const TERMINAL: &str = "native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer";
