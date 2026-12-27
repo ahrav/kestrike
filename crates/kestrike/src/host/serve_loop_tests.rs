@@ -18,6 +18,7 @@ use crate::failover::takeover::tests::{
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
@@ -676,7 +677,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock,

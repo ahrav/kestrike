@@ -786,6 +786,28 @@ fn the_exit_starts_only_where_the_receipt_writer_s_limit_reaches_its_format() {
     };
     assert!(client(&store).replace(&receipt_now(&store), kept).is_ok());
     drop(held);
+    let other = completed();
+    let refused = client(&other).replace(&receipt_now(&other), started.clone());
+    let state = StoreError::Successor(SuccessorRule::State);
+    assert_eq!(refused.err(), Some(state), "the client's own refusal");
+    let _raised = WriterHeld::caused();
+    let written = client(&other).replace(&receipt_now(&other), started);
+    assert!(written.is_ok(), "the same write at the raised limit");
+}
+
+#[test]
+fn a_second_exit_in_a_row_starts_held_whatever_hold_its_caller_passes() {
+    let _raised = WriterHeld::caused();
+    let store = completed();
+    let first = Cause::OwnerLostUnfenced {
+        owner: shard_record(0).owner,
+        attempts: 0,
+        run: 1,
+    };
+    plant_cause(&store, first);
+    let started = start(&store).unwrap().expect("a start");
+    let read = (started.phase, started.held, started.cause.run());
+    assert_eq!(read, (Phase::Open, true, 2));
 }
 
 #[test]

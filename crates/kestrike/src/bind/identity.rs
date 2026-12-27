@@ -291,10 +291,14 @@ pub enum IdentityError {
     },
     /// The operator stated a serial and the matched row's serial is the
     /// volume ID: the EBS identity, under `ebs` or `hdd`.
-    SerialStated { kind: DeviceKind },
+    SerialStated {
+        kind: DeviceKind,
+    },
     /// The matched row takes a stated serial and the operator stated none:
     /// the instance storage model, under `nvme` or `hdd`.
-    SerialMissing { kind: DeviceKind },
+    SerialMissing {
+        kind: DeviceKind,
+    },
     /// The controller holds no namespace, or more than one.
     Namespaces(usize),
     /// An identity or geometry attribute is missing or malformed.
@@ -317,6 +321,7 @@ pub enum IdentityError {
     /// answer carries the label of its cause, as
     /// [`Host::check_unused`] lists them.
     Unverifiable(&'static str),
+    InotifyInstance(Option<i32>),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names, or an open the count made is not
     /// the device the check claimed; the string names the namespace.
@@ -373,6 +378,13 @@ impl fmt::Display for IdentityError {
             Self::Attribute(name) => write!(f, "attribute name={name}"),
             Self::InUse(device) => write!(f, "in-use device={device}"),
             Self::Unverifiable(what) => write!(f, "unverifiable what={what}"),
+            Self::InotifyInstance(errno) => {
+                f.write_str("inotify-instance bound=fs.inotify.max_user_instances error=")?;
+                match errno {
+                    Some(errno) => write!(f, "{}", io::Error::from_raw_os_error(*errno)),
+                    None => f.write_str("unknown"),
+                }
+            }
             Self::Substituted(namespace) => write!(f, "substituted namespace={namespace}"),
             Self::OpenFile(namespace) => write!(f, "open-file namespace={namespace}"),
         }
@@ -863,8 +875,7 @@ impl Host {
     /// covers, so no directory shows its listings, or lists a mount strictly
     /// inside a configfs directory the check reads, or lists no configfs
     /// mount on a kernel whose `proc/filesystems` names configfs or cannot
-    /// be read, or the kernel grants no inotify instance to watch the
-    /// configfs listings with (`"configfs"`), or
+    /// be read (`"configfs"`), or
     /// when a mount of another type, or any mount strictly below `sys`,
     /// covers (`Host::shown`) the Xen backend listing, the RNBD
     /// server's export listing or the block layout driver's use count under
@@ -909,6 +920,14 @@ impl Host {
         let pause = |span| slept(span).is_ok();
         self.check_unused_through(namespace, true, &RefCell::default(), &pause)
             .map(|(claim, _)| claim)
+    }
+
+    fn changes(&self) -> Result<Changes, IdentityError> {
+        #[cfg(test)]
+        if self.unwatched {
+            return Ok(Changes::unwatched());
+        }
+        Changes::new().map_err(|error| IdentityError::InotifyInstance(error.raw_os_error()))
     }
 
     /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
@@ -1048,7 +1067,7 @@ impl Host {
             // counter between the two loop readings. A ring's registered
             // files, an RNBD session and a holder change with no such
             // report, so their two readings are the whole guard.
-            let changes = Changes::new().map_err(|_| IdentityError::Unverifiable("configfs"))?;
+            let changes = self.changes()?;
             let (mut luns, lun_watch) = self.gadget_lun_files(&mounts, &configfs, &changes)?;
             let mut rnbd = self.rnbd_exports(&mounts)?;
             let (mut heartbeats, heartbeat_watch) = self.heartbeat_devices(&configfs, &changes)?;
@@ -2417,9 +2436,13 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        let table = Self::regular(&self.proc.join("thread-self/mountinfo"))
+        let path = self.proc.join("thread-self/mountinfo");
+        let table = Self::regular(&path)
             .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
-            .map_err(|_| io::Error::other("the mount table is unreadable"))?;
+            .map_err(|error| {
+                let path = path.display();
+                io::Error::other(format!("the mount table is unreadable: {path}: {error}"))
+            })?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
@@ -2583,18 +2606,20 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> Option<String> {
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
         let (resolved, pin) = super::binder::pinned(entry)?;
-        let table = self.mount_table().ok()?;
-        let mounts = Mounts::of(&table, self).ok()?;
-        self.shown(&mounts, entry).ok()?;
+        let table = self.mount_table()?;
+        let mounts = Mounts::of(&table, self)?;
+        self.shown(&mounts, entry)?;
         if !self.stands(&mounts, entry, &resolved, &pin) {
-            return None;
+            return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
-        let file = reopened_regular(entry.as_os_str(), &pin, false).ok()?;
-        Some(Self::bounded(file, limit)?.trim().to_owned())
+        let file = reopened_regular(entry.as_os_str(), &pin, false)?;
+        let text = Self::fitting(file, limit)?;
+        let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
+        Ok(text.trim().to_owned())
     }
 
     fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {

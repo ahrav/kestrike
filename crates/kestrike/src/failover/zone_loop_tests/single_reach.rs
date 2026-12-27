@@ -434,7 +434,7 @@ fn store_created(cell: &mut Cell, phase: Phase) {
     if let Phase::Created(made) = phase {
         let layout = crate::failover::sim::layout();
         let mut reconciler = super::observe::reconciler(cell.store());
-        reconciler.provision(made, layout).unwrap();
+        reconciler.provision(id(1), made, layout).unwrap();
         cell.fixture.world.volume(made, in_use());
     }
 }
@@ -848,7 +848,7 @@ fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_
         cell.fixture.world.volume(volume(7), impaired);
         let mut reconciler = super::observe::reconciler(cell.store());
         let layout = crate::failover::sim::layout();
-        reconciler.provision(volume(7), layout).unwrap();
+        reconciler.provision(id(1), volume(7), layout).unwrap();
         let (surveys, _) = run(&mut cell);
         for (tick, survey) in surveys.iter().enumerate() {
             assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
