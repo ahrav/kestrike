@@ -2514,6 +2514,37 @@ fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_r
     refused_start(process, Stage::Registration, None, None, mode);
 }
 
+/// The registration reads the host's posture itself: what the start read
+/// ahead of its arena is not what its registration is held to. A start on
+/// the IOMMU posture passes its first read. Inside its arena's stage, so
+/// behind that read, the scripted DMA port changes one reading and keeps
+/// virtual addresses: VFIO turns to no-IOMMU mode in one start, and the
+/// IOMMU class becomes unreadable in the other. Each start ends at the
+/// registration's own check of the mode, behind its arena and its
+/// environment, and releases as a start refused at its registration does.
+///
+/// The case rejects a registration that is handed the start's first
+/// reading in place of its own read: that start registers under a posture
+/// the rule refuses.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_posture_that_changes_behind_the_start_s_first_read_is_refused_at_the_registration() {
+    let changed = [(Some(true), Some(true)), (None, Some(false))];
+    for (guest_iommu, vfio_no_iommu) in changed {
+        let mut process = Process::new();
+        let port = process.stages.fake.clone();
+        process.stages.inside_arena = Some(Box::new(move || {
+            port.observe(IovaMode::Va, guest_iommu, vfio_no_iommu);
+        }));
+        // The script fails no stage: the refusal is the registration's own.
+        let mode = StartError::Registration(refused(RegistrationStep::Mode));
+        refused_start(process, Stage::Registration, None, None, mode);
+    }
+}
+
 /// The start reads the host's posture behind its earlier checks alone. On
 /// a host whose posture the start's policy forbids, an unreadable core
 /// and an invalid arena configuration each end the start with their own
