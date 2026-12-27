@@ -120,7 +120,7 @@ fn planned(config: &Config) -> Result<Plan, Refused> {
 }
 
 /// The lab configuration's plan: a layout of four checkpoint slots whose prefix is a whole number of root
-/// units and holds an entry for each extent a key may have, a storage that initializes with its index on a
+/// units, a storage that initializes with its index on a
 /// heap platform inside its engine budget, and a dataplane configuration whose arena validates and holds the
 /// configuration's port and clients.
 #[test]
@@ -128,17 +128,17 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let config = configured();
     let plan = planned(&config).expect("the lab configuration plans");
     let layout = plan.layout();
-    assert_eq!(layout.entries, 1024 + 32);
+    assert_eq!(layout.entries, 1024 + 64);
     assert_eq!(layout.units % (MAX_ROOT_UNIT / IO_UNIT as u64), 0);
     assert!(layout.units * (IO_UNIT as u64) < config.volume_bytes);
-    assert_eq!(plan.index.shards()[0].visible, 1056);
-    assert_eq!(plan.storage.volume().slot_count, 1056);
+    assert_eq!(plan.index.shards()[0].visible, 1088);
+    assert_eq!(plan.storage.volume().slot_count, 1088);
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     // The storage carries no sequence arena, which the duties require of a tenure that captures.
     assert!(!storage.has_sequence_arena());
     let marks = storage.floor_terms().and_then(|terms| terms.marks);
-    assert_eq!(marks.map(|marks| marks.min_free_slots), Some(32));
+    assert_eq!(marks.map(|marks| marks.min_free_slots), Some(64));
     // The caps' maintenance work is the storage's own minimum, which is never zero.
     let owner = plan.owner(&storage);
     let owner = owner.expect("the plan's caps over its own storage");
@@ -169,7 +169,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
     assert_eq!(shares, (4, 4, 8));
     let shape = (layout.slots, layout.slot_units, layout.units);
-    assert_eq!(shape, (4, 27, 1144));
+    assert_eq!(shape, (4, 28, 1148));
     assert_eq!(delta_blocks(&layout), 1027);
     // The duties open a tenure's suffix only under bounded limits and a step that the delta region holds.
     assert!(SUFFIX.limits.bounded() && (1..=1027).contains(&SUFFIX.step));
@@ -178,11 +178,15 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
-/// The lab plan reserves one visible index entry for each of the storage volume's 2,048 object slots.
+/// A plan of 1,984 keys reserves one visible index entry for each of the storage volume's 2,048 object slots.
 #[test]
-fn the_lab_plan_s_one_shard_holds_the_slots_with_the_bytes_and_the_layout_of_that_limit() {
+fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_of_that_limit() {
     use crate::index::{ShardGeometry, shard_room};
-    let plan = planned(&configured()).expect("the lab configuration plans");
+    let sizing = Config {
+        keys_max: 2048 - 64,
+        ..configured()
+    };
+    let plan = planned(&sizing).expect("the sizing plans");
     assert_eq!(shard_room(2048, 1), 2048);
     let shard = ShardGeometry {
         visible: 2048,
@@ -508,10 +512,10 @@ fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count_and_index_limit() {
         (plan.layout(), counts, floor)
     };
     let (small, large) = (sized(600, 1 << 10), sized(600, 253_888));
-    assert_eq!(small.0.entries, 1200);
+    assert_eq!(small.0.entries, 600 + 64);
     assert_eq!(small.0, large.0);
-    assert_eq!((small.1, large.1), ((1200, 1200), (1200, 1200)));
-    assert_eq!((small.2, large.2), (Some(602), Some(602)));
+    assert_eq!((small.1, large.1), ((664, 664), (664, 664)));
+    assert_eq!((small.2, large.2), (Some(64), Some(64)));
 }
 
 #[test]
@@ -751,10 +755,10 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
     let narrow = Config {
-        volume_bytes: 1145 * IO_UNIT as u64,
+        volume_bytes: 1149 * IO_UNIT as u64,
         ..configured()
     };
-    let words = "layout: TooWide { units: 1144, max: 1143 }".to_owned();
+    let words = "layout: TooWide { units: 1148, max: 1147 }".to_owned();
     assert_eq!(refusal(&narrow), (sizing.clone(), words.clone()));
     let small = Config {
         object_bytes: 1 << 10,
@@ -762,7 +766,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     assert_eq!(refusal(&small), (sizing.clone(), words));
     let fitting = Config {
-        volume_bytes: 1146 * IO_UNIT as u64,
+        volume_bytes: 1150 * IO_UNIT as u64,
         ..configured()
     };
     let (keys, words) = refusal(&fitting);
@@ -786,10 +790,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         (vec!["keys_max", "object_bytes"], words)
     );
     // The warm load's guard holds a bit for each object slot and each payload unit, in words of 64, and the
-    // plan's limit of 64 MiB holds 2^23 words. The lab's 2,048 slots take 32 of them, so the payload's limit is
-    // 2^29 less 2,048 units, and behind the prefix of 1,240 units the widest volume holds 2^29 less 808. That
-    // volume plans, and one unit more is refused in the plan's words, which name what lowers each count.
-    let widest = ((1_u64 << 29) - 808) * IO_UNIT as u64;
+    // plan's limit of 64 MiB holds 2^23 words.
+    let widest = ((1_u64 << 29) + 60) * IO_UNIT as u64;
     let fits = Config {
         volume_bytes: widest,
         ..configured()
@@ -799,7 +801,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         volume_bytes: widest + IO_UNIT as u64,
         ..configured()
     };
-    let words = "the warm load's guard for 2048 object slots and 536868865 payload units passes its limit of \
+    let words = "the warm load's guard for 1088 object slots and 536869825 payload units passes its limit of \
         67108864 bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a smaller \
         `volume_bytes` the payload units, and a sizing that needs both as they are needs more than one owner; on \
         one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
@@ -813,7 +815,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let (keys, words) = refusal(&crowded_slots);
     assert_eq!(keys, sizing);
-    let slots = "the warm load's guard for 600000000 object slots and ";
+    let slots = "the warm load's guard for 600000064 object slots and ";
     let named = "a smaller `keys_max` lowers the slots";
     assert!(words.starts_with(slots) && words.contains(named), "{words}");
     let guard = |payload| super::recovery(cpus(), 12, payload).map(|limits| limits.input_bytes);
@@ -851,12 +853,10 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         .expect("an object of one extent plans")
         .layout()
         .entries;
-    assert_eq!(entries, 300_000);
-    // A smaller volume lowers the charge too: 917,504 keys of 1 KiB, 1,835,008 entries, plan on 1 GiB and are
-    // refused at the engine budget on 64 GiB, for the units of the wider volume.
+    assert_eq!(entries, 150_064);
     let wide_volume = |volume_bytes| Config {
         volume_bytes,
-        keys_max: 1_834_976,
+        keys_max: 1_834_944,
         object_bytes: 1 << 10,
         ..configured()
     };
@@ -877,12 +877,12 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         .volume()
         .maintenance
         .map(|marks| marks.min_free_slots);
-    assert_eq!((one.layout().entries, floor), (33, Some(32)));
+    assert_eq!((one.layout().entries, floor), (65, Some(64)));
     let none = Config {
         keys_max: 0,
         ..configured()
     };
-    let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 32 }".to_owned();
+    let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }".to_owned();
     assert_eq!(refusal(&none), (sizing.clone(), words));
     // A payload of 200 units behind the lab's prefix holds the largest object's charge and the reserve, and
     // not the structural floor of the cap. An object of one extent with its metadata charges 63 units, the
@@ -890,7 +890,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     // allowance of two more come to 253. The floor and the ceiling are the storage's figures, so the case
     // holds the words up to them.
     let shallow = Config {
-        volume_bytes: (1144 + 200) * IO_UNIT as u64,
+        volume_bytes: (1148 + 200) * IO_UNIT as u64,
         ..configured()
     };
     let (keys, words) = refusal(&shallow);
@@ -910,7 +910,7 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
     let limit = payload - metadata_bytes;
     assert_eq!((payload, limit), (253_952, 253_888));
     let at_the_limit = planned(&sized(limit)).expect("an object at the limit plans");
-    assert_eq!(at_the_limit.layout().entries, 2 * 1024);
+    assert_eq!(at_the_limit.layout().entries, 1024 + 64);
     let above = planned(&sized(limit + 1)).expect_err("one byte above the limit is refused");
     assert_eq!(above.keys, ["object_bytes"]);
     assert_eq!(
@@ -918,14 +918,14 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
         "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of 253888 \
          bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an object with the 64 \
          bytes of its metadata; set object_bytes to the limit, and over a volume that a larger value laid out \
-         set keys_max to half of the volume record's entries"
+         set keys_max to the volume record's entries less 64"
     );
     let words = |bytes: u64| {
         format!(
             "the largest object of {bytes} bytes passes its limit of 253888 bytes: an owner caches objects of \
              one extent, whose payload of 253952 bytes holds an object with the 64 bytes of its metadata; set \
-             object_bytes to the limit, and over a volume that a larger value laid out set keys_max to half of \
-             the volume record's entries"
+             object_bytes to the limit, and over a volume that a larger value laid out set keys_max to the \
+             volume record's entries less 64"
         )
     };
     let body_alone_fills_the_extent = payload;
@@ -949,7 +949,7 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
 /// under the low-unit mark, and headroom counts the whole charges of the largest object's first extent in each
 /// free run. Beside one resident of that charge the most placeable units are the free units less their
 /// remainder by the charge, which the free units reach where they lie in one run; the figures below are that
-/// most. Each sizing holds six keys, whose prefix spans 276 units, and 280 for objects of two extents, and a payload of the units written out:
+/// most. Each sizing holds six keys, whose prefix spans 280, and a payload of the units written out:
 ///
 /// - Objects of 16 KiB charge five units, and the mark is the floor of 21, the reserve's unit and four
 ///   charges. On 29 units the 24 beside one object place 20, under the mark; on 30 the 25 beside it place 25.
@@ -961,9 +961,8 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
 ///   12; on 18 the 15 beside it place 15.
 #[test]
 fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
-    let prefix = |object_bytes: u64| 276 + 4 * u64::from(object_bytes > 253_888);
     let sized = |object_bytes: u64, payload: u64| Config {
-        volume_bytes: (prefix(object_bytes) + payload) * IO_UNIT as u64,
+        volume_bytes: (280 + payload) * IO_UNIT as u64,
         object_bytes,
         ..six_keys()
     };
@@ -989,7 +988,7 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
     for (object_bytes, payload) in [(16 << 10, 30), (1 << 10, 6), (8_128, 18), (253_888, 378)] {
         let plan = planned(&sized(object_bytes, payload)).expect("the sizing is planned");
         let units = plan.layout().units;
-        assert_eq!(units, prefix(object_bytes));
+        assert_eq!(units, 280);
     }
 }
 
@@ -1004,7 +1003,7 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
 fn one_object_of_the_largest_size_rests_on_the_least_volume_the_plan_admits() {
     for (object_bytes, payload) in [(1_u64 << 10, 6_u64), (8_128, 18)] {
         let config = Config {
-            volume_bytes: (276 + payload) * IO_UNIT as u64,
+            volume_bytes: (280 + payload) * IO_UNIT as u64,
             object_bytes,
             ..six_keys()
         };
@@ -1050,14 +1049,14 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
     assert_eq!(plan.vet(&fitting, &shard), Ok(()));
     let other = VolumeRecord {
         layout: crate::failover::records::Layout {
-            units: 1145,
+            units: 1149,
             ..plan.layout()
         },
         ..volume_record()
     };
     let words = "the volume record holds another layout than the plan's: \
-        Layout { units: 1145, slots: 4, slot_units: 27, entries: 1056 } against \
-        Layout { units: 1144, slots: 4, slot_units: 27, entries: 1056 }; \
+        Layout { units: 1149, slots: 4, slot_units: 28, entries: 1088 } against \
+        Layout { units: 1148, slots: 4, slot_units: 28, entries: 1088 }; \
         no `keys_max` plans the recorded layout at this `object_bytes`";
     assert_eq!(plan.vet(&other, &shard), Err(words.to_owned()));
 
@@ -1069,21 +1068,21 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
     let (lab, wider) = (plan.layout(), more.layout());
     assert_eq!(
         (wider.units, wider.slot_units, wider.entries),
-        (1144, 27, 1057)
+        (1148, 28, 1089)
     );
-    assert_eq!((lab.units, lab.slot_units, lab.entries), (1144, 27, 1056));
+    assert_eq!((lab.units, lab.slot_units, lab.entries), (1148, 28, 1088));
     let recorded = |layout| VolumeRecord {
         layout,
         ..volume_record()
     };
     let words = "the volume record holds another layout than the plan's: \
-        Layout { units: 1144, slots: 4, slot_units: 27, entries: 1057 } against \
-        Layout { units: 1144, slots: 4, slot_units: 27, entries: 1056 }; \
+        Layout { units: 1148, slots: 4, slot_units: 28, entries: 1089 } against \
+        Layout { units: 1148, slots: 4, slot_units: 28, entries: 1088 }; \
         a `keys_max` of 1025 plans the recorded layout";
     assert_eq!(plan.vet(&recorded(wider), &shard), Err(words.to_owned()));
     let words = "the volume record holds another layout than the plan's: \
-        Layout { units: 1144, slots: 4, slot_units: 27, entries: 1056 } against \
-        Layout { units: 1144, slots: 4, slot_units: 27, entries: 1057 }; \
+        Layout { units: 1148, slots: 4, slot_units: 28, entries: 1088 } against \
+        Layout { units: 1148, slots: 4, slot_units: 28, entries: 1089 }; \
         a `keys_max` of 1024 plans the recorded layout";
     assert_eq!(more.vet(&recorded(lab), &shard), Err(words.to_owned()));
 
@@ -1100,11 +1099,11 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
         };
         planned(&config).expect("the key count plans")
     };
-    assert_eq!(keyed(1200 - 32).vet(&earlier, &shard), Ok(()));
+    assert_eq!(keyed(1200 - 64).vet(&earlier, &shard), Ok(()));
     let words = "the volume record holds another layout than the plan's: \
         Layout { units: 1160, slots: 4, slot_units: 31, entries: 1200 } against \
-        Layout { units: 1084, slots: 4, slot_units: 12, entries: 432 }; \
-        a `keys_max` of 1168 plans the recorded layout";
+        Layout { units: 1088, slots: 4, slot_units: 13, entries: 464 }; \
+        a `keys_max` of 1136 plans the recorded layout";
     assert_eq!(keyed(400).vet(&earlier, &shard), Err(words.to_owned()));
 }
 
@@ -1125,8 +1124,8 @@ fn a_volume_of_two_entries_a_key_is_refused_with_the_keys_that_plan_its_layout_w
     let plan = planned(&configured()).unwrap();
     let words = "the volume record holds another layout than the plan's: \
         Layout { units: 1240, slots: 4, slot_units: 51, entries: 2048 } against \
-        Layout { units: 1144, slots: 4, slot_units: 27, entries: 1056 }; \
-        a `keys_max` of 2016 plans the recorded layout";
+        Layout { units: 1148, slots: 4, slot_units: 28, entries: 1088 }; \
+        a `keys_max` of 1984 plans the recorded layout";
     assert_eq!(plan.vet(&recorded(standing), &shard), Err(words.to_owned()));
     let sized = |keys_max, object_bytes| {
         let config = Config {
@@ -1136,7 +1135,7 @@ fn a_volume_of_two_entries_a_key_is_refused_with_the_keys_that_plan_its_layout_w
         };
         planned(&config).expect("the sizing plans")
     };
-    let raised = sized(2 * 1024 - 32, 253_888);
+    let raised = sized(2 * 1024 - 64, 253_888);
     assert_eq!(raised.vet(&recorded(standing), &shard), Ok(()));
     let counts = (
         raised.storage.volume().slot_count,
@@ -1147,15 +1146,13 @@ fn a_volume_of_two_entries_a_key_is_refused_with_the_keys_that_plan_its_layout_w
     let two_a_key = |keys: u64| super::layout(keys, 507_904, 0).expect("the layout");
     assert_eq!(two_a_key(1024), standing);
     let ways = [
-        (16, None),
-        (17, Some(2)),
-        (48, Some(64)),
-        (49, None),
-        (64, None),
+        (32, None),
+        (33, Some(2)),
+        (64, Some(64)),
         (65, None),
         (255, None),
-        (256, Some(480)),
-        (917_504, Some(1_834_976)),
+        (256, Some(448)),
+        (917_504, Some(1_834_944)),
     ];
     let none = "; no `keys_max` plans the recorded layout at this `object_bytes`";
     for (keys, way) in ways {
@@ -1846,17 +1843,17 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     };
     let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 13, min_free_slots: 32, retired_units: 6, apart_units: 27, read_units: 3, \
+        Some(VolumeWatermarks { low_units: 13, min_free_slots: 64, retired_units: 6, apart_units: 27, read_units: 3, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 32, retired_units: 10, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 64, retired_units: 10, apart_units: 45, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
     // The free-slot floor alone differs.
     let (wide, _) = sized(4, 24 << 10);
-    let floor = storage_watched_over(40, |_| {
+    let floor = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
             low_units: 29,
-            min_free_slots: 33,
+            min_free_slots: 65,
             retired_units: 14,
             apart_units: 63,
             read_units: 7,
@@ -1864,17 +1861,17 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 33, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 29, min_free_slots: 65, retired_units: 14, apart_units: 63, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 32, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 29, min_free_slots: 64, retired_units: 14, apart_units: 63, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&floor), Err(words.to_owned()));
     // The retired allowance alone differs.
     let (four, _) = sized(4, 16 << 10);
-    let allowance = storage_watched_over(40, |_| {
+    let allowance = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
             low_units: 21,
-            min_free_slots: 32,
+            min_free_slots: 64,
             retired_units: 15,
             apart_units: 45,
             read_units: 5,
@@ -1882,16 +1879,16 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 32, retired_units: 15, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 64, retired_units: 15, apart_units: 45, read_units: 5, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 32, retired_units: 10, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 64, retired_units: 10, apart_units: 45, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(four.owner(&allowance), Err(words.to_owned()));
     // The low-unit mark alone differs.
-    let low = storage_watched_over(40, |_| {
+    let low = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
             low_units: 30,
-            min_free_slots: 32,
+            min_free_slots: 64,
             retired_units: 14,
             apart_units: 63,
             read_units: 7,
@@ -1899,9 +1896,9 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 30, min_free_slots: 32, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 30, min_free_slots: 64, retired_units: 14, apart_units: 63, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 32, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 29, min_free_slots: 64, retired_units: 14, apart_units: 63, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&low), Err(words.to_owned()));
 }
@@ -2007,7 +2004,7 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         policy.q_cap,
         policy.extent_words,
     );
-    assert_eq!(bounds, (2_081, 2_081, 2_081, 2_081));
+    assert_eq!(bounds, (2_113, 2_113, 2_113, 2_113));
     // A pass starts 60 seconds behind the last pass's start and writes a unit each 100 microseconds, one round of
     // the serve loop, under a headroom of the start's budget's size, 2^30 bytes.
     let paced = (
@@ -2520,9 +2517,9 @@ fn a_plan_of_a_larger_object_starts_warm_over_the_volume_of_a_plan_of_the_equal_
         small.expect("twelve keys of 16 KiB plan"),
         large.expect("twelve keys at the limit plan"),
     );
-    assert_eq!(small.layout().entries, 24);
+    assert_eq!(small.layout().entries, 12 + 64);
     let floor = large.storage.volume().maintenance;
-    assert_eq!(floor.map(|marks| marks.min_free_slots), Some(24 - 12 + 2));
+    assert_eq!(floor.map(|marks| marks.min_free_slots), Some(64));
     let volume = Volume::fresh(&small, filling.volume_bytes);
     let record = VolumeRecord {
         layout: small.layout(),
@@ -2632,7 +2629,7 @@ fn an_owner_from_a_plan_of_a_smaller_volume_than_its_device_writes_nothing_past_
 }
 
 #[test]
-fn an_owner_from_a_plan_of_eight_keys_keeps_six_of_ten_objects_at_rest() {
+fn an_owner_from_a_plan_of_eight_keys_keeps_eight_of_ten_objects_at_rest() {
     const OBJECTS: u8 = 10;
     let config = Config {
         keys_max: 8,
@@ -2640,7 +2637,7 @@ fn an_owner_from_a_plan_of_eight_keys_keeps_six_of_ten_objects_at_rest() {
     };
     let plan = planned(&config).expect("eight keys plan");
     let floor = plan.storage.volume().maintenance;
-    assert_eq!(floor.map(|marks| marks.min_free_slots), Some(16 - 8 + 2));
+    assert_eq!(floor.map(|marks| marks.min_free_slots), Some(64));
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published, mut idle) = (None, 0_u8, 0_u32);
@@ -2673,7 +2670,7 @@ fn an_owner_from_a_plan_of_eight_keys_keeps_six_of_ten_objects_at_rest() {
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
         removed,
-        Some((4, 0)),
+        Some((2, 0)),
         "maintenance evicts for the free-slot floor alone"
     );
     let served = |kept: &(Fetched, Vec<u8>)| *kept == (Fetched::Complete, object.clone());
@@ -2681,7 +2678,7 @@ fn an_owner_from_a_plan_of_eight_keys_keeps_six_of_ten_objects_at_rest() {
     let missed = fetched
         .iter()
         .filter(|(outcome, _)| *outcome == Fetched::Missing);
-    assert_eq!((kept, missed.count()), (6, 4));
+    assert_eq!((kept, missed.count()), (8, 2));
 }
 
 /// The delta region's ceiling holds a full journal's replay inside the start's budget beside the warm attach's
@@ -2704,9 +2701,9 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         object_bytes: 1 << 10,
         ..configured()
     };
-    let plan = planned(&sized(1_834_976)).expect("the sizing plans");
+    let plan = planned(&sized(1_834_944)).expect("the sizing plans");
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
-    let (_, words) = refusal(&sized(1_834_977));
+    let (_, words) = refusal(&sized(1_834_945));
     assert!(words.starts_with(over), "{words}");
     let layout = plan.layout();
     let (entries, blocks) = (layout.entries, delta_blocks(&layout));
@@ -2798,9 +2795,9 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         keys_max,
         ..configured()
     };
-    let (_, words) = refusal(&sized(917_505));
+    let (_, words) = refusal(&sized(1_834_945));
     assert!(words.contains("EngineBudgetExceeded"), "{words}");
-    let plan = planned(&sized(917_504)).expect("the largest sizing plans");
+    let plan = planned(&sized(1_834_944)).expect("the largest sizing plans");
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     let pools = plan.dataplane().arena.validate();
@@ -2972,13 +2969,13 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         keys_max,
         ..configured()
     };
-    let over = planned_on(&sized(1_834_977), DeviceKind::Nvme).expect_err("one key more");
+    let over = planned_on(&sized(1_834_945), DeviceKind::Nvme).expect_err("one key more");
     assert!(over.refusal.contains("EngineBudgetExceeded"), "{over}");
     let Composed {
         plan,
         storage,
         arena,
-    } = Composed::over(&sized(917_504), &mapped(DeviceKind::Nvme));
+    } = Composed::over(&sized(1_834_944), &mapped(DeviceKind::Nvme));
     let bytes = configured().volume_bytes;
     let config = SimConfig {
         seed: 7,
@@ -3188,7 +3185,7 @@ fn the_residents_reach_the_key_count_while_puts_of_new_keys_go_on() {
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(outcomes, [UploadOutcome::Published; PUTS]);
     assert_eq!(most, 6);
-    assert_eq!(rest, Some((6, 32, 0, 18, 0)));
+    assert_eq!(rest, Some((6, 64, 0, 18, 0)));
 }
 
 #[test]
@@ -3262,13 +3259,13 @@ fn two_puts_at_once_on_a_full_cache_take_a_slot_each_and_a_third_beside_them_is_
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
     assert_eq!(exit, Exit::Stopped);
-    assert_eq!(full, Some((6, 32, 0, 0, 0)));
-    assert_eq!(least, 30);
-    assert_eq!(held, Some((4, 32, 0, 2, 0)));
+    assert_eq!(full, Some((6, 64, 0, 0, 0)));
+    assert_eq!(least, 62);
+    assert_eq!(held, Some((4, 64, 0, 2, 0)));
     let pressure = UploadOutcome::Failed(Status::RequestPressure);
     assert_eq!(refused, Some(pressure));
     assert_eq!(ends, [Some(UploadOutcome::Published); 2]);
-    assert_eq!(rest, Some((6, 32, 0, 2, 0)));
+    assert_eq!(rest, Some((6, 64, 0, 2, 0)));
 }
 
 #[test]
@@ -3346,10 +3343,10 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(ends, [UploadOutcome::Published; 10]);
     let rests = [
-        (6, 32, 0, 1, 0),
-        (5, 33, 0, 2, 0),
-        (5, 33, 0, 2, 1),
-        (6, 32, 0, 2, 1),
+        (6, 64, 0, 1, 0),
+        (5, 65, 0, 2, 0),
+        (5, 65, 0, 2, 1),
+        (6, 64, 0, 2, 1),
     ];
     assert_eq!(reads, rests);
     let served = [
@@ -3369,12 +3366,15 @@ fn answer_late(round: &Round<'_, '_>, late_us: u64) {
 }
 
 /// Returns the PUT outcomes of two clients on a full cache and the fewest free slots read during their PUTs.
+/// With `warm`, the harness cuts power after the fill, when the journal is at rest. Clients start PUTs on the
+/// 400th round after the restart detects a checkpoint session change.
 fn back_to_back(
     config: &Config,
     late_us: u64,
     body: usize,
-    each: usize,
+    (each, warm): (usize, bool),
 ) -> (Vec<UploadOutcome>, usize) {
+    const HOUR_MS: u32 = 3_600_000;
     let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let keys = config.keys_max as usize;
@@ -3384,33 +3384,12 @@ fn back_to_back(
         key[1] = (n >> 8) as u8;
         key
     };
-    let (mut open, mut filled, mut fill, mut idle) = (false, 0_usize, None, 0_u32);
     let (mut uploads, mut names, mut next) = ([None, None], [0_usize; 2], keys);
-    let (mut ends, mut done, mut least, mut rounds) = (Vec::new(), [0_usize; 2], usize::MAX, 0_u32);
-    let script = &mut |round: &mut Round<'_, '_>| {
-        answer_late(round, late_us);
-        if !open {
-            let record = volume.shard();
-            open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
-            rounds += 1;
-            assert!(rounds < 4_000, "the suffix never opened");
-            return;
-        }
-        if filled < keys {
-            let key = (named(filled + 1), 0);
-            match put(&mut round.clients[0], &mut fill, key, &object, round.now).0 {
-                None => {}
-                Some(UploadOutcome::Published) => filled += 1,
-                Some(other) => panic!("a PUT of the fill ended {other:?} behind {filled}"),
-            }
-            return;
-        }
-        idle += 1;
-        if idle < 400 {
-            return;
-        }
+    let (mut ends, mut done, mut least) = (Vec::new(), [0_usize; 2], usize::MAX);
+    let refused = UploadOutcome::Failed(Status::ObjectPressure);
+    let mut puts = |round: &mut Round<'_, '_>| {
         least = least.min(domain(round).1);
-        if done == [each; 2] {
+        if done == [each; 2] || (warm && ends.last() == Some(&refused)) {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -3423,14 +3402,72 @@ fn back_to_back(
                 names[peer] = next;
             }
             let key = (named(names[peer]), 0);
-            let end = put(client, &mut uploads[peer], key, &object, round.now).0;
+            let upload = &mut uploads[peer];
+            let end = put_for(client, upload, key, (&object, HOUR_MS), round.now).0;
             done[peer] += usize::from(end.is_some());
             ends.extend(end);
         }
     };
+    let (mut open, mut filled, mut fill, mut idle) = (false, 0_usize, None, 0_u32);
+    let (mut rounds, mut cut) = (0_u32, None::<Volume>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        answer_late(round, late_us);
+        if !open {
+            open = opened(&volume);
+            rounds += 1;
+            assert!(rounds < 4_000, "the suffix never opened");
+            return;
+        }
+        if filled < keys {
+            let key = (named(filled + 1), 0);
+            let client = &mut round.clients[0];
+            match put_for(client, &mut fill, key, (&object, HOUR_MS), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => filled += 1,
+                Some(other) => panic!("a PUT of the fill ended {other:?} behind {filled}"),
+            }
+            return;
+        }
+        idle += 1;
+        if idle < 400 || cut.is_some() {
+            return;
+        }
+        if !warm {
+            puts(round);
+        } else if journal_at_rest(round) {
+            round.control.cut(7);
+            cut = Some(volume.copied());
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, true), script);
-    assert_eq!(exit, Exit::Stopped);
+    let Some(cut) = cut else {
+        assert_eq!(exit, Exit::Stopped);
+        return (ends, least);
+    };
+    let session = |volume: &Volume| volume.shard().checkpoint.map(|named| named.session);
+    let before = session(&cut);
+    let (mut open, mut idle, mut rounds) = (false, 0_u32, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        answer_late(round, late_us);
+        if !open {
+            open = session(&cut) != before;
+            rounds += 1;
+            assert!(
+                rounds < CEILING_ROUNDS + 1_000,
+                "the restart named no checkpoint"
+            );
+            return;
+        }
+        idle += 1;
+        if idle >= 400 {
+            puts(round);
+        }
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, loaded) = tenure(&plan, config.volume_bytes, restart, (2, true), script);
+    assert_eq!((exit, loaded), (Exit::Stopped, true));
     (ends, least)
 }
 
@@ -3448,7 +3485,7 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
         let mut out = Vec::new();
         for body in bodies {
             for late_us in delays {
-                let (ends, least) = back_to_back(&config, *late_us, *body, each);
+                let (ends, least) = back_to_back(&config, *late_us, *body, (each, false));
                 let count = |end| ends.iter().filter(|ended| **ended == end).count();
                 let published = count(UploadOutcome::Published);
                 let journal = count(UploadOutcome::Failed(Status::ObjectPressure));
@@ -3468,6 +3505,27 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
     let out = rows(100, &[4_096, 253_888], &[250, 500, 1_000, 2_000]);
     assert_eq!(out, [2, 4, 4, 4, 2, 2, 2, 12]);
     assert_eq!(rows(380, &[253_888], &[2_000]), [30]);
+}
+
+#[test]
+fn two_clients_puts_of_the_largest_size_through_a_warm_tenure_s_journal_are_refused_no_slot() {
+    let config = Config {
+        keys_max: 256,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    assert_eq!(delta_blocks(&plan.layout()), 1027);
+    let spare = plan.storage.volume().slot_count - 256;
+    let (ends, least) = back_to_back(&config, 2_000, 253_888, (700, true));
+    let published = (ends.iter())
+        .take_while(|end| **end == UploadOutcome::Published)
+        .count();
+    let bound = UploadOutcome::Failed(Status::ObjectPressure);
+    let behind = &ends[published..];
+    assert!(behind.iter().all(|end| *end == bound), "{behind:?}");
+    assert!(published > 700 && !behind.is_empty(), "{published}");
+    assert_eq!(spare - least, 39);
 }
 
 #[test]
@@ -3509,12 +3567,12 @@ fn of_keys(keys: u64) -> (Config, Plan) {
 fn a_full_shard_of_each_sizing_passes_a_chain_in_under_one_placement_in_a_million() {
     use crate::index::tail_above;
     let rows = [
-        (1_024_u64, 2_048_usize, 512_usize, 1_usize),
-        (7_168, 14_336, 2_048, 1),
-        (7_169, 14_338, 4_096, 2),
-        (14_336, 28_672, 4_096, 2),
-        (229_376, 458_752, 65_536, 2),
-        (917_504, 1_835_008, 262_144, 2),
+        (1_984_u64, 2_048_usize, 512_usize, 1_usize),
+        (14_272, 14_336, 2_048, 1),
+        (14_273, 14_337, 4_096, 2),
+        (28_608, 28_672, 4_096, 2),
+        (458_688, 458_752, 65_536, 2),
+        (1_834_944, 1_835_008, 262_144, 2),
     ];
     for (keys, slots, base, depth) in rows {
         let (_, plan) = of_keys(keys);
@@ -3580,7 +3638,7 @@ impl Requests {
 
 #[test]
 fn a_chain_of_chosen_keys_takes_puts_past_28_pairs_and_refuses_them_at_42() {
-    let (config, plan) = of_keys(7_169);
+    let (config, plan) = of_keys(14_273);
     let keys = chained(&plan, HASH_PAIRS[0], 43);
     let object = |n: usize, version: u64| [vec![n as u8; 2048], vec![version as u8; 2048]].concat();
     let put = |n: usize, version: u64| (keys[n], version, object(n, version));
@@ -3623,7 +3681,7 @@ fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suff
             READER_CAPTURE.set(false);
         }
     }
-    let (config, plan) = of_keys(7_169);
+    let (config, plan) = of_keys(14_273);
     let object = |n: usize| vec![n as u8 + 1; 4096];
     let arms = [true, false].map(|stated| [29_usize, 15, 0].map(|early| (stated, early)));
     for (stated, early) in arms.into_iter().flatten() {
@@ -3699,11 +3757,11 @@ const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const GUARD: &str = "the warm load's guard for ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
-    (4 * KIB, 766_961),
-    (64 * KIB, 766_961),
-    (super::OBJECT_LIMIT, 766_961),
+    (4 * KIB, 1_533_858),
+    (64 * KIB, 1_533_858),
+    (super::OBJECT_LIMIT, 1_533_858),
 ];
-const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [14; 3];
+const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
 const START_COVERAGE_ENTRIES: usize = 3_670_015;
 const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
@@ -3754,9 +3812,9 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
 fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_the_engine_budget_and_none_of_one_more()
  {
     let largest = [
-        (1 << 30, KIB, 917_504),
-        (TIB, 4 * KIB, 766_961),
-        (TIB, super::OBJECT_LIMIT, 766_961),
+        (1 << 30, KIB, 1_834_944),
+        (TIB, 4 * KIB, 1_533_858),
+        (TIB, super::OBJECT_LIMIT, 1_533_858),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);

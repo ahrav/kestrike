@@ -3,7 +3,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX};
+use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::Layout;
@@ -13,7 +13,7 @@ use crate::failover::zone_loop::config::{
 };
 use crate::host::config::{CLIENTS_MAX, Client, Config, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
-use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits};
+use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges};
 
@@ -39,10 +39,10 @@ fn client(host: u8) -> Client {
 fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized_storage() {
     let keys_bind = sized(GIB, 1024, 253_888);
     let layout = Layout {
-        units: 1144,
+        units: 1148,
         slots: 4,
-        slot_units: 27,
-        entries: 1056,
+        slot_units: 28,
+        entries: 1088,
     };
     assert_eq!((keys_bind.layout, keys_bind.delta_blocks), (layout, 1027));
     assert_eq!((keys_bind.rest, keys_bind.placed_bytes), (1024, 253_952));
@@ -54,22 +54,6 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
 
     let units_bind = sized(GIB, 8192, 253_888);
     assert_eq!(units_bind.rest, 4126);
-
-    let five_extents = sized(GIB, 64, 1 << 20);
-    let layout = Layout {
-        units: 320,
-        slots: 4,
-        slot_units: 13,
-        entries: 480,
-    };
-    assert_eq!(
-        (five_extents.layout, five_extents.delta_blocks),
-        (layout, 259)
-    );
-    assert_eq!(
-        (five_extents.rest, five_extents.placed_bytes),
-        (64, 253_952)
-    );
 }
 
 #[test]
@@ -94,9 +78,9 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 1_830_661, 20_000).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_830_629, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, SIZING);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438760 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438784 }; \
         the engine budget is the plan's and no key sets it";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -105,7 +89,10 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             1024,
             u64::MAX,
             &["object_bytes"][..],
-            "the largest object passes its type",
+            "the largest object of 18446744073709551615 bytes passes its limit of 253888 bytes: an owner \
+             caches objects of one extent, whose payload of 253952 bytes holds an object with the 64 bytes \
+             of its metadata; set object_bytes to the limit, and over a volume that a larger value laid out \
+             set keys_max to the volume record's entries less 64",
         ),
         (
             GIB,
@@ -119,7 +106,7 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             0,
             4096,
             &SIZING[..],
-            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 32 }",
+            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }",
         ),
     ] {
         let refused = Sizing::of(volume, keys, object).unwrap_err();
@@ -314,7 +301,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let metadata = plan.storage.metadata_cap() as u64;
     let (one, two) = (EXTENT_PAYLOAD - metadata, EXTENT_PAYLOAD - metadata + 1);
     let entries = |object| sized(GIB, 1024, object).layout.entries;
-    assert_eq!((entries(one), entries(two)), (1024 + 32, 2 * (1024 + 32)));
+    assert_eq!(entries(one), 1024 + 64);
+    let larger = Sizing::of(GIB, 1024, two).unwrap_err();
+    assert_eq!(larger.keys, ["object_bytes"]);
     page.states(&format!(
         "The largest object an owner stores is {} bytes, metadata and body together,",
         grouped(EXTENT_PAYLOAD)
@@ -323,16 +312,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "An `object_bytes` of {} leaves room for the {metadata} bytes of the metadata cap.",
         grouped(one)
     ));
-    let spanning = most_keys(16 * GIB, 1 << 20);
-    assert_eq!(
-        sized(16 * GIB, spanning, 1 << 20).placed_bytes,
-        EXTENT_PAYLOAD
-    );
-    page.states(&format!(
-        "with fewer keys: {} on 16 GiB at {} bytes.",
-        grouped(spanning),
-        grouped(1 << 20)
-    ));
+    assert_eq!(sized(GIB, 1024, one).placed_bytes, EXTENT_PAYLOAD);
+    page.states("The plan refuses a larger `object_bytes`, and its refusal names the limit.");
 
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
@@ -455,6 +436,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(pages as u64),
         FENCE_SPAN_US / 1_000_000
     ));
+    let (ceiling, pages) = (coverage_ceiling(), pages as u64);
+    page.states(&format!(
+        "refuses pages that take more than {} entries",
+        grouped(ceiling)
+    ));
+    page.states(&format!(
+        "`(C_page - {}) / {ENTRY_LEN}` rounded down, stays at or under it, so {} pages hold at most {} \
+         entries each",
+        page_len(0),
+        grouped(pages),
+        grouped(ceiling / pages)
+    ));
+    assert!(pages * (ceiling / pages + 1) > ceiling);
+    page.states(&format!(
+        "at most 208 bytes an entry by the sizes of those types, {} bytes at the ceiling",
+        grouped(208 * ceiling)
+    ));
 
     page.states(&format!(
         "The loop admits {ATTACH_STARTS_PER_WINDOW} new attach starts in {} s, and a shard that has no \
@@ -467,7 +465,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let (small, large) = (sized(4 * GIB, 1024, 4096), sized(64 * GIB, 1024, 253_888));
     assert_eq!(small.layout, large.layout);
-    assert_ne!(small.layout, sized(4 * GIB, 1024, two).layout);
     assert_ne!(small.layout, sized(4 * GIB, 1025, 4096).layout);
     page.states("The new volume takes the shard's `layout` of the directory file");
     page.states(
@@ -476,12 +473,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let spare = u64::from(example.layout.entries) - most_keys(64 * GIB, 20_000);
     page.states(&format!(
-        "The layout's `entries` are `keys_max` and {spare} more for each extent of `object_bytes`"
+        "The layout's `entries` are `keys_max` and {spare} more: on a full cache those slots stay free"
     ));
-    assert_eq!(
-        u64::from(sized(GIB, 400, two).layout.entries),
-        2 * (400 + spare)
-    );
+    assert_eq!(spare, 64);
     page.states("so more of them rest, up to `keys_max`. Each count is the rule's upper bound");
 
     let (wanted, owners) = (200_000_000_u64, 200_000_000_u64.div_ceil(example.rest));

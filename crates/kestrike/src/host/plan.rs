@@ -229,7 +229,7 @@ const CHANGES_A_KEY: u64 = 4;
 /// replay.
 const JOURNAL_MAX: u64 = 1024;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
-const SPARE: u32 = 32;
+const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
@@ -290,6 +290,7 @@ pub const fn budgets() -> u64 {
 }
 const COVERAGE_SHARE: usize = 5;
 
+/// Returns the maximum number of coverage entries that fit in `BUDGET / COVERAGE_SHARE` bytes.
 pub const fn coverage_ceiling() -> u64 {
     const CEILING: usize = loaded_within(BUDGET / COVERAGE_SHARE);
     CEILING as u64

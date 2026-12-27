@@ -34,16 +34,17 @@ An owner's start is planned from three keys of its configuration:
 the owner is sized for: the layout's entries, its delta blocks and the floor
 of free slots follow from it. Maintenance evicts down to the lesser of
 `keys_max` and the objects that the volume's units hold. The layout's
-`entries` are `keys_max` and 32 more for each extent of `object_bytes`: on a
-full cache those slots stay free, and a PUT takes one while the slot of the
-object it evicts waits for the journal's block.
+`entries` are `keys_max` and 64 more: on a full cache those slots stay free,
+and a PUT takes one while the slot of the object it evicts waits for the
+journal's block.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817644 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
-line `rest` gives the most objects that rest, its line `engine` the engine
+line `rest` gives the most objects that rest, each counted at
+`placed_bytes`, its line `engine` the engine
 charge beside its budget, and its line `layout` the `units`, `slots`,
 `slot_units` and `entries` of the volume record's layout with its delta
 blocks. For a sizing that the plan refuses it prints the plan's refusal and
@@ -63,14 +64,22 @@ columns. A smaller object takes fewer units, so more of them rest, up to
 volume reaches: free space in separate runs holds fewer, and no volume was
 filled for this page.
 
+Set `object_bytes` to the largest body that arrives and no higher. The owner
+keeps free runs of that size and makes them by evicting its policy's victims
+wherever they lie. On a simulated device, on a volume whose units bind,
+objects of one unit under an `object_bytes` of 65,536 or 253,888 held 69 to
+87 percent of the units on average, and a sixth to two thirds at a trough.
+Where the keys bind with room to spare, or every object is of the largest
+size, the count stood.
+
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,976 | 434,249 | 173,696 | 51,083 | 13,780 |
-| 16 GiB | 1,831,834 | 1,831,834 | 802,903 | 236,144 | 63,717 |
-| 20 GiB | 1,830,660 | 1,830,660 | 1,012,641 | 297,832 | 80,363 |
-| 64 GiB | 1,817,644 | 1,817,644 | 1,817,644 | 976,397 | 263,468 |
-| 256 GiB | 1,760,892 | 1,760,892 | 1,760,892 | 1,760,892 | 1,062,471 |
-| 1 TiB | 1,533,890 | 1,533,890 | 1,533,890 | 1,533,890 | 1,533,890 |
+| 4 GiB | 1,834,944 | 434,249 | 173,696 | 51,083 | 13,780 |
+| 16 GiB | 1,831,802 | 1,831,802 | 802,903 | 236,144 | 63,717 |
+| 20 GiB | 1,830,628 | 1,830,628 | 1,012,641 | 297,832 | 80,363 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,397 | 263,468 |
+| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,471 |
+| 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
   larger volume.** The storage's memory, with its index, is charged to an
@@ -83,12 +92,11 @@ filled for this page.
 - **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
   holds one bit for each object slot and each unit of 4 KiB, and the plan
   holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,023,484,928 bytes plans, and one of 4,096 bytes more is refused.
+  2,199,023,501,312 bytes plans, and one of 4,096 bytes more is refused.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
-  leaves room for the 64 bytes of the metadata cap. A larger `object_bytes`
-  still plans, with fewer keys: 366,341 on 16 GiB at 1,048,576 bytes. The
-  owner then refuses each fill of two extents or more. The command prints
+  leaves room for the 64 bytes of the metadata cap. The plan refuses a
+  larger `object_bytes`, and its refusal names the limit. The command prints
   the size the storage places as `placed_bytes`.
 
 A workload of more objects than one owner rests takes more owners, whatever
@@ -224,19 +232,23 @@ life, and the lower one binds:
   shard record refuses a `B` above 2,400, the most pages whose fence pass
   the rule holds inside 30 s (`fence_fits` in
   `crates/kestrike/src/storage/cache/coverage.rs`).
-- **The start budget.** A warm start charges a copy of the coverage's table
-  to the start budget, beside its other charges (`Planned::of` in
-  `crates/kestrike/src/storage/volume/warm.rs`). The plan holds no page
-  count, so nothing holds that copy to the room the other charges leave
-  (`crates/kestrike/src/host/plan.rs`). Where the budget does not hold it,
-  the volume's attach refuses the start (`AttachError::Envelope`) or the warm
-  load ends unfit (`Volume::refuse_unfit`). This page gives no count for
-  this bound: the room shrinks as the sizing's entries and the journal's
-  blocks grow, and no case holds a figure for it.
+- **The create's ceiling.** The creation of a shard record refuses pages
+  that take more than 3,670,015 entries, whatever `B` and `C_page` give
+  them (`coverage_ceiling` in `crates/kestrike/src/host/plan.rs`): `B` times
+  the entries of a full page, `(C_page - 19) / 48` rounded down, stays at
+  or under it, so 2,400 pages hold at most 1,529 entries each.
 
-So large values of `B` and `C_page` are no safe choice: coverage never
-shrinks, and a shard whose coverage has outgrown the start budget is refused
-at each warm start from then on.
+A warm start charges its budget nothing for the coverage: it reads the
+table through its fencing's own pointer (`WarmSource::new` in
+`crates/kestrike/src/storage/volume/warm.rs`), so a restart and a takeover
+load warm whatever keys the pages hold.
+
+The ceiling bounds memory that no budget holds. Behind its fence an owner
+keeps each entry of its pages in the page's value, in the coverage's table
+and as a mark, and a page that the tenure wrote adds an index of its keys:
+at most 208 bytes an entry by the sizes of those types, 763,363,120 bytes
+at the ceiling, beside the budgets above. A table that grows holds its old
+form beside the new one until the copy ends.
 
 No document names the rate at which a service invalidates distinct keys:
 whoever creates a shard needs that figure first.
@@ -291,11 +303,11 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,644
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,560 objects, under 4 percent of the workload.
+1 TiB rest 6,135,432 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
@@ -312,7 +324,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,644 objects takes at least 1,770 tenures, and 1,827 where each rolls
+  1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction: 2 changes an object, so 513 PUTs fill a tenure's blocks.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
