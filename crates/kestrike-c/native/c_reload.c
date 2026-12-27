@@ -104,11 +104,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	/*
-	 * The two signals a write can raise whose default action ends the
-	 * process, and the two a manager and a terminal send, are ignored ahead
-	 * of the start: the program ends by itself, behind its stop.
+	 * The three signals a write can raise, and the two a manager and a
+	 * terminal send, are ignored ahead of the start: the program ends by
+	 * itself, behind its stop. The default action of SIGPIPE and of SIGXFSZ
+	 * ends the process. That of SIGTTOU stops it: it answers a line written
+	 * from the background of a terminal that has `TOSTOP` set, as the
+	 * `RELOAD` line of a run started with `&` is, which the program writes
+	 * ahead of its hold.
 	 */
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
+	    signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
 	    signal(SIGTERM, SIG_IGN) == SIG_ERR || signal(SIGINT, SIG_IGN) == SIG_ERR)
 		return 1;
 	library = loaded(&before);

@@ -16,12 +16,13 @@
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
 //!   withdrew with one or the volume shows another build's format to a tenure of shared reach. When the bootstrap
-//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target, a
-//!   volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it, and every other outcome
-//!   yields [`Exit::Held`] at the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn
-//!   that unwinds yields [`Rerun::Unwound`].
+//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target,
+//!   and a volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it. A refused setup step
+//!   yields [`Exit::Fault`], and a turn that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
-//!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
+//!   holds the load's ending, the refusal of an `Unloadable` one, the retention account and the read count. A load
+//!   that ended `Collided` or `MetadataFailed` counts as refused here once its account is decided.
+//!   [`bring_up`] reads them
 //!   ([`Unbrought::refused_load`]). For a refused warm load with `Exit::Held`, [`bring_up`] builds the final status
 //!   from [`Unbrought::refused_load`] and the volume's recovery status ([`held_load_status`]). When
 //!   [`Unbrought::verdict`] returns `Some(Verdict::Drop)`, [`bring_up`] retains the final status for
@@ -33,8 +34,9 @@
 //!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
 //!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
 //!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
-//!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
-//!   nothing.
+//!   that failed on every try comes back in [`Unbrought::unpublished`]. `ended_short` also hands over the
+//!   EARLY-END status that `held_back_status` builds when the volume guard holds back the first format before
+//!   `Live`. Only the listed bring-up outcomes attempt to publish a final status.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -49,6 +51,7 @@
 //!   version field is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a
 //!   whole root of another version included, and a slot that fails its identity reads `Unloadable`; each holds,
 //!   since none shows the format.
+//!   `short_of_live` gives a withdrawn authority's flip request precedence over the root's outcome: `Exit::Retire(flip)`.
 //! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
 //!   the recovered driver registered.
 //! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
@@ -65,19 +68,23 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::agent::PROGRESS_US;
 use super::cause;
-use super::exit::{Exit, Rerun};
+use super::duties::STATUS_US;
+use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{
-    Role, Tenure, hand_over, held_load_status, setup_fault_status, survey, unsupported_status,
+    Role, Tenure, hand_over, held_back_status, held_load_status, setup_fault_status, survey,
+    unsupported_status,
 };
 use super::renewal::Renewal;
+use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
-use crate::failover::report::RecoveryStatus;
+use crate::failover::report::{Ended, Phase, RecoveryStatus};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
@@ -179,7 +186,7 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
     /// What the returned owner reports of a warm load that ended refused ([`Owner::refused_load`]), for the final
     /// status [`held_load_status`] builds while the custody holds the owner; `None` for a bring-up that returned no
-    /// owner or whose load ended otherwise.
+    /// owner or whose load ended otherwise, a `Collided` or `MetadataFailed` load with no decided account included.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
         match &self.custody {
             Custody::Owner(owner) => owner.refused_load(),
@@ -197,6 +204,7 @@ pub struct Handover<'w> {
     pub shard: Shard,
     /// The incarnation's process id and incarnation, as its `Starting` status carried them.
     pub run: Run,
+    pub ended: Option<Ended>,
     /// The status cell of the incarnation's link.
     pub status: &'w StatusCell,
     /// The volume's recovery status as [`recover`](super::recover::recover) or
@@ -311,7 +319,11 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///   with [`SINGLE_REACH_FOREIGN`];
 /// - `MetadataOutcome::ForeignFormat` under any other standing authority parks as [`Exit::Retire`] at the tenure's
 ///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
-/// - every other end is [`Exit::Held`] at that tenure.
+///
+/// When `records` is `None` and `owner.window_basis()` is `Some(Basis::Record)`, `turn_up` returns
+/// `Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()))` before calling `owner.poll(now)`.
+/// When `records.read(owner, now)` returns `Err(error)` and `error != StoreError::Unavailable`, `turn_up` returns
+/// `Rising::Short(Exit::Fault(..))` whose text is the `Debug` form of `StoreClass::from(&error)`.
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
@@ -330,7 +342,7 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// Through `turn_up`, `bring_up` returns [`Exit::Fault`] with the error's `StoreClass` as its text when a turn's due `Renewal::read` returns a `StoreError` other than `StoreError::Unavailable`.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
-    gate: &HostGate,
+    (gate, time): (&HostGate, &time_namespace::Source<'_>),
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
@@ -344,6 +356,9 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
+    if let Err(refused) = time_namespace::check(time) {
+        return Err(outside(tenure, endpoint.transport, refused));
+    }
     let started = start_up(
         gate,
         tenure,
@@ -365,6 +380,7 @@ where
     };
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
+    let mut progress = Progress::behind(held.recovery.started_us());
     let ended = contain(|| {
         loop {
             let now = || {
@@ -372,7 +388,18 @@ where
                 at
             };
             match turn_up(gate, &mut owner, records.as_deref_mut(), now) {
-                Rising::Initializing => {}
+                Rising::Initializing => {
+                    if progress.due(&owner, at) {
+                        let (shard, volume) = (held.shard, held.holder.volume);
+                        let status = Status {
+                            ended: held.ended,
+                            ..Status::idle(shard, volume, held.run, Phase::Recovering)
+                        };
+                        if held.status.publish(status) {
+                            progress.published(&owner, at);
+                        }
+                    }
+                }
                 Rising::Live => break None,
                 Rising::Short(exit) => break Some(exit),
             }
@@ -385,6 +412,31 @@ where
         Err(_) => Exit::Rerun(Rerun::Unwound),
     };
     Err(ended_short(owner, exit, held, at))
+}
+
+fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
+    tenure: Tenure<'a, P, D>,
+    transport: T,
+    refused: time_namespace::Refused,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
+    let Tenure {
+        authority,
+        fencing,
+        disk,
+        arena: _,
+        lineage: _,
+        enrolled,
+        named: unread,
+    } = tenure;
+    let ended = Box::new(Unbrought {
+        exit: Exit::Rerun(Rerun::TimeNamespace),
+        custody: Custody::Driver { disk, transport },
+        unpublished: None,
+        cause: Some(cause::Cause::TimeNamespace(refused)),
+        withheld: None,
+        verdict: None,
+    });
+    unattached((authority, fencing, enrolled, unread), ended)
 }
 
 /// `ended_short` prepares a rise that stopped short of `Live` for its one cold fallback
@@ -434,7 +486,7 @@ where
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
     if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
         (&unbrought.exit, &unbrought.custody)
-        && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
+        && let OpenReason::Clocked(refusal, reason, _) = owner.open_reason()
     {
         let line = clock_line(&held, *target, refusal, reason);
         // A single `write` call limits the sink to one attempt even if it reports `Interrupted`. Dropping the
@@ -449,7 +501,13 @@ where
             return None;
         };
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
-        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+        let held_back =
+            risen.1 == MetadataOutcome::Unformatted && owner.volume_first_format_check().is_some();
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at).or_else(|| {
+            held_back
+                .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
+                .flatten()
+        })
     });
     if falls_back {
         unbrought.withheld = last.map(Box::new);
@@ -471,6 +529,50 @@ pub(crate) enum Rising {
     Short(Exit),
 }
 
+#[derive(Debug)]
+struct Progress {
+    done: u64,
+    due_us: u64,
+    until_us: Option<u64>,
+}
+
+impl Progress {
+    fn behind(started_us: Option<u64>) -> Self {
+        Self {
+            done: 0,
+            due_us: started_us.map_or(0, |started| started.saturating_add(STATUS_US)),
+            until_us: started_us.map(|started| started.saturating_add(PROGRESS_US)),
+        }
+    }
+
+    /// The metadata commands the device answered: those that completed, and the warm reads that ended in the NVMe status Unrecovered Read Error.
+    fn answered<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> u64 {
+        let report = owner.volume_report();
+        report.metadata_done + report.metadata_unreadable
+    }
+
+    fn due<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        at_us: u64,
+    ) -> bool {
+        let renews = self.until_us.is_some_and(|until| at_us <= until);
+        let loading = renews && at_us >= self.due_us && owner.readiness().initializing();
+        loading && Self::answered(owner) > self.done
+    }
+
+    fn published<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        at_us: u64,
+    ) {
+        self.done = Self::answered(owner);
+        self.due_us = at_us.saturating_add(STATUS_US);
+    }
+}
+
 /// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
@@ -479,6 +581,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
+    owner.volume_guard_first_format();
     let enrolled =
         (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
@@ -595,6 +698,9 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Ok(()) => Formatted::Accepted,
         Err(_) => Formatted::Refused,
     };
+    if owner.volume_first_format_held().is_some() {
+        return Formatted::Refused;
+    }
     if owner.volume_label() == Labeled::Shared {
         return formatted(owner.format());
     }
@@ -693,10 +799,18 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
     let single_reach = authority.basis == Some(crate::storage::Basis::Record);
     let foreign = matches!(metadata, MetadataOutcome::ForeignFormat { .. });
+    let replaced = matches!(
+        metadata,
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+    );
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
         _ if stands && foreign && single_reach => Exit::Fault(SINGLE_REACH_FOREIGN.to_owned()),
         _ if stands && foreign => Exit::Retire(target),
+        _ if stands && replaced => Exit::Refused(Refusal::Device {
+            outcome: metadata,
+            tenure: target,
+        }),
         _ => Exit::Held { recovery: target },
     }
 }
@@ -724,9 +838,8 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
 /// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
 /// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
-/// rule. [`Exit::Held`]
-/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
-/// `None` or the tenure's enrollment supplies no read that names the tenure.
+/// rule. For a volume label other than `Labeled::Shared`, `start_up` returns `Exit::Held` at the tenure's target
+/// before any device write if `records` is `None` or the tenure's enrollment supplies no read naming the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -763,7 +876,7 @@ pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
     (budget, records): (&mut EngineBudget, Option<&mut Renewal<'_>>),
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
     P: Platform,
@@ -801,6 +914,27 @@ where
             verdict: None,
         })
     };
+    let enrollment =
+        enrolled.filter(|enrollment| enrollment.read().names_tenure(authority.session()));
+    let unproven =
+        authority.label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
+    if unproven {
+        if let Some(records) = records {
+            records.enroll(None);
+        }
+        let held = Box::new(Unbrought {
+            exit: Exit::Held {
+                recovery: authority.session().target(),
+            },
+            custody: Custody::Driver { disk, transport },
+            unpublished: None,
+            cause: None,
+            withheld: None,
+            verdict: None,
+        });
+        return Err(unattached((authority, fencing, enrollment, named), held));
+    }
+    let enrolled = enrollment;
     if storage.is_issued() {
         let refused = fault(
             "storage: the facade is already issued".to_owned(),
@@ -835,6 +969,12 @@ where
     // shape check's is. Behind the claim the attach disposes of the authority itself.
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
+        let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let later = Volume::shape_ahead(storage, arena, &disk, depth)
+            .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
+            .and_then(|charges| charges.total());
+        let later = later.unwrap_or(0).saturating_add(budget.later());
+        let budget = (&mut *budget, later);
         Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
     }));
     let volume = match attached {
@@ -896,22 +1036,8 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
-    let enrollment = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
-    let unproven =
-        owner.volume_label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
     if let Some(records) = records {
-        records.enroll(enrollment);
-    }
-    if unproven {
-        let recovery = owner.tenure().target();
-        return Err(Box::new(Unbrought {
-            exit: Exit::Held { recovery },
-            custody: Custody::Owner(Box::new(owner)),
-            unpublished: None,
-            cause: None,
-            withheld: None,
-            verdict: None,
-        }));
+        records.enroll(enrolled);
     }
     *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
@@ -1160,6 +1286,7 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   cause named a later tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure
 ///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
+/// - `ended` returns [`Exit::Fault`] for a `Cause::HolderVolume` withdrawal, for a holder of another volume;
 ///
 /// `ended` inlines into its caller.
 #[inline(always)]
@@ -1301,7 +1428,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> String {
     let report = owner.recovery_report();
     let (generation, epoch) = owner.authority_report().tenure;
-    // One allocation holds the line: its labels take about 360 bytes, and its 36 numbers the rest.
+    // One allocation holds the line: its labels take about 370 bytes, and its 37 numbers the rest.
     let mut line = String::with_capacity(1024);
     let _ = write!(line, "recovery g {} a {}", generation.get(), epoch.get());
     let at = |tick: Option<u64>| tick.map_or_else(|| "-".to_owned(), |tick| tick.to_string());
@@ -1319,10 +1446,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let warm = report.warm;
     let _ = write!(
         line,
-        " installed {} omitted {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
+        " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
          suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
         warm.installed,
         warm.omitted,
+        warm.expired,
         warm.failed_units,
         warm.unread_units,
         warm.suffix_damage,
@@ -1361,9 +1489,7 @@ fn clock_line(
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
 /// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's role read names
-/// that role, and [`stand_by`](super::recover::stand_by) holds the work of those two roles, inside the next
-/// incarnation for a standby role (`incarnation::standby`) and in its caller's hands for an unnamed one
-/// ([`Recovery::Waits`](super::recover::Recovery::Waits)). A set `stop` ends the park
+/// that role. A set `stop` ends the park
 /// with [`Exit::Stopped`], and a role read that unwinds ends it with [`Rerun::Unwound`] ([`wait_with`]).
 ///
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed
@@ -1461,6 +1587,9 @@ mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
+#[cfg(test)]
+#[path = "serve_progress_tests.rs"]
+mod progress_tests;
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
 pub(crate) mod record_tests;

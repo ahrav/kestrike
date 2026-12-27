@@ -10,6 +10,10 @@
 //!   Packet paths rely on that single check. A refused construction returns
 //!   the untouched port and its addressing to the caller, who chooses how the
 //!   port stops.
+//! - [`Burst::over`] refuses, ahead of that check, a recovery watch whose
+//!   worker did not start, since no recovery of it could arm its watchdog.
+//!   [`Burst::new`] takes such a watch as it is: the first recovery of a
+//!   burst built so is refused at its arm and loses the link.
 //! - A transmit chain is one header mbuf from the header pool, holding the
 //!   wire headers, the frame headers and any inline pieces, followed by at
 //!   most two payload descriptors, each holding one device reference to a
@@ -375,6 +379,8 @@ enum Unbuilt {
 /// Why burst logic was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BurstError {
+    /// The recovery watch's worker did not start, so no recovery could arm its watchdog.
+    Watch,
     /// The port holds no device lease, or its lease is not the device the header pool serves.
     Port,
     /// A pool is not of the role its argument names or of its siblings' device, the device is not `registration`'s lease, or the header pool's stride has no packet layout.
@@ -466,6 +472,8 @@ pub struct Burst<'a, P: Port> {
     quarantine: Option<Quarantined>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
+    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    recovered: bool,
     report: BurstReport,
 }
 
@@ -488,6 +496,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// [`BurstRefusal`], holding the port and `wire`, before anything is
     /// allocated, with:
     ///
+    /// - [`BurstError::Watch`] when `watch`'s worker did not start, ahead of
+    ///   every other check.
     /// - [`BurstError::Port`] when the port holds no lease or its lease is
     ///   not the header pool's device.
     /// - [`BurstError::Pools`] when the payload or receive pool serves another
@@ -509,7 +519,9 @@ impl<'a, P: Port> Burst<'a, P> {
     ) -> Result<Self, BurstRefusal<'a, P>> {
         let [header, payload, receive] = pools;
         let device = header.device();
-        let error = if port.device_lease().map(DeviceLease::device) != Some(device) {
+        let error = if !watch.started() {
+            Some(BurstError::Watch)
+        } else if port.device_lease().map(DeviceLease::device) != Some(device) {
             Some(BurstError::Port)
         } else if payload.device() != device
             || receive.device() != device
@@ -540,6 +552,8 @@ impl<'a, P: Port> Burst<'a, P> {
     ///
     /// The caller vouches that the pools and `registration` serve the port's
     /// leased device; [`Burst::over`] is the entry point that checks it.
+    /// `new` reads nothing of `watch`: where its worker did not start, the
+    /// burst's first recovery is refused at its arm.
     ///
     /// # Errors
     ///
@@ -613,6 +627,7 @@ impl<'a, P: Port> Burst<'a, P> {
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
             watch,
+            recovered: false,
             report: BurstReport::default(),
         };
         *budget = staged;
@@ -721,11 +736,13 @@ impl<'a, P: Port> Burst<'a, P> {
     /// left them, so it can reach a port whose pending reset no service has
     /// read yet, as a send of the same poll does.
     pub(crate) fn service(&mut self) -> bool {
+        self.recovered = false;
         if self.link != Link::Up {
             return false;
         }
         if self.port.service() == Health::Reset || self.poisoned() {
             self.recover();
+            self.recovered = self.link == Link::Up;
             return false;
         }
         true
@@ -1338,6 +1355,11 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.port.rx_ring()
     }
 
+    /// The report's count of the frames the port returned, which a receive raises ahead of its checks of the frames. A receive that the link, the view or the registration refuses asks the port for none and leaves the count.
+    fn rx_drawn(&self) -> u64 {
+        self.report.received
+    }
+
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.port.egress_exceeded()
     }
@@ -1346,11 +1368,18 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// a reset is pending or a post was uncertain. Otherwise, while the device
     /// holds a transmit segment, a header buffer or a payload descriptor, asks
     /// it to return finished transmits within one turn's budget, whose returns
-    /// release their tokens through the ops.
+    /// release their tokens through the ops. A reclaim whose recovery left the
+    /// link up reads as [`recovered`](Datagrams::recovered) until the next
+    /// reclaim; one whose recovery left the link down or lost does not, since
+    /// its receive and its sends return the transport closed.
     fn reclaim(&mut self) {
         if self.service() {
             self.cleanup();
         }
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

@@ -50,6 +50,10 @@ impl ReceiptError {
             code: error.raw_os_error(),
         }
     }
+
+    pub(super) fn exists(&self) -> bool {
+        self.code == Some(libc::EEXIST)
+    }
 }
 
 impl fmt::Display for ReceiptError {
@@ -80,7 +84,7 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Stalled { id, deadline, .. } => write!(
                 f,
-                "read {id} was still live at its deadline, {deadline} microseconds after the run began, so the volume gave it no verdict within the soak's patience"
+                "read {id} was still live at its deadline, {deadline} microseconds after the run began, so the volume gave it no verdict by that deadline"
             ),
             Self::Missing { key, generation } => write!(
                 f,
@@ -132,7 +136,8 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Metadata { outcome } => write!(
                 f,
-                "the volume's metadata ended {outcome:?}: its bootstrap refused, its format failed, or a metadata write failed for good"
+                "the volume's metadata ended {outcome:?}: {}",
+                metadata_cause(outcome)
             ),
             Self::Withheld => f.write_str(
                 "the volume withheld its readiness while the storage stayed open and the device present",
@@ -147,7 +152,9 @@ impl fmt::Display for SoakFailure {
                 f,
                 "maintenance met a poisoned or busy gate, a malformed table or a contended commit ({contended} counted), or its expiry sweep drew no clock sample (clock unavailable: {clock_unavailable})"
             ),
-            Self::Interrupted => f.write_str("a SIGTERM ended the run before its duration"),
+            Self::Interrupted => {
+                f.write_str("a SIGTERM, SIGINT or SIGHUP ended the run before its duration")
+            }
             Self::Receipt { error, withdrawn } => {
                 write!(f, "a line of the receipt did not reach its file: {error}")?;
                 match withdrawn {
@@ -177,22 +184,26 @@ impl fmt::Display for SoakFailure {
                 }
             }
             Self::Label => f.write_str(
-                "the tenure's label could not be held to this run: the soak store holds no enrolled read of the tenure, its record names another tenure or another writer, a later attempt superseded this one, or its pending label names another format than the volume's",
+                "the tenure's label could not be held to this run: the soak store holds no enrolled read of the tenure, its record names another tenure or another writer, a later attempt superseded this one, its pending label names another format than the volume's, or the store's label record could not be written",
             ),
         }
     }
 }
 
-const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write";
+const KEEP: &str = "keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt";
 
-const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again";
+const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands";
 
-const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. A further run under this store is no remedy: a store that did not format the volume is refused at every run, whatever its session count. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+
+const OTHER_STORE: &str = "this run wrote nothing to the volume: a valid root slot carries another format ID than the label record of the soak store in the state directory's soak-store directory, or that record states that the store formatted no volume. Another store formatted the volume, or this soak-store is an older copy of the store that did, as a restore of the state directory's disk leaves it, or it ended StaleSession at an earlier run, which marked it as a store that formatted no volume. A further run under this store is no remedy: its label refuses the volume at every run. For an older copy, and for a store that ended StaleSession before, restore whole, into an absent soak-store, the copy of this soak-store made behind the last run that opened the volume; a copy made behind a refused run holds the refusal's label. For a volume that another store formatted, run the soak under the state directory whose soak store formatted it. Where neither can be done, or the restored store is refused again, bind a replacement volume into a new state directory. A soak store that an earlier build made holds no label record: its first run under this build adopts the volume where its earlier sessions cover the volume's roots, and a store that is refused once is refused from then on. Where two state directories ever ran on one volume, the first to run under this build keeps it, so run the right one first and move the other aside";
+
+const HELD_BACK: &str = "this run wrote no byte to the volume. On a volume of shared reach it left its registration holding a type-2 (Exclusive Access) reservation, as every run that passed its gate does, and under that reservation the controller refuses the reads and writes of every other host, another owner's hosts among them. Its root slots hold no root of this cache and its first format was held back; the line on standard error that begins `kestrike-soak: the first format was held back:` names the check. One of three checks holds a format back: a 4096-byte block of a root slot that is neither zero nor this build's reset root holds one byte value more than 64 times, or more than 24 times in one of its eight 512-byte sectors, where a 512-byte sector that is all zeros is left out of both counts; a Btrfs or ZFS signature stands in the volume's first 262144 bytes; or a read of a signature place did not complete. The volume can be another owner's, as a mistyped volume ID binds it, so compare the volume in the receipt's run line with the volume meant. Keep the receipt, the volume and its binding as they stand: start no run, release, bind, zeroing or reboot for this volume, and escalate with this failure's lines and the receipt. The escalation can order a zeroing, for the volume meant alone and behind a read of its namespace under the kernel's nvme driver (lsblk -f, blkid -p; a read that finds no signature shows no empty volume): the volume's first 262144 bytes, which hold every place the three checks read, and then a new bind. A format that these checks pass shows no empty volume either: compressed or encrypted data, a short text over random bytes, data that fills whole 512-byte sectors densely and is followed by zeros, as a few sectors of encoded text or a boot sector of dense code with no partition table does, and data that leaves the root slots zero or untouched or lies behind the volume's first 262144 bytes pass them, and blkid -p may name none of these, so the read of the namespace ahead of the bind stays the first guard. A new volume whose unwritten bytes are independent and uniform is held back with a chance of about 8 in 10^16 under a unit of 4096 bytes and 3 in 10^15 under a unit of 16384. A store that stopped inside its own first format asks for no zeroing: its next run formats again. A next run at the same receipt path replaces the receipt at its first write";
 
 macro_rules! format_mismatch {
     ($($tail:literal)?) => {
         concat!(
-            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
+            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for the volume this state directory was bound for, never for one that can be another owner's, and only where its contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
             $(, $tail)?
         )
     };
@@ -203,12 +214,26 @@ macro_rules! rerun {
         concat!(
             "this run proves nothing about the volume",
             $what,
-            " once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+            " once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"
         )
     };
 }
 
 impl SoakFailure {
+    /// A `true` result means the remedy calls for another soak run.
+    pub(crate) fn reruns(&self) -> bool {
+        matches!(
+            self,
+            Self::Inconclusive
+                | Self::Interrupted
+                | Self::NeverServing
+                | Self::Receipt {
+                    withdrawn: None,
+                    ..
+                }
+        )
+    }
+
     pub fn remedy(&self, reach: Reach) -> &'static str {
         let single = reach != Reach::Shared;
         match self {
@@ -216,7 +241,7 @@ impl SoakFailure {
                 rerun!(" past the step at which it stopped: run the soak again")
             }
             Self::Interrupted => {
-                rerun!(" past its SIGTERM: run the soak again for its whole duration")
+                rerun!(" past the signal that ended it: run the soak again for its whole duration")
             }
             Self::NeverServing => {
                 rerun!(", which admitted no fill and no read: run the soak again")
@@ -233,8 +258,9 @@ impl SoakFailure {
                     "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again"
                 }
                 MetadataOutcome::StaleSession => STALE_SESSION,
+                MetadataOutcome::Unformatted => HELD_BACK,
+                MetadataOutcome::OtherDevice if !single => OTHER_STORE,
                 MetadataOutcome::Bootstrapping
-                | MetadataOutcome::Unformatted
                 | MetadataOutcome::Open
                 | MetadataOutcome::SlotUnreadable { .. }
                 | MetadataOutcome::Unsupported { .. }
@@ -270,6 +296,57 @@ impl SoakFailure {
             | Self::Records { .. }
             | Self::Unrenewed { .. }
             | Self::Label => KEEP,
+        }
+    }
+}
+
+fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
+    use crate::storage::GateRefusal;
+    match outcome {
+        MetadataOutcome::Bootstrapping => {
+            "the bootstrap had not ended, waiting for serving authority, probing the root slots, writing its first roots or loading, or a stop or the volume's loss ended it with no evidence of whether a root write landed"
+        }
+        MetadataOutcome::Unformatted => {
+            "both root slots decode invalid, and the volume was not formatted"
+        }
+        MetadataOutcome::Open => {
+            "the volume stood open: both first roots are persisted, or a warm load committed its readiness"
+        }
+        MetadataOutcome::SlotUnreadable { .. } => {
+            "the read of that root slot ended in a failure or a stop, or the command table refused its submit for good"
+        }
+        MetadataOutcome::Unsupported { .. } => {
+            "that root slot holds a block of the encoding version shown, which this build reads as foreign or damaged"
+        }
+        MetadataOutcome::FormatMismatch => {
+            "the root slots hold roots of two formats, or a slot records another layout than this build's"
+        }
+        MetadataOutcome::TiedRoots => {
+            "both root slots hold roots of one generation and root sequence whose other fields differ"
+        }
+        MetadataOutcome::StaleSession => {
+            "a valid root slot holds a session at or above the one this run took from its soak store"
+        }
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder) => {
+            "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation"
+        }
+        MetadataOutcome::Unfenced(_) => {
+            "the attach was refused at its gate for the reason shown, ahead of any command to the medium"
+        }
+        MetadataOutcome::EntropyUnavailable => "the format drew no entropy",
+        MetadataOutcome::MetadataFailed => "a metadata write or the warm load failed for good",
+        MetadataOutcome::Collided => "two restored keys share one fingerprint",
+        MetadataOutcome::ForeignFormat { .. } => {
+            "that root slot holds a whole root of the encoding version shown, which this build refuses, and neither slot holds a root of this build's version: another build formatted the volume"
+        }
+        MetadataOutcome::Unloadable(_) => {
+            "the warm load refused for the reason shown, ahead of any device or record write"
+        }
+        MetadataOutcome::OtherDevice => {
+            "a valid root carries another format ID than the soak store's label, or stands under a soak store that holds no label"
+        }
+        MetadataOutcome::BlankDevice => {
+            "both root slots decode invalid under a committed label of the soak store"
         }
     }
 }
