@@ -2805,7 +2805,8 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     executable(
         &root.join("checkout/scripts"),
         "tool.sh",
-        "case $2 in\n  arm-part) printf '%s\\n' \"$3\" >> \"$REPLIES/read\"; exec bash \"$LAUNCHER\" \"$@\" ;;\n  \
+        "[ \"$2 $4\" != 'cleared pkg-config' ] || exit 1\n\
+         case $2 in\n  arm-part) printf '%s\\n' \"$3\" >> \"$REPLIES/read\"; exec bash \"$LAUNCHER\" \"$@\" ;;\n  \
          *) cat \"$REPLIES/$2\" ;;\nesac\n",
     );
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
@@ -3681,7 +3682,9 @@ fn the_build_refuses_a_tree_whose_name_the_prefix_map_cannot_carry() {
 }
 
 /// The copy of the install script stands two levels below a stand-in launcher, which answers a
-/// word with the bytes of the file of that name under `REPLIES` at exit 0.
+/// word with the bytes of the file of that name under `REPLIES` at exit 0. Each stand-in launcher
+/// of this file answers a `cleared` start of `pkg-config` with exit 1 ahead of that, as on a host
+/// that holds none of the libraries `build` asks for.
 fn under_a_stand_in_launcher(root: &Path) -> PathBuf {
     let native = root.join("checkout/crates/spdk-sys/native");
     std::fs::create_dir_all(&native).unwrap();
@@ -3690,7 +3693,7 @@ fn under_a_stand_in_launcher(root: &Path) -> PathBuf {
     executable(
         &root.join("checkout/scripts"),
         "tool.sh",
-        "cat \"$REPLIES/$2\"\n",
+        "[ \"$2 $4\" != 'cleared pkg-config' ] || exit 1\ncat \"$REPLIES/$2\"\n",
     );
     native.join("install.sh")
 }
@@ -3808,7 +3811,8 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
     executable(
         &root.join("checkout/scripts"),
         "tool.sh",
-        "printf '%s\\n' \"$*\" >> \"$REPLIES/started\"\ncat \"$REPLIES/$2\"\n",
+        "printf '%s\\n' \"$*\" >> \"$REPLIES/started\"\n[ \"$2 $4\" != 'cleared pkg-config' ] || exit 1\n\
+         cat \"$REPLIES/$2\"\n",
     );
     let prefix = "/kestrike-stand-in/prefix";
     let judged = [
@@ -4296,6 +4300,53 @@ fn the_build_stops_before_git_clone_where_a_program_its_build_starts_prints_no_v
                     built.stderr
                 ));
             }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// `build` asks `pkg-config` for the four libraries that `config/meson.build` of the pinned DPDK
+/// looks up and names in the installed `rte_build_config.h`, and stops ahead of the clone at the
+/// first one the host holds. A build that goes on to the clone leaves the refusal to `record`,
+/// behind the whole build, and one that stops on `openssl`, which that file looks up the same way
+/// and every install needs, or on a host that holds none of the four, refuses a build that
+/// `record` accepts.
+#[test]
+fn the_build_stops_before_git_clone_where_pkg_config_finds_a_library_no_record_s_headers_name() {
+    let tree = Tree::new("install-host-libraries");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, "", "");
+    let mut failed = Vec::new();
+    for (held, stops) in [
+        ("libarchive", true),
+        ("libbsd", true),
+        ("jansson", true),
+        ("libpcap", true),
+        ("openssl", false),
+        ("none", false),
+    ] {
+        // The stand-in holds the one library `held` names and answers no other query.
+        executable(
+            &stub,
+            "pkg-config",
+            &std::format!("[ \"$*\" = '--exists {held}' ]\n"),
+        );
+        let built = built(root, held, None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let line = std::format!("install.sh: this host's pkg-config finds {held}, which");
+        let refused = !built.success && !built.cloned && built.stderr.contains(&line);
+        let passed = built.cloned && !built.stderr.contains("this host's pkg-config finds");
+        if stops != refused || stops == passed {
+            failed.push(std::format!(
+                "{held}: cloned {}, success {}: {}",
+                built.cloned,
+                built.success,
+                built.stderr
+            ));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

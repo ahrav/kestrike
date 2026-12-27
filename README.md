@@ -59,7 +59,11 @@ SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
 `pyelftools`): without it the command ends in a Python traceback that names the
-module. Run the command as the user who owns the checkout. `PREFIX` is an
+module. On a host whose `pkg-config` finds `libarchive`, `libbsd`, `jansson` or
+`libpcap`, the command stops ahead of its clone with one line that names the
+library: DPDK names such a library in the install's headers, and the digest of
+those headers is then another than the record's. Run the command as the user
+who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states

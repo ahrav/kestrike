@@ -68,6 +68,14 @@
 # A version read that fails or prints an empty first line stops `build` with
 # a line that names the program.
 #
+# Ahead of the clone as well, `build` asks the host's `pkg-config` for each
+# library of HOST_LIBRARIES_UNRECORDED and stops with a line that names the
+# first one it finds: DPDK's configuration defines one more name in the
+# installed `rte_build_config.h` for a library the host holds, so the
+# install's headers have another digest than a record taken on a host
+# without the library, and `record` refuses the install behind the whole
+# build.
+#
 # `build` runs `configure`, `make` and `make install` as one job in a process
 # group of its own and records the group's id. On HUP, INT or TERM, `build`
 # sends TERM and CONT to that group, then sleeps for 0.1 seconds after each
@@ -168,6 +176,11 @@ MAKE_VARIABLES=(DPDKBUILD_FLAGS=-Denable_driver_sdk=true
 MIDR_EL1=/sys/devices/system/cpu/cpu0/regs/identification/midr_el1
 HOST_PROGRAMS=(meson ninja autoreconf)
 HOST_PROGRAMS_X86_64=(nasm)
+# config/meson.build at DPDK_COMMIT looks each of these up through pkg-config and, where it finds one, defines
+# RTE_HAS_LIBARCHIVE, RTE_USE_LIBBSD, RTE_HAS_JANSSON or RTE_HAS_LIBPCAP in rte_build_config.h, a header that
+# the header digest covers: an install built on a host that holds one of them has another digest than the same
+# build on a host that holds none.
+HOST_LIBRARIES_UNRECORDED=(libarchive libbsd jansson libpcap)
 # Noninteractive Bash sources the file named by BASH_ENV before running scripts/tool.sh. Callers capture the
 # sourced file's stdout along with the tool's stdout.
 TOOL=(command env -u BASH_ENV bash "$CRATE/../../scripts/tool.sh" native-install)
@@ -424,7 +437,7 @@ record_job() {
 
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held machine program programs version status=0 physical map
+  local applied entry new compiler shared held machine program programs version status=0 physical map library
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -462,6 +475,10 @@ build() {
   for program in "${programs[@]}"; do
     version=$("${TOOL[@]}" cleared -- "$program" --version) && [ -n "${version%%$'\n'*}" ] \
       || die "the program $program prints no version, and this build starts it"
+  done
+  for library in "${HOST_LIBRARIES_UNRECORDED[@]}"; do
+    ! "${TOOL[@]}" cleared -- pkg-config --exists "$library" 2>/dev/null \
+      || die "this host's pkg-config finds $library, which DPDK's configuration names in the install's rte_build_config.h, a header the install records' digests cover; remove the development files of $library from this host and run build again"
   done
   for variable in "${MAKE_VARIABLES[@]}"; do
     if [ "$part" = "$NEOVERSE_V3" ] && [[ $variable == DPDKBUILD_FLAGS=* ]]; then

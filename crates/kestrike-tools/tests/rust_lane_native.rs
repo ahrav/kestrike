@@ -214,8 +214,9 @@ fn stand_in_install(lane: &Lane, install: &Path, archives: &[&str]) {
 
 /// `stand_in_pkg_config` writes `pkg-config` into the lane's `bin/`, answering for the install at
 /// `lane.path("install")` where `PKG_CONFIG_LIBDIR` equals `SPDK_PKG_CONFIG_PATH` and exiting 1
-/// elsewhere. It panics unless that path is a shell word that needs no quoting, since the stand-in
-/// prints it bare.
+/// elsewhere. It exits 1 where the words are `--exists` and one of the four libraries that
+/// `install.sh build` asks for ahead of its clone, as on a host that holds none of them. It panics
+/// unless that path is a shell word that needs no quoting, since the stand-in prints it bare.
 fn stand_in_pkg_config(lane: &Lane) {
     let install = lane.path("install");
     shown(&install);
@@ -226,6 +227,8 @@ fn stand_in_pkg_config(lane: &Lane) {
             "#!/usr/bin/env bash\n",
             "[ \"$PKG_CONFIG_LIBDIR\" = \"$SPDK_PKG_CONFIG_PATH\" ] || exit 1\n",
             "case \" $* \" in\n",
+            "  ' --exists libarchive '|' --exists libbsd '|' --exists jansson '",
+            "|' --exists libpcap ') exit 1 ;;\n",
             "  *' --variable=includedir spdk_nvme '*) ;;\n",
             "  *' --variable=includedir libdpdk '*) echo {root} ;;\n",
             "  *' --variable=libdir '*) echo {lib} ;;\n",
@@ -1607,9 +1610,9 @@ fn the_controlled_build_refuses_to_record_where_another_checkout_takes_its_path(
 /// build wrote in its scratch tree ahead of its first read and again ahead of its write, and reads
 /// the lineage from the scratch tree's file. The stand-in `pkg-config`, which `record` starts
 /// between the two comparisons, appends an empty line to the install's `build.txt` on its first
-/// start: the file's lineage lines stay those the build measured, and its bytes are no longer the
-/// ones the build wrote. `build` exits 1 at the second comparison and leaves the record as it
-/// stood.
+/// start behind the `--exists` queries that `build` makes ahead of its clone: the file's lineage
+/// lines stay those the build measured, and its bytes are no longer the ones the build wrote.
+/// `build` exits 1 at the second comparison and leaves the record as it stood.
 #[test]
 fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_comparisons() {
     let lane = Lane::new();
@@ -1640,7 +1643,8 @@ fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_co
         .unwrap_or_else(|error| panic!("{}: {error}", real.display()));
     let marker = lane.path("appended");
     let hook = format!(
-        "#!/usr/bin/env bash\n[ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
+        "#!/usr/bin/env bash\n[ \"$1\" = --exists ] || [ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\n\
+         exec {real} \"$@\"\n",
         marker = shell_word(&marker),
         built = shell_word(&used.join("share/spdk-sys/build.txt")),
         real = shell_word(&real),

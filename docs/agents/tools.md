@@ -5192,7 +5192,18 @@ fails or its first line is empty. SPDK's `configure` runs ISA-L's `autogen.sh`, 
 `autoreconf`; the DPDK build runs `meson`, which starts the first of `ninja`, `ninja-build` and
 `samu` it finds, and the check reads the name `ninja` alone; and on x86-64 ISA-L assembles with
 `nasm`, where the pinned `configure` turns ISA-L off with a warning and goes on unless `nasm -v`
-names version 2.14 or later. A missing `make`
+names version 2.14 or later. Ahead of the clone as well, `build` starts
+`pkg-config --exists LIBRARY` through the word `cleared` for each library of the script's
+`HOST_LIBRARIES_UNRECORDED`, which are `libarchive`, `libbsd`, `jansson` and `libpcap`, and stops
+at the first one that start finds with
+`install.sh: this host's pkg-config finds LIBRARY, which DPDK's configuration names in the install's rte_build_config.h, a header the install records' digests cover; remove the development files of LIBRARY from this host and run build again`.
+`config/meson.build` of the pinned DPDK defines `RTE_HAS_LIBARCHIVE`, `RTE_USE_LIBBSD`,
+`RTE_HAS_JANSSON` or `RTE_HAS_LIBPCAP` in that header for a library its own lookup through
+`pkg-config` finds, and the header digest covers that header: against a record taken on a host
+without the library, `record` refuses the install behind the whole build. A start that fails, as
+on a host with no `pkg-config`, reads as a library the host does not hold. The check leaves two
+lookups of that file to `record`: `libfdt`, which DPDK finds through the compiler, and a
+`libpcap` that has no pkg-config file. A missing `make`
 stops the build behind `configure` with the word's own line,
 `native-install: make cannot be started: <error>`. Behind `make install`,
 `build` refuses a stage that holds, below the prefix `configure` got, an entry other than a link
