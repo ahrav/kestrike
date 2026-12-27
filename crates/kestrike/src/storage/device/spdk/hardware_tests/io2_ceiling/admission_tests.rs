@@ -14,7 +14,7 @@ use super::admission::admission;
 use super::cell_form::{data_opened, supplied};
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::guarded_lock_beside;
-use super::node::{node_of, node_opened, serial_shown, volume_admitted};
+use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
 use crate::storage::CpuSet;
 
 /// A workload that the cell's input check admits, of one weighted class of one block.
@@ -123,6 +123,25 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
             let refused = volume_admitted((step, size), span);
             assert_eq!(refused, Err(refusal.to_owned()), "{step:?}, {size} bytes");
         }
+    }
+}
+
+/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken, and so is each where the caller names none.
+#[test]
+fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
+    let probed = "vol0123456789abcdef";
+    let named = |serial: Option<&str>| {
+        let var = |name: &str| {
+            assert_eq!(name, "KESTRIKE_CELL_ADMITTED_SERIAL");
+            serial.map(OsString::from)
+        };
+        serial_admitted(&var, probed)
+    };
+    assert_eq!(named(None), Ok(()));
+    assert_eq!(named(Some(probed)), Ok(()));
+    let refusal = r#"KESTRIKE_CELL_DEVICE: the volume's serial reads "vol0123456789abcdef", and KESTRIKE_CELL_ADMITTED_SERIAL names another"#;
+    for other in ["vol0123456789abcde0", "vol0123456789abcdef0", ""] {
+        assert_eq!(named(Some(other)), Err(refusal.to_owned()), "{other:?}");
     }
 }
 

@@ -15,7 +15,7 @@ use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted, unmarked};
-use super::node::{node_of, node_opened, volume_admitted};
+use super::node::{node_of, node_opened, serial_admitted, volume_admitted};
 use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
 use super::sums::Sums;
 
@@ -171,6 +171,8 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
+    // The probe is asked with no serial of the caller's, so the volume it read is held to that serial here, ahead of all that a run does to it.
+    serial_admitted(var, &device.serial)?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;

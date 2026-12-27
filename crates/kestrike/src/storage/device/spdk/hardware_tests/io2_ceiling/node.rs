@@ -2,6 +2,7 @@
 //!
 //! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the cell's probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
 
+use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -25,6 +26,19 @@ fn unbound(step: Binding) -> Result<(), String> {
 pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Result<(), String> {
     unbound(step)?;
     cell_form::fitted(bytes, size)
+}
+
+/// Holds the volume that the cell's probe read to the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none takes the volume at the device's name.
+pub(super) fn serial_admitted(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    serial: &str,
+) -> Result<(), String> {
+    match var("KESTRIKE_CELL_ADMITTED_SERIAL") {
+        Some(admitted) if admitted != serial => Err(format!(
+            "KESTRIKE_CELL_DEVICE: the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A node's device number, and whether it is a block device.

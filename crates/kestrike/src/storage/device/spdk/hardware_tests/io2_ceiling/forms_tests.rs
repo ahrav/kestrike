@@ -22,7 +22,12 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 6] = [
+const CURED: [(&str, &str); 7] = [
+    // The probed volume is held to the serial that the caller names.
+    (
+        "volume_admitted((device.step, device.size), inputs.bytes)?;",
+        "serial_admitted(var, &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
+    ),
     // The type of the entry at fio's path is read ahead of its open for data, which runs a device's driver.
     (
         "let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
@@ -52,6 +57,9 @@ const CURED: [(&str, &str); 6] = [
         "named.as_deref().map(str::trim) == Some(number.as_str())",
     ),
 ];
+
+/// The functions that the cures add, which the kind's driver has none of.
+const ADDED: [&str; 1] = ["serial_admitted"];
 
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {
@@ -94,7 +102,7 @@ fn items(source: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The names of `own`'s functions and constants that no one item of `sealed` equals by name and tokens, but for [`CALLS`] and [`CURED`].
+/// The names of `own`'s functions and constants that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`] and [`ADDED`].
 fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     let mut sealed: Vec<_> = sealed.iter().flat_map(|source| items(source)).collect();
     for (_, text) in &mut sealed {
@@ -111,6 +119,7 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     own.into_iter()
         .filter(departed)
         .map(|(name, _)| name)
+        .filter(|name| !ADDED.contains(&name.as_str()))
         .collect()
 }
 
