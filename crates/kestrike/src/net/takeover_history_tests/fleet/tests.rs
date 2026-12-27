@@ -337,6 +337,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage",
         b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record",
         b"fleet-v119-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
+        b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),

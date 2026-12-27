@@ -1575,7 +1575,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended";
+    b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1789,6 +1789,7 @@ pub(crate) struct ExitRecords {
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
     pub(crate) fenced: Option<u64>,
+    pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -3496,10 +3497,11 @@ impl Cell {
             let records = ExitRecords {
                 named: serving.exit_seen.map(|(named, ..)| named),
                 held_by_other: serving.exit_seen.is_some_and(|(_, other, ..)| other),
-                version: serving.exit_seen.map(|(_, _, version, _)| version),
+                version: serving.exit_seen.map(|(_, _, version, ..)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
-                fenced: serving.exit_seen.and_then(|(.., fenced)| fenced),
+                fenced: serving.exit_seen.and_then(|(_, _, _, fenced, _)| fenced),
+                withdrawal: serving.exit_seen.and_then(|(.., withdrawal)| withdrawal),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));

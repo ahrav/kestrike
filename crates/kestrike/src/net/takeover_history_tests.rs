@@ -2694,7 +2694,13 @@ fn capturing_duties<'w, S: Store>(
     duties
 }
 
-type ExitSeen = ((u64, u64), bool, u64, Option<u64>);
+type ExitSeen = (
+    (u64, u64),
+    bool,
+    u64,
+    Option<u64>,
+    Option<crate::failover::serving::Cause>,
+);
 
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
@@ -2798,7 +2804,8 @@ impl<'w> Serving<'w> {
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
         let fenced = fenced_at(&self.records, self.tenure, &record);
-        (named, other, item.version.get(), fenced)
+        let withdrawal = self.owner.authority_withdrawal();
+        (named, other, item.version.get(), fenced, withdrawal)
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.
