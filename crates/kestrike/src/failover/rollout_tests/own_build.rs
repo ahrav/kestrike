@@ -608,6 +608,52 @@ fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_s
     }
 }
 
+#[test]
+fn a_start_of_a_release_that_a_rollback_installed_reads_the_hosts_link_as_that_rollback_does() {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let later = with_row(
+        current,
+        Family::Link,
+        Versions {
+            reads: (link, link + 1),
+            writes: (link + 1, link + 1),
+        },
+    );
+    assert!(
+        compatible(&later, &current, true).is_ok() && compatible(&later, &current, false).is_err()
+    );
+    let third = [0x33; 32];
+    let accepted = (vec![Decision::Accepted], vec![None]);
+    for fresh in [false, true] {
+        let name = format!("the later host's report is fresh at the start: {fresh}");
+        let mut world = solo();
+        world.records.remove(&shard(5));
+        world.entries.remove(&shard(5));
+        world.states.remove(&shard(5));
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(third);
+        let mut release = release(1, NEW);
+        release.formats = vec![(OLD, current), (NEW, current), (third, later)];
+        let mut earlier = gate();
+        let first = tick(&mut earlier, &mut world, vec![rollback_of(release.clone())]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{name}");
+        let mut gate = successor(&earlier, &world);
+        world.later(20);
+        world.hosts.get_mut(&host(2)).unwrap().fresh = fresh;
+        let renewed = tick(&mut gate, &mut world, vec![renewal(A, release.clone(), 1)]);
+        assert_eq!((renewed.decisions, renewed.details), accepted, "{name}");
+        world.later(1);
+        world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+        let read = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "{name}");
+        assert_ne!(read.state, State::Halted, "{name}");
+        world.later(1);
+        let back = tick(&mut gate, &mut world, vec![rollback_of(release)]);
+        assert_eq!((back.decisions, back.details), accepted, "{name}");
+        assert_eq!(gate.halt(), None, "{name}");
+    }
+}
+
 fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
     let current = FormatSet::current();
     let both = |target: FormatSet| vec![(OLD, target), (NEW, target)];

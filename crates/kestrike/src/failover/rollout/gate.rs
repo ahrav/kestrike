@@ -4032,7 +4032,7 @@ impl Gate {
         };
         let wave = authorization.wave;
         let compared = rolls_back(self.commanded(), &release, rollback);
-        if let Err((reason, _)) = own_build(&release, compared) {
+        if let Err((reason, _)) = own_build(&release, rollback && compared) {
             return Decision::Refused(reason);
         }
         let own = FormatSet::current();
@@ -5582,7 +5582,7 @@ fn own_build(release: &Release, rollback: bool) -> Result<(), (Reason, Option<De
 
 fn rolls_back(held: Option<(&Release, bool)>, release: &Release, rollback: bool) -> bool {
     let installed = held.filter(|(held, _)| held.id == release.id);
-    rollback && installed.is_none_or(|(_, mark)| mark)
+    installed.map_or(rollback, |(_, mark)| mark)
 }
 
 fn requests_read(release: &Release, digest: &[u8; 32], own: &FormatSet) -> bool {
@@ -5623,12 +5623,13 @@ fn format_fault(
     let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
         return None;
     };
-    let rollback = rolls_back(held, release, matches!(command, Command::Rollback { .. }));
+    let commanded = matches!(command, Command::Rollback { .. });
+    let rollback = rolls_back(held, release, commanded);
     let Some(target) = release.formats(&release.target) else {
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
     };
-    if let Err((_, Some(unread))) = own_build(release, rollback) {
+    if let Err((_, Some(unread))) = own_build(release, commanded && rollback) {
         return Some(unread);
     }
     let own = FormatSet::current();
