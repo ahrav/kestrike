@@ -2378,7 +2378,8 @@ The record's members, in the order of their names:
 The case exits 0 where the final record is published and its line printed, whatever the two replies are. It
 exits 2, with no record and no copy, for a word outside its form, a code other than `VolumeInUse`, an empty
 or unset one included, a successor that is this host, a volume other than the mappings record's or a
-mappings record that names none of attached reach or does not stand, a held lock, a ledger with no fill to
+mappings record that names none of attached reach or does not stand, a held lock, a last start whose open is
+the gated owner's, a ledger with no fill to
 ask for, and a record that already stands, which it leaves. It exits 1, with no record, where the last
 start's open was refused, where the copy fails, a taken directory name included, which it leaves as it
 stands, where the copied shard record names another active volume, where the product takes the standby, as

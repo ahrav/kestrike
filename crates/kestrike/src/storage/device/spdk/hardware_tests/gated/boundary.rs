@@ -19,7 +19,7 @@ use super::super::cell::measure::tagged;
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::Opening;
+use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::usage;
@@ -543,6 +543,12 @@ pub(super) fn refusing<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(&exercise, &workload)?;
+        if matches!(opening.composition, Composition::Cache { .. }) {
+            let name = record_name("open", last);
+            return Err(format!(
+                "{name} is an open of the gated owner, whose check takes no record of a refused successor"
+            ));
+        }
         let attached = super::super::cell::binding::attached_volume(dir)?;
         if attached.as_deref() != Some(words.volume.as_str()) {
             let name = Reader::name(VOLUME);

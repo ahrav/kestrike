@@ -1037,7 +1037,7 @@ const ATTACHED: &str = "vol-0123456789abcdef0";
 /// the soak store its own draw makes over a mappings record of `kind`, with the tenancy that keeps that
 /// store. Under `DeviceKind::Hdd` the shard record is of `Attached` reach.
 fn alone(kind: crate::bind::DeviceKind, open: Opened) -> (Former, crate::soak::Tenancy) {
-    let mut former = Former::new();
+    let former = Former::new();
     let (base, dir) = (&former.exercise.base, former.setup.state.as_path());
     let opened = OpenRecord {
         open,
@@ -1054,6 +1054,13 @@ fn alone(kind: crate::bind::DeviceKind, open: Opened) -> (Former, crate::soak::T
     let line = open_record(base, 1, &opened);
     state::publish(dir, &record_name("open", 1), line.as_bytes()).unwrap();
     std::fs::remove_file(dir.join(record_name("gated", 1))).unwrap();
+    stored_over(former, kind)
+}
+
+fn stored_over(
+    mut former: Former,
+    kind: crate::bind::DeviceKind,
+) -> (Former, crate::soak::Tenancy) {
     mapped(&former, kind);
     let own = crate::storage::gate_fixture::own();
     let _labelled = crate::storage::device::assume_label(kind);
@@ -1265,6 +1272,22 @@ fn refused_records_both_refusals_the_volume_and_the_probed_line_over_a_store_it_
     assert_eq!((exit, out.as_str()), (2, ""), "a second run");
     assert_eq!((again.asked.len(), former.record()), (0, Some(line)));
     assert_eq!(ledger_lines(&former), filled);
+    assert_eq!(stored(&former), before);
+}
+
+#[test]
+fn refused_exits_2_over_a_gated_open_with_no_copy_and_no_request() {
+    let (former, _tenancy) = stored_over(Former::new(), crate::bind::DeviceKind::Hdd);
+    former.filled(former.acts.acts().len());
+    let (key, version) = asked_key(&former);
+    let (before, lines) = (stored(&former), ledger_lines(&former));
+    let hit = || Ok(held(&former, (key, version)));
+    let mut owner = Owner::answering([hit(), Ok(Replied::Acked), hit()]);
+    let (exit, out) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+    assert_eq!((exit, out.as_str()), (2, ""));
+    assert_eq!((owner.asked.len(), former.record()), (0, None));
+    assert_eq!(copies(&former), Vec::<String>::new(), "no copy");
+    assert_eq!(ledger_lines(&former), lines);
     assert_eq!(stored(&former), before);
 }
 
