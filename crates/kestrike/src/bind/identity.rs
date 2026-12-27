@@ -2809,17 +2809,15 @@ impl Host {
     /// The kernel looks up the names of `base` as spelled ahead of the
     /// entry's, so those are [walked](base_lookups) as the entry's are,
     /// from the thread's root directory or, for a `base` that is not
-    /// absolute, from the
-    /// working directory. Each of their places joins a judgment where it
-    /// lies under the canonical name of `base` or under that judgment's
-    /// origin, so a mount there that holds a
-    /// link on the way to `base` is a candidate for every entry, under the
-    /// place the table prints for the base's mount as under the canonical
-    /// name. A place
-    /// above or beside `base` on that way is no place of an entry's lookup
-    /// and refuses nothing: the tie above holds `base` as spelled to the
-    /// directory the entry's walk starts at, whatever names led there. An
-    /// entry whose own walk passes one of those names is judged by that
+    /// absolute, from the working directory. Each of their places joins a
+    /// judgment where it lies under the canonical name of `base` or under
+    /// that judgment's origin, so a mount there that holds a link on the
+    /// way to `base` is a candidate for every entry, under the place the
+    /// table prints for the base's mount as under the canonical name. A
+    /// place above or beside `base` on that way is no place of an entry's
+    /// lookup and refuses nothing: the tie above holds `base` as spelled to
+    /// the directory the entry's walk starts at, whatever names led there.
+    /// An entry whose own walk passes one of those names is judged by that
     /// walk's places, as the paragraph above states. A `base` whose names
     /// cannot be walked to their end counts as covered.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
