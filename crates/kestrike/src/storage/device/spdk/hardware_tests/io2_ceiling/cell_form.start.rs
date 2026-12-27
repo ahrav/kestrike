@@ -25,6 +25,11 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     }
 }
 
+/// Whether a program with the owner `owner` and the mode `mode` is supplied by root or by the command's user `caller` alone: one of the two owns it, and neither its group nor others can write it. This cell states no such rule, so it is stated here.
+pub(super) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
+    (owner == 0 || owner == caller) && mode & 0o022 == 0
+}
+
 /// Whether an open for data of the entry at `path` is seen while `act` runs. The cases alone call it. This tree's fixtures hold no such watch, so it is stated here.
 pub(super) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
     use std::io::Read;

@@ -22,11 +22,20 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 4] = [
+const CURED: [(&str, &str); 6] = [
     // The type of the entry at fio's path is read ahead of its open for data, which runs a device's driver.
     (
         "let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
         "if !std::fs::metadata(path).ok()?.is_file() { return None; } let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
+    ),
+    // The run starts fio's program as root, so no other account may own it or write it.
+    (
+        "if !meta.is_file() || meta.mode() & 0o111 == 0 || meta.len() > FIO_BYTES",
+        "let caller = unsafe { libc::geteuid() }; let supplied = cell_form::supplied(meta.uid(), meta.mode(), caller); if !meta.is_file() || meta.mode() & 0o111 == 0 || !supplied || meta.len() > FIO_BYTES",
+    ),
+    (
+        r#""a regular file with an execute bit of at most {FIO_BYTES} bytes that the command reads""#,
+        r#""a regular file with an execute bit of at most {FIO_BYTES} bytes that root or the command's user owns, that neither its group nor others can write and that the command reads""#,
     ),
     // The node's type and number are read with no open for data, which could wait on the device under both locks.
     (
@@ -105,7 +114,7 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form. The files are those that the module's root declares beside `cell_form` and the cases. The one name that the copy imports where the measure states it, the lock's, has the measure's value. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
+/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form. The files are those that the module's root declares beside `cell_form` and the cases. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The start form's rule on the supplier of a program is the cell's. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
@@ -136,6 +145,11 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
     let lock = items(&format!("const OWNER_LOCK: &str = {OWNER_LOCK:?};"));
     assert!(items(MEASURE).contains(&lock[0]), "{lock:?}");
+    let rule = |source: &str| {
+        let mut found = items(source).into_iter();
+        (found.find(|(name, _)| name == "supplied")).expect("the rule")
+    };
+    assert_eq!(rule(START), rule(include_str!("../cell/tools.rs")));
     for (own, sealed, from, to, name) in [
         (
             held,
@@ -171,18 +185,20 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of the four items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of the five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["refused", "misplaced", "fitted", "data_opened"]);
+    let held = ["refused", "misplaced", "fitted", "supplied", "data_opened"];
+    assert_eq!(names, held);
     for lacked in [
         "Reader::refused",
         "Reader::misplaced",
         "measure::fitted",
+        "tools::supplied",
         "fixture::data_opened",
     ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");

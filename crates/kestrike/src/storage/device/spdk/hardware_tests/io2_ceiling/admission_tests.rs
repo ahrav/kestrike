@@ -11,7 +11,7 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
-use super::cell_form::data_opened;
+use super::cell_form::{data_opened, supplied};
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::guarded_lock_beside;
 use super::node::{node_of, node_opened, serial_shown, volume_admitted};
@@ -228,6 +228,33 @@ fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
         data_opened(&file, || drop(program(&file))),
         "premise: an open"
     );
+}
+
+/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it and neither its group nor others can write it, and is refused by fio's variable otherwise. No case makes a file of another account, so the owners are asked of the rule itself.
+#[test]
+fn a_program_that_another_account_can_supply_is_refused_as_fio_s() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let file = dir.path().join("fio");
+    std::fs::write(&file, "").unwrap();
+    let refusal = format!(
+        "KESTRIKE_CELL_FIO: {}: a regular file with an execute bit of at most 268435456 bytes that root or the command's user owns, that neither its group nor others can write and that the command reads",
+        file.display()
+    );
+    // The SHA-256 of no bytes.
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let taken = Ok((file.clone(), empty.to_owned()));
+    for (mode, expected) in [
+        (0o755, taken),
+        (0o775, Err(refusal.clone())),
+        (0o757, Err(refusal)),
+    ] {
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        assert_eq!(program(&file), expected, "{mode:o}");
+    }
+    let (root, caller, other) = (0, 1000, 1001);
+    assert!(supplied(root, 0o755, caller) && supplied(caller, 0o755, caller));
+    assert!(!supplied(other, 0o755, caller) && !supplied(other, 0o755, root));
 }
 
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.
