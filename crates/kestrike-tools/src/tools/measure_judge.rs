@@ -276,7 +276,8 @@ file type through that descriptor; refuses a block device that holds fewer bytes
 read by a seek to its end through that descriptor; takes DEVICE from the path by the colon rule above and holds it
 to the rules of form above; refuses where two of --job, --output, --receipt and the name of
 --receipt with .part behind it name one file of one directory, compared by the directory's
-resolved path and the last name, or where one of them exists, syncs the directory of --output
+resolved path and the last name, or where one of them exists, a --receipt that is present already
+among them, syncs the directory of --output
 and the directory of --receipt and refuses the run where one of them is not synced, and makes
 --job with the fio-job
 text, --output empty and the .part name, each by an exclusive create at mode 0644, which the

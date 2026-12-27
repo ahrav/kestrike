@@ -1437,7 +1437,8 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     the path by the colon rule above and holds it to the rules of form above; refuses where two \
     of --job, --output, --receipt and the name of --receipt with .part behind it name one file \
     of one directory, compared by the directory's resolved path and the last name, or where one \
-    of them exists, syncs the directory of --output and the directory of --receipt and refuses \
+    of them exists, a --receipt that is present already among them, syncs the directory of \
+    --output and the directory of --receipt and refuses \
     the run where one of them is not synced, and makes --job with the fio-job text, --output \
     empty and the .part name, each by an exclusive create at mode 0644, which the kernel reduces \
     by the process's umask or, in a directory with a default ACL, sets from 0644 and that ACL in \
@@ -3656,7 +3657,8 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     for sentence in [
         "refuses where two of --job, --output, --receipt and the name of --receipt with .part \
          behind it name one file of one directory, compared by the directory's resolved path and \
-         the last name, or where one of them exists,",
+         the last name, or where one of them exists, a --receipt that is present already among \
+         them,",
         "makes --job with the fio-job text, --output empty and the .part name, each by an \
          exclusive create at mode 0644, which the kernel reduces by the process's umask or, in a \
          directory with a default ACL, sets from 0644 and that ACL in the umask's place;",
@@ -3761,9 +3763,15 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         let run = collected(&dir, &fio, &device, name);
         assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
         assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
-        assert!(!dir.join(format!("{name}.fio")).exists(), "{name}");
+        for made in ["fio", "json", "json.args"] {
+            assert!(
+                !dir.join(format!("{name}.{made}")).exists(),
+                "{name}: {made}"
+            );
+        }
     }
     assert_eq!(read(&dir.join("taken-receipt.receipt")), planted);
+    assert!(!dir.join("taken-receipt.receipt.part").exists());
     scratch.file("taken-job.fio", planted);
     let run = collected(&dir, &fio, &device, "taken-job");
     no_receipt(
