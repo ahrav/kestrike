@@ -107,10 +107,10 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
-    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    ignore_write_signals, in_reach, probed, run, watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, Native, OpsReport,
+    Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
+    StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
+    bring_up, ignore_write_signals, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -607,6 +607,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -642,8 +646,9 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// the body's assertions among them, unwinds out of the bring-up, which
 /// then runs no release stage. Where the start entered its environment's
 /// native initialization, each of these leaves the call only behind the
-/// function's bus mastering shown off, by [`stopped_or_held`]: where it is
-/// not shown, the call neither returns nor unwinds.
+/// function's bus mastering shown off with no request of its own pending,
+/// by [`stopped_or_held`]: where it is not shown, the call neither returns
+/// nor unwinds.
 pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
@@ -716,9 +721,10 @@ pub(super) fn served_under<C>(
 /// The notice of a case's thread that parks because its start ended with
 /// its network function in reach: the one line it attempts ahead of
 /// parking. The line is the same where no clear was made, because no port
-/// showed the start to control the function, and where a clear was made
-/// and did not read back.
-const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and its bus mastering is not shown off";
+/// showed the start to control the function, where a clear was made
+/// and did not read back, and where bus mastering read off and a request
+/// of the function's own stayed pending or could not be read.
+const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
 /// The shared runner's one start over `stages`, with `caller` as the
 /// role's stage, for `body`: it returns the body's value behind a release
@@ -802,6 +808,7 @@ where
             mappings,
             None,
             supervisor,
+            None,
             platform,
             &mut budget,
             caller,
@@ -1018,7 +1025,10 @@ fn check_page_edges(registration: &ArenaRegistration<'_>, arena: &BufferArena<Te
 /// Without traffic, the started port's stop clears and reads back bus
 /// mastering, its proof releases the mempools and retires the lease, the
 /// registration, the port and the environment then end in order, and the
-/// arena's release completes last.
+/// arena's release completes last. The case stops the port itself and
+/// leaves the proof with the port for the release, so that it can print
+/// how long the stop took and what the function's Transactions Pending
+/// read ahead of it.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_port_stops_with_proof_and_tears_down_in_order() {
@@ -1029,8 +1039,42 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         for _ in 0..1_000 {
             assert_eq!(port.service(), crate::native::Health::Running);
         }
+        let pending = pending_ahead_of_stop(port.bdf());
+        let began = Instant::now();
+        let stopped = port.stop();
+        eprintln!(
+            "stop took {:?}; Transactions Pending ahead of it: {pending:?}",
+            began.elapsed()
+        );
+        stopped.expect("the started port's stop is proven");
         port
     });
+}
+
+/// What the function at `bdf` shows of its Transactions Pending bit at this
+/// instant, for the line a case prints ahead of its port's stop: `None`
+/// where the case cannot read it. The read is the case's own, of the
+/// function's `config` as the bind module judges its path, and it writes
+/// nothing: it walks the capability list to the PCI Express capability and
+/// takes the bit of value 0x20 of Device Status, 0x0A bytes into it.
+fn pending_ahead_of_stop(bdf: &str) -> Option<bool> {
+    let path = crate::bind::Host::system().function_config(bdf).ok()?;
+    let config = std::fs::read(path).ok()?;
+    if config.get(6)? & 0x10 == 0 {
+        return None;
+    }
+    let mut at = usize::from(config.get(0x34)? & !3);
+    // The 48 dwords past the header bound a well-formed list.
+    for _ in 0..48 {
+        if at < 0x40 {
+            return None;
+        }
+        if *config.get(at)? == 0x10 {
+            return Some(config.get(at + 0x0A)? & 0x20 != 0);
+        }
+        at = usize::from(config.get(at + 1)? & !3);
+    }
+    None
 }
 
 /// The stages a release of a client's start runs where the start failed
@@ -1059,11 +1103,16 @@ fn started<C: CallerStage<TestPlatform>>(
     lock: &OwnerLock,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
+    // No case that starts through this polls its port or runs a recovery, so the writer takes no line. A
+    // sink would drop the reset log of a case that did.
+    let lines =
+        Handoff::over(std::io::sink(), "hardware-case-lines", 1, 1).expect("a drain thread");
     bring_up(
         config,
         mappings,
         lock,
         Arc::new(Unexpected),
+        &lines,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
         caller,
@@ -1732,8 +1781,15 @@ fn stop_with_put_data_outstanding<'e>(
     assert_eq!(contained.requests(), 0, "no containment before the stop");
     let watchdog = Watchdog::arm(Duration::from_secs(60), contained.clone()).unwrap();
     let mut port = burst.into_port();
+    let pending = pending_ahead_of_stop(port.bdf());
+    let began = Instant::now();
+    let stopped = watched(port.stop(), &watchdog);
+    eprintln!(
+        "stop took {:?}; Transactions Pending ahead of it: {pending:?}",
+        began.elapsed()
+    );
     // The stop's proof stays with the port, for the release to take.
-    match watched(port.stop(), &watchdog) {
+    match stopped {
         Ok(()) => {}
         Err(failure) => {
             let held: Vec<_> = pools.iter().map(|pool| pool.report()).collect();
@@ -2050,6 +2106,10 @@ impl Datagrams<'_> for Slow {
     }
 
     fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
         0
     }
 

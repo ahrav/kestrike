@@ -115,11 +115,13 @@ fn owners_of(
     homes: usize,
     body: impl FnOnce(Owners<'_>),
 ) {
-    owners_under(POLICY, table, seed, slots, (endpoints, homes), body);
+    owners_with(POLICY, &[], table, seed, slots, (endpoints, homes), body);
 }
 
-fn owners_under(
+/// The scene of [`owners_of`], with the fetch and the upload retry interval of each endpoint's client that `retries` names, in endpoint order; an endpoint it names none for keeps the fixtures' intervals.
+fn owners_with(
     policy: SessionPolicy,
+    retries: &[(u64, u64)],
     table: u32,
     seed: u64,
     slots: &[Slot<'_>],
@@ -179,7 +181,10 @@ fn owners_under(
             .collect(),
         routes: routes.clone(),
     };
-    let clients = vec![client_config(0); endpoints];
+    let mut clients = vec![client_config(0); endpoints];
+    for (client, &(fetch, upload)) in clients.iter_mut().zip(retries) {
+        (client.fetch.retry_us, client.upload.retry_us) = (fetch, upload);
+    }
     let config = DriverConfig {
         clients: &clients,
         entries: table,
@@ -477,6 +482,49 @@ fn two_slots() -> [Slot<'static>; 2] {
         shard: shard(SHARDS[at as usize]),
         endpoints: if at == 0 { &[0] } else { &[1] },
     })
+}
+
+/// THE LEAST OVER THE ENDPOINTS: a turn that left an INVALIDATE unsent at each of two endpoints whose clients' intervals differ returns its time plus the lesser interval. Endpoint 0's client holds 3,000 microseconds for both retry intervals and endpoint 1's a fetch retry interval of 1,000, so their intervals are 3,000 and 1,000. Both owners hold a session and then take no turn, and every send call toward either would block. One invalidate of each slot's key is submitted, in each order of the two, and the turn that offers both returns its time plus 1,000. A driver that reads endpoint 0's interval for every endpoint returns its time plus 3,000 in both orders, and one that keeps the interval armed last returns it where endpoint 0's invalidate is offered last.
+#[test]
+fn invalidates_unsent_at_two_endpoints_of_unlike_intervals_wait_the_lesser_interval() {
+    for first in [0, 1] {
+        let retries = [(3_000, 3_000), (1_000, 3_000)];
+        owners_with(
+            POLICY,
+            &retries,
+            ENTRIES,
+            0x1DC,
+            &two_slots(),
+            (2, 2),
+            |mut scene| {
+                scene.launch(0, (SHARDS[0], 1, 0));
+                scene.launch(1, (SHARDS[1], 1, 0));
+                let both = |scene: &Owners<'_>| scene.serves(0) && scene.serves(1);
+                scene.until(400, "both owners serve", both);
+                for cell in &mut scene.cells {
+                    cell.silent = true;
+                    let blocked = crate::net::link::Faults {
+                        would_block: 100,
+                        ..Default::default()
+                    };
+                    cell.net.borrow_mut().set_faults(1, blocked);
+                }
+                scene.round();
+                let asked = Request::Invalidate { low: 0, high: 9 };
+                let ids = [first, 1 - first]
+                    .map(|slot| scene.submit(key(100 + slot), asked, &[], 40_000));
+                let now = scene.now();
+                let next = scene.round();
+                let unsent = ids.map(|id| scene.driver.admitted_us(id));
+                assert_eq!(unsent, [None; 2], "premise: both INVALIDATEs wait unsent");
+                assert_eq!(
+                    next,
+                    Some(now + 1_000),
+                    "with slot {first}'s invalidate first"
+                );
+            },
+        );
+    }
 }
 
 /// What one get, one put and one invalidate of a key's object ended as, each through the driver: the put first, then the get of its bytes, then the invalidate of its version.
@@ -3015,10 +3063,14 @@ fn the_hub_behind_its_turns() {
     assert_eq!(behind, (0, 0), "the hub kept a lease behind its turn");
     b.borrow_mut().inject(0, &[0xB2; 64]);
     assert_eq!(hub.borrow_mut().receive(), 1);
+    // Behind the hub's receive and ahead of either port's own receive, each port reads the three datagrams drawn so far.
+    assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
     assert_eq!(polled(&mut ports[0], &receive), []);
     assert_eq!(polled(&mut ports[1], &receive), [(0xB2, Some(PeerId(0)))]);
     hub.borrow_mut().finish();
     assert_eq!(hub.borrow().strangers(), 0);
+    // Behind the turn's end each port still gives the draws of the hub's two receives, three datagrams over the two links, whichever port was handed them: the ports' own receives and the hub's `finish` left the count. The ports are read directly; the count's helper holds the hub's transport itself in the owner's scenes.
+    assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
 }
 
 #[test]
@@ -3403,7 +3455,7 @@ fn a_handoff_to_the_standby_s_host(former: Former, asks: bool) -> (u64, u64, u64
     let _planted = (!asks).then(|| plant(Plant::NoQuestion));
     let mut read = None;
     let slots = &a_pair_and_one()[..1];
-    owners_under(HOSTED, ENTRIES, 0x7A51, slots, (2, 2), |mut scene| {
+    owners_with(HOSTED, &[], ENTRIES, 0x7A51, slots, (2, 2), |mut scene| {
         scene.launch(0, (SHARDS[0], 1, 0));
         scene.until(400, "the owner serves", |scene| scene.serves(0));
         let now = scene.now();

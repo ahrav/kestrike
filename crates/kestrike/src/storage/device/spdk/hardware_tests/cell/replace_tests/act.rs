@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::*;
 use super::super::owner::{CellRig, Refused, Storages, open};
-use super::super::owner_tests::{all, clean_stop, drive, opened, shape, zero};
+use super::super::owner_tests::{INSTANT, Tight, all, clean_stop, drive, opened, shape, zero};
 use super::super::ops::Outcome;
 use super::super::sim::{Sim, SingleReach};
 use crate::bind::DeviceKind;
@@ -83,6 +83,7 @@ pub(in super::super) struct Served {
 fn reaching<'a>(setup: &'a mut Setup, reach: Reach) -> SingleReach<'a> {
     let pair = crate::storage::gate_fixture::own();
     let lock = &mut setup.lock;
+    let time = Rc::new(std::cell::Cell::new(0));
     SingleReach {
         draw: Box::new(move || crate::soak::tenancy(lock, pair)),
         pair,
@@ -90,7 +91,17 @@ fn reaching<'a>(setup: &'a mut Setup, reach: Reach) -> SingleReach<'a> {
         records: None,
         failed: None,
         closed: 0,
-        turn: None,
+        turn: Some(Box::new(move |volume, _| {
+            let Some(mark) = volume.serving_window().2 else {
+                return;
+            };
+            let now = volume.serving_now();
+            if now <= mark {
+                time.set(now + 1_000_000);
+                let clock = crate::storage::volume_fixture::ServingTime(Rc::clone(&time));
+                volume.set_serving_clock(Box::new(clock));
+            }
+        })),
     }
 }
 
@@ -233,19 +244,14 @@ fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a
         assert_eq!(next.active.as_str(), reached.b.1, "{reach:?}");
         assert_eq!((next.owner, next.reach, next.label), (held.owner, reach, None));
         let written = volume(&setup, reached.b.1).unwrap();
-        let smallest = Layout {
-            units: 24,
-            slots: 3,
-            slot_units: 2,
-            entries: 1,
-        };
-        assert_eq!((written.state, written.layout), (VolumeState::Fresh, smallest));
+        let displaced = volume(&setup, held.active.as_str()).unwrap().layout;
+        assert_eq!((written.state, written.layout), (VolumeState::Fresh, displaced));
         let events: Vec<_> = (written.events.iter())
             .map(|event| (event.kind, event.host, event.era))
             .collect();
         assert_eq!(events, [(EventKind::Attach, held.owner, 2)], "{reach:?}");
-        let former = volume(&setup, reached.a.1);
-        assert!(matches!(former, Err(StoreError::Absent)), "{former:?}");
+        let former = volume(&setup, reached.a.1).unwrap();
+        assert_eq!((former.state, former.shard), (VolumeState::Provisioning, Some(held.shard)));
         let change = changed(&setup.state, 2, &base).unwrap().unwrap();
         let side = |serial: &str, generation, attempts| Side {
             serial: serial.to_owned(),
@@ -270,6 +276,90 @@ fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a
         let judged = opening(Opened::Cold, 2, 1);
         let event = exercise(&base, Event::Replace, Arm::Event);
         assert_eq!(recorded(&event, 2, &judged), Ok(Some(true)), "{reach:?}");
+    }
+}
+
+fn at_generation_2(setup: &mut Setup, reached: &Reached) {
+    mapped(setup, reached, reached.a);
+    served(setup, reached.reach);
+    let own = |held: &Held| Ok((held.generation, held.attempts, "BlankDevice".to_owned()));
+    let stepped = super::super::binding::superseded(&setup.lock, reached.b.1, &own);
+    assert!(stepped.is_ok(), "{stepped:?}");
+    mapped(setup, reached, reached.b);
+}
+
+#[test]
+fn a_store_that_fails_inside_the_wait_or_behind_it_ends_the_open_of_generation_2_at_the_read_bound() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    for behind in [false, true] {
+        let mut setup = Setup::new();
+        at_generation_2(&mut setup, reached);
+        let record = setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+        let moded = record.clone();
+        let mode = move |mode| std::fs::set_permissions(&moded, std::fs::Permissions::from_mode(mode));
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        zero(&mut rig, scratch.path(), &shape()).unwrap();
+        let mut reach = reaching(&mut setup, reached.reach);
+        let mut passes = reach.turn.take().unwrap();
+        let failed = Rc::new(std::cell::Cell::new(None));
+        let failed_at = Rc::clone(&failed);
+        let time = Rc::new(std::cell::Cell::new(0));
+        reach.turn = Some(Box::new(move |volume, records| {
+            let Some(mark) = volume.serving_window().2 else {
+                return;
+            };
+            let now = volume.serving_now();
+            if failed_at.get().is_none() && behind && now <= mark {
+                return passes(volume, records);
+            }
+            if failed_at.get().is_none() {
+                mode(0o644).unwrap();
+                failed_at.set(Some(now > mark));
+            }
+            time.set(now + 1_000_000);
+            let clock = crate::storage::volume_fixture::ServingTime(Rc::clone(&time));
+            volume.set_serving_clock(Box::new(clock));
+        }));
+        rig.reach = Some(reach);
+        let storages = Storages::default();
+        let (open, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+        assert!(tenure.is_none(), "{open:?}");
+        assert_eq!(failed.get(), Some(behind), "premise: where the store fails");
+        let unrenewed = "Unrenewed { reads: 3, store: Some(Unavailable) }";
+        assert_eq!((open.generation, open.reason_code.as_str()), (Some(2), unrenewed));
+        drop(rig);
+        std::fs::set_permissions(record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
+fn the_open_of_generation_2_has_the_wait_beside_its_rig_s_patience_and_generation_1_the_patience_alone() {
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    for (generation, ended) in [(1, (Opened::Refused, "Bootstrapping")), (2, (Opened::Cold, "Open"))] {
+        let mut setup = Setup::new();
+        match generation {
+            1 => mapped(&mut setup, reached, reached.a),
+            _ => at_generation_2(&mut setup, reached),
+        }
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut sim = Sim::new(&arena, shape().bytes);
+        zero(&mut sim, scratch.path(), &shape()).unwrap();
+        sim.reach = Some(reaching(&mut setup, reached.reach));
+        let mut rig = Tight::<INSTANT>::over(sim);
+        let storages = Storages::default();
+        let (open, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
+        assert_eq!((open.open, open.reason_code.as_str()), ended, "generation {generation}: {open:?}");
+        if let Some(tenure) = tenure {
+            clean_stop(&mut rig.sim, tenure).unwrap();
+        }
     }
 }
 
@@ -518,17 +608,21 @@ fn a_successor_another_record_labelled_reads_other_device_and_the_generation_sta
 }
 
 #[test]
-fn a_successor_of_other_bytes_and_no_label_reads_blank_device_and_a_moved_store_refuses() {
+fn a_successor_of_other_bytes_reads_slot_unreadable_and_it_and_a_moved_store_change_nothing() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
     let mut unlabelled = Setup::new();
     let (base, _, admitted) = admitted_on(&mut unlabelled, reached);
     let open = first_open(&mut unlabelled, reached, &base, Medium::Filled(0x5a));
-    assert_eq!((open.open, open.reason_code.as_str()), (Opened::Refused, "BlankDevice"));
+    assert_eq!((open.open, open.reason_code.as_str()), (Opened::Refused, "SlotUnreadable"));
     let ended = observed_by(&base, &unlabelled.lock, &admitted, (BOOT, Some(9)), &STORE);
-    assert_eq!(ended, Ok(()), "the store's label decision reads no label as a blank device");
-    assert_eq!(shard(&unlabelled).generation.get(), 2);
+    let named = concat!(
+        "start 2's open record reads refused SlotUnreadable, ",
+        "and a blank disk reads refused BlankDevice",
+    );
+    assert_eq!(ended, Err(Unsuperseded::Refused(named.to_owned())));
+    assert_eq!(shard(&unlabelled).generation.get(), 1);
 
     let mut moved = Setup::new();
     let (base, _, admitted) = admitted_on(&mut moved, reached);

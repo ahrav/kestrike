@@ -31,7 +31,7 @@ use super::commands::{
 };
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{
-    Lingering, Raised, SECOND_BOOT, acts, judge, killed, rebooted, served,
+    Lingering, Raised, SECOND_BOOT, UNBOUNDED_US, acts, awaiting, judge, killed, rebooted, served,
 };
 use super::hold::{
     self, Armed, Arming, Header, PIECE, Recording, TRIP, Tenure, Trip, WRITES, Writes,
@@ -4638,7 +4638,9 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     assert!(attaches > 0, "a line behind each attach");
     assert_eq!(report.profiles, vec![simulated; attaches]);
     let source = include_str!("commands.rs");
-    let worded_bind = &source[source.find("\nimpl Steps for Worded {").unwrap()..];
+    let worded_bind = &source[source
+        .find("\nimpl<B: Cast> Steps for Worded<B> {")
+        .unwrap()..];
     let bind = &worded_bind[worded_bind.find("\n    fn bind(\n").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];
     let admission = bind.find("self.0.admission()?").expect("the admission");
@@ -7673,7 +7675,7 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
     let source = include_str!("commands.rs");
     let composed = [
         ("pub(crate) fn owner_under(", "commands::owner_by("),
-        ("pub(crate) fn start_under<", "commands::start_by("),
+        ("pub(crate) fn start_kinded<", "commands::start_by("),
     ];
     for (command, cell_s) in composed {
         let (_, body) = source.split_once(command).unwrap();
@@ -8465,6 +8467,15 @@ fn entries_of(dir: &Path) -> Vec<String> {
 /// does a fill that ends short with no hold standing: a fill ends short only where the park raised the
 /// tenure's stop under it, so a tenure that held nothing filled whole.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
+    hung_by(setup, rig, instant, (armed, false))
+}
+
+fn hung_by(
+    setup: &Setup,
+    rig: &mut Sim<'_>,
+    instant: Instant,
+    (armed, pointed): (bool, bool),
+) -> Hung {
     let acts = acts();
     let sized = sizing::sized(&widened(&shape()), counted(&acts), &BOUNDS).unwrap();
     rig.media.borrow_mut()[({ sized.layout.units } * UNIT) as usize..].fill(OLD);
@@ -8501,6 +8512,9 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
             raised.store(true, Ordering::Release);
         });
         let ticked = Rc::clone(&devices);
+        if pointed {
+            writes.pointed();
+        }
         let hold = writes.arm(&sized.layout, park).expect("a record's hold");
         hold.turn = Box::new(move || {
             (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
@@ -8509,11 +8523,13 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     }
     let mut recording = Recording::new(Doubled::new(), writes);
     let (pattern, dir) = (counted(&acts), setup.state.clone());
+    let ended = AtomicBool::new(false);
+    super::ops::PLANT.with(|planted| planted.borrow_mut().wait_us = Some(UNBOUNDED_US));
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = (!instant.opens()).then(|| {
             threads.spawn(|| {
                 let _stop = Raised(&stop);
-                let mut remote = super::commands_tests::remote(&dir)?;
+                let mut remote = awaiting(&dir, &ended)?;
                 let opened = super::commands_tests::opening(&dir, 1);
                 let session = opened.session.ok_or("no session")?;
                 let ledger = super::commands_tests::header();
@@ -8527,10 +8543,14 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
             patience_us: 200_000,
             ..Run::of(1)
         };
-        let tenured = tenured_by(rig, &mut recording, setup, run);
+        let tenured = {
+            let _ended = Raised(&ended);
+            tenured_by(rig, &mut recording, setup, run)
+        };
         let filled = client.map(|client| client.join().expect("the client's thread"));
         (tenured, filled)
     });
+    super::ops::PLANT.with(|planted| planted.borrow_mut().wait_us = None);
     assert!(!recording.latched(), "{tenured:?}");
     let at_park = found.borrow_mut().take();
     if let Some(Err(why)) = filled {
@@ -8876,6 +8896,7 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         old,
         new,
         prefixes: Vec::new(),
+        removed: Vec::new(),
     }
 }
 
@@ -9297,7 +9318,7 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
 /// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
 /// bytes. Over a root area of zeros the start formats anew:
 /// the first root slot's write is held with two images, a cycle of a fill's state opens cold and is held,
-/// and the suffix block it holds is not the block the earlier cycle left at the same place.
+/// and its suffix write is held over the unit the format zeroed.
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
     let stale = "MetadataOutcome::StaleSession";
@@ -9343,13 +9364,16 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
             assert_eq!(held.tenured.open, Opened::Cold, "{row}");
         }
         if instant == Instant::SuffixWrite {
-            // The earlier cycle's landed block stands where this cycle's is held, with other bytes.
+            // The format zeroed the earlier cycle's landed block, so this cycle's block is held over a zero unit.
             let left = block.as_ref().expect("the earlier cycle's trip record");
             assert_eq!((left.start, left.len), (trip.start, trip.len), "{row}");
-            assert_eq!(
+            assert_ne!(
                 left.new, trip.old,
-                "{row}: the earlier cycle's block stands"
+                "{row}: the earlier cycle's block is gone"
             );
+            // SHA-256 of 4,096 zero bytes.
+            let zeros = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
+            assert_eq!(trip.old, [zeros], "{row}: the format zeroed the unit");
         }
     }
 }
@@ -11462,4 +11486,48 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
     held_under(dir, header, &lines, (one, &unit, &pieces_of(0x70, 2)));
     let mixed = laid(&[&piece(0x11), &stood[..PIECE], &flying[PIECE..]]);
     assert_eq!(read(&mixed), (vec!["torn", "old"], stored), "a mix across");
+}
+
+#[test]
+fn the_check_of_the_reading_and_a_later_start_take_a_cycle_by_the_variable_that_armed_it() {
+    let instant = Instant::SuffixWrite;
+    let named = |variable: &'static str| {
+        move |name: &str| (name == variable).then(|| OsString::from(instant.name()))
+    };
+    let (by_point, by_state) = (named("KESTRIKE_CELL_POINT"), named("KESTRIKE_CELL_INSTANT"));
+    for pointed in [true, false] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let hung = hung_by(&setup, &mut rig, instant, (true, pointed));
+        let dir = setup.state.as_path();
+        let at_park = (hung.at_park).unwrap_or_else(|| panic!("{:?}", hung.tenured));
+        restarted(dir);
+        let (scratch, cell) = (Scratch::new(), passing_cell());
+        let host = hosted(&scratch);
+        let node = prebind(&host, &at_park.medium, Fault::None);
+        bound(&setup, &scratch, &host, Some(node));
+        let report = standing(dir).unwrap().expect("the start's report");
+        let replay = reading::record(dir, &start(2), u64::MAX).unwrap();
+        assert_eq!(replay.published.is_some(), pointed, "the arming's line");
+        let whole = report.verdict(&start(2), dir, &replay);
+        assert_eq!(whole, None, "the reading stands whole: {report:?}");
+        let (result, _) = checked_at(dir, instant, &cell);
+        let printed = match pointed {
+            true => (false, "check:reading"),
+            false => (true, "Warm"),
+        };
+        assert_eq!(verdict(&result), printed, "armed by a point: {pointed}");
+        let later = Ok(Armed::Later(instant, 1));
+        let arms = |var: super::super::cell::commands::Var<'_>| {
+            super::commands::arms(var, dir, (RUN, CYCLE))
+        };
+        let (own, other) = match pointed {
+            true => (arms(&by_point), arms(&by_state)),
+            false => (arms(&by_state), arms(&by_point)),
+        };
+        assert_eq!(own, later, "armed by a point: {pointed}");
+        let refused = other.unwrap_err();
+        assert!(refused.contains("both starts of a cycle"), "{refused}");
+    }
 }

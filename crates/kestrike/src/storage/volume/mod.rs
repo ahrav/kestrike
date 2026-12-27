@@ -99,20 +99,28 @@ mod fence;
 #[cfg(test)]
 mod first_attach_tests;
 #[cfg(test)]
+mod first_format_tests;
+#[cfg(test)]
 mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
+#[cfg(test)]
+pub(crate) use label_tests::place_lower_root;
 #[cfg(test)]
 mod fenced_invalidation_tests;
 mod following;
 #[cfg(test)]
 mod following_tests;
 #[cfg(test)]
+mod format_clear_tests;
+#[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
+#[cfg(test)]
+mod generation_wait_tests;
 #[cfg(test)]
 mod grant_exhausted_tests;
 #[cfg(test)]
@@ -132,6 +140,8 @@ mod helpers_tests;
 mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+mod loaded_ends;
+pub use loaded_ends::LoadedEnds;
 #[cfg(test)]
 mod loss_grant_tests;
 #[cfg(test)]
@@ -150,8 +160,10 @@ mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;
+pub(crate) use next_start::Counted;
 pub use next_start::{
-    ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal,
+    ChainMember, ChainShort, MemberCount, NextStart, PlanMember, PlanShort, RecordShort,
+    StartRefusal,
 };
 #[cfg(test)]
 pub(crate) mod next_start_tests;
@@ -316,7 +328,7 @@ pub use read::{
     ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
-pub(crate) use read::{JoinedRefusal, KeyRead};
+pub(crate) use read::{Holder, JoinedRefusal, KeyRead};
 pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };

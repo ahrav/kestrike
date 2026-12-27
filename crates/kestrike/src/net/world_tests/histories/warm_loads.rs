@@ -213,7 +213,7 @@ use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
     Verdict, check, preserved,
 };
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::tests::open_loaded;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, publish,
 };
@@ -526,9 +526,14 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
     let records = restart_tests::store(
         ShardRecord {
             generation: target.generation,
+            active: tenure.active(),
             ..restart_tests::shard_record(target.attempts)
         },
-        VolumeRecord { layout, ..with_c() },
+        VolumeRecord {
+            volume: tenure.active(),
+            layout,
+            ..with_c()
+        },
     );
     let mut host = client(&records);
     let read = host
@@ -924,14 +929,14 @@ fn publish_attempted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let storage = world.storage();
+    let ends = (world.scene.owner.certified()).expect("the owner's attach committed");
     let warm = warm_state(world);
     let read = warm.read.take().expect("the shard record");
-    let ends: &[(u64, u64)] = &[];
-    let opened = open_suffix(
+    let opened = open_loaded(
         &mut warm.host,
         &mut warm.possible,
         (read, warm.own),
-        (storage, ends),
+        (storage, &ends),
         BOUNDS,
     )
     .0;
@@ -2911,7 +2916,7 @@ pub(crate) mod tests {
     };
 
     thread_local! {
-        /// The control of the device [`relaunch_keeping_the_tenures_control`] kept from the tenure between two incarnations, with the count of events the device had logged by then.
+        /// The control of the device that [`relaunch_keeping`] kept from the tenure between two incarnations, in the returning step and in the unwinding one, with the count of events the device had logged by then.
         static TENURE: std::cell::RefCell<Option<(crate::storage::owner_fixture::SimControl, u64)>> =
             const { std::cell::RefCell::new(None) };
     }
@@ -3004,7 +3009,10 @@ pub(crate) mod tests {
     /// tenure's body returned or unwound. `loaded_over` owns the arena the
     /// tenure's device attaches over and unmaps it as it ends, ahead of the
     /// next incarnation's attach: its own controls drop the device's
-    /// pending write first, running none.
+    /// pending write first, running none. Each run records no first failure
+    /// and ends as a pass that counts, each required check fired, as its
+    /// history declares, so the control is read behind a relaunch that went
+    /// through and a script that ran to its end.
     #[test]
     fn a_tenures_control_kept_past_its_load_holds_no_pending_command() {
         use super::super::super::super::put_tests::dropped_unrun;
@@ -3047,7 +3055,9 @@ pub(crate) mod tests {
         );
         for history in [&RETURNS, &UNWINDS] {
             TENURE.with(|cell| cell.borrow_mut().take());
-            let _ = ended(history, ROOTS[0]);
+            let (terminal, first) = ended(history, ROOTS[0]);
+            assert_eq!(first, None, "{}: {terminal:?}", history.name);
+            assert!(terminal.counts(), "{}: {terminal:?}", history.name);
             let kept = TENURE.with(|cell| cell.borrow_mut().take());
             let kept = kept.expect("the tenure's load ended Open and its body kept the control");
             dropped_unrun(&kept);

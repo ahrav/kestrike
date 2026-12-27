@@ -2109,7 +2109,7 @@ fn the_driver_opens_again_behind_a_lost_first_train_and_serves() {
     });
 }
 
-/// An earlier session serves through the backoff, and the scheduled opening replaces it. Under a session that serves, the link loses every datagram: a get ends in silence, the opening its silence starts loses its one HELLO train, and the engine fails it, which leaves the record down for one opening time. The link returns to the same owner, which still holds the first session: a get reads the stored bytes under it while the record reads down and the engine's state `Failed`. Twenty rounds ahead of the next-open time every reply but the handshake's is cut, and four requests are admitted under the first session: a put of 200,000 bytes whose BEGIN leaves, a get, an invalidate that is sent, and a second invalidate of its key and interval, which waits unoffered behind it. The turn at the next-open time opens with one HELLO, and the turn that takes its READY ends the put `Unknown`, the get `Failed` with the status of a session that no longer matches and no endpoint or object, and the sent invalidate `Failed`, each at that turn's time; it offers the waiting invalidate under the second session, which the owner acknowledges once replies return. One BEGIN of the long put was ever sent, and a put and its get behind the READY are served. The stall that a reply ends inside the floor and the relaunch in place are the controls beside it ([`a_short_wait_under_a_long_healthy_put_opens_nothing`], [`the_driver_serves_a_put_and_its_get_after_each_of_two_owner_relaunches`]).
+/// An earlier session serves through the backoff, and the scheduled opening replaces it. Under a session that serves, the link loses every datagram: a get ends in silence, the opening its silence starts loses its one HELLO train, and the engine fails it, which leaves the record down for one opening time. The link returns to the same owner, which still holds the first session: a get reads the stored bytes under it while the record reads down and the engine's state `Failed`. Twenty rounds ahead of the next-open time every reply but the handshake's and each INVALIDATED behind the first is cut, and four requests are admitted under the first session: a put of 200,000 bytes whose BEGIN leaves, a get, an invalidate that is sent, and a second invalidate of its key and interval, which waits unoffered behind it. The turn at the next-open time opens with one HELLO, and the turn that takes its READY ends the put `Unknown`, the get `Failed` with the status of a session that no longer matches and no endpoint or object, and the sent invalidate `Failed`, each at that turn's time; it offers the waiting invalidate under the second session, and the owner's INVALIDATED for it passes the cut. One BEGIN of the long put was ever sent, and a put and its get behind the READY are served. The stall that a reply ends inside the floor and the relaunch in place are the controls beside it ([`a_short_wait_under_a_long_healthy_put_opens_nothing`], [`the_driver_serves_a_put_and_its_get_after_each_of_two_owner_relaunches`]).
 #[test]
 fn an_earlier_session_serves_through_the_backoff_and_the_scheduled_opening_replaces_it() {
     let stored = payload(100, 6);
@@ -2157,7 +2157,8 @@ fn an_earlier_session_serves_through_the_backoff_and_the_scheduled_opening_repla
             while scene.now() < next_open_us - 20 * ROUND_US {
                 scene.round();
             }
-            scene.cut_replies();
+            let later = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Deliver);
+            scene.cut_replies_but(Some(later.window(1, u32::MAX)));
             let begun = scene.begins.len();
             let put = scene.submit(key(2), long, &sent, 5_000_000);
             let flying = scene.submit(key(1), Request::Get, &[], 400_000);
@@ -2318,16 +2319,22 @@ fn an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens
     });
 }
 
-/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation.
+/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting, with no get and no put in flight, so that turn returns its own time plus the interval of the engine's client, which lies inside the invalidate's deadline. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation. The client's count of invalidate request fields stands one below its last value throughout, so that later invalidate takes the last field: neither refused offer took one, or the engine would refuse it for its spent request numbers.
 #[test]
 fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() {
     scene_built(0x5E9, slot_zero, &[], 0, |mut scene| {
         scene.open(1);
         let owner = crate::net::datagram::PeerId(0);
         (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+        (scene.driver.client_mut()).seed_invalidate_request(u64::MAX - 1);
         let asked = Request::Invalidate { low: 0, high: 1 };
         let spent = scene.submit(key(1), asked, &[], 40_000);
-        scene.round();
+        let now = scene.now();
+        assert_eq!(
+            scene.round(),
+            Some(now + 3_000),
+            "the turn that spends the send sequence returns its time plus the interval"
+        );
         let up = Standing::Up { silence_us: None };
         assert_eq!(scene.driver.record().standing, up, "no refusal yet");
         let ended = scene.end(spent, 1);
