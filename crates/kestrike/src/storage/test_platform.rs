@@ -3,12 +3,17 @@
 //! heap backing that runs under Miri. The heap backing serves each mapping
 //! from a private anonymous mapping of its own, so a page its holder never
 //! writes takes no memory and a released range returns its pages at once.
+//! Outside Miri a thread keeps the ranges it released, each with no page
+//! behind it, and its next mapping of a kept length takes one of them: the
+//! rule FRESH RANGE at [`Kept`] holds such a range to what a new mapping
+//! gives.
 //!
 //! The heap backing proves control construction and offset code with
 //! production code paths; it proves nothing about the kernel. Tests that need
 //! kernel behavior use the Linux backing and are skipped under Miri.
 
 use std::alloc::Layout;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -143,6 +148,68 @@ struct LiveRange {
 }
 
 const LOG_CAPACITY: usize = 256;
+
+/// The most reservations a thread keeps for its later heap mappings. A kept reservation holds no page, so the bound
+/// limits address ranges alone.
+const KEPT_RESERVATIONS: usize = 128;
+
+thread_local! {
+    /// The reservations this thread released and kept.
+    static KEPT: RefCell<Kept> = const {
+        RefCell::new(Kept {
+            ranges: [(std::ptr::null_mut(), 0); KEPT_RESERVATIONS],
+            held: 0,
+        })
+    };
+}
+
+/// The start and the length of each reservation a thread released and kept, the oldest first, in the first `held`
+/// places of `ranges`. The places are an array of the thread's own and no list on the heap, so a release and a
+/// mapping allocate nothing, as the cases that count a step's allocations hold them to.
+///
+/// FRESH RANGE: a kept reservation is a private anonymous mapping, readable and writable, that no reference names and
+/// whose every page the kernel took back at its release (`MADV_DONTNEED`), so its next holder reads zero at every
+/// byte and finds no page in core, as in a new mapping of that length. The heap backing makes no other call on a
+/// reservation than its mapping and its release, so a reservation carries no protection or advice from a holder.
+///
+/// The drop, at the thread's end, unmaps what the thread kept.
+struct Kept {
+    ranges: [(*mut u8, usize); KEPT_RESERVATIONS],
+    held: usize,
+}
+
+impl Kept {
+    /// Takes the oldest kept reservation of `reserved` bytes.
+    fn take(&mut self, reserved: usize) -> Option<*mut u8> {
+        let at = (self.ranges[..self.held].iter()).position(|&(_, length)| length == reserved)?;
+        let reservation = self.ranges[at].0;
+        self.ranges.copy_within(at + 1..self.held, at);
+        self.held -= 1;
+        Some(reservation)
+    }
+
+    /// Keeps `range` as the newest, and returns the oldest where every place was taken.
+    fn keep(&mut self, range: (*mut u8, usize)) -> Option<(*mut u8, usize)> {
+        let oldest = (self.held == KEPT_RESERVATIONS).then(|| {
+            let oldest = self.ranges[0];
+            self.ranges.copy_within(1.., 0);
+            self.held -= 1;
+            oldest
+        });
+        self.ranges[self.held] = range;
+        self.held += 1;
+        oldest
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        for &(reservation, reserved) in &self.ranges[..self.held] {
+            // SAFETY: a kept reservation is one whole live mapping that no reference names.
+            unsafe { unmap_reservation(reservation, reserved) };
+        }
+    }
+}
 
 impl Default for LogInner {
     fn default() -> Self {
@@ -679,25 +746,30 @@ impl TestPlatform {
 
     /// A zeroed range of `len` bytes starting `skew` bytes past an address
     /// aligned to `align`, standing in for a fresh mapping. It lies in one
-    /// private anonymous mapping of `len + skew + align` bytes: the kernel
-    /// backs a page of it when the holder first writes the page, and the
-    /// release unmaps the whole reservation.
+    /// private anonymous mapping of `len + skew + align` bytes, a new one or
+    /// one of that length the thread kept: the kernel backs a page of it
+    /// when the holder first writes the page, and the release gives the
+    /// whole reservation's pages back.
     fn heap_map(&self, len: usize, align: usize, skew: usize) -> Result<NonNull<u8>, OsCode> {
         let size = len.checked_add(skew).ok_or(OsCode(libc::EINVAL))?;
         let aligned = Layout::from_size_align(size, align).map_err(|_| OsCode(libc::EINVAL))?;
         let reserved = (aligned.size().checked_add(aligned.align())).ok_or(OsCode(libc::EINVAL))?;
-        // SAFETY: a private anonymous mapping with a null hint, no file
-        // descriptor and no `MAP_FIXED` aliases no existing memory; `align`
-        // is at least 1, so `reserved` is non-zero.
-        let reservation = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                reserved,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
+        let kept = KEPT.try_with(|kept| kept.borrow_mut().take(reserved));
+        let reservation = match kept.ok().flatten() {
+            Some(reservation) => reservation.cast(),
+            // SAFETY: a private anonymous mapping with a null hint, no file
+            // descriptor and no `MAP_FIXED` aliases no existing memory; `align`
+            // is at least 1, so `reserved` is non-zero.
+            None => unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    reserved,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            },
         };
         if reservation == libc::MAP_FAILED {
             let code = std::io::Error::last_os_error().raw_os_error();
@@ -744,7 +816,7 @@ impl TestPlatform {
                 // SAFETY: `heap_map` mapped `live.reserved` bytes at
                 // `reservation`, and the caller guarantees no surviving
                 // reference.
-                unsafe { unmap_reservation(reservation, live.reserved) };
+                unsafe { release_reservation(reservation, live.reserved) };
                 Ok(())
             }
         }
@@ -759,17 +831,42 @@ impl Drop for TestPlatform {
             // dropped unreleased, and the owner is gone with this platform.
             // The integer round trip is test bookkeeping for a pointer the
             // backing itself produced.
-            unsafe { unmap_reservation(live.reservation as *mut u8, live.reserved) };
+            unsafe { release_reservation(live.reservation as *mut u8, live.reserved) };
         }
     }
 }
 
-/// Unmaps the whole anonymous mapping [`TestPlatform::heap_map`] reserved.
+/// Releases the whole anonymous mapping [`TestPlatform::heap_map`] reserved: gives its pages back to the kernel and
+/// keeps the range for the thread's next reservation of that length, in place of the oldest kept one where the
+/// thread keeps [`KEPT_RESERVATIONS`]. A range whose pages the kernel does not take back, a release while the
+/// thread's values are destroyed and every release under Miri, which has no `madvise`, unmap the range.
 ///
 /// # Safety
 ///
 /// `reservation` and `reserved` are the start and length of one such
-/// mapping, unmapped once, and no reference into it survives.
+/// mapping, released once, and no reference into it survives.
+unsafe fn release_reservation(reservation: *mut u8, reserved: usize) {
+    let mut unmapped = Some((reservation, reserved));
+    // SAFETY: the caller names one whole live mapping that no reference reads again, so dropping its pages changes
+    // no value a reference can observe.
+    if !cfg!(miri)
+        && unsafe { libc::madvise(reservation.cast(), reserved, libc::MADV_DONTNEED) } == 0
+    {
+        let _ = KEPT.try_with(|kept| unmapped = kept.borrow_mut().keep((reservation, reserved)));
+    }
+    if let Some((reservation, reserved)) = unmapped {
+        // SAFETY: the range is this call's own or the oldest kept one: one whole live mapping that no reference names.
+        unsafe { unmap_reservation(reservation, reserved) };
+    }
+}
+
+/// Unmaps one whole anonymous mapping.
+///
+/// # Safety
+///
+/// `reservation` and `reserved` are the start and length of one mapping of
+/// [`TestPlatform::heap_map`], unmapped once, and no reference into it
+/// survives.
 unsafe fn unmap_reservation(reservation: *mut u8, reserved: usize) {
     // SAFETY: forwarded from the caller, who names one whole live mapping.
     let unmapped = unsafe { libc::munmap(reservation.cast(), reserved) };
@@ -786,6 +883,22 @@ mod tests {
     fn a_heap_mapping_is_zeroed_and_starts_at_its_alignment_plus_its_skew() {
         let platform = TestPlatform::heap(PAGE);
         let len = 3 * PAGE;
+        // More ranges than a thread keeps, written and released, each come back mapped and zeroed. The thread keeps
+        // none of another length yet, so the ranges that pass the bound are the oldest of these.
+        for round in 0..2 {
+            let many: Vec<_> = (0..KEPT_RESERVATIONS + 2)
+                .map(|_| platform.map_inaccessible(PAGE).unwrap())
+                .collect();
+            for &base in &many {
+                // SAFETY: `base` names a live mapping of one page that no reference names.
+                let first = unsafe { base.as_ptr().replace(0xA5) };
+                assert_eq!(first, 0, "round {round}");
+            }
+            for base in many {
+                // SAFETY: `base` and its length name the live mapping, used no further.
+                unsafe { platform.unmap(base, PAGE) }.unwrap();
+            }
+        }
         for _ in 0..2 {
             let base = platform.map_inaccessible(len).unwrap();
             assert_eq!(base.as_ptr() as usize % PAGE, 0);
@@ -796,19 +909,49 @@ mod tests {
             // SAFETY: `base` and `len` name the live mapping, and `bytes` is used no further.
             unsafe { platform.unmap(base, len) }.unwrap();
         }
+        // Two ranges of one length that were written and released come back as two zeroed ranges, and a write to
+        // one leaves the other.
+        for round in 0..2 {
+            let pair = [(); 2].map(|()| platform.map_inaccessible(len).unwrap());
+            assert_ne!(pair[0], pair[1], "round {round}");
+            // SAFETY: each base names a live mapping of `len` bytes that no reference names.
+            let firsts = unsafe { (pair[0].as_ptr().read(), pair[1].as_ptr().read()) };
+            assert_eq!(firsts, (0, 0), "round {round}");
+            // SAFETY: as for the reads.
+            unsafe { pair[0].as_ptr().write(0x5A) };
+            // SAFETY: as for the reads.
+            let firsts = unsafe { (pair[0].as_ptr().read(), pair[1].as_ptr().read()) };
+            assert_eq!(firsts, (0x5A, 0), "round {round}");
+            for base in pair {
+                // SAFETY: as for the reads, and each base with `len` names its live mapping, used no further.
+                unsafe {
+                    base.as_ptr().write(0xA5);
+                    platform.unmap(base, len).unwrap();
+                }
+            }
+        }
         let huge = HugepageSize::TwoMiB;
         for skew in [0, PAGE] {
             if skew == PAGE {
                 platform.misalign_hugepages();
             }
-            let base = platform.map_hugepages(huge.bytes(), huge).unwrap();
-            assert_eq!(base.as_ptr() as usize % huge.bytes(), skew);
-            let last = huge.bytes() - 1;
-            // SAFETY: the first and the last byte lie inside the live mapping of `huge.bytes()` bytes.
-            let ends = unsafe { (base.as_ptr().read(), base.as_ptr().add(last).read()) };
-            assert_eq!(ends, (0, 0));
-            // SAFETY: `base` and its length name the live mapping.
-            unsafe { platform.unmap(base, huge.bytes()) }.unwrap();
+            for _ in 0..2 {
+                let base = platform.map_hugepages(huge.bytes(), huge).unwrap();
+                assert_eq!(base.as_ptr() as usize % huge.bytes(), skew);
+                let last = huge.bytes() - 1;
+                // SAFETY: the first and the last byte lie inside the live mapping of `huge.bytes()` bytes.
+                let ends = unsafe { (base.as_ptr().read(), base.as_ptr().add(last).read()) };
+                assert_eq!(ends, (0, 0));
+                // SAFETY: as for the reads, and no reference names either byte.
+                unsafe {
+                    (
+                        base.as_ptr().write(0xA5),
+                        base.as_ptr().add(last).write(0xA5),
+                    )
+                };
+                // SAFETY: `base` and its length name the live mapping.
+                unsafe { platform.unmap(base, huge.bytes()) }.unwrap();
+            }
         }
     }
 }
