@@ -75,7 +75,7 @@
 //!   After process exit, `check` compares the host's count with the first count.
 //!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the arena count is the first count less the arena's backing pages, the third count is at or above the level and the second count is lower than the level.
-//!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
+//!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process's takes and returns of pages of that size across the arena's stage leave a net change between the two reads; changes that cancel out between those reads pass unseen.
 //!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
 //!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the arena count is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //!   `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
@@ -1416,7 +1416,7 @@ impl End {
         let Some(taken) = less(first, arena) else {
             return Some("the count behind the arena's stage is above the first");
         };
-        // COUNTS: the arena's stage maps its backing and nothing else, in pages of the words' size, so the free pages of that size fall by the backing pages across it and no other size's count moves. An equality: a surplus page, another user's page and a page of another size each fail it.
+        // COUNTS: the arena's stage maps its backing and nothing else, in pages of the words' size, so the free pages of that size fall by the backing pages across it and no other size's count moves. An equality on the net change between the two reads: a surplus page, a page of another size and another user's net take or return each fail it.
         let size = kilobytes(self.page);
         if self.backing.is_none() || taken.get(&size) != self.backing.as_ref() {
             return Some(
