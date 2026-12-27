@@ -4340,14 +4340,6 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     assert_eq!(commits(&cell), first);
 }
 
-/// BARRIER-SPAN, with a second loop that holds no fence. The displaced owner's instance is listed and the second
-/// loop writes its barrier. The instance leaves, a peer reads the witness of its flip and its first clean listing
-/// at that barrier's version, and the instance returns ahead of the second loop's next survey, which lists the
-/// entries of its last one. The second loop lists the instance on each tick for a settle time, and the instance
-/// leaves again. The second loop writes its second barrier `detach_settle_us` less three ticks behind the first,
-/// so the peer's flip over two clean listings a settle time apart reads `Conflict` and writes nothing. The wrong
-/// rule this rejects lets the first barrier stand for as long as each survey lists the same entries, and that flip
-/// commits.
 #[test]
 fn a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_listed_clean_between_two_surveys()
  {
