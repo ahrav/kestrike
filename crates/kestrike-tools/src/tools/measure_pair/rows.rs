@@ -225,17 +225,12 @@ fn lines_within(
     limit: u64,
 ) -> Result<Verdict, String> {
     let [p50, p90, p99, large_p99, fill_p99, ..] = ROWS;
-    let uncounted = || run.requests.iter().filter(|request| !request.counts());
-    let planned = |request: &&Request| request.absent && request.outcome == Outcome::Miss;
-    let refused = |request: &&Request| request.outcome == Outcome::Refused;
-    let (all, planned) = (uncounted().count(), uncounted().filter(planned).count());
-    let refused = uncounted().filter(refused).count();
-    let failed = all - planned - refused;
+    let uncounted = run.requests.iter().filter(|request| !request.counts());
+    let uncounted = uncounted.count();
     let mut figures = Figures {
         lines: Vec::new(),
         notes: vec![format!(
-            "{all} samples are neither a hit nor an acknowledged fill and count for no measure: \
-             {planned} planned misses, {refused} refused, {failed} failed"
+            "{uncounted} samples are neither a hit nor an acknowledged fill and count for no measure"
         )],
     };
     let [hits, large, fills] = tallies(workload, run);
