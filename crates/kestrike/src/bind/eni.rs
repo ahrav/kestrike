@@ -3285,12 +3285,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   refuses the replace, so the release fails at its `network` step on
 ///   every run.
 ///
-/// The read runs under an `ip` of iproute2 6.1.0 or newer: the binder
+/// The read runs under an `ip` of iproute2 6.2.0 or newer: the binder
 /// refuses an older one ahead of a bind's first other `ip` process and of
 /// a release's first driver write
 /// ([`listing::FLOOR`](super::listing::FLOOR)). That floor stands above the
 /// release that first printed a device's alternative names, so no release
-/// runs under an `ip` whose link listing leaves them out.
+/// runs under an `ip` whose link listing leaves them out, and above the
+/// release whose `ip` copies a host route's destination onto itself as it
+/// prints a route.
 ///
 /// What the read needs of the host and of the deployment, and cannot hold
 /// for them, each with what a release does where it does not hold:

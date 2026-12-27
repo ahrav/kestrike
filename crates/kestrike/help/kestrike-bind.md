@@ -226,13 +226,20 @@ IOMMU, and refuses with `Group` otherwise.
 
 For an ENI a bind and a release read the host's links and routes as
 `ip` prints them, and refuse the listings they cannot take whole. Both
-need the `ip` of iproute2 6.1.0 or newer: a bind reads `ip -V` ahead of
+need the `ip` of iproute2 6.2.0 or newer: a bind reads `ip -V` ahead of
 its first other `ip` process and refuses an older `ip`, or a version
 line it cannot read, with `version`, and a release reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
-stands above 6.1.0, and the floor stands above the release that first
-printed a device's alternative names in a link listing. A bind and a
+stands above 6.2.0, and the floor stands above the release that first
+printed a device's alternative names in a link listing. It is the first
+release whose `ip` formats a host route's destination in a buffer of
+its own: the `ip` of iproute2 6.1.0 copies that text onto itself as it
+prints a route, which leaves what it prints undefined. The stock `ip`
+of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
+release refuse: a host of either release binds an ENI only with an `ip`
+of 6.2.0 or newer, and a record written under 6.1.0 on such a host is
+released only once the host holds one. A bind and a
 release that name no ENI start no `ip`.
 A listing beside which `ip` writes to its standard error ahead of an
 exit of success is a failed read, as `ip` writes there for a listing

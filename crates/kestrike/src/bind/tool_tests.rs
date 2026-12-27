@@ -121,7 +121,7 @@ fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
 /// status 0, for a listing in which the kernel flagged a reply as
 /// interrupted: what the listing reads changed between two of its replies,
 /// and an entry that stood throughout may be missing from it. The words
-/// are those of iproute2 from 6.1.0 to 6.10.0.
+/// are those of iproute2 from 6.2.0 to 6.10.0.
 pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
 
 /// The words `ip` prints on its standard error where a listing's dump

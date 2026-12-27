@@ -6,7 +6,7 @@
 //! A case describes the host's devices once, and both link listings a
 //! restore reads show the same host; a capture's case describes the ENI's
 //! link and its addresses once. The JSON follows the member order and the
-//! string escapes of iproute2's writer from 6.1.0 to 6.10.0: `"`, `\` and
+//! string escapes of iproute2's writer from 6.2.0 to 6.10.0: `"`, `\` and
 //! the five control characters it names print as escapes, and every other
 //! byte as it stands.
 

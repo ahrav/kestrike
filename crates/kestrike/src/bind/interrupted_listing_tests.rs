@@ -63,7 +63,7 @@ const OTHER_TEXT: &str = "a line that flags no listing";
 /// The words `ip` prints on its standard error for a reply of a dump that
 /// reached it cut short: it passes over that reply, reads on, and ends
 /// with status 0 where no later reply fails. The entries of the reply are
-/// missing from the listing. The words are those of iproute2 from 6.1.0
+/// missing from the listing. The words are those of iproute2 from 6.2.0
 /// to 6.10.0.
 const TRUNCATED: &str = "Message truncated";
 

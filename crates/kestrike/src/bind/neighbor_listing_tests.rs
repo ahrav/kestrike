@@ -148,7 +148,7 @@ fn a_name_that_spells_the_read_s_words_is_one_member_of_its_entry() {
 }
 
 /// A member the read does not take leaves the entry as it is: the flags the
-/// tool prints from 6.1.0 to 6.10.0 as members that hold `null`, the flag
+/// tool prints from 6.2.0 to 6.10.0 as members that hold `null`, the flag
 /// `extern_valid` of a later release and a flag no release names, a member
 /// a later release adds, one that nests the names of the entry's own
 /// members ahead of them,
@@ -165,7 +165,7 @@ fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
     ]
     .into_iter()
     .fold(reachable(), Entry::flag);
-    // What the writer of 6.1.0 to 6.10.0 prints for an entry with a flag and a protocol, by its
+    // What the writer of 6.2.0 to 6.10.0 prints for an entry with a flag and a protocol, by its
     // source: the address, the hardware address, each flag, the states, the protocol's number.
     assert_eq!(
         reachable().flag("router").protocol("4").line(),

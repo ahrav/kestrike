@@ -9,7 +9,7 @@
 //! and each of its two link listings, and fails its `network` step on any
 //! of them with the
 //! record kept. The form is narrower than JSON: it is what the JSON writer
-//! of iproute2 prints from 6.1.0 to 6.10.0, without `-pretty`, for a
+//! of iproute2 prints from 6.2.0 to 6.10.0, without `-pretty`, for a
 //! listing the binder decides from.
 //!
 //! | Text | Taken | Refused |
@@ -80,8 +80,11 @@ use super::canonical_number;
 use super::eni::parse_mac;
 
 /// The lowest iproute2 whose `ip` the binder runs under. The three numbers
-/// compare in order, so 6.10.0 stands above 6.1.0: 6 = 6 and 10 > 1.
-pub(crate) const FLOOR: Version = Version(6, 1, 0);
+/// compare in order, so 6.10.0 stands above 6.2.0: 6 = 6 and 10 > 2. It is
+/// the first release whose `ip` formats a host route's destination in a
+/// buffer of its own: the `ip` of 6.1.0 copies that text onto itself as it
+/// prints a route, which leaves what it prints undefined.
+pub(crate) const FLOOR: Version = Version(6, 2, 0);
 
 /// The most containers, arrays and objects, a listing nests, the array of
 /// its command included.

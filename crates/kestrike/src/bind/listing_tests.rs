@@ -48,18 +48,19 @@ fn named(output: &str, index: u32) -> Result<(String, Vec<String>), Refusal> {
 }
 
 /// The line of `ip -V` is taken in its one form, alone or with the libbpf
-/// version, at or above 6.1.0 as three numbers: 10.0.0 stands above the
+/// version, at or above 6.2.0 as three numbers: 10.0.0 stands above the
 /// floor, where a comparison of the texts puts it below, and 6.10.0 above
-/// 6.9.0. A lower version is refused by its numbers, and every other text
+/// 6.9.0. A lower version is refused by its numbers, 6.1.0 and each later
+/// 6.1 among them, alone and with the libbpf version, and every other text
 /// by its form: the form of iproute2 before its releases took the
 /// kernel's numbers, two numbers, four, a leading zero, a sign, a space,
 /// a second line, a carriage return, no newline, and a libbpf version of
 /// another form.
 #[test]
 fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
-    assert_eq!(FLOOR, Version(6, 1, 0));
+    assert_eq!(FLOOR, Version(6, 2, 0));
     let taken = [
-        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        ("ip utility, iproute2-6.2.0\n", Version(6, 2, 0)),
         (
             "ip utility, iproute2-6.10.0, libbpf 1.6.1\n",
             Version(6, 10, 0),
@@ -69,13 +70,20 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
             Version(6, 9, 0),
         ),
         ("ip utility, iproute2-10.0.0\n", Version(10, 0, 0)),
-        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+        ("ip utility, iproute2-6.2.1\n", Version(6, 2, 1)),
     ];
     for (line, version) in taken {
         assert_eq!(admitted(line), Ok(version), "{line:?}");
     }
     assert!(Version(6, 10, 0) > Version(6, 9, 0) && Version(6, 10, 0) > FLOOR);
     let below = [
+        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        (
+            "ip utility, iproute2-6.1.0, libbpf 1.3.0\n",
+            Version(6, 1, 0),
+        ),
+        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+        ("ip utility, iproute2-6.1.99\n", Version(6, 1, 99)),
         ("ip utility, iproute2-6.0.0\n", Version(6, 0, 0)),
         (
             "ip utility, iproute2-6.0.9, libbpf 1.0.0\n",
@@ -91,18 +99,18 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
         "",
         "\n",
         "ip utility, iproute2-ss200127\n",
-        "ip utility, iproute2-6.1\n",
-        "ip utility, iproute2-6.1.0.1\n",
-        "ip utility, iproute2-6.01.0\n",
-        "ip utility, iproute2-+6.1.0\n",
-        "ip utility, iproute2-6.1.0 \n",
-        "ip utility, iproute2-6.1.0",
-        "ip utility, iproute2-6.1.0\r\n",
-        "ip utility, iproute2-6.1.0\nip utility, iproute2-6.1.0\n",
-        " ip utility, iproute2-6.1.0\n",
-        "ip utility, iproute2-6.1.0, libbpf 1.6\n",
-        "ip utility, iproute2-6.1.0, libbpf 1.6.1, extra\n",
-        "ip utility, iproute2-6.1.0, libbpf \n",
+        "ip utility, iproute2-6.2\n",
+        "ip utility, iproute2-6.2.0.1\n",
+        "ip utility, iproute2-6.02.0\n",
+        "ip utility, iproute2-+6.2.0\n",
+        "ip utility, iproute2-6.2.0 \n",
+        "ip utility, iproute2-6.2.0",
+        "ip utility, iproute2-6.2.0\r\n",
+        "ip utility, iproute2-6.2.0\nip utility, iproute2-6.2.0\n",
+        " ip utility, iproute2-6.2.0\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1, extra\n",
+        "ip utility, iproute2-6.2.0, libbpf \n",
         "ip utility, iproute2-4294967296.0.0\n",
     ];
     for line in outside {
@@ -110,8 +118,9 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
     }
 }
 
-/// A listing of the floor's release reads as one of the release the cases
-/// ran: iproute2 6.1.0 prints a link without the two members 6.10.0 adds,
+/// A listing of iproute2 6.1.0, which the floor's release prints byte for
+/// byte the same, reads as one of the release the cases ran: it holds a
+/// link without the two members 6.10.0 adds,
 /// which the reader does not read, and both listings give the device at
 /// the index with its alternative names.
 #[test]
