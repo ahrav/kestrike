@@ -3272,18 +3272,27 @@ fn a_chain_of_chosen_keys_takes_puts_past_28_pairs_and_refuses_them_at_42() {
 
 #[test]
 fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suffix() {
+    use crate::storage::READER_CAPTURE;
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            READER_CAPTURE.set(false);
+        }
+    }
     let (config, plan) = of_keys(7_169);
-    let keys = chained(&plan, HASH_PAIRS[1], 29);
     let object = |n: usize| vec![n as u8 + 1; 4096];
-    let puts = |range: std::ops::Range<usize>| Requests {
-        puts: range.map(|n| (keys[n], 0, object(n))).collect(),
-        ..Requests::default()
-    };
-    for early in [29_usize, 15, 0] {
+    let arms = [true, false].map(|stated| [29_usize, 15, 0].map(|early| (stated, early)));
+    for (stated, early) in arms.into_iter().flatten() {
+        let at = format!("{early} keys ahead of a checkpoint that states a pair: {stated}");
+        let keys = chained(&plan, HASH_PAIRS[usize::from(!stated)], 29);
+        let puts = |range: std::ops::Range<usize>| Requests {
+            puts: range.map(|n| (keys[n], 0, object(n))).collect(),
+            ..Requests::default()
+        };
         let volume = Volume::fresh(&plan, config.volume_bytes);
         let (mut first, mut second) = (puts(0..early), puts(early..29));
         let (mut rounds, mut open, mut waited) = (0_u64, false, 0_u32);
-        let mut cut = None::<Volume>;
+        let mut cut = None::<(Volume, u64)>;
         let script = &mut |round: &mut Round<'_, '_>| {
             if cut.is_some() || !first.turn(round) {
                 return;
@@ -3300,34 +3309,44 @@ fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suff
             }
             waited += 1;
             if journal_at_rest(round) || waited == 1_000 {
+                let head = round.storage.with_suffix(|log| log.head());
                 round.control.cut(7);
-                cut = Some(volume.copied());
+                cut = Some((volume.copied(), head.expect("an open suffix log")));
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
         let fresh = (Role::Fresh, &volume);
-        tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+        {
+            let _cleared = Cleared;
+            READER_CAPTURE.set(!stated);
+            tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+        }
         let published = [first.published, second.published].concat();
-        assert_eq!(published, vec![UploadOutcome::Published; 29], "{early}");
-        let cut = cut.expect("the power was cut behind the PUTs");
+        assert_eq!(published, vec![UploadOutcome::Published; 29], "{at}");
+        let (cut, head) = cut.expect("the power was cut behind the PUTs");
+        let units = cut.shard().checkpoint.map(|named| named.units);
+        let split = (Some(1 + u32::from(early > 0)), (29 - early) as u64);
+        assert_eq!((units, head), split, "premise: {at}");
 
         let mut reads = Requests {
             gets: keys.clone(),
             ..Requests::default()
         };
-        let mut installed = None;
+        let mut loaded = None;
         let script = &mut |round: &mut Round<'_, '_>| {
-            installed = Some(round.installed);
+            let route = |key: &[u8; 32]| round.storage.route(key).expect("an enabled shard");
+            let chained = (keys.iter()).all(|key| route(key).bucket() == route(&keys[0]).bucket());
+            loaded = Some((round.installed, chained));
             if reads.turn(round) {
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
         let restart = (Role::Restart, &cut);
         let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
-        assert_eq!((exit, warm), (Exit::Stopped, true), "{early}");
-        assert_eq!(installed, Some(29), "{early}");
+        assert_eq!((exit, warm), (Exit::Stopped, true), "{at}");
+        assert_eq!(loaded, Some((29, true)), "{at}");
         let fetched: Vec<_> = (0..29).map(|n| (Fetched::Complete, object(n))).collect();
-        assert_eq!(reads.fetched, fetched, "{early}");
+        assert_eq!(reads.fetched, fetched, "{at}");
     }
 }
 
