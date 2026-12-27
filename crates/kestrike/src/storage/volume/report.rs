@@ -125,12 +125,6 @@ pub struct WarmReport {
     pub cold_root: bool,
 }
 
-impl WarmReport {
-    pub fn left_out(&self) -> u64 {
-        self.omitted.saturating_add(self.expired)
-    }
-}
-
 impl RecoveryReport {
     /// `phase` is `phase`'s span and counts.
     pub fn phase(&self, phase: RecoveryPhase) -> PhaseReport {

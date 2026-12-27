@@ -982,8 +982,9 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// STANDBY-PUBLISHES: each view period whose role read returns a waiting role (`Standby`, `Unnamed` or `Retired`)
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
-/// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
-/// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
+/// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with
+/// no serving state, whose tenure is the one that the volume's last takeover attempt aimed to displace and absent
+/// before the first attempt, and whose role is `Standby` while the volume read lists this host's enrolled pair for a live
 /// attach that binds this host's instance or none, on an active volume the shard record names active, whose volume
 /// record names that shard or leaves its shard unset, and `Unrecorded` otherwise, with `named` and `volume_state` from the same records, the recovery part of the volume's last attempt
 /// while its kind is `Takeover`, and every other field absent or unavailable. The
@@ -1734,6 +1735,7 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
     Err(())
 }
 
+/// `Settling` tracks whether an earlier run's takeover write could account for an observed role change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settling {
     unsettled: bool,
@@ -1749,6 +1751,9 @@ impl Settling {
     }
 
     pub(super) fn read(&mut self, record: &ShardRecord) {
+        if !self.unsettled {
+            return;
+        }
         let written = (self.last.as_ref())
             .is_some_and(|last| Target::of(last) == Target::of(record) && last != record);
         self.unsettled &= !written;

@@ -201,6 +201,8 @@ pub(crate) struct Held {
     /// member's host leaves the activation due and no tenure to restart ([`Fleet::lose_host`]).
     pub(crate) activation: bool,
     pub(crate) target: Option<Target>,
+    /// The round since the hosts started in which [`Fleet::held`] recorded the hold, and zero until then.
+    pub(crate) since: u64,
 }
 
 impl Held {
@@ -214,6 +216,7 @@ impl Held {
             attempts: 1,
             activation: false,
             target: None,
+            since: 0,
         }
     }
 
@@ -343,7 +346,7 @@ pub(crate) struct VolumeLog {
 }
 
 /// During fresh activation, the host binds this record to the replacement volume.
-struct FreshLocal(LocalRecord);
+struct FreshLocal(LocalRecord, super::owners::Hold);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
@@ -376,35 +379,30 @@ impl LocalRecords for FreshLocal {
 
 impl crate::failover::single_reach::HoldSource for FreshLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
-        unreachable!(
-            "the fleet activates fresh over records of shared reach, and only a single-reach restart reads the hold"
-        )
+        Ok(self.1.get())
     }
 
     fn release_held(
         &self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        unreachable!(
-            "the fleet activates fresh over records of shared reach, and only a single-reach restart releases the hold"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
 impl crate::failover::single_reach::HoldRecords for FreshLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), crate::failover::admission::AdmissionError> {
-        unreachable!(
-            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence writes the hold"
-        )
+        self.1.set(true);
+        Ok(())
     }
 
     fn release_hold(
         &mut self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        unreachable!(
-            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence releases the hold"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
@@ -472,6 +470,7 @@ impl Fleet<'_> {
         self.cells[at].device = device;
         self.cells[at].lost_at = Some(self.round);
         self.volumes.faulted_at = Some(self.round);
+        self.open_fault(shard);
         match device {
             Device::Lost => {
                 self.volumes.lost.push(shard.get());
@@ -507,7 +506,7 @@ impl Fleet<'_> {
         self.free_unparked(slots);
         let ground = slots.take(member);
         let mut client = self.client(member);
-        let mut local = super::owners::OwnerLocal(local);
+        let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
@@ -549,7 +548,11 @@ impl Fleet<'_> {
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
     }
 
-    fn sweep_before_loss(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
+    pub(super) fn sweep_before_loss(
+        &mut self,
+        live: &mut Live<'_>,
+        at: usize,
+    ) -> Result<(), Stopped> {
         let mut asked = std::collections::BTreeSet::new();
         let mut resends = SWEEP_RESENDS;
         let tenure = live[at].as_ref().map(|serving| serving.tenure);
@@ -589,6 +592,35 @@ impl Fleet<'_> {
         if let Some((_, _, until)) = open {
             *until = Some(versions);
         }
+    }
+
+    /// Opening a fault records `self.round` as its start. Reopening it preserves the original start round.
+    pub(super) fn open_fault(&mut self, shard: crate::net::ownership::Shard) {
+        let shard = shard.get();
+        let mut faults = self.volume_faults.iter();
+        if !faults.any(|&(of, _, ended)| of == shard && ended.is_none()) {
+            self.volume_faults.push((shard, self.round, None));
+        }
+    }
+
+    /// A stall's fault ends at `self.round`. The fault stays open if `self.volumes.lost` contains the shard.
+    pub(super) fn close_fault(&mut self, shard: crate::net::ownership::Shard) {
+        let (shard, round) = (shard.get(), self.round);
+        if self.volumes.lost.contains(&shard) {
+            return;
+        }
+        let faults = self.volume_faults.iter_mut();
+        for (_, _, ended) in faults.filter(|(of, _, ended)| *of == shard && ended.is_none()) {
+            *ended = Some(round);
+        }
+    }
+
+    /// Whether the fleet rounds `from..=to` overlap a fault of `shard`'s volume. A closed stall interval includes its
+    /// start and end rounds. An open fault overlaps any range whose `to` is at or after its start round.
+    pub(super) fn faulted_during(&self, shard: u32, (from, to): (u64, u64)) -> bool {
+        self.volume_faults.iter().any(|&(of, began, ended)| {
+            of == shard && began <= to && ended.is_none_or(|ended| from <= ended)
+        })
     }
 
     /// The stall of cell `at`'s volume cleared: the host the shard record names owner is due its restart.
@@ -736,6 +768,7 @@ impl Fleet<'_> {
         // the shard as one whose volume was replaced: by the created volume, and by the whole volume's damage in the
         // shard's history.
         self.volumes.lost.push(shard.get());
+        self.open_fault(shard);
         let spare = spare.as_str().to_owned();
         self.volumes.created.push((shard.get(), spare));
         self.cells[at].world.events.push(Event::VolumeLost);
@@ -798,6 +831,7 @@ impl Fleet<'_> {
             started_us,
             attempts,
             target: Some(target),
+            since: self.round - self.host_start,
             ..recovery
         };
         cell.held.push((member, recovery));
@@ -850,6 +884,10 @@ impl Fleet<'_> {
             "cell {at}: the hold of member {member} and the composition's marks name one recovery"
         );
         self.held(at, member, recovery);
+        let cell = &mut self.cells[at];
+        let kept = cell.held.iter().find(|(of, _)| *of == member).copied();
+        cell.handed.retain(|(of, _)| *of != member);
+        cell.handed.extend(kept);
         if let Some(rounds) = self.held_rerun_rounds {
             // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
             // past the last round saturates there, and the entry never comes due.
@@ -1111,7 +1149,7 @@ impl Fleet<'_> {
         let ground = slots.take(member);
         let start = self.restart_start((at, member), false);
         let mut client = self.owner_client(member, at);
-        let mut local = super::owners::OwnerLocal(local);
+        let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
@@ -1491,6 +1529,7 @@ impl Fleet<'_> {
         // A park's view periods wait on the cell's volume (`Fleet::park_periods`), which a first activation moves to
         // the replacement, and no step of the activation ends a park. A park that stood here would wait on a volume
         // its process never parked for, and the owner's would stand beside the tenure the activation raises.
+        self.leave_displaced(at);
         let parked = self.parked_on(at);
         assert!(
             parked.is_empty(),
@@ -1516,7 +1555,14 @@ impl Fleet<'_> {
         let local = match retry {
             true => (self.cells[at].local.0.clone()).expect("the replacement's local record"),
             false => {
+                let root = self.medium_of(record.active);
+                let shard = record.shard.get();
+                let swapped = record.reach != crate::failover::records::Reach::Shared
+                    && self.volumes.lost.contains(&shard);
                 let cell = &mut self.cells[at];
+                if swapped && cell.device != Device::Lost {
+                    cell.world.events.push(Event::VolumeLost);
+                }
                 cell.placement.volume = record.active;
                 (cell.owner, cell.holder, cell.device) = (of.host, member, Device::Up);
                 (cell.seeded_standby, cell.third) = (false, None);
@@ -1531,17 +1577,21 @@ impl Fleet<'_> {
                 cell.published.get_mut().clear();
                 cell.waiting = None;
                 (cell.cold, cell.cold_start_due) = (true, true);
+                cell.hold = Default::default();
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
                 // The displaced volume's supervisors end with it: the replacement's first start reads no end.
                 self.retire_supervisors(at);
                 let cell = &mut self.cells[at];
-                let fresh = match SEEDED.get() {
-                    Some(seed) => crate::storage::volume_fixture::seeded_media(seed),
-                    None => {
+                let fresh = match (root, SEEDED.get()) {
+                    (Some(root), _) => root,
+                    (None, Some(seed)) => crate::storage::volume_fixture::seeded_media(seed),
+                    (None, None) => {
                         crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA)
                     }
                 };
+                let slotted = cell.world.a.media.clone();
+                cell.displaced = cell.recorded.take().or(Some(slotted));
                 cell.world.replace_media(fresh);
                 cell.world.reservation =
                     std::rc::Rc::new(std::cell::RefCell::new(Reservation::default()));
@@ -1559,13 +1609,17 @@ impl Fleet<'_> {
                 let local = self.local_record(at, member, key);
                 let cell = &mut self.cells[at];
                 (cell.pair, cell.local) = (local.pair(), Stored(Ok(local.clone())));
+                if cell.reach != crate::failover::records::Reach::Shared {
+                    cell.world.reservation =
+                        crate::failover::takeover::tests::holds_registered(local.pair(), &[]);
+                }
                 // The replacement's owner is found by its own member index, whichever host the seed placed as
                 // owner.
                 cell.enrolled(member, local.pair(), Stored(Ok(local.clone())));
                 local
             }
         };
-        let mut records = FreshLocal(local.clone());
+        let mut records = FreshLocal(local.clone(), self.cells[at].hold.clone());
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;

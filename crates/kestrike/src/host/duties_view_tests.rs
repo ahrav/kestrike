@@ -455,7 +455,7 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
                 let stepped = early && duties.stepping && duties.step_at != at;
                 sooner += u32::from(stepped && !before);
                 met |= stepped && !before && taken.get().is_some();
-                if sooner >= 2
+                if sooner >= 1
                     && let Some(takeover) = takeover.take()
                 {
                     *logged.before_shard_write.borrow_mut() = Some((writes.get() + 1, takeover));

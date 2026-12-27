@@ -71,13 +71,15 @@
 //! failed its condition; a `reject` whose reply is lost or whose request stands over an earlier version than the
 //! page's; a re-read behind a size rejection that finds a newer fence; an accepted re-read of a pair that its tenure
 //! does not cover already, which the model has none of; an INVALIDATE of tenure 2, of a tenure with a page unfenced or
-//! on a page the tenure knows saturated, or of one whose client waits with a re-read, where the client, for an
-//! INVALIDATE of the re-read's page, replaces the request it awaits; or a fence of a page the store holds saturated. No
-//! trace holds a fence step inside another fence call, which the driver refuses also where that fence would end at its
-//! read, or two covers of one tenure in flight, where the model and the client each await a reply for each page, or a
-//! second entry on a page behind an unknown outcome, where the client saturates the page in memory and the model does
-//! not. [`Fencing::fence_all`], which reads the pages still unfenced, up to a read that withdraws, ahead of its first
-//! write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a `repeat`.
+//! on a page the tenure knows saturated, or of one whose client waits with a re-read, where the model keeps the stale
+//! mark or rejected cover and the client, when issuing a write for an INVALIDATE of the re-read's page, replaces the
+//! request it awaits; or a fence of a page the store holds saturated. No trace holds a fence step inside another fence
+//! call, which the driver refuses also where that fence would end at its read, or two covers of one tenure in flight,
+//! where the model and the client each await a reply for each page, or a second entry on a page behind an unknown
+//! outcome, where the client saturates the page in memory and the model does not. [`Fencing::fence_all`], which reads
+//! the pages still unfenced, unless already withdrawn, in whole admitted groups until a result check withdraws, ahead
+//! of its first write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a
+//! `repeat`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -164,9 +166,9 @@ const STEP: &str = "  action step = any {
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }
 ";
-/// The model's definitions that [`Replay::tenured`] transcribes, since no variable of a state holds them: the pairs
-/// that a coverage covers, and the admission decision of a `fill` rather than its full guard. No trace takes a `fill`
-/// that the guard disables, so a model with another guard gives these traces as well.
+/// Model text pinned for the definitions that [`Replay::tenured`] transcribes, since no variable of a state holds them:
+/// the pairs that a coverage covers, and the admission decision of a `fill` rather than its full guard. No trace takes
+/// a `fill` that the guard disables, so a model with another guard gives these traces as well.
 const TRANSCRIBED: [&str; 6] = [
     "  pure def covered(c: Cov, k: int, v: int): bool = c.entries.contains((k, v)) or c.sat.contains(pageOf(k))\n",
     "  def live(t: int): bool = tenures.contains(t) and not(withdrawn.contains(t))\n",
