@@ -680,6 +680,8 @@ fn wrapper(place: &Path, role: &str) -> String {
     format!(
         "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/words.$$\" || exit 125\n\
          for word do printf '%s\\0' \"$word\" >> \"${{{PLACE}}}/words.$$\" || exit 125; done\n\
+         log=\nfor word do\n  [ -z \"$log\" ] || {{ : > \"$word\" || exit 125; log=; continue; }}\n  \
+         [ \"$word\" != --logfile ] || log=1\ndone\n\
          {{ true >&3; }} 2>/dev/null && exit 125\n\
          exec {} --exact {case} --nocapture --test-threads 1 3>&1 >/dev/null
 ",

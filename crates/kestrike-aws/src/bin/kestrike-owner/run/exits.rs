@@ -141,7 +141,7 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
-/// start and behind an end by a signal, and the eight labels. The table is the one table of the exit labels'
+/// start and behind an end by a signal, and the labels. The table is the one table of the exit labels'
 /// words, which the supervisor's shell holds (`kestrike::bind::supervise`): the word a starter gives a run
 /// is the word the supervisor's record states for the volume's last end.
 pub(crate) use kestrike::bind::supervise::LABELS;

@@ -1801,6 +1801,7 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
     };
     use crate::host::fencer::Release;
     let rig = rig("0000:b7:17.0");
+    SCRIPT.with_borrow_mut(|script| script.namespace_data.as_mut().unwrap().nawupf = 7);
     std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
     let store = store(shard_record(0), volume_record());
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);

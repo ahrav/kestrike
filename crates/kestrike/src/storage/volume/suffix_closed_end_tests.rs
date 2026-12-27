@@ -699,9 +699,6 @@ impl Arm {
             State::Unwritten => &unwritten[..],
             _ => rest,
         };
-        if self.behind == Cold {
-            stage.land(START, below);
-        }
         stage.land(END, rest);
         let shown = stage.start(true, (self.at, self.state), self.buffer, Then::Answers);
         let ancestry = shown.manifests[0].4;

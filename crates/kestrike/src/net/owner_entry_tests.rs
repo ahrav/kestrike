@@ -3,7 +3,7 @@
 use super::frame::{Kind, Status, parse};
 use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
-use super::owner_tests::{OWNER, key, payload};
+use super::owner_tests::{OWNER, key, payload, wide_key};
 use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -761,6 +761,7 @@ fn the_attach_gauge_reads_the_live_attaches_of_the_own_volume_record() {
 #[test]
 fn held_invalidations_and_saturated_pages_fill_their_gauges() {
     let bound = super::owner::INVALIDATIONS;
+    store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     for loaded in [true, false] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
@@ -786,10 +787,10 @@ fn held_invalidations_and_saturated_pages_fill_their_gauges() {
             scene.owner.install_coverage(fencing).unwrap();
             let mut held = 0;
             if loaded {
-                for name in 0..=u8::MAX {
+                for name in 0..=u16::MAX {
                     let mut budget = WorkBudget::new(1 << 12);
                     let removal = (scene.owner).invalidate_interval(
-                        &key(name),
+                        &wide_key(name),
                         versions(3, 5),
                         4,
                         &mut budget,
@@ -964,4 +965,91 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
             assert_eq!((next.served, next.read_defects), (Some(0), Some(0)));
         },
     );
+}
+
+/// `checkpoint-stale`: the owner ages the checkpoint its shard record names from the tenure's first read of a
+/// record that names it, on its turn clock, and a later read that names the same checkpoint under another ancestry
+/// keeps that start. The entry it builds one microsecond past the row's number reads the age the row's control
+/// holds and fires the row once; the entry at the number reads the clean twin's age and fires nothing. A turn on
+/// which the capture duty found that checkpoint current restarts the age: the entry that fired behind the first
+/// read fires nothing, the entries one microsecond past the number and at it, counted from that turn, read the
+/// control's and the twin's ages, and a call that names another checkpoint moves no start. Behind a record that
+/// names no checkpoint the entry reads no age, however long the tenure has run, and the row stays silent: it reads
+/// a named checkpoint alone.
+#[test]
+fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at_it_its_twin() {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
+    use crate::failover::report::alarm_tests::{catalog, controls, fired_on_entries, row};
+    let row = row(&catalog(), "checkpoint-stale");
+    let number = row["condition"]["value"].as_u64().unwrap();
+    let held = |name: &str| {
+        let controls::Step::Report { entries, .. } = &controls::history(&row, name)[0] else {
+            panic!("a report row")
+        };
+        entries[0].checkpoint_age_us
+    };
+    scene(&[], |mut scene| {
+        serve_at(&mut scene, 3, 1);
+        let token = token(&scene);
+        let named = NamedCheckpoint {
+            slot: 1,
+            session: (3 << 32) | 2,
+            capture: 4,
+            units: 8,
+        };
+        let record = ShardRecord {
+            checkpoint: Some(named),
+            ..shard_at(token, 3, token.epoch.get() / 2)
+        };
+        // The record is first read three turns after the tenure serves. Two turns later the tenure reads the
+        // record a suffix step left: the same checkpoint under another ancestry. The age counts from the first read
+        // and from no other point.
+        scene.turn += 3;
+        observe(&mut scene, Some(record), Some(active()), token.exhid);
+        let read_at = scene.turn * 100;
+        let suffix = Suffix {
+            session: named.session,
+            start: 8,
+            certified: 9,
+            end: 16,
+        };
+        let stepped = ShardRecord {
+            ancestry: Ancestry::new(&[suffix]).unwrap(),
+            ..record
+        };
+        scene.turn += 2;
+        observe(&mut scene, Some(stepped), Some(active()), token.exhid);
+        let past = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, read_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        // The capture duty finds the checkpoint current a third of the number behind the first read, and the age
+        // counts from that turn. A call that names the checkpoint's next capture finds no such checkpoint in the
+        // view and moves nothing.
+        let current_at = read_at + number / 3;
+        scene.owner.checkpoint_current(named, current_at);
+        let other = NamedCheckpoint {
+            capture: named.capture + 1,
+            ..named
+        };
+        scene
+            .owner
+            .checkpoint_current(other, current_at + number / 3);
+        let early = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(early.checkpoint_age_us, Some(number + 1 - number / 3));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[early]), 0);
+        let past = entry(&scene, current_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, current_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        let unnamed = shard_at(token, 3, token.epoch.get() / 2);
+        observe(&mut scene, Some(unnamed), Some(active()), token.exhid);
+        let bare = entry(&scene, read_at + 2 * number, &Observed::UNAVAILABLE);
+        assert_eq!((bare.checkpoint, bare.checkpoint_age_us), (None, None));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[bare]), 0);
+    });
 }
