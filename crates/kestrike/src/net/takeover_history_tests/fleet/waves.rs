@@ -729,7 +729,7 @@ impl<'c> Fleet<'c> {
                 let unarmed = self.config.planted(super::Plant::FaultUnarmed);
                 match scenario.handoff_fault() {
                     Some(super::handoff_faults::HandoffFault::Deadline) if !unarmed => (1, 1),
-                    _ => (1, DEADLINE_US),
+                    _ => (1, super::handoff_deadline::deadline_us()),
                 }
             }
             (None, Some((hosts, _))) => (hosts, DEADLINE_US),
@@ -1107,6 +1107,9 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.hands_off().is_some() && !behind {
             // A store-down cell's run lasts until its outage has ended.
             if super::handoff_faults::down_open(&self.waves.fault) {
+                return false;
+            }
+            if !super::handoff_deadline::settled(self) {
                 return false;
             }
             return (self.reconcilers.iter()).all(|actor| {
