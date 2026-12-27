@@ -1294,7 +1294,7 @@ impl Host {
     /// or malformed, the IPv6 address table is unreadable or malformed or no
     /// two of its listings under a still census agreed, the MTU is missing, zero,
     /// non-numeric or above `u32::MAX` (`"mtu"`), the `ip` read fails or
-    /// prints malformed output, an address has a `brd` without a valid IPv4
+    /// prints malformed output, an address has a `broadcast` that is no IPv4
     /// address (`"addresses"`), a route has more than one next hop, an
     /// address or route holds a word `ip -batch` cannot replay unchanged, two
     /// routes share one replace key, the device has a master or carries a device of its network namespace

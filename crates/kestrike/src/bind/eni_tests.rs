@@ -862,7 +862,7 @@ fn the_capture_refuses_other_tables_and_rules_naming_the_eni() {
 /// The capture admits the kernel's own IPv6 entries of the device's one
 /// link-local address, and refuses any other IPv6 route of the device, an
 /// IPv6 rule naming it, a rule of either family naming one of its altnames,
-/// and a link line of another device. An altname spelled as the route flag
+/// and an address listing of another device. An altname spelled as the route flag
 /// `dead` or `linkdown` names the device like any other: a rule keeps the
 /// word, and only a route line sheds it as a flag.
 #[test]
@@ -3351,7 +3351,7 @@ fn an_eni_that_keeps_its_name_before_the_route_read_refuses_its_default_route() 
 
 /// Reads the ENI's network state, the device holding a global IPv6 address beside its link-local one, once while the read of `proc/net/if_inet6` waits in a FIFO, and returns the result with what a read of the tree as the first one left it finds.
 /// The read settles the table by two listings that agree, so each of its first two listings is its own FIFO and the wait is in the second.
-/// With `renamed`, the device takes the name `ens9` during the first listing and takes `ens6` back before the second ends, as `ip link set ens6 name ens9` and its reverse make it, and both listings show its addresses under `ens9`, as the kernel prints them while the device holds that name. The fake `ip` prints the device's link line and no IPv6 route, so the address table alone shows the global address.
+/// With `renamed`, the device takes the name `ens9` during the first listing and takes `ens6` back before the second ends, as `ip link set ens6 name ens9` and its reverse make it, and both listings show its addresses under `ens9`, as the kernel prints them while the device holds that name. The fake `ip` prints the device's address listing and no IPv6 route, so the address table alone shows the global address.
 fn net_state_beside_a_rename_during_the_address_read(renamed: bool) -> [Result<(), EniError>; 2] {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
@@ -5545,7 +5545,7 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
-/// own, settled, behind the run of both `ip` programs, and only where that
+/// own, settled, behind the run of the three `ip` programs, and only where that
 /// listing decides. Each row but the two on an untaken listing is a
 /// namespace with no IPv6 address beside empty IPv6 listings, whose kernel
 /// lists the entries at its tables' roots. The first returns the record
@@ -5573,15 +5573,17 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// and in a namespace that holds an address and no such route it refuses,
 /// each with the kernel's listing untaken: the case reads, behind the
 /// capture, the one listing it held ready. A
-/// route the ENI gains while the IPv6 program runs refuses as well, in two
-/// rows. In the first the scripted program runs whole where the capture
+/// route the ENI gains while the capture's programs run refuses as well, in two
+/// rows. In the first the scripted IPv6 program runs whole where the capture
 /// feeds it, so the row tells the capture's read from one ahead of that
 /// feed, which finds the root entries alone. In the second the fixture's
 /// kernel runs each program at its finish, and the capture finishes the
-/// IPv6 program last, so the route appears behind both feeds and behind
-/// the IPv4 program's end: the row tells the capture's read from one
-/// between the programs' feeds and their finishes, which finds the root
-/// entries alone as well. The row holds the fixture's switch itself as a
+/// IPv4 program first, the IPv6 program second and the JSON program of the
+/// address listing last. The route appears while that last program runs,
+/// behind all three feeds and behind the IPv4 and the IPv6 programs' ends:
+/// the row tells the capture's read from one between the IPv6 program's
+/// finish and the JSON program's, and from every earlier one, each of
+/// which finds the root entries alone. The row holds the fixture's switch itself as a
 /// premise: a program that the fixture's kernel was fed under it has not
 /// run, and runs at its finish.
 #[test]
@@ -5745,14 +5747,17 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     let listing = fixture.root.join(LISTING);
     let gain = Box::new(move || fs::write(listing, closing).unwrap());
-    kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
+    kernel
+        .during_run
+        .replace(Some((fake_links::address_listing("ens6"), gain)));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         tables,
-        "a route the ENI gains while the IPv6 program finishes, behind the three programs' feeds"
+        "a route the ENI gains while the JSON program finishes, behind the three programs' feeds \
+         and the two other programs' ends"
     );
     assert!(
         kernel.during_run.borrow().is_none(),
-        "premise: the IPv6 program listed every table's routes at its finish"
+        "premise: the JSON program listed the ENI's addresses at its finish"
     );
 }
