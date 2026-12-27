@@ -1,0 +1,71 @@
+config: ask the build host for none of five optional libraries
+
+DPDK's config/meson.build asks the build host for five libraries that no
+part of this install uses: libfdt, libarchive, libbsd, jansson and libpcap.
+For each one it finds it writes a define into rte_build_config.h
+(RTE_HAS_LIBFDT, RTE_HAS_LIBARCHIVE, RTE_USE_LIBBSD, RTE_HAS_JANSSON,
+RTE_HAS_LIBPCAP). For libfdt and libpcap it also adds the library to the
+link flags of the libdpdk metadata, and for libbsd a requirement. The
+bindings include that header, so an install record's header digest covers
+it. On a host that holds the development files of one of the five, the
+controlled build therefore wrote a header that no install record holds, and
+the record step and the build of spdk-sys refused the install.
+
+The patch gives each of the five lookups Meson's dependency that is never
+found, so the header and the metadata read on every host as they do on a
+host that holds none of the five. The lookups of libnuma, of execinfo.h and
+of OpenSSL stay as they are: the header of the neoverse-v2 install record
+holds the three defines they write, and a host without one of the three is
+outside this patch.
+
+At the pinned DPDK commit meson_options.txt holds no option that turns one
+of these lookups off, so the change is ours and takes no upstream hunk.
+
+diff --git a/dpdk/config/meson.build b/dpdk/config/meson.build
+--- a/dpdk/config/meson.build
++++ b/dpdk/config/meson.build
+@@ -244,7 +244,7 @@ if find_libnuma
+ endif
+ 
+ has_libfdt = false
+-fdt_dep = cc.find_library('fdt', required: false)
++fdt_dep = dependency('', required: false)
+ if fdt_dep.found() and cc.has_header('fdt.h')
+     dpdk_conf.set10('RTE_HAS_LIBFDT', true)
+     has_libfdt = true
+@@ -259,18 +259,18 @@ if libexecinfo.found()
+ endif
+ dpdk_conf.set('RTE_BACKTRACE', cc.has_header('execinfo.h') or is_windows)
+ 
+-libarchive = dependency('libarchive', required: false, method: 'pkg-config')
++libarchive = dependency('', required: false)
+ if libarchive.found()
+     dpdk_conf.set('RTE_HAS_LIBARCHIVE', 1)
+ endif
+ 
+ # check for libbsd
+-libbsd = dependency('libbsd', required: false, method: 'pkg-config')
++libbsd = dependency('', required: false)
+ if libbsd.found()
+     dpdk_conf.set('RTE_USE_LIBBSD', 1)
+ endif
+ 
+-jansson_dep = dependency('jansson', required: false, method: 'pkg-config')
++jansson_dep = dependency('', required: false)
+ if jansson_dep.found()
+     dpdk_conf.set('RTE_HAS_JANSSON', 1)
+ endif
+@@ -282,12 +282,8 @@ if openssl_dep.found()
+ endif
+ 
+ # check for pcap
+-pcap_dep = dependency('libpcap', required: false, method: 'pkg-config')
++pcap_dep = dependency('', required: false)
+ pcap_lib = is_windows ? 'wpcap' : 'pcap'
+-if not pcap_dep.found()
+-    # pcap got a pkg-config file only in 1.9.0
+-    pcap_dep = cc.find_library(pcap_lib, required: false)
+-endif
+ if pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
+     dpdk_conf.set('RTE_HAS_LIBPCAP', 1)
+     dpdk_extra_ldflags += '-l@0@'.format(pcap_lib)
