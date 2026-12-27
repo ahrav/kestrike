@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Native, Release,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, KeptLog, Native, Release,
     ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
@@ -295,9 +295,10 @@ pub(super) struct Script {
     /// This host's station and the peers', as the last wire stage got them.
     addressed: RefCell<Option<(Station, Vec<Station>)>>,
     /// The native log the environment stage keeps for its start, where a
-    /// case scripts one, and the log that stage kept and no caller took.
+    /// case scripts one, and the slot that stage keeps it in, which a case
+    /// shares with its start's supervisor as the program's bench does.
     pub(super) probe: Cell<Option<&'static str>>,
-    kept: RefCell<Option<String>>,
+    pub(super) kept: KeptLog,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
@@ -571,7 +572,9 @@ impl Stages<TestPlatform> for Scripted {
             self.pci.set_command(command);
         }
         // The stage keeps the scripted native log for its start, whatever its outcome.
-        *self.script.kept.borrow_mut() = self.script.probe.get().map(str::to_owned);
+        if let Some(log) = self.script.probe.get() {
+            self.script.kept.keep(log.to_owned());
+        }
         let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
         if refused
             && unconfigured

@@ -333,7 +333,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
 
-use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
+use super::bringup::{self, DataplaneConfig, Held, KeptLog, Native, ReleaseReport, Stages};
 use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
@@ -1637,6 +1637,45 @@ impl Supervisor for Parked {
     }
 }
 
+/// The program's supervisor: [`Parked`] behind the environment's kept
+/// native log. It shares the slot the start's stages keep that log in and
+/// holds a handle of its own of the error stream.
+pub(crate) struct Logged {
+    /// The slot the environment's stage fills, which the stages' own take
+    /// reads as well: the log goes to whichever takes it first.
+    kept: KeptLog,
+    /// The supervisor's own handle of the error stream, which the one
+    /// write takes with it.
+    err: Mutex<Option<Stream>>,
+}
+
+impl Logged {
+    /// The supervisor over `kept`, the slot the start's stages fill, and
+    /// `err`, a handle of the error stream no other writer of the start
+    /// holds.
+    pub(crate) fn over(kept: KeptLog, err: Stream) -> Self {
+        Self {
+            kept,
+            err: Mutex::new(Some(err)),
+        }
+    }
+
+    /// The write ahead of the park, a function of its own beside it. This
+    /// commit holds the cases of that write and what they need to build:
+    /// the log and the stream are taken as the write takes them, and no
+    /// line goes out.
+    pub(crate) fn write_log(&self) {
+        drop((self.kept.take(), shared(&self.err).take()));
+    }
+}
+
+impl Supervisor for Logged {
+    fn contain(&self) {
+        self.write_log();
+        Parked.contain();
+    }
+}
+
 /// Writes `line` on the error stream. A case's line goes through the print
 /// family, which the test harness captures with the case's own output, and
 /// first to the case's listener where it set one. A start under its guard
@@ -1728,6 +1767,18 @@ impl Streams {
             out: Box::new(File::from(out)),
             err: Box::new(File::from(err)),
         })
+    }
+
+    /// A further duplicate of the process's standard error, which the
+    /// start's supervisor owns: a containment writes through it and takes
+    /// no handle and no lock of the start's own lines.
+    ///
+    /// # Errors
+    ///
+    /// The error of a descriptor that could not be duplicated.
+    fn contained() -> std::io::Result<Stream> {
+        let err = std::io::stderr().as_fd().try_clone_to_owned()?;
+        Ok(Box::new(File::from(err)))
     }
 }
 
@@ -2609,9 +2660,9 @@ pub(crate) fn native(
     wait: Duration,
     notify: Option<&OsStr>,
     counts: &Counts,
-    streams: Streams,
+    (streams, contained): (Streams, Stream),
 ) -> u8 {
-    let bench = || native_bench(spdk_sys::RTE_MAX_LCORE);
+    let bench = move || native_bench(spdk_sys::RTE_MAX_LCORE, contained);
     let stages = (Environment::reserve, bench);
     native_on(
         &Host::system(),
@@ -2666,12 +2717,14 @@ pub(crate) fn native_on<P: Platform, S: Stages<P>>(
 /// the parking supervisor and the port's own transport for its driver. The
 /// placement stands first, ahead of the
 /// bring-up's read of the thread's CPU.
-pub(crate) fn native_bench(limit: u32) -> Bench<Native, LinuxPlatform> {
+pub(crate) fn native_bench(limit: u32, contained: Stream) -> Bench<Native, LinuxPlatform> {
+    let stages = native_stages();
+    let supervisor = Arc::new(Logged::over(stages.kept_log(), contained));
     Bench {
         placed: runtime::placed(limit),
-        stages: native_stages(),
+        stages,
         platform: LinuxPlatform,
-        supervisor: Arc::new(Parked),
+        supervisor,
         wire: Wire::Port,
         #[cfg(test)]
         between: Box::new(|_| {}),
@@ -2964,7 +3017,9 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return failed(format_args!("SIGTERM: {error}"));
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
-            let streams = match Streams::standard() {
+            let streams =
+                Streams::standard().and_then(|streams| Ok((streams, Streams::contained()?)));
+            let streams = match streams {
                 Ok(streams) => streams,
                 Err(error) => return failed(format_args!("the output streams: {error}")),
             };
