@@ -3,10 +3,11 @@
 //! Each case scripts the two listings of one read, the proxy entries of
 //! every device and
 //! every ordinary entry of the ENI's device, as the JSON `ip -4 -json -N`
-//! prints, and resolves one next hop through `Host::next_hops`. The
-//! fixture's own neighbor table is empty in every case, so a hop resolves
-//! only from the scripted listings: a read of anything else leaves the hop
-//! unresolved, solicits it and ends `NextHop`.
+//! prints, and resolves one next hop through `Host::next_hops`. Where a
+//! case scripts both listings the fixture's own neighbor table is empty,
+//! so a hop's MAC comes from the scripted listings alone. The case of the
+//! two builds holds the read to the command lines of `READ`, which the
+//! scripts answer.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -44,11 +45,17 @@ fn listed(proxies: &str, entries: &str) -> (Fixture, FakeKernel, Eni) {
 type Hops = Result<Vec<(Ipv4Addr, [u8; 6])>, EniError>;
 
 /// What the resolution of [`HOP`] answers beside an empty proxy listing and
-/// the ordinary listing `entries`, and how many solicitations it sent.
+/// the ordinary listing `entries`, and how many solicitations it sent. A
+/// resolution that solicits nothing ran its one read and nothing else: no
+/// flush and no second read.
 fn resolved(entries: &str) -> (Hops, usize) {
     let (fixture, kernel, eni) = listed("[]\n", entries);
+    let runs = kernel.runs.borrow().len();
     let hops = fixture.host.next_hops(&kernel, &eni, &[HOP]);
     let solicits = kernel.solicits.borrow().len();
+    if solicits == 0 {
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{entries}");
+    }
     (hops, solicits)
 }
 
@@ -77,7 +84,8 @@ fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
     assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
 }
 
-/// One read is one `ip` process fed the two listings by device, each
+/// One read is one `ip` process fed the proxy listing of every device and
+/// the ordinary listing of the ENI's, each
 /// printed as one JSON array on a line of its own, and the hop's MAC is
 /// the `lladdr` member of its entry. The listings are those a build of
 /// iproute2 6.1.0 and one of 6.10.0 printed.
@@ -86,6 +94,7 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_proces
     let gateway = Ipv4Addr::new(10, 0, 1, 1);
     let (fixture, kernel, eni) = listed(LISTED[0], LISTED[1]);
     let (starts, runs) = (kernel.starts.borrow().len(), kernel.runs.borrow().len());
+    let processes = kernel.processes.borrow().len();
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &[gateway]),
         Ok(vec![(gateway, [0x0a, 0, 0, 0, 1, 1])])
@@ -95,6 +104,11 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_proces
         ["ip -4 -json -N -batch -"]
     );
     assert_eq!(kernel.runs.borrow()[runs..], READ);
+    assert_eq!(
+        kernel.processes.borrow()[processes..],
+        [runs],
+        "one process read both listings"
+    );
     assert!(kernel.solicits.borrow().is_empty());
 }
 
@@ -102,9 +116,10 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_proces
 /// hardware address behind the word `lladdr`, or the word `proxy`, with an
 /// ASCII space or one outside ASCII between its words, is one string of the
 /// member `protocol`: the hop takes the MAC and the state of its entry's
-/// own members. A reader of printed words ends a word at each ASCII space,
-/// and could give the first two names' entries only their own MAC or a
-/// refusal.
+/// own members. The names are made for the case: under `-N` the tool
+/// prints a protocol as its number. A reader of printed words ends a word
+/// at each ASCII space: it took the second name's `lladdr` for the
+/// entry's own and gave the hop the MAC inside the name.
 #[test]
 fn a_name_that_spells_the_read_s_words_is_one_member_of_its_entry() {
     let names = [
@@ -133,7 +148,10 @@ fn a_name_that_spells_the_read_s_words_is_one_member_of_its_entry() {
 }
 
 /// A member the read does not take leaves the entry as it is: the flags the
-/// tool prints as members that hold `null`, a member a later release adds,
+/// tool prints from 6.1.0 to 6.10.0 as members that hold `null`, the flag
+/// `extern_valid` of a later release and a flag no release names, a member
+/// a later release adds, one that nests the names of the entry's own
+/// members ahead of them,
 /// and a `dev` that names the device the listing was asked by.
 #[test]
 fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
@@ -143,9 +161,19 @@ fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
         "extern_learn",
         "offload",
         "extern_valid",
+        "future_flag",
     ]
     .into_iter()
     .fold(reachable(), Entry::flag);
+    // What the writer of 6.1.0 to 6.10.0 prints for an entry with a flag and a protocol, by its
+    // source: the address, the hardware address, each flag, the states, the protocol's number.
+    assert_eq!(
+        reachable().flag("router").protocol("4").line(),
+        format!(
+            "{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"router\":null,\
+             \"state\":[\"REACHABLE\"],\"protocol\":\"4\"}}\n"
+        )
+    );
     let entries = [
         table(&[flagged.protocol("4")]),
         format!(
@@ -153,6 +181,9 @@ fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
         ),
         format!(
             "{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"probes\":3,\"later\":{{\"a\":[true,null,-1.5e3]}},\"state\":[\"REACHABLE\"]}}\n"
+        ),
+        format!(
+            "{{\"dst\":\"10.0.1.9\",\"later\":{{\"dst\":\"10.0.1.40\",\"lladdr\":\"0a:00:00:00:01:40\",\"state\":[\"NOARP\"],\"proxy\":null}},\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}\n"
         ),
         // An unread member nests to the form's bound, six containers.
         format!(
@@ -203,12 +234,14 @@ fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
         );
         let alone = format!("[{{\"dst\":\"10.0.1.9\",\"proxy\":{proxy}}}]\n");
         let (fixture, kernel, eni) = listed(&alone, &json(&table(&[reachable()])));
+        let runs = kernel.runs.borrow().len();
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[HOP]),
             Err(EniError::Neighbor(HOP)),
             "{proxy}"
         );
         assert!(kernel.solicits.borrow().is_empty(), "{proxy}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxy}");
     }
 }
 
@@ -226,7 +259,9 @@ fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
 #[test]
 fn an_entry_outside_its_row_refuses_the_read() {
     let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
-    let other = "{\"dst\":\"10.0.1.40\",\"lladdr\":\"0a:00:00:00:01:40\",\"state\":[\"STALE\"]}";
+    // An entry of an address no peer routes through, inside its row: its hardware address is a
+    // string and its state an array of one, and the read judges neither.
+    let other = "{\"dst\":\"10.0.1.40\",\"lladdr\":\"x\",\"state\":[\"GONE\"]}";
     assert_eq!(
         resolved(&format!("[{other},{own}]\n")),
         (Ok(vec![(HOP, MAC)]), 0),
@@ -236,10 +271,7 @@ fn an_entry_outside_its_row_refuses_the_read() {
         ("an element that is no object", "7".to_owned()),
         ("an element that is a string", "\"10.0.1.9\"".to_owned()),
         ("an element that is an array", format!("[{own}]")),
-        (
-            "no dst",
-            format!("{{\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}"),
-        ),
+        ("no dst", own.replace("\"dst\"", "\"other\"")),
         (
             "a dst that is a number",
             own.replace("\"10.0.1.9\"", "167772425"),
@@ -306,6 +338,8 @@ fn an_entry_outside_its_row_refuses_the_read() {
     // nothing from, and a proxy entry.
     let noarp = own.replace("REACHABLE", "NOARP");
     let proxy = "{\"dst\":\"10.0.1.9\",\"proxy\":null}";
+    // An entry of the hop that a read with every entry inside its row flushes.
+    let stale = own.replace("REACHABLE", "STALE");
     let refuses = |what: &str, proxies: &str, entries: &str| {
         let (fixture, kernel, eni) = listed(proxies, entries);
         let runs = kernel.runs.borrow().len();
@@ -323,18 +357,21 @@ fn an_entry_outside_its_row_refuses_the_read() {
         // The same entry under an address no peer routes through, where it holds an address.
         let moved = entry.replace("10.0.1.9", "10.0.1.40");
         // The entry stands as the hop's own, as another address's behind an entry that refuses
-        // the hop, and behind a proxy entry of the hop in the listing read ahead of its own.
+        // the hop or behind one the read would flush, and behind a proxy entry of the hop in
+        // the listing read ahead of its own.
         refuses(what, "[]\n", &format!("[{entry}]\n"));
         refuses(what, "[]\n", &format!("[{noarp},{moved}]\n"));
+        refuses(what, "[]\n", &format!("[{stale},{moved}]\n"));
         refuses(what, &format!("[{proxy}]\n"), &format!("[{moved}]\n"));
     }
-    // In the proxy listing, beside the hop's own entry in the ordinary one.
+    // In the proxy listing, as the hop's own and as another address's, beside the hop's own
+    // entry in the ordinary one.
     for (what, entry) in &outside {
-        refuses(
-            what,
-            &format!("[{}]\n", marked(entry)),
-            &format!("[{own}]\n"),
-        );
+        let moved = entry.replace("10.0.1.9", "10.0.1.40");
+        for entry in [entry, &moved] {
+            let proxies = format!("[{}]\n", marked(entry));
+            refuses(what, &proxies, &format!("[{own}]\n"));
+        }
     }
     for (what, entry) in &foreign {
         let (fixture, kernel, eni) =
@@ -345,10 +382,17 @@ fn an_entry_outside_its_row_refuses_the_read() {
             "{what}"
         );
     }
-    // The controls of the two entries that refuse the hop: with every entry inside its row each
-    // refuses its hop by name.
+    // The controls of the entries that refuse the hop or have it flushed: with every entry
+    // inside its row each refuses its hop by name, and the stale one is flushed.
     let (by_state, _) = resolved(&format!("[{noarp},{other}]\n"));
     assert_eq!(by_state, Err(EniError::Neighbor(HOP)));
+    let (fixture, kernel, eni) = listed("[]\n", &format!("[{stale},{other}]\n"));
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Err(EniError::NextHop(HOP))
+    );
+    let flush = "ip -4 neigh flush to 10.0.1.9 dev ens6";
+    assert!(kernel.runs.borrow().iter().any(|run| run == flush));
     let (fixture, kernel, eni) = listed(&format!("[{proxy}]\n"), &format!("[{other}]\n"));
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
@@ -357,14 +401,18 @@ fn an_entry_outside_its_row_refuses_the_read() {
 }
 
 /// An output outside the closed form refuses the read with `neighbors` and
-/// nothing solicited: no output, another count of arrays than the two
+/// nothing flushed or solicited: no output, another count of arrays than
+/// the two
 /// commands, text
 /// between or behind them, a member name twice, a raw control byte, a
-/// container past the form's bound of six, and the words the tool prints
+/// container past the form's bound of six, each of the three in either
+/// listing, and the words the tool prints
 /// without `-json`.
 #[test]
 fn an_output_outside_the_form_refuses_the_read() {
     let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
+    // An entry of the proxy listing, of an address no peer routes through.
+    let proxy = "{\"dst\":\"10.0.1.40\",\"proxy\":null}";
     let outside = [
         ("no output", String::new(), String::new()),
         ("one array", String::new(), format!("[{own}]\n")),
@@ -405,6 +453,21 @@ fn an_output_outside_the_form_refuses_the_read() {
             format!("[{}]\n", own.replace('}', ",\"later\":[[[[[7]]]]]}")),
         ),
         (
+            "a member name twice in the proxy listing",
+            format!("[{}]\n", proxy.replace('}', ",\"proxy\":null}")),
+            format!("[{own}]\n"),
+        ),
+        (
+            "a raw tab in a string of the proxy listing",
+            format!("[{}]\n", proxy.replace('}', ",\"dev\":\"a\tb\"}")),
+            format!("[{own}]\n"),
+        ),
+        (
+            "a seventh container in the proxy listing",
+            format!("[{}]\n", proxy.replace('}', ",\"later\":[[[[[7]]]]]}")),
+            format!("[{own}]\n"),
+        ),
+        (
             "printed words",
             String::new(),
             format!("10.0.1.9 lladdr {LLADDR} REACHABLE \n"),
@@ -412,12 +475,72 @@ fn an_output_outside_the_form_refuses_the_read() {
     ];
     for (what, proxies, entries) in outside {
         let (fixture, kernel, eni) = listed(&proxies, &entries);
+        let runs = kernel.runs.borrow().len();
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[HOP]),
             Err(EniError::Unverifiable("neighbors")),
             "{what}"
         );
         assert!(kernel.solicits.borrow().is_empty(), "{what}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{what}");
+    }
+    // The control of the proxy listing's three: the same entry inside the form is one of an
+    // address no peer routes through, and the hop resolves.
+    let (fixture, kernel, eni) = listed(&format!("[{proxy}]\n"), &format!("[{own}]\n"));
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Ok(vec![(HOP, MAC)])
+    );
+}
+
+/// A read behind a solicitation carries its refusal out of the resolution
+/// as the first read does. The first read lists nothing of the hop, which
+/// the resolution solicits once, and the read behind the solicitation
+/// prints an output outside the form, an entry outside its row under an
+/// address no peer routes through, or an entry of the hop the read
+/// refuses.
+#[test]
+fn a_read_behind_a_solicitation_refuses_as_the_first_read_does() {
+    let unreadable = EniError::Unverifiable("neighbors");
+    let later = [
+        (
+            format!("10.0.1.9 lladdr {LLADDR} REACHABLE \n"),
+            unreadable.clone(),
+        ),
+        (
+            "[{\"dst\":\"10.0.1.40\",\"lladdr\":7}]\n".to_owned(),
+            unreadable,
+        ),
+        (
+            json(&table(&[reachable().state("STALE")])),
+            EniError::Neighbor(HOP),
+        ),
+    ];
+    for (entries, refusal) in later {
+        let fixture = Fixture::new(512);
+        fs::write(fixture.root.join("neigh/ens6"), "").unwrap();
+        let kernel = FakeKernel::new(&fixture.host);
+        let once = VecDeque::from([Some("[]\n".to_owned())]);
+        kernel.queued.borrow_mut().insert(READ[1].to_owned(), once);
+        let scripted = Some(entries.clone());
+        (kernel.outputs.borrow_mut()).insert(READ[1].to_owned(), scripted);
+        let eni = fixture.host.resolve_eni(&FakeMetadata::new(), ENI).unwrap();
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(refusal),
+            "{entries}"
+        );
+        assert_eq!(
+            *kernel.solicits.borrow(),
+            ["10.0.1.9 dev ens6"],
+            "{entries}"
+        );
+        assert_eq!(
+            kernel.runs.borrow()[runs..],
+            [READ, READ].concat(),
+            "{entries}"
+        );
     }
 }
 

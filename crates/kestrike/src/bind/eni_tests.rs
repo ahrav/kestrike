@@ -500,15 +500,18 @@ fn network_state_and_next_hops_come_from_the_kernel() {
     );
     assert_eq!(kernel.now() - started, Duration::from_secs(5));
 
-    fixture.neighbor(
-        "ens6",
-        &neighbor_entry("10.0.1.x", Some("0a:00:00:00:01:09"), "REACHABLE"),
-    );
+    // A listing that fails refuses the read while the table still resolves every peer.
+    kernel.outputs.borrow_mut().insert(READ[1].into(), None);
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &peers),
         Err(EniError::Unverifiable("neighbors"))
     );
-    kernel.outputs.borrow_mut().insert(READ[1].into(), None);
+    kernel.outputs.borrow_mut().remove(READ[1]);
+    assert!(fixture.host.next_hops(&kernel, &eni, &peers).is_ok());
+    fixture.neighbor(
+        "ens6",
+        &neighbor_entry("10.0.1.x", Some("0a:00:00:00:01:09"), "REACHABLE"),
+    );
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &peers),
         Err(EniError::Unverifiable("neighbors"))
@@ -522,7 +525,7 @@ fn network_state_and_next_hops_come_from_the_kernel() {
     };
     fixture.neighbor(
         "ens6#",
-        &neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "STALE"),
+        &neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE"),
     );
     kernel.solicits.borrow_mut().clear();
     assert_eq!(
@@ -1931,14 +1934,15 @@ fn a_stale_next_hop_resolves_afresh() {
             "{state}"
         );
         let table = fs::read_to_string(fixture.root.join("neigh/ens6")).unwrap();
-        assert!(
-            table.contains(&neighbor_entry(
-                "10.0.1.50",
-                Some("0a:00:00:00:01:50"),
-                "STALE"
-            )),
-            "{state}"
-        );
+        let kept =
+            "{\"dst\":\"10.0.1.50\",\"lladdr\":\"0a:00:00:00:01:50\",\"state\":[\"STALE\"]}\n";
+        assert!(table.contains(kept), "{state}");
+        for old in ["0a:00:00:00:0f:0f", "0a:00:00:00:0f:12"] {
+            assert!(
+                !table.contains(old),
+                "{state}: the table behind the resolution holds no entry with {old}"
+            );
+        }
     }
 }
 
@@ -2002,8 +2006,8 @@ fn the_rounds_wait_by_elapsed_time() {
 /// flushed or solicited. The kernel keeps proxy entries apart from the
 /// neighbor table, and `ip` lists them only for `neigh show proxy`, so a read
 /// of the `nud all` listing alone would resolve the hop from its `REACHABLE`
-/// entry, or solicit it as absent. A proxy entry for an address no peer
-/// routes through refuses nothing.
+/// entry, or solicit it as absent. A proxy entry inside its row for an
+/// address no peer routes through refuses nothing.
 #[test]
 fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
@@ -2143,7 +2147,8 @@ fn untrusted_neighbor_entries_refuse_without_removal() {
         );
     }
     // A router entry that is reachable needs nothing more, and entries of
-    // addresses no peer routes through refuse nothing.
+    // addresses no peer routes through that stand inside the listing's row
+    // refuse nothing.
     let entries = &super::fake_neighbors::table(&[
         Entry::at("224.0.0.251")
             .lladdr("01:00:5e:00:00:fb")
@@ -2176,7 +2181,8 @@ fn untrusted_neighbor_entries_refuse_without_removal() {
 }
 
 /// `ip` prints an entry's `NDA_PROTOCOL` as the member `protocol` behind its
-/// state, as its number under `-N`, and the flag of an externally validated
+/// state, as its number under `-N`. A release later than the supported
+/// ones prints the flag of an externally validated
 /// entry as the member `extern_valid` ahead of it. The read holds the
 /// protocol to a string and decides nothing from it.
 #[test]
@@ -2791,11 +2797,12 @@ fn judge_mac_of_the_entry(
 
 /// `ip` prints a neighbor entry's protocol as one string, the member `protocol`: its number under `-N`, and its
 /// `rt_protos` name, with the name's bytes as they stand, without it. The words `lladdr` and a MAC behind a space
-/// outside ASCII in such a name are part of that string: the hop resolves with the entry's own `lladdr` or is
-/// refused ([`judge_mac_of_the_entry`]); it never takes the MAC the name spells.
+/// outside ASCII in such a name are part of that string: the hop resolves with the entry's own `lladdr`
+/// and never takes the MAC the name spells ([`judge_mac_of_the_entry`]).
 #[test]
 fn a_neighbor_protocol_name_holding_a_space_outside_ascii_gives_no_mac() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
+    let mac = [0x0a, 0, 0, 0, 1, 9];
     for state in ["REACHABLE", "PERMANENT"] {
         for space in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}'] {
             let name = format!("x{space}lladdr{space}02:00:00:00:00:99");
@@ -2803,7 +2810,8 @@ fn a_neighbor_protocol_name_holding_a_space_outside_ascii_gives_no_mac() {
             let entry = entry.state(state).protocol(&name).line();
             let (fixture, kernel, eni) = resolving(&entry);
             let hops = fixture.host.next_hops(&kernel, &eni, &[hop]);
-            judge_mac_of_the_entry(&entry, [0x0a, 0, 0, 0, 1, 9], &hops);
+            judge_mac_of_the_entry(&entry, mac, &hops);
+            assert_eq!(hops, Ok(vec![(hop, mac)]), "{entry:?}");
         }
     }
 }

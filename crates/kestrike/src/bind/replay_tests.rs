@@ -53,7 +53,7 @@ use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::cut_tests::handed;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, neighbor_entry, status_quiet, temp_base, tools, with_non_utf8_base,
+    host_at, status_quiet, temp_base, tools, with_non_utf8_base,
 };
 use super::kind::DeviceRequest;
 use super::lock::LOCK_NAME;
@@ -784,9 +784,8 @@ impl Replay {
     fn network(&self) -> Result<i64, String> {
         let net = self.fixture.host.sys.join("class/net").join(ENI_NETDEV);
         let neighbors = self.fixture.root.join("neigh").join(ENI_NETDEV);
-        let hops = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE")
-            + &neighbor_entry("10.0.1.1", Some("0a:00:00:00:01:01"), "REACHABLE");
-        let hops = hops.as_str();
+        let hops = "{\"dst\":\"10.0.1.9\",\"lladdr\":\"0a:00:00:00:01:09\",\"state\":[\"REACHABLE\"]}\n\
+                    {\"dst\":\"10.0.1.1\",\"lladdr\":\"0a:00:00:00:01:01\",\"state\":[\"REACHABLE\"]}\n";
         let mut code = 0;
         for (bit, path, reset, restored) in [
             (1, net.join("mtu"), "1500\n", "9001\n"),
