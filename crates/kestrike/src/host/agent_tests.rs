@@ -8525,6 +8525,47 @@ fn a_final_refusal_whose_starting_status_the_cell_lost_leaves_the_row_that_statu
 }
 
 #[test]
+fn a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it() {
+    use super::super::link::StatusCell;
+    use super::super::recover::hand_over;
+    let records = [record(1, OWN, Some(11))];
+    let volume = records[0].active;
+    let cases = [
+        (
+            "a held predecessor that left no latch",
+            vec![starting_behind(&records[0], 7, None)],
+            Some(Ended::Held),
+        ),
+        (
+            "a rerun behind an older latch",
+            vec![first_report(&records[0], 6)],
+            Some(Ended::Rerun),
+        ),
+        ("a first start", vec![], None),
+    ];
+    for (name, before, label) in cases {
+        let starting = starting_behind(&records[0], 8, label);
+        let last = first_report(&records[0], 8);
+        let cell = StatusCell::default();
+        assert!(cell.publish(starting), "{name}");
+        assert_eq!(hand_over(&cell, last, 4), Ok(()), "{name}");
+        let taken: Vec<Status> = std::iter::from_fn(|| cell.take()).collect();
+        let mut agent = synced(&records, &before);
+        let mut both = synced(&records, &before);
+        sealed_entries(&mut agent, REPORT_US, &taken, None);
+        sealed_entries(&mut both, REPORT_US, &[starting, last], None);
+        let row = (agent.statuses.iter()).find(|kept| kept.status.volume == volume);
+        assert_eq!(row.map(|kept| kept.status), Some(starting), "{name}");
+        assert_eq!(agent.latched, [last], "{name}");
+        for now in [REPORT_US, 2 * REPORT_US, RESTART_GRACE_US] {
+            assert_eq!(agent.healthy(now), both.healthy(now), "{name} at {now}");
+        }
+        let held = label == Some(Ended::Held);
+        assert_eq!(agent.healthy(REPORT_US), !held, "{name}");
+    }
+}
+
+#[test]
 fn a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace() {
     use crate::failover::restart::{Check, Failed, Lineage};
     let records = [record(1, OWN, Some(11))];

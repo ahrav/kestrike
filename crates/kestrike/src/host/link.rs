@@ -692,13 +692,14 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 /// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
-/// slots under one lock. The final status of a bring-up held on a warm load that ended `collided` or
-/// `metadata-failed`, which the agent gives no status row ([`Agent::unrefused_hold`]), waits in the second, so its
-/// publication replaces no untaken status of the first, where every other status waits and a publication replaces
-/// an untaken one. A take gives the first slot's status ahead of the second's, so two takes in one turn give the
-/// agent a status of the incarnation and then its final status. A publication into the first slot discards a
-/// final status of an earlier incarnation that waits in the second, as it replaced that status in a cell of one
-/// slot: the agent would drop it behind the later status (INCARNATION-ORDER in [`agent`](super::agent)).
+/// slots under one lock. A final status that follows its incarnation's statuses ([`Agent::follows`]) waits in the
+/// second: that of a restart refused at a named check or in its lineage arm, and that of a bring-up held on a warm
+/// load that ended `collided` or `metadata-failed`. Publishing to the second slot preserves any untaken status in
+/// the first slot. Every other status waits in the first slot, where a publication replaces an untaken one. A take
+/// gives the first slot's status ahead of the second's, so two takes in one turn give the agent a status of the
+/// incarnation and then its final status. Publishing to the first slot discards an earlier incarnation's pending
+/// final status from the second slot because the agent drops that final status if it arrives after the later
+/// status (INCARNATION-ORDER in [`agent`](super::agent)).
 #[derive(Debug, Default)]
 pub struct StatusCell {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
@@ -711,7 +712,7 @@ impl StatusCell {
     /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
     /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
-        let last = Agent::unrefused_hold(&status);
+        let last = Agent::follows(&status);
         let Some(mut slots) = try_hold(&self.slots) else {
             return false;
         };
