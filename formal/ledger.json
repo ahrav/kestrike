@@ -202,6 +202,26 @@
       "rationale": "the replay is one function of the records it is given, and both hypotheses name the fate it assigns for a record list of three or four records; a code backend runs the shipped fate rules on every such list; the rule for a history of any length is a proof, listed under uncovered"
     },
     {
+      "id": "e-binder-restore-model",
+      "title": "The release and the rollback restore of two binders, one step an action",
+      "paths": [
+        "quint/binder.qnt",
+        "crates/kestrike-tools/src/quint_check/binder.rs"
+      ],
+      "backend": "quint",
+      "kind": "model",
+      "artifact": "quint",
+      "selector": {
+        "file": "binder.qnt",
+        "main": "binderCase",
+        "max-steps": "47",
+        "witness": "neverUnlinksUnderBothGuards"
+      },
+      "bounds": "two binders and two devices, an NVMe controller and an ENI; each restore's four network commands in order; a kill of either binder between any two steps; the whole instance, exhaustive at 152,323 distinct states and depth 47",
+      "hypotheses": [],
+      "rationale": "The rule is about steps of two binders with kills between them, an interleaving, so a model backend. The repository holds the model, its instance and its cases, its own lane judges them, and no second model of the binder is written."
+    },
+    {
       "id": "fallback-decide",
       "title": "The drop or hold decision for a refused warm load",
       "paths": [
@@ -1266,6 +1286,23 @@
       "statement": null
     },
     {
+      "id": "e-unlink-only-after-restores",
+      "target": "e-binder-restore-model",
+      "name": "UnlinkOnlyAfterRestores",
+      "text": "A release is at its record's removal only with every device its record names on its kernel driver with the override as found and, where the record names the ENI, the four network values restored.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/bind/binder.rs",
+        "line": 1719,
+        "quote": "unlink runs only once every recorded device is restored",
+        "ref": "verification/obligations.json, record binder-unlink-only-after-restores-model"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
       "id": "encode-accepts-only-entries-the-load-guard-admits",
       "target": "checkpoint-encode-rules",
       "name": "every entry the encode accepts passes the load guard's shape rule",
@@ -1722,6 +1759,38 @@
     {
       "item": "durable-removal-read-as-tail-keeps-member-live",
       "why": "About `records` in crates/kestrike/src/storage/recovery/delta_replay.rs: A REMOVE of member A is appended, its block's write persists and the durable prefix passes the block, so A's retired slot returns and a fill overwrites A's units; the tenure stops before the store certifies that block, and the next load reads the block as a hole (a misread or a decayed unit) with no valid block of the suffix behind it: the replay classifies the hole as the tail because it lies at or above the certified end, reports the load installable and keeps A live over units that hold another record's bytes. It belongs to the model target suffix-replay-tenure-chain (Suffix replay over a chain of tenures), an interleaving for a model backend, which this contract does not hold yet."
+    },
+    {
+      "item": "e-closing-bound-of-the-bind-tool-s-process-readings",
+      "why": "CLOSINGS in crates/kestrike/src/bind/walk.rs, the 300 windows that a closing reading of the bind tool's in-use check spends before it fails as moving, is a working value that the decision of 2026-12-17 in docs/DECISIONS.md rules, with no measured rate of task starts behind it. The value of a bound is no property that a backend states: a model of the closing loop holds for any bound by construction. Decided by the workspace lane: the record a-closing-reading-answers-behind-a-quiet-window-within-its-budget, whose control pins the reading's failure at 300 passes, 300 waits and 301 counts. No ledger row carries that record yet."
+    },
+    {
+      "item": "e-header-digest-of-the-spdk-bindings",
+      "why": "The header digest that crates/spdk-sys/native/install.sh record and the build script of spdk-sys compare with a record is taken by a shell pipeline, crates/spdk-sys/native/header-digest.sh, which no backend takes. The prefix rule that chooses between the digest of the raw bytes and the one taken with the install's prefix replaced is Rust code, prefixes in crates/spdk-sys/native/select.rs and the word digest-prefixes of the tool native-install, which no target of this ledger states. Decided by the workspace lane: the record installs-that-differ-in-their-prefix-alone-have-one-header-digest, over stand-in installs under two prefixes; no case of that record runs the build script's own comparison of the two digests. No ledger row carries that record yet."
+    },
+    {
+      "item": "e-host-requirement-statement",
+      "why": "That an owner's volume of kind ebs is a Multi-Attach io2 volume is a written requirement, in the crate documentation of kestrike and in the row Entry conditions of docs/runbooks/failover/RB-bind-volume.md. A sentence of documentation is no model and no code, so no backend states it. Decided by a word check of the workspace lane: the record the-ebs-volume-host-requirement-stands-where-a-host-reads-it, which holds both texts to the marks of a word table and runs on no volume. No ledger row carries that record yet."
+    },
+    {
+      "item": "e-premise-entry",
+      "why": "ENTRY is a premise about the host's kernel: every walk and every ring pass of the bind tool's in-use check relies on the host entering a task in its process table and among its process's threads, and counting it, within the wait of ENTRY in crates/kestrike/src/bind/walk.rs of copying a descriptor table for it. No backend can establish a property of a host's kernel. It stands as an external assumption, stated where the constant is defined."
+    },
+    {
+      "item": "e-release-never-converges-beside-another-device-s-route",
+      "why": "About the replay of a recorded ENI's routes by restore_net_at in crates/kestrike/src/bind/binder.rs: the kernel refuses a route replace whose exact match stands behind a route that another device holds under the same destination, type of service and metric, so a release that replaced every recorded route failed its network step on every rerun, with its record kept. The binder model holds one bit for the ENI's route, which the fourth network command restores, and no route of another device, so no property of e-binder-restore-model states the case. Decided by the workspace lane: the cases of bind::release_same_key_tests in the record eni-supported-network-round-trip, over the fake kernel's command log. No ledger row carries that record yet."
+    },
+    {
+      "item": "e-release-removes-its-record-with-a-recorded-route-unrestored",
+      "why": "About the route read that the fix for e-release-never-converges-beside-another-device-s-route puts between the replay of the recorded addresses and of the recorded routes: beside another device's route under a recorded route's key, a release runs no command for that route where its read shows it standing on the ENI in its recorded words, so a read that took another route for the recorded one would let the release reach its record's removal with that route unrestored. UnlinkOnlyAfterRestores reads the ENI's route as one bit that the fourth network command restores; the read and its judgment of each listed line stand below the model's step. Decided by the workspace lane: the cases of bind::release_same_key_tests in the record eni-supported-network-round-trip, by which a recorded route stands only in its recorded words and a failed read keeps the record with no route command. No ledger row carries that record yet."
+    },
+    {
+      "item": "e-replay-command-list-departs-from-the-binder-model",
+      "why": "Whether the binder's steps and the commands of its restores are those of quint/binder.qnt is a question of the model's correspondence with the code, which a check of the model alone does not answer and no target of this ledger states. Decided by the trace replay of the workspace lane: the record binder-trace-correspondence, which replays the model's two committed traces against two binder processes over one fixture tree, each network command the next of the restore's four, and is no refinement proof. No ledger row carries that record yet."
+    },
+    {
+      "item": "e-route-replace-writes-over-another-device-s-route",
+      "why": "About the route commands of a release and of a failed bind's rollback: the kernel writes a route replace with no exact match over the first route of its destination, type of service and metric, which can be another device's, and the releases of two owners at once can each write over a route the other wrote. The binder model holds no route of another device and no second ENI. Decided by the workspace lane: the cases of bind::release_same_key_tests in the record eni-supported-network-round-trip, by which a recorded route under another device's key is appended and never replaced, and the record two-owners-releases-at-once-write-over-no-route-of-one-another, by which each route step holds the host's one route-step lock. No ledger row carries either record yet."
     },
     {
       "item": "earlier-incarnation-queued-write-lands-after-gate",
