@@ -39,8 +39,8 @@
 //! `the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding`
 //! stops the controller while dispatched reads and writes are outstanding,
 //! which the host judges by observed completions and by a witness pick
-//! that made a native completion poll: custody of the accepted commands
-//! behind one doorbell, and no count of the commands the device holds. It
+//! that made a native completion poll: custody of the accepted commands,
+//! and no count of the commands the device holds. It
 //! overwrites the volume's second 64 KiB. Its schedule runs by default over
 //! the scripted driver, with its failed-stop, early-drain and partial-drain
 //! controls and a
@@ -170,10 +170,11 @@ thread_local! {
 #[cfg(test)]
 const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos());
 
-/// Keeps `line`, a diagnostic of a stop that falls between the pick that rings the doorbell and the first stop
+/// Keeps `line`, a diagnostic of a stop that falls between the witness pick and the first stop
 /// call, for the next [`diagnose`] of this thread, which writes it ahead of its own line. Between that pick
-/// and the first stop call the device holds the commands, and a write there, which its stream can hold for
-/// the bound of a line, would let the device end each of them ahead of the disable: the stop would then find
+/// and the first stop call the driver holds accepted commands without staged terminals, and a write there,
+/// which its stream can hold for the bound of a line, would give a device that holds them the time of the
+/// write to end each of them ahead of the disable: the stop would then find
 /// nothing outstanding. The first stop call's line is written behind the call that starts the disable, so the
 /// kept lines stand on standard error in the order of their calls, behind that start.
 #[cfg(test)]
@@ -1142,7 +1143,8 @@ type SpdkTable<'a, 'l, N> = CommandTable<'a, SpdkDisk<'l, N>>;
 #[derive(Debug, PartialEq, Eq)]
 #[cfg(test)]
 enum StopFailure {
-    /// The witness pick delivered a terminal or left no command at the device.
+    /// The witness pick delivered a terminal, or the driver holds no accepted command without a staged
+    /// terminal behind it.
     Drained {
         accepted: usize,
         staged: usize,
@@ -1262,7 +1264,8 @@ fn dispatch_writes<'a, D: Disk>(
 /// the pick drained only behind such a poll that was healthy, left it running and reaped less than its
 /// budget. The witness credits the count of accepted commands without a staged terminal where the driver
 /// reports the pick drained, the pick delivered nothing and neither the driver nor the table records a loss:
-/// commands in the driver's custody behind one doorbell, and no count of the commands the device holds. The
+/// commands in the driver's custody, with no count of the commands the device holds; the one doorbell behind
+/// the native poll follows from the driver's delayed submit and no case counts it. The
 /// native poll is read from
 /// the driver's report and not counted; the scripted cases hold that report to the scripted driver's call
 /// log. A witness that fails names what it lacked, the first of these: room in `out` ahead of the pick, a
@@ -1494,8 +1497,8 @@ fn pins() -> String {
 /// which the host judges by observed completions: one pick on a running
 /// driver, with room, makes a native completion poll that the driver
 /// reports drained, delivers nothing and leaves no loss recorded, so the
-/// driver holds the accepted commands behind
-/// one doorbell, with no count of the commands the device holds; the first
+/// driver holds the accepted commands,
+/// with no count of the commands the device holds; the first
 /// stop call finds the commands outstanding, register reads certify the
 /// disable with every buffer and the lease held until then, and the proof
 /// ends each outstanding command once, its write's outcome unknown. A
