@@ -3899,6 +3899,7 @@ fn place_link(below: &Path) -> bool {
 }
 
 /// What [`walk_names`] tells its caller of a place on the way.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) enum Seen {
     /// A name is looked up at the place: the end of a descent, or a name
     /// that is absent.

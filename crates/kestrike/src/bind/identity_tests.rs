@@ -9664,27 +9664,14 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
         let fixture = Fixture::new(4096);
         let root = fs::canonicalize(&fixture.root).unwrap();
         let real = root.join("proc");
-        let kept = |base: &Path| {
-            let places = super::identity::base_lookups(&root, base)?;
-            let seen = |seen: &Seen| match seen {
-                Seen::Name => "a name",
-                Seen::Link => "a link",
-                Seen::Outside => "a step outside",
-            };
-            Some(
-                places
-                    .iter()
-                    .map(|(what, place)| (seen(what), place.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let own = Some(vec![("a name", PathBuf::from("proc"))]);
+        let kept = |base: &Path| super::identity::base_lookups(&root, base);
+        let own = Some(vec![(Seen::Name, PathBuf::from("proc"))]);
         assert_eq!(kept(&real), own, "a plain base");
         assert_eq!(
             kept(&root.join("sys/../proc")),
             Some(vec![
-                ("a name", PathBuf::from("sys")),
-                ("a name", PathBuf::from("proc")),
+                (Seen::Name, PathBuf::from("sys")),
+                (Seen::Name, PathBuf::from("proc")),
             ]),
             "a base spelled through a directory beside it"
         );
@@ -9697,8 +9684,8 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
         assert_eq!(
             kept(&real.join("alias")),
             Some(vec![
-                ("a link", PathBuf::from("proc/alias")),
-                ("a name", PathBuf::from("proc")),
+                (Seen::Link, PathBuf::from("proc/alias")),
+                (Seen::Name, PathBuf::from("proc")),
             ]),
             "a base that is a link below its canonical name"
         );
@@ -9755,9 +9742,9 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
             Some(Some(libc::ELOOP)),
             "premise: the kernel refuses a chain of 41 links as a loop"
         );
-        let behind_40: Vec<(&str, PathBuf)> = (1..=40)
-            .map(|number| ("a link", PathBuf::from(format!("link{number}"))))
-            .chain([("a name", PathBuf::from("proc"))])
+        let behind_40: Vec<(Seen, PathBuf)> = (1..=40)
+            .map(|number| (Seen::Link, PathBuf::from(format!("link{number}"))))
+            .chain([(Seen::Name, PathBuf::from("proc"))])
             .collect();
         assert_eq!(kept(&link(1)), Some(behind_40), "a base behind 40 links");
         assert_eq!(kept(&link(0)), None, "a base behind 41 links");
