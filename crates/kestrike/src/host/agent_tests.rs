@@ -3,8 +3,10 @@ use std::num::NonZeroU64;
 
 use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
+    Unbuilt,
 };
 use crate::failover::arbiter::{Clock, Partition};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::{self, BeatError, Header};
 use crate::failover::detect::host::{ProbeRequest, Reading, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
@@ -13,15 +15,19 @@ use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recorded};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    BuildIdentity, Detector, Gauge, Headroom, Health, MAX_ENTRIES, Members, Reader, RecordedRole,
-    Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer, held_tenure,
+    BuildIdentity, ClockTrust, Detector, Gauge, Headroom, Health, HostReport, MAX_ENTRIES, Members,
+    Reader, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer,
+    held_tenure,
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
+use crate::failover::rollout::tests::{self as gate_tests, World};
+use crate::failover::rollout::{Command, Decision, MoveId, Reason};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::host::link::tests::{incarnation, run};
 use crate::host::link::{Inbound, Incarnation, Run, Status};
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 use crate::storage::store_tests::record as base_record;
@@ -225,17 +231,20 @@ pub(crate) const BUILD: BuildIdentity = BuildIdentity {
 };
 
 /// A report writer of `own` sealing at most once per `period_us`, with the fixture build.
-pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity) {
+pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity, Option<InstanceId>) {
     let period = NonZeroU64::new(period_us).unwrap();
-    (Writer::new(own, &host_key(own), period).unwrap(), BUILD)
+    let writer = Writer::new(own, &host_key(own), period).unwrap();
+    (writer, BUILD, InstanceId::new(STATED))
 }
+
+const STATED: &str = "i-0123456789abcdef0";
 
 pub(crate) const REPORT_US: u64 = 3 * H;
 
 pub(crate) fn agent() -> Agent {
     let peers: Vec<_> = [11, 12, 13, 14, 21, 22, 31].into_iter().map(host).collect();
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         keys(host(OWN), &peers),
@@ -1289,6 +1298,53 @@ fn peers(out: &Outputs) -> Vec<(VolumeId, Inbound)> {
         .collect()
 }
 
+#[test]
+fn a_peer_read_time_that_advances_is_sent_again_to_each_serving_status() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let statuses = [status(1, Phase::Serving), status(2, Phase::Serving)];
+    let mut agent = synced(&records, &statuses);
+    let entry = beat::Entry {
+        shard: Shard::new(9).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        epoch: ActivatedEpoch::new(2).unwrap(),
+        volume: VolumeState::Active,
+        report_age_us: 0,
+        read_age_us: Some(0),
+    };
+    let admitted = |agent: &mut Agent, now: u64, sequence: u64| {
+        let header = Header {
+            ack: sequence,
+            ack_boot: BOOT,
+            ..header(11, 1, sequence)
+        };
+        let acking = sealed(&header, &[entry], OWN);
+        let out = agent.turn(
+            now,
+            Inputs {
+                heartbeats: &[&acking],
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        (agent.watch().peer_read_at(), peers(&out))
+    };
+    let sent = |read_at: u64| {
+        let read = Inbound::Peer {
+            read_at: Some(read_at),
+        };
+        vec![(statuses[0].volume, read), (statuses[1].volume, read)]
+    };
+    assert_eq!(admitted(&mut agent, 5, 1), (Some(0), sent(0)));
+    let second = at(&mut agent, H, &[]);
+    assert_eq!(peers(&second), [], "an unchanged read time sends nothing");
+    assert_eq!(
+        admitted(&mut agent, H + 5, 2),
+        (Some(H), sent(H)),
+        "the observer's second heartbeat, sent at H, dates the read"
+    );
+}
+
 /// A process that restarts on the same volume, and a process that opens another tenure, are sent the unchanged peer
 /// read time again on the turn their serving status arrives; an unchanged status is sent nothing. The restarted
 /// process has its predecessor's process id and tenure, so its incarnation alone names it another process.
@@ -1476,11 +1532,8 @@ fn a_heartbeat_acknowledges_the_boot_and_sequence_of_the_last_one_admitted() {
     assert_eq!((to_11.ack, to_11.ack_boot), (3, rebooted));
 }
 
-/// Heartbeats admitted in an order other than host order are each acknowledged to their own sender. The records
-/// list the standbys out of host order, so a sync whose records stop naming host 13 searches a roster it had to
-/// sort: it forgets host 13's acknowledgment, and hosts 11 and 12 keep theirs.
 #[test]
-fn each_peer_is_acknowledged_its_own_last_heartbeat_until_the_records_drop_it() {
+fn each_peer_is_acknowledged_its_own_last_heartbeat_until_the_placement_drops_it() {
     let named = [
         record(1, OWN, Some(12)),
         record(2, OWN, Some(11)),
@@ -1510,24 +1563,230 @@ fn each_peer_is_acknowledged_its_own_last_heartbeat_until_the_records_drop_it() 
     };
     let out = at(&mut agent, H, &[]);
     let none = (0, [0; 16]);
-    assert_eq!(acks(&out), [(8, [3; 16]), (9, [4; 16]), (5, [2; 16]), none]);
-    let placement = placement();
-    for (t, records) in [(H + 1, &named[..2]), (H + 2, &named[..])] {
+    let all = [(8, [3; 16]), (9, [4; 16]), (5, [2; 16]), none];
+    assert_eq!(acks(&out), all);
+    let mut descending = placement();
+    descending.reverse();
+    let without: Vec<_> = (descending.iter().copied())
+        .filter(|(listed, _)| *listed != host(13))
+        .collect();
+    let sync = |agent: &mut Agent, t: u64, placement: &[(Host, Partition)]| {
         let out = agent.turn(
             t,
             Inputs {
                 sync: Some(Synced {
-                    records,
-                    placement: &placement,
+                    records: &named[..2],
+                    placement,
                 }),
                 clock: clock(t),
                 ..Inputs::NONE
             },
         );
         assert!(out.refused.is_empty(), "{:?}", out.refused);
-    }
+    };
+    sync(&mut agent, H + 1, &descending);
     let out = at(&mut agent, 2 * H, &[]);
+    assert_eq!(acks(&out), all, "the placement lists host 13");
+    sync(&mut agent, 2 * H + 1, &without);
+    sync(&mut agent, 2 * H + 2, &descending);
+    let out = at(&mut agent, 3 * H, &[]);
     assert_eq!(acks(&out), [(8, [3; 16]), (9, [4; 16]), none, none]);
+}
+
+#[test]
+fn a_placed_host_reads_its_greatest_verified_sequence_whether_or_not_a_record_names_it() {
+    let named = [record(1, OWN, Some(11)), record(2, OWN, Some(14))];
+    let mut agent = synced(&named[..1], &[]);
+    let from =
+        |sender: u64, boot: u8, sequence: u64| sealed(&header(sender, boot, sequence), &[], OWN);
+    let forged = |sender: u64| {
+        let mut bytes = from(sender, 5, 8);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        bytes
+    };
+    let turn = |agent: &mut Agent, t: u64, beats: &[Vec<u8>]| {
+        let inputs = Inputs {
+            heartbeats: &slices(beats),
+            clock: clock(t),
+            ..Inputs::NONE
+        };
+        agent.turn(t, inputs).refused
+    };
+    let acks = |out: &Outputs| {
+        [11, 14].map(|peer| {
+            let (header, _) = beat_to(out, peer);
+            (header.ack, header.ack_boot)
+        })
+    };
+    let sender = WatchRefusal::Beat(BeatError::Sender);
+    let tag = WatchRefusal::Beat(BeatError::Tag);
+    let first = [from(11, 5, 7), from(14, 5, 7)];
+    assert_eq!(turn(&mut agent, 5, &first), [sender]);
+    let out = at(&mut agent, H, &[]);
+    assert_eq!(acks(&out), [(7, [5; 16]); 2]);
+    let stale = |sender: u64| {
+        [
+            from(sender, 5, 7),
+            from(sender, 5, 6),
+            from(sender, 4, 9),
+            forged(sender),
+        ]
+    };
+    let replay = WatchRefusal::Replay;
+    assert_eq!(
+        turn(&mut agent, H + 1, &stale(11)),
+        [replay, replay, replay, tag]
+    );
+    assert_eq!(
+        turn(&mut agent, H + 2, &stale(14)),
+        [sender, sender, sender, tag]
+    );
+    let out = at(&mut agent, 2 * H, &[]);
+    assert_eq!(acks(&out), [(7, [5; 16]); 2]);
+    let mut listed = placement();
+    let sync =
+        |agent: &mut Agent, t: u64, records: &[ShardRecord], placement: &[(Host, Partition)]| {
+            let sync = Some(Synced { records, placement });
+            let inputs = Inputs {
+                sync,
+                clock: clock(t),
+                ..Inputs::NONE
+            };
+            assert_eq!(agent.turn(t, inputs).refused, []);
+        };
+    sync(&mut agent, 2 * H + 1, &named, &listed);
+    assert_eq!(turn(&mut agent, 2 * H + 2, &[from(14, 5, 6)]), []);
+    let out = at(&mut agent, 3 * H, &[]);
+    assert_eq!(
+        acks(&out),
+        [(7, [5; 16]); 2],
+        "an earlier heartbeat of the boot"
+    );
+    sync(&mut agent, 3 * H + 1, &named[..1], &listed);
+    let later = [from(11, 6, 2), from(14, 6, 2)];
+    assert_eq!(turn(&mut agent, 3 * H + 2, &later), [sender]);
+    let out = at(&mut agent, 4 * H, &[]);
+    assert_eq!(acks(&out), [(2, [6; 16]); 2]);
+    let last = listed.pop().unwrap();
+    assert_eq!(last.0, host(31));
+    sync(&mut agent, 4 * H + 1, &named[..1], &listed);
+    assert_eq!(turn(&mut agent, 4 * H + 2, &[from(31, 5, 7)]), [sender]);
+    listed.push(last);
+    sync(&mut agent, 4 * H + 3, &named[..1], &listed);
+    let out = at(&mut agent, 5 * H, &[]);
+    let (to_31, _) = beat_to(&out, 31);
+    assert_eq!((to_31.ack, to_31.ack_boot), (0, [0; 16]));
+}
+
+#[test]
+fn a_placed_sender_outside_the_table_dates_a_peer_read_and_an_unplaced_one_dates_none() {
+    let records = [record(1, OWN, Some(11))];
+    let statuses = [status(1, Phase::Serving)];
+    let entry = beat::Entry {
+        shard: Shard::new(9).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        epoch: ActivatedEpoch::new(2).unwrap(),
+        volume: VolumeState::Active,
+        report_age_us: 0,
+        read_age_us: Some(3),
+    };
+    let header = Header {
+        ack: 2,
+        ack_boot: BOOT,
+        ..header(14, 1, 1)
+    };
+    let acking = sealed(&header, &[entry], OWN);
+    let dated = |agent: &mut Agent| {
+        let second = at(agent, H, &[]);
+        assert_eq!(beat_to(&second, 11).0.sequence, 2);
+        let out = agent.turn(
+            H + 2,
+            Inputs {
+                heartbeats: &[&acking],
+                clock: clock(H + 2),
+                ..Inputs::NONE
+            },
+        );
+        assert_eq!(out.refused, [WatchRefusal::Beat(BeatError::Sender)]);
+        assert_eq!(agent.watch().peer_read_at(), None);
+        peers(&out)
+    };
+    let mut placed = synced(&records, &statuses);
+    let read = Inbound::Peer {
+        read_at: Some(H - 3),
+    };
+    assert_eq!(dated(&mut placed), [(statuses[0].volume, read)]);
+    let without: Vec<_> = (placement().into_iter())
+        .filter(|(listed, _)| *listed != host(14))
+        .collect();
+    let mut unplaced = agent();
+    let sync = Some(Synced {
+        records: &records,
+        placement: &without,
+    });
+    let synced = unplaced.turn(
+        0,
+        Inputs {
+            statuses: &statuses,
+            sync,
+            clock: clock(0),
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!(synced.refused, []);
+    assert_eq!(dated(&mut unplaced), []);
+}
+
+#[test]
+fn a_placed_host_outside_the_table_changes_boot_on_a_later_stamp_or_on_an_acknowledgment_of_a_recent_heartbeat()
+ {
+    let records = [record(1, OWN, Some(11))];
+    let mut agent = synced(&records, &[]);
+    let from = |boot: u8, sequence: u64| sealed(&header(14, boot, sequence), &[], OWN);
+    let sender = WatchRefusal::Beat(BeatError::Sender);
+    let turn = |agent: &mut Agent, t: u64, beat: Vec<u8>| {
+        let inputs = Inputs {
+            heartbeats: &[&beat],
+            clock: clock(t),
+            ..Inputs::NONE
+        };
+        assert_eq!(agent.turn(t, inputs).refused, [sender]);
+        let out = at(agent, t.next_multiple_of(H), &[]);
+        let (to_14, _) = beat_to(&out, 14);
+        (to_14.ack, to_14.ack_boot)
+    };
+    assert_eq!(turn(&mut agent, 5, from(5, 7)), (7, [5; 16]));
+    let kept = (7, [5; 16]);
+    assert_eq!(
+        turn(&mut agent, H + 1, from(4, 9)),
+        kept,
+        "an earlier stamp"
+    );
+    let twin = Header {
+        boot: [0x55; 16],
+        ..header(14, 5, 3)
+    };
+    let twin = sealed(&twin, &[], OWN);
+    assert_eq!(turn(&mut agent, 2 * H + 1, twin), kept, "an equal stamp");
+    let acking = Header {
+        ack: 4,
+        ack_boot: BOOT,
+        ..header(14, 4, 10)
+    };
+    let acking = sealed(&acking, &[], OWN);
+    let live = (10, [4; 16]);
+    assert_eq!(
+        turn(&mut agent, 3 * H + 1, acking),
+        live,
+        "an earlier stamp that acknowledges this agent's heartbeat 4, sent at 3H"
+    );
+    assert_eq!(
+        turn(&mut agent, 4 * H + 1, from(5, 8)),
+        live,
+        "the earlier boot's stamp is the highest one taken, and no later one"
+    );
+    assert_eq!(turn(&mut agent, 5 * H + 1, from(6, 1)), (1, [6; 16]));
 }
 
 /// A second sync replaces the role lists of the first: the lists hold the roles of the second sync's records and
@@ -1591,12 +1850,35 @@ fn reporting_status(shard: u32) -> Status {
     }
 }
 
+/// A serving status of `shard` whose entry reads a pressure gauge above its limit, which `VolumeEntry::encode`
+/// refuses.
+fn overfull_status(shard: u32) -> Status {
+    let serving = reporting_status(shard);
+    let entry = serving.entry.unwrap();
+    let over = Gauge::Known {
+        used: 5,
+        limit: NonZeroU64::new(4).unwrap(),
+    };
+    let pressure = crate::failover::report::Pressure {
+        full: over,
+        ..entry.pressure
+    };
+    Status {
+        entry: Some(VolumeEntry { pressure, ..entry }),
+        ..serving
+    }
+}
+
+fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
+    full_turns(reporting_status)
+}
+
 /// An agent whose detector takes [`MAX_ENTRIES`] + 1 shards.
 fn wide_agent() -> Agent {
     let mut wide = bounds();
     wide.shards = MAX_ENTRIES + 1;
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         wide,
         keys(host(OWN), &[host(11)]),
@@ -1607,9 +1889,9 @@ fn wide_agent() -> Agent {
 
 /// The outputs of two turns of an agent that holds [`MAX_ENTRIES`] + 1 shards: the first syncs only shard
 /// [`MAX_ENTRIES`] + 1 and the second, one report period later, syncs shards 1 to [`MAX_ENTRIES`] while the dropped
-/// role's process keeps publishing. Each turn receives the dropped role's status first, so its row stays fresh and
-/// leads the agent's table.
-fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
+/// role's process keeps publishing `dropped` of its shard. Each turn receives the dropped role's status first, so
+/// its row stays fresh and leads the agent's table.
+fn full_turns(dropped: fn(u32) -> Status) -> (Outputs, Outputs) {
     let mut agent = wide_agent();
     let placement = placement();
     let unlisted = MAX_ENTRIES as u32 + 1;
@@ -1617,9 +1899,8 @@ fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
         let records: Vec<_> = (shards.clone())
             .map(|shard| record(shard, OWN, Some(11)))
             .collect();
-        let statuses: Vec<_> = std::iter::once(unlisted)
-            .chain(shards.filter(|shard| *shard != unlisted))
-            .map(reporting_status)
+        let statuses: Vec<_> = std::iter::once(dropped(unlisted))
+            .chain((shards.filter(|shard| *shard != unlisted)).map(reporting_status))
             .collect();
         let out = agent.turn(
             now,
@@ -1663,6 +1944,18 @@ fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
             limit: MAX_ENTRIES as u64
         }
     );
+}
+
+/// The unlisted role's entry is one the codec refuses, and the seal reaches it behind the [`MAX_ENTRIES`] listed
+/// entries of the full report: that report counts it.
+#[test]
+fn a_full_report_counts_a_refused_entry_behind_its_last_entry() {
+    let (first, full) = full_turns(overfull_status);
+    assert_eq!((first.entries_refused, full.entries_refused), (1, 1));
+    let full = full.report.expect("one period later");
+    let report = Reader::default().accept(&full, reader_key).unwrap();
+    assert_eq!(report.entries.len(), MAX_ENTRIES);
+    assert_eq!(report.host.entries_refused, Some(1));
 }
 
 /// The rule of a full heartbeat over the listed shards 1 to [`MAX_ENTRIES`]: it holds an entry of a shard outside
@@ -1809,6 +2102,31 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
         "each entry carries its status's volume, shard, phase and exit"
     );
     assert_eq!(report.host.build, BUILD);
+    let stated = InstanceId::new(STATED);
+    assert!(stated.is_some());
+    assert_eq!(
+        (early.host.instance, report.host.instance),
+        (stated, stated),
+        "each report states the agent's instance, with a host sample and with none"
+    );
+    let (writer, build, _) = reporting(host(OWN), REPORT_US);
+    let own = (host(OWN), BOOT, 500);
+    let unread = (writer, build, None);
+    let built = Agent::new(
+        (&HostGate::qualified(), &Source::INITIAL),
+        own,
+        bounds(),
+        keys(host(OWN), &[]),
+        unread,
+    );
+    let first = Inputs {
+        clock: clock(0),
+        wall_us: 1_000,
+        ..Inputs::NONE
+    };
+    let out = built.unwrap().turn(0, first);
+    let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+    assert_eq!(sealed.unwrap().host.instance, None);
     assert_eq!(
         (
             report.host.headroom,
@@ -1823,7 +2141,64 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
         report.host.producer_missing,
         Members::Known { used: 3, limit: 5 }
     );
-    assert_eq!(report.host.detector, Detector::of(&agent.watch().census()));
+    let census = Detector::of(&agent.watch().census());
+    let trusted = Detector {
+        clock: Some(ClockTrust::Trusted),
+        ..census
+    };
+    assert_eq!(report.host.detector, trusted);
+    assert_eq!(report.host.entries_refused, Some(0));
+}
+
+#[test]
+fn a_report_states_the_clock_trust_that_a_nomination_at_its_seal_reads() {
+    let age = bounds().arbiter.clock_age;
+    let sampled = |sampled_at: u64| Clock::Trusted { sampled_at };
+    for (now, clock, stated) in [
+        (age, sampled(0), ClockTrust::Trusted),
+        (age + 1, sampled(0), ClockTrust::Untrusted),
+        (0, sampled(1), ClockTrust::Untrusted),
+        (0, Clock::Untrusted, ClockTrust::Untrusted),
+    ] {
+        let first = Inputs {
+            clock,
+            wall_us: 1_000,
+            ..Inputs::NONE
+        };
+        let out = agent().turn(now, first);
+        let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+        let report = sealed.unwrap();
+        assert_eq!(report.host.detector.clock, Some(stated), "{now} {clock:?}");
+    }
+}
+
+#[test]
+fn a_report_counts_each_entry_its_codec_refuses_and_holds_the_others() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let kept = reporting_status(1);
+    let refused = overfull_status(2);
+    assert!(refused.entry.unwrap().encode().is_err());
+    let placement = placement();
+    let sync = Synced {
+        records: &records,
+        placement: &placement,
+    };
+    let out = agent().turn(
+        0,
+        Inputs {
+            statuses: &[kept, refused],
+            sync: Some(sync),
+            clock: clock(0),
+            wall_us: 1_000,
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!((out.seal_refused, out.entries_refused), (None, 1));
+    let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+    let report = sealed.unwrap();
+    assert_eq!(report.host.entries_refused, Some(1));
+    let volumes: Vec<_> = report.entries.iter().map(|e| e.volume).collect();
+    assert_eq!(volumes, [kept.volume]);
 }
 
 #[test]
@@ -1902,7 +2277,7 @@ fn probing_agent_bounded(
         .filter(|h| *h != host(own) && !keyless.contains(&h.get()))
         .collect();
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), boot_of(host(own)), 500),
         watch,
         keys(host(own), &peers),
@@ -2124,7 +2499,7 @@ fn keys_from_a_host_projection_check_a_peers_probe_tags() {
         [2, 3]
     );
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(1), BOOT, 500),
         bounds(),
         own,
@@ -2576,7 +2951,7 @@ fn late_prober(at: u64, watch: WatchBounds) -> Agent {
         .filter(|h| *h != host(50))
         .collect();
     let mut prober = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(50), boot_of(host(50)), 500),
         watch,
         keys(host(50), &peers),
@@ -2635,6 +3010,64 @@ fn a_prober_that_paused_or_received_the_last_heartbeat_later_answers_unknown() {
         (Reading::Unknown, vec![]),
         "17 old, past D * h - tau - jitter = 15"
     );
+}
+
+#[test]
+fn a_prober_answers_unknown_once_it_hears_a_silent_suspect_again() {
+    let mut prober = late_prober(0, bounds());
+    for t in [10, 20, 30] {
+        at(&mut prober, t, &[]);
+    }
+    assert_eq!(answered(&mut prober, 31, &[]).0, SILENT);
+    let back = vec![sealed(&header(11, 1, 1), &[], 50)];
+    assert_eq!(
+        answered(&mut prober, 35, &back),
+        (Reading::Unknown, vec![]),
+        "the suspect's healthy heartbeat arrived at 35"
+    );
+}
+
+fn asked_about_one_of_three_owners_heard_in_one_window_of_two() -> (Reading, Option<usize>) {
+    let records = [
+        record(1, 11, Some(OWN)),
+        record(2, 12, Some(OWN)),
+        record(3, 51, Some(OWN)),
+    ];
+    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &[]);
+    let mut repair = None;
+    for n in 1..=10 {
+        let mut beats = vec![sealed(&header(OWN, 1, n), &[], 50)];
+        if n >= 4 && n % 2 == 0 {
+            beats.extend([11, 12, 51].map(|owner| sealed(&header(owner, 1, n), &[], 50)));
+        }
+        let heard = prober.turn(
+            n * 10 - 5,
+            Inputs {
+                heartbeats: &slices(&beats),
+                clock: clock(n * 10 - 5),
+                ..Inputs::NONE
+            },
+        );
+        assert!(heard.refused.is_empty(), "{:?}", heard.refused);
+        repair = at(&mut prober, n * 10, &[]).repair;
+    }
+    let (reading, refused) = answered(&mut prober, 101, &[]);
+    assert!(refused.is_empty(), "{refused:?}");
+    (reading, repair.map(|repair| repair.suspects))
+}
+
+#[test]
+fn a_prober_of_three_silent_suspects_heard_now_and_then_answers_unknown_past_their_return_span() {
+    assert_eq!(
+        asked_about_one_of_three_owners_heard_in_one_window_of_two(),
+        (Reading::Unknown, Some(3)),
+        "the owners are heard at 35, 55, 75 and 95, their return span of 50 ends at 85, and the request comes at 101"
+    );
+    let rule_off = crate::failover::detect::tests::planted(
+        "returning-reads-dead",
+        asked_about_one_of_three_owners_heard_in_one_window_of_two,
+    );
+    assert_eq!(rule_off, (Reading::Unknown, Some(3)));
 }
 
 #[test]
@@ -2912,7 +3345,7 @@ fn a_reply_to_a_request_of_an_earlier_boot_never_binds() {
         .collect();
     let booted = |boot: [u8; 16]| {
         let mut agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (host(OWN), boot, 500),
             bounds(),
             keys(host(OWN), &peers),
@@ -2990,6 +3423,7 @@ fn an_entry_naming_another_volume_or_shard_is_left_out_and_counted_missing() {
         [1],
         "the entry naming vol-09 for shard 2 is left out"
     );
+    assert_eq!(report.host.entries_refused, Some(1));
     assert_eq!(
         report.host.producer_missing,
         Members::Known { used: 1, limit: 2 }
@@ -3026,6 +3460,72 @@ fn a_parked_owners_report_keeps_its_last_entry_with_the_flip_flag_and_exit_label
     assert_eq!(
         report.host.producer_missing,
         Members::Known { used: 0, limit: 1 }
+    );
+}
+
+/// The rollout gate's decision on a move of the host `record` names standby, over the rollout fixture's view of
+/// the record's two hosts and its shard, in which the owner's fresh report is `report`.
+fn standby_s_move(record: &ShardRecord, report: &HostReport) -> Decision {
+    let standby = record.standby.unwrap();
+    let mut world = World::new();
+    let hosted = world.hosts[&host(1)].clone();
+    world.hosts = [record.owner, standby]
+        .map(|at| (at, hosted.clone()))
+        .into();
+    world.records.clear();
+    world.entries.clear();
+    world.states.clear();
+    world.put(*record);
+    let mut view = world.observation();
+    let owner = (view.hosts.iter_mut()).find(|fact| fact.host == record.owner);
+    owner.unwrap().report = Some(report);
+    let id = MoveId::new([1; 16]);
+    let command = Command::HostMove { host: standby, id };
+    gate_tests::gate().tick(&view, vec![command]).decisions[0]
+}
+
+/// A park keeps the entry of the tenure that ended, and a tenure that ends while its authority still serves leaves
+/// that entry serving. The agent seals it with the phase `Parked`. The rollout gate, handed the report as its
+/// reader decodes it, refuses a move of the standby's host with the owner not serving: the parked owner has
+/// stopped its devices, and the move would take the shard's standby down beside it. The same status ahead of the
+/// park, with the phase `Serving`, is the control: on its report the gate accepts the move. Each decoded entry is
+/// the owner's entry ahead of the park whole, with the status's phase and end label alone laid over it, so the
+/// refused entry holds the role and the tenure the gate finds it by, and the refusal is of its service.
+#[test]
+fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
+    let records = [record(1, OWN, Some(11))];
+    let last = reporting_status(1);
+    let serving = Status {
+        entry: last.entry.map(|entry| VolumeEntry {
+            serving: Some(State::Serving),
+            ..entry
+        }),
+        ..last
+    };
+    let kept = serving
+        .entry
+        .expect("the serving status holds the owner's entry");
+    let parked = serving.parked(&Exit::Retired);
+    let decisions = [serving, parked].map(|status| {
+        let mut agent = synced(&records, &[status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let sealed = VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..kept
+        };
+        assert_eq!(report.entries, [sealed]);
+        standby_s_move(&records[0], &report)
+    });
+    assert_eq!(
+        decisions,
+        [
+            Decision::Accepted,
+            Decision::Refused(Reason::OwnerNotServing)
+        ]
     );
 }
 
@@ -3283,13 +3783,13 @@ fn an_agent_refuses_a_key_list_that_names_a_host_twice() {
     let mut twice = keys(host(OWN), &[host(11), host(12)]);
     twice.probers.push((host(11), probe_key(host(12))));
     let built = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         twice,
         reporting(host(OWN), REPORT_US),
     );
-    assert_eq!(built.err(), Some(WatchRefusal::Duplicate));
+    assert_eq!(built.err(), Some(Unbuilt::Watch(WatchRefusal::Duplicate)));
 }
 
 #[test]
@@ -5551,7 +6051,8 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
 /// report no entry, and the report seals with the entry of the host's other volume: the agent's seal is not refused,
 /// at the first turn behind the status and again one report past the freshness bound with the other volume alone
 /// refreshed. The status is the final one of a held load and, in a second pass, a serving one with its tenure. An
-/// agent that hands such an entry to its writer has the whole report refused for it.
+/// agent that hands such an entry to its writer has the whole report refused for it. Each report sealed while the
+/// status is fresh counts the entry in `entries_refused`, and the report past the freshness bound counts none.
 #[test]
 fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals() {
     use crate::failover::report::ClockClass;
@@ -5593,11 +6094,11 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
     for (name, status) in cases {
         let mut agent = agent();
         let turns = [
-            (0, &[status, other][..], true),
-            (REPORT_US, &[][..], false),
-            (STALE_US + 2 * REPORT_US, &[other][..], false),
+            (0, &[status, other][..], true, 1),
+            (REPORT_US, &[][..], false, 1),
+            (STALE_US + 2 * REPORT_US, &[other][..], false, 0),
         ];
-        for (sequence, (now, statuses, first)) in (1..).zip(turns) {
+        for (sequence, (now, statuses, first, left_out)) in (1..).zip(turns) {
             let inputs = Inputs {
                 statuses,
                 sync: first.then_some(Synced {
@@ -5617,6 +6118,9 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
                 .collect();
             assert_eq!(shards, [2], "{name} at {now}");
             assert_eq!(sealed.host.producer_missing, missing, "{name} at {now}");
+            assert_eq!(out.entries_refused, left_out, "{name} at {now}");
+            let counted = sealed.host.entries_refused;
+            assert_eq!(counted, Some(left_out), "{name} at {now}");
         }
     }
 }
@@ -5929,6 +6433,80 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+fn built_under(time: &Source<'_>, keys: Keys) -> Result<Agent, Unbuilt> {
+    Agent::new(
+        (&HostGate::qualified(), time),
+        (host(OWN), BOOT, 500),
+        bounds(),
+        keys,
+        reporting(host(OWN), REPORT_US),
+    )
+}
+
+fn twice() -> Keys {
+    let mut twice = keys(host(OWN), &[host(11), host(12)]);
+    twice.probers.push((host(11), probe_key(host(12))));
+    twice
+}
+
+#[test]
+fn an_agent_in_the_initial_time_namespace_is_built_and_its_keys_are_judged() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let own = keys(host(OWN), &[host(11), host(12)]);
+        let mut agent = built_under(&time, own).unwrap();
+        assert!(agent.healthy(0));
+        let out = agent.turn(0, Inputs::NONE);
+        assert!(out.refused.is_empty() && out.messages.is_empty());
+        let duplicate = Unbuilt::Watch(WatchRefusal::Duplicate);
+        assert_eq!(built_under(&time, twice()).err(), Some(duplicate));
+    }
+}
+
+#[test]
+fn an_agent_in_another_time_namespace_is_refused_ahead_of_its_key_checks() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let refused = Unbuilt::TimeNamespace(Refused::Other { inode: other });
+    for keys in [keys(host(OWN), &[host(11), host(12)]), twice()] {
+        let built = built_under(&Source::reading(other), keys);
+        assert_eq!(built.err(), Some(refused));
+    }
+}
+
+#[test]
+fn an_agent_whose_time_namespace_is_unread_is_refused_ahead_of_its_key_checks() {
+    let kind = std::io::ErrorKind::NotFound;
+    let refused = Unbuilt::TimeNamespace(Refused::Unverified { kind });
+    for keys in [keys(host(OWN), &[host(11), host(12)]), twice()] {
+        let built = built_under(&Source::unreadable(kind), keys);
+        assert_eq!(built.err(), Some(refused));
+    }
+}
+
+#[test]
+fn an_agent_that_is_not_built_prints_the_line_of_its_refusal() {
+    let line = |time: &Source<'_>, keys: Keys| {
+        let refused = built_under(time, keys).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let own = || keys(host(OWN), &[host(11), host(12)]);
+    assert_eq!(
+        line(&Source::reading(4_026_532_916), own()).as_deref(),
+        Some(
+            "time_namespace::Refused::Other inode=4026532916 initial=4026531834 rule=ONE-TIME-NAMESPACE"
+        )
+    );
+    assert_eq!(
+        line(&Source::unreadable(std::io::ErrorKind::NotFound), own()).as_deref(),
+        Some(
+            "time_namespace::Refused::Unverified kind=NotFound path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE"
+        )
+    );
+    assert_eq!(
+        line(&Source::INITIAL, twice()).as_deref(),
+        Some("WatchRefusal::Duplicate")
+    );
 }
 
 const ATTEMPT_US: u64 = 1_000;
@@ -6329,7 +6907,7 @@ fn a_seal_past_the_last_status_s_life_holds_no_entry_and_a_fresh_refusal_ages_to
     for lag in 0..PUBLISHES {
         let peers = [11, 21, 22].map(host);
         let mut agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (host(OWN), BOOT, 500),
             watch,
             keys(host(OWN), &peers),
@@ -7125,8 +7703,8 @@ fn full_report_behind(last: fn(&ShardRecord, Run) -> Status) -> (Vec<u32>, Optio
     (shards_held(&entries), own.copied())
 }
 
-/// A latch costs its volume no place that its fresh row holds. The final status of a hold on a collided load takes
-/// no row, and its volume's fresh row holds a place among the first [`MAX_ENTRIES`] rows that seal: the report
+/// The latch of a hold on a collided load costs its volume no place that its fresh row holds. Its final status
+/// takes no row, and its volume's fresh row holds a place among the first [`MAX_ENTRIES`] rows that seal: the report
 /// behind the latch holds the volume, with the final entry, and leaves out the row it left out before. A seal that
 /// chains the latch behind the rows of its pass seals that last row's entry and none of the latched volume.
 #[test]
@@ -7137,6 +7715,37 @@ fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
         (1..=MAX_ENTRIES as u32).collect::<Vec<_>>(),
         "the latched volume, and not the row the cap left out"
     );
+    assert!(
+        own.is_some_and(|entry| entry.held_unrefused_load()),
+        "{own:?}"
+    );
+}
+
+/// At the entry cap each latch keeps the place of its own rule. An agent before its first sync holds a fresh row
+/// for each of shards 1 to [`MAX_ENTRIES`] + 1, in that order and in one pass, each with an entry that seals. One
+/// turn then takes two final statuses that latch. Shard 5's is a restart held at a named check, of the incarnation
+/// of its volume's row, so it leaves that row as it stood: its latch stands behind the rows of the pass, where the
+/// cap leaves it out, and the row gives no candidate. Shard 7's is a hold on a collided load, of the next
+/// incarnation, which takes no row: its latch stands at its volume's row. The report holds every shard but 5, with
+/// the hold's final entry for shard 7. A seal that puts the refusal's latch at its row's place holds shard 5 and
+/// leaves the last row out, and a seal that chains every latch behind the rows of its pass holds shard 5's latch
+/// and no entry of shard 7.
+#[test]
+fn a_refusal_s_latch_stands_behind_its_pass_and_a_collided_load_s_at_its_row_in_a_full_report() {
+    let cut = MAX_ENTRIES as u32 + 1;
+    let rows: Vec<Status> = (1..=cut).map(reporting_status).collect();
+    let mut agent = wide_agent();
+    let full = sealed_entries(&mut agent, 0, &rows, None);
+    assert_eq!(shards_held(&full), (1..cut).collect::<Vec<_>>());
+    let refused = first_report(&record(5, OWN, None), rows[4].pid);
+    let collided = collided_load_final(&record(7, OWN, None), run(rows[6].pid + 1));
+    let entries = sealed_entries(&mut agent, REPORT_US, &[refused, collided], None);
+    assert_eq!(
+        shards_held(&entries),
+        (1..5).chain(6..=cut).collect::<Vec<_>>(),
+        "the rows of the pass and the hold's latch, and not the refusal's latch"
+    );
+    let own = entries.iter().find(|entry| entry.volume == collided.volume);
     assert!(
         own.is_some_and(|entry| entry.held_unrefused_load()),
         "{own:?}"

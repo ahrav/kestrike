@@ -288,6 +288,7 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.first_unread_lsn = load.suffix.first_missed;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
         warm.disputed_units = load.disputed_units;
         warm.second_reads = load.second_reads;
@@ -299,10 +300,6 @@ impl Recorder {
 
     pub(super) fn warm_rooted(&mut self, cold: bool) {
         self.report.cold_root = cold;
-    }
-
-    pub(super) fn warm_missed(&mut self, lowest: Option<u64>) {
-        self.report.warm.first_unread_lsn = lowest;
     }
 
     pub(super) fn warm_droppable(&self) -> bool {
@@ -319,6 +316,10 @@ impl Recorder {
     pub(super) fn warm_installed(&mut self, installed: u64) {
         self.report.warm.installed = installed;
         self.warm_decided = true;
+    }
+
+    pub(super) fn warm_unfit(&mut self) {
+        self.report.cause = Some(LoadCause::Limit);
     }
 
     pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>, reason: Option<ClockReason>) {
@@ -483,10 +484,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match self.metadata_outcome() {
             super::super::MetadataOutcome::Unloadable(refusal) => {
                 let report = self.recovery.report().warm;
-                match super::open::Unread::of(&report) {
-                    Some(unread) => super::OpenReason::Unread(refusal, report.cause, unread),
-                    None => super::OpenReason::unloadable(refusal, report.cause, report.reason),
-                }
+                let unread = super::open::Unread::of(&report);
+                super::OpenReason::refused(refusal, report.cause, report.reason, unread)
             }
             outcome => super::OpenReason::Metadata(outcome),
         }

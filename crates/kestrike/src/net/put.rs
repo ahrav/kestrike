@@ -1268,8 +1268,12 @@ impl<'m> PutCore<'m> {
             .last()
             .ok_or(BeginRefusal::Live(LiveCause::LaneGuard))?;
         let version = begin_version(header);
-        if coverage.is_some_and(|fencing| !fencing.admits(&header.key, version)) {
-            return Err(BeginRefusal::Admission(Status::Contended));
+        if let Some(fencing) = coverage.filter(|fencing| !fencing.admits(&header.key, version)) {
+            let status = match fencing.known_saturated(&header.key) {
+                true => Status::AttemptExhausted,
+                false => Status::Contended,
+            };
+            return Err(BeginRefusal::Admission(status));
         }
         let attempt = volume
             .storage()

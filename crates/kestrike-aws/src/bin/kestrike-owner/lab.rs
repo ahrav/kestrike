@@ -21,7 +21,7 @@
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
-//!   local records. It keeps the
+//!   local records, and behind them, in place, the supervisor's record and the open file. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
@@ -35,7 +35,8 @@
 //!   the program's executable and in the form `kestrike-inspect format-set` prints its own, on standard output.
 //!   It loads no configuration, takes no lock and writes no file.
 //!
-//! Every other invocation is left to the binary's entry, which hands the word `run` to its own module and
+//! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`
+//! and `status` to their own modules and
 //! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
@@ -103,8 +104,8 @@ pub(crate) struct Lab<'a> {
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
-/// or `None` where the first word is neither, which the binary refuses or its word `run` answers. The binary
-/// answers `format-set` through [`format_set`], ahead of this call.
+/// or `None` where the first word is neither, which the binary refuses or another of its modules answers. The
+/// binary answers `format-set` through [`format_set`], ahead of this call.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());

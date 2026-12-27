@@ -15,7 +15,7 @@
 //! Invariants owned by this module:
 //!
 //! - READ-ONLY-PREFIX: Under `Labeled::Shared`, the warm bootstrap probes slot A, then slot B. The slot reader confines reads to the records layout's slots or delta region. On a sealed area, a `Saved` or `Limit` warm-load refusal can trigger the cold root reads specified by ROOT-GATE in `metadata`, including reads of slot B candidates, and a confirming read of slot A's first block. These reads exhaust the bootstrap's medium commands, preserving the prefix and the predecessor's recovery evidence on every outcome.
-//!   ROOT-GATE judges the two probes: a root pair of another encoding version ends the attempt `ForeignFormat` before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`, and every other pair goes on to the load.
+//!   ROOT-GATE judges the two probes: a root pair of another encoding version ends the attempt `ForeignFormat` before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`, and every other pair goes on to the load. A source whose [`Planned`] envelope is 0 ends there, at `Phase::Rooted`, through [`Volume::refuse_unfit`] with no slot read.
 //!   Past the gate the warm load admits a checkpoint unit by its shard,
 //!   session, capture and unit index and a delta block by its shard, session and LSN, each under its crc, so a unit
 //!   that lies at another layout's position fails as damage: on a volume whose root pair does not show its format, a
@@ -122,7 +122,7 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
-use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, WINDOWS};
+use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
 use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
@@ -130,7 +130,7 @@ use super::super::layout::record_len;
 #[cfg(test)]
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
-use super::super::owner::{Pool, Storage};
+use super::super::owner::{Pool, Rekey};
 use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
@@ -138,13 +138,14 @@ use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
 use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
-use super::super::recovery::delta_replay::{SuffixReport, lsns, replayed};
+use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
+use super::loaded_ends::LoadedEnds;
 use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
@@ -198,15 +199,46 @@ impl WarmSource {
     pub(crate) fn named(&self) -> NamedCheckpoint {
         self.named
     }
+
+    pub(super) fn sourced(&self) -> Sourced<'_> {
+        Sourced {
+            layout: &self.layout,
+            named: self.named,
+            cut: self.cut,
+            ancestry: self.ancestry.as_slice(),
+            coverage_bytes: self.coverage.heap_bytes(),
+        }
+    }
+
+    pub(super) fn uncovered(mut self) -> Self {
+        self.coverage = self.coverage.emptied();
+        self
+    }
+}
+
+/// `Sourced` supplies the warm-source inputs for read planning.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sourced<'v> {
+    pub(crate) layout: &'v Layout,
+    pub(crate) named: NamedCheckpoint,
+    pub(crate) cut: u64,
+    pub(crate) ancestry: &'v [crate::failover::records::Suffix],
+    /// `coverage_bytes` counts the source's coverage heap allocation toward the shared-memory estimate.
+    pub(crate) coverage_bytes: usize,
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
 /// the slot's entries against, the read window, the destination count, and the envelope. The envelope is the reader's
-/// decode and replay estimate plus the [`warm_bytes`] of a load of the layout's `entries` entries with, per
+/// decode and replay estimate plus the [`warm_bytes`] for `min(entries, slot_count)` entries with, per
 /// destination, one chunk for each read window the slot can touch, `ceil(slot bytes / window) + 1` for a slot that
 /// starts inside a window, and one for the suffix's live entries, and one stitched chunk for each boundary between
 /// those windows, which one entry's rows can cross; attach charges it to the engine budget, and the
 /// attempt charges its actual estimates to a volume budget of exactly that size.
+/// [`warm_bytes`] counts the sum of [`Chunk::len`] over the load's destinations after the replay, and a load that
+/// reaches that count holds at most one entry per slot, each with a slot index below `slot_count`: the load guard's
+/// `Slot` rule in `recovery::load_guard` refuses a slot named twice or at or above the count, [`convert`] refuses an
+/// entry with `Bounds` if its slot index is at least `slot_count`, and installation returns `NotFree` if the slot is
+/// occupied.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Planned {
     limits: LoadLimits,
@@ -216,53 +248,39 @@ pub(super) struct Planned {
 }
 
 impl Planned {
-    /// The plan of `source` on `storage`, over maintenance buffers of `buffer_len` bytes and a driver transfer of
-    /// `max_transfer` bytes, at the recovery helpers' lane count; `None` when a term of the envelope overflows.
-    pub(super) fn of<P: Platform>(
-        storage: &Storage<P>,
+    /// `of` plans `source` over maintenance buffers of `buffer_len` bytes and a driver transfer of `max_transfer`
+    /// bytes at the recovery helpers' lane count. It returns `None` when a term of the envelope overflows.
+    pub(super) fn of(
+        composed: &super::composed::Composed<'_>,
         (buffer_len, max_transfer): (u32, u32),
-        source: &WarmSource,
+        source: Sourced<'_>,
     ) -> Option<Self> {
-        let descriptor = storage.pool().descriptor();
-        let payload_units = descriptor.geometry.payload_units();
-        let limits = LoadLimits {
-            payload_start: 0,
-            payload_end: payload_units,
-            reserve_units: storage
-                .live_pool()
-                .map_or(0, |pool| pool.image.reserve_units),
-            slot_count: descriptor.slot_count,
-            n_max: source.layout.entries as usize,
-            record_chunk_len: storage.record.chunk_len(),
-        };
+        let payload_units = composed.geometry.payload_units();
+        let limits = composed.load_limits(source.layout.entries);
         let read_len = read_len(buffer_len, max_transfer);
-        let destinations = storage
-            .index()
-            .map_or(1, |index| index.geometry.enabled().len());
-        let manifest = (source.named, source.cut, source.ancestry.as_slice());
+        let destinations = composed.index.map_or(1, |index| index.enabled().len());
+        let manifest = (source.named, source.cut, source.ancestry);
         let reader =
-            SlotReader::estimate(&source.layout, manifest, (&limits, destinations), read_len)
+            SlotReader::estimate(source.layout, manifest, (&limits, destinations), read_len)
                 .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
         let units = (source.named.units, source.layout.slot_units);
         let windows =
             touched + super::super::recovery::checkpoint::split_reads(units.0, units.1, touched);
-        let lanes = storage.recovery.helpers.max(1) as usize;
-        let groups = storage
-            .index()
-            .map_or(1, |index| groups_of(&index.geometry).1);
+        let lanes = composed.recovery.helpers.max(1) as usize;
+        let groups = composed.index.map_or(1, |index| groups_of(index).1);
         let load = (
-            limits.n_max,
+            limits.n_max.min(limits.slot_count),
             (windows + 1)
                 .checked_mul(destinations)?
                 .checked_add(windows - 1)?,
             destinations,
         );
-        let shared = storage
-            .index()
-            .map_or(0, |index| index.geometry.inventory().geometry_bytes)
-            .checked_add(source.coverage.heap_bytes())?;
+        let shared = composed
+            .index
+            .map_or(0, |index| index.inventory().geometry_bytes)
+            .checked_add(source.coverage_bytes)?;
         let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
         Some(Self {
             limits,
@@ -270,6 +288,26 @@ impl Planned {
             destinations,
             envelope: reader.checked_add(warm)?,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn on<P: Platform>(
+        storage: &super::super::owner::Storage<P>,
+        lens: (u32, u32),
+        source: &WarmSource,
+    ) -> Option<Self> {
+        Self::of(
+            &super::composed::Composed::of(storage),
+            lens,
+            source.sourced(),
+        )
+    }
+
+    pub(super) fn unfit(self) -> Self {
+        Self {
+            envelope: 0,
+            ..self
+        }
     }
 
     /// The read window's helper charge and one destination guard's bytes, which the recovery limits must hold.
@@ -295,6 +333,33 @@ impl Planned {
 pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     let room = u64::from(buffer_len.min(max_transfer)).clamp(IO_UNIT as u64, READ_LEN);
     1 << room.ilog2()
+}
+
+/// [`convert`] calls `payload_of` only when `units <= job.max_units`.
+#[inline]
+pub(super) fn fits_largest(units: u32, max_units: u64) -> bool {
+    u64::from(units) <= max_units
+}
+
+pub(super) fn clock_verdict(
+    contract: &ClockContract,
+    (sample, reading): &(Option<u64>, Reading),
+) -> Result<(), Withheld> {
+    Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
+}
+
+/// `destinations` returns the count of enabled shards a warm load installs into.
+///
+/// # Errors
+///
+/// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
+/// has zero enabled shards.
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+    match index.map(|index| index.enabled().len()) {
+        None => Err(MetadataOutcome::MetadataFailed),
+        Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
+        Some(count) => Ok(count),
+    }
 }
 
 /// The warm bootstrap's read: the reader over the named slot and the suffix blocks, the window charge each read
@@ -326,18 +391,6 @@ pub(super) fn certified(
             (end > suffix.certified).then_some((suffix.session, end))
         })
         .collect()
-}
-
-pub(super) fn lowest_missed(
-    ancestry: &Ancestry,
-    cut: u64,
-    layout: &Layout,
-    report: &SuffixReport,
-) -> Option<u64> {
-    let read =
-        |lsn: &u64| replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn));
-    let missed = report.unread.iter().copied().filter(read).min();
-    missed.filter(|_| report.missed > 0)
 }
 
 /// The entries a lane installs, and the pairs a destination publishes, in one tick at most.
@@ -582,7 +635,7 @@ pub(super) fn convert(job: Convert) -> Converted {
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
             let len = record_len(units, entry.tail);
-            let payload = (u64::from(units) <= job.max_units)
+            let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
             let admitted = reads(&named, &named, job.writer);
@@ -1195,7 +1248,7 @@ pub(super) struct Warm {
     groups: (Vec<usize>, usize),
     turns: usize,
     installed: u64,
-    /// The predecessor suffixes' certified ends the load established, taken once after the commit.
+    /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
 }
 
@@ -1222,6 +1275,19 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
     &run[below(start)..below(end)]
 }
 
+pub(super) fn resume_windows(
+    reader: &mut SlotReader,
+    helpers: &mut super::helpers::Helpers,
+    window: Charge,
+) {
+    while reader.waits() && helpers.reserve(window) {
+        match reader.resume() {
+            Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),
+            None => helpers.unreserve(window),
+        }
+    }
+}
+
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn refuse(
         &mut self,
@@ -1229,7 +1295,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         cause: Option<LoadCause>,
         reason: Option<ClockReason>,
     ) {
+        debug_assert!((refusal, cause) != (LoadRefusal::Memory, Some(LoadCause::Limit)));
         self.recovery.warm_caused(cause, reason);
+        self.refused(refusal);
+    }
+
+    /// The pair (`LoadRefusal::Memory`, `LoadCause::Limit`) uniquely identifies a refusal from `refuse_unfit`.
+    pub(super) fn refuse_unfit(&mut self) {
+        self.recovery.warm_unfit();
+        self.refused(LoadRefusal::Memory);
+    }
+
+    fn refused(&mut self, refusal: LoadRefusal) {
         if self.cold_root_owed() {
             return self.await_cold_root(refusal);
         }
@@ -1266,7 +1343,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(index), Some(_)) = (self.storage.index(), self.storage.live_pool()) else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
-        let routing = (index.hasher.clone(), index.geometry.clone());
         self.recovery.warm_load(&load);
         let unread = (load.damage.as_ref()).is_some_and(|damage| !damage.unread.is_empty());
         // A failed data unit that left no whole entry of the slot would commit the suffix alone over the retained set;
@@ -1300,12 +1376,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
-        let groups = groups_of(&routing.1);
-        let fits = warm_bytes(&load, payload_units, (lanes, &routing.1), &coverage)
+        let groups = groups_of(&index.geometry);
+        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry), &coverage)
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
-        let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
+        let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
         // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
@@ -1327,6 +1403,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             return self.refuse(refusal, cause, reason);
         }
+        if load
+            .pair
+            .is_some_and(|pair| index.hasher.key_pair() != pair)
+        {
+            return self.end(MetadataOutcome::MetadataFailed);
+        }
+        let routing = (index.hasher.clone(), index.geometry.clone());
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load
         // only once every slot job's terminal landed. A stage that finds no idle pool starts one.
         if !(self.metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::idle)
@@ -1426,8 +1509,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// the reader refuses the estimate, `Unloadable(Limits)` when the reader refuses the slot, and
     /// `MetadataFailed` when the storage has no index or the helpers cannot start.
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
-        let Some(index) = self.storage.index() else {
-            return self.end(MetadataOutcome::MetadataFailed);
+        let index = self.storage.index();
+        let index = match (index, destinations(index.map(|index| &index.geometry))) {
+            (Some(index), Ok(_)) => index,
+            (_, Err(MetadataOutcome::Unloadable(refusal))) => {
+                return self.refuse(refusal, None, None);
+            }
+            _ => return self.end(MetadataOutcome::MetadataFailed),
         };
         let reader = SlotReader::with_read_len(
             (self.crc, self.metadata.area.block_write()),
@@ -1487,6 +1575,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
+        resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
             .commands
@@ -1521,8 +1610,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let certified = certified(&source.ancestry, source.cut, &source.layout, &load.suffix);
-        let missed = lowest_missed(&source.ancestry, source.cut, &source.layout, &load.suffix);
-        self.recovery.warm_missed(missed);
         self.stage_warm(load, source.coverage, certified);
     }
 
@@ -1539,14 +1626,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
+        let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
+        match stated.map(|pair| self.storage.rekey_index(pair)) {
+            None | Some(Rekey::Installed) => {}
+            Some(Rekey::NotLoading) => {
+                helpers.unreserve(reading.window);
+                return self.stop();
+            }
+            Some(Rekey::Occupied) => {
+                helpers.unreserve(reading.window);
+                return self.end(MetadataOutcome::MetadataFailed);
+            }
+        }
         let work = match bytes {
             Some(bytes) => reading.reader.completed_copy(range, bytes),
             None => reading.reader.failed(range),
         };
         match work {
-            Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-            None => helpers.unreserve(reading.window),
+            Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
+            Taken::Parked | Taken::Replay => helpers.unreserve(reading.window),
         }
+        resume_windows(&mut reading.reader, helpers, reading.window);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in
@@ -1596,12 +1696,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The predecessor suffixes' certified ends a committed warm load established, as `(session, certified end)`, once;
-    /// `None` with no warm bootstrap, before the commit, after they were taken, and when the load raised no end.
-    pub fn certified(&mut self) -> Option<Vec<(u64, u64)>> {
-        let warm = self.metadata.warm.as_mut()?;
-        (warm.stage == Stage::Done && !warm.certified.is_empty())
-            .then(|| std::mem::take(&mut warm.certified))
+    /// The predecessor suffix ends this attach certified, `Some` exactly while the volume is open. The value holds
+    /// zero ends after a cold attach and after a warm load that raised none.
+    pub fn certified(&self) -> Option<LoadedEnds> {
+        let warm = self.metadata.warm.as_ref();
+        let raised = || warm.map_or(Vec::new(), |warm| warm.certified.clone());
+        (self.metadata.is_open()).then(|| LoadedEnds::of(self.authority.session(), raised()))
     }
 
     /// Returns `Some(layout)` if the attach began a warm read and `None` otherwise. A committed warm load restored
@@ -2099,6 +2199,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
+#[cfg(test)]
+#[path = "apart_sim_tests.rs"]
+mod apart_sim_tests;
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;

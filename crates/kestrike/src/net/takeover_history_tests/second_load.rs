@@ -165,7 +165,7 @@ use crate::storage::record::{
     ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, verify_header,
 };
 use crate::storage::warm_sim::{
-    PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
+    SuffixRecord, block_unit, invalidation_of, prefix, whole_block_records,
 };
 
 /// The object C fills: no object of tenure A's cut.
@@ -435,7 +435,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     );
     // The allocator counts units from the pool's first, behind the volume's metadata prefix.
     let free: Vec<u8> = (world.objects.iter().map(|object| object.n))
-        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - PREFIX, 1)))
+        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - prefix(), 1)))
         .collect();
     assert_eq!(
         free, lost,
@@ -447,7 +447,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         ..suffix_bounds()
     };
     assert!(
-        serving.open_suffix_under(&world.records, bounds),
+        serving.open_suffix_under_refused_bounds(&world.records, bounds),
         "premise: C's suffix opens"
     );
     let asked = if let Arm::NoFill(asked) = arm {
@@ -834,7 +834,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // entry ahead of that, so the count of omitted entries tells the two apart where the object's absent slot
         // and its free payload unit do not.
         if let Some((object, freed)) = excluded {
-            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - PREFIX, 1));
+            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - prefix(), 1));
             let filled = unit_of(serving, FILLED);
             // Each object that the insert supersedes, beside its payload unit, the unit D holds it on and whether
             // D's allocator lists that payload unit free. The insert's own unit is the filled object's to hold.
@@ -887,7 +887,24 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             .filter(|range| range.0 >= slot_from)
             .collect();
         let distinct: std::collections::BTreeSet<&(u64, u64)> = loaded.iter().copied().collect();
-        unlost.second_reads = (loaded.len() - distinct.len()) as u32;
+        for lsn in suffix.start..suffix.end {
+            let block = unit_bytes(block_unit(lsn));
+            let issues = ranges.iter().filter(|&&range| range == block).count();
+            assert_eq!(
+                issues,
+                1 + usize::from(lsn >= written.end),
+                "{arm:?}: D's device delivers the read of LSN {lsn} once below the first block that C left \
+                 unwritten, {}, and twice from that block on: {ranges:?}",
+                written.end
+            );
+        }
+        unlost.second_reads = (suffix.end - written.end) as u32;
+        assert_eq!(
+            loaded.len() - distinct.len(),
+            unlost.second_reads as usize,
+            "{arm:?}: D's device delivers twice the reads of C's unwritten blocks and no other read of the slot \
+             or of the suffix: {ranges:?}"
+        );
         assert_eq!(
             report, unlost,
             "{arm:?}: beside the one unflushed tail, the entries that the insert of `Kept` supersedes, the \
@@ -896,7 +913,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
              withheld and no refusal's cause"
         );
         assert_eq!(
-            serving.owner.certified().unwrap_or_default(),
+            serving.raised(),
             certified,
             "{arm:?}: D's load raises the arm's certified ends, in `Removed` and in `Kept` C's suffix through the \
              block of the removal and in the other arms none"
@@ -911,7 +928,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         );
         let slot = Some((u64::from(held), 1));
         // The allocator counts units from the pool's first, behind the volume's metadata prefix.
-        let extent = (u64::from(held) - PREFIX, 1);
+        let extent = (u64::from(held) - prefix(), 1);
         assert_eq!(
             extent_of(serving, holder),
             slot,

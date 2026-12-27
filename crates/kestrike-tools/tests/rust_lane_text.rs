@@ -273,7 +273,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .captures(&lane_script)
                 .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
             let calls = find_all(
-                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                &format!(r"(?m)^{SPACE}*(?:step {NONSPACE}+ )?deadline{SPACE}+({NONSPACE}+)"),
                 body_of.get(1).expect("group 1 matched").as_str(),
             );
             let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
@@ -1406,7 +1406,13 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(
         named,
-        ["build", "build-net", "build-failover", "build-storage"]
+        [
+            "build",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell"
+        ]
     );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
@@ -1793,8 +1799,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
-/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
+/// `supervise` and `status`, each file's in its
+/// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1877,6 +1884,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
         ("run::tests", "run/tests.rs"),
+        ("supervise_tests", "supervise_tests.rs"),
     ]
     .into_iter()
     .flat_map(|(module, file)| {
@@ -1944,7 +1952,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
 /// `answered` with the process's words, ahead of the default build's two statements, and the literal below
 /// holds `main` whole, so a default build's `main` reads no argument and calls no `answered`. `answered`, which
-/// answers the four lab words `init`, `reset`, `format-set` and `run`, opens with the
+/// answers the six lab words (`init`, `reset`, `format-set`, `run`, `supervise` and `status`), opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
@@ -1952,7 +1960,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
 /// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
 /// whose other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the
-/// `invoked` of the module `run`.
+/// `invoked` of the module `run` and then of the module `supervise`.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -2015,7 +2023,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        Some(\"format-set\") => lab::format_set(words.iter().skip(1).cloned(), || {\n",
         "            kestrike::failover::rollout::print::word(\"kestrike-owner\")\n",
         "        }),\n",
-        "        _ => lab::invoked(words).or_else(|| run::invoked(words)),\n",
+        "        _ => lab::invoked(words)\n",
+        "            .or_else(|| run::invoked(words))\n",
+        "            .or_else(|| supervise::invoked(words)),\n",
         "    }\n",
         "}\n",
     );
