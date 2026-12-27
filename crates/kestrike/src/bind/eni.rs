@@ -1530,7 +1530,7 @@ impl Host {
                     complete = true;
                 } else if !multipath {
                     route =
-                        RouteWords::read(&listed, true).ok_or(EniError::Unverifiable("routes"))?;
+                        RouteWords::captured(&listed).ok_or(EniError::Unverifiable("routes"))?;
                 }
             }
             witnessed |= route.witnesses();
@@ -1655,7 +1655,7 @@ impl Host {
         }
         let mut unclaimed: Vec<&[&str]> = admitted.iter().map(|route| &route.words[..]).collect();
         for words in &named {
-            let copy = RouteWords::read(words, true).ok_or(EniError::Unverifiable("routes"))?;
+            let copy = RouteWords::captured(words).ok_or(EniError::Unverifiable("routes"))?;
             if derived_entry(&assigned, &copy.words) {
                 continue;
             }
@@ -2364,17 +2364,22 @@ const HOST: u8 = 254;
 /// keeps listing one added at a larger MTU.
 const IPV6_MIN_MTU: u32 = 1280;
 
-/// The number of a scope listed under one of `ip`'s own names or as a
-/// number, and `None` for a name the host's `rt_scopes` gives.
-fn scope_number(scope: &str) -> Option<u8> {
+/// `named_scope` maps `ip`'s built-in scope names to numbers.
+fn named_scope(scope: &str) -> Option<u8> {
     match scope {
         "global" => Some(0),
         "site" => Some(200),
         "link" => Some(LINK),
         "host" => Some(HOST),
         "nowhere" => Some(255),
-        number => number.parse().ok(),
+        _ => None,
     }
+}
+
+/// The number of a scope listed under one of `ip`'s own names or as a
+/// number, and `None` for a name the host's `rt_scopes` gives.
+fn scope_number(scope: &str) -> Option<u8> {
+    named_scope(scope).or_else(|| scope.parse().ok())
 }
 
 /// The network and prefix length of `prefix`, a destination or an address
@@ -2394,9 +2399,7 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
 /// numeric words in base 0: it reads `010` as 8 and refuses `08`. Release
 /// replays each word as recorded.
 fn canonical(text: &str) -> Option<u32> {
-    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
-    let plain = digits && (text == "0" || !text.starts_with('0'));
-    text.parse().ok().filter(|_| plain)
+    super::canonical_number(text.as_bytes())
 }
 
 fn prefix_length(text: &str) -> Option<u32> {
@@ -2467,6 +2470,25 @@ impl<'r> RouteWords<'r> {
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
+        Self::parse(listed, strict, false)
+    }
+
+    /// `captured` returns `None` where a `strict` read does, and for a
+    /// destination with a bit set below its prefix length, for a numeric
+    /// `scope`, a `metric`, a `realm`, a side of `realms` or a numeric
+    /// metric outside [`canonical`] decimal, and for a `hoplimit` above
+    /// 255, an `mtu` above 65520 or an `advmss` above 65495.
+    fn captured(listed: &[&'r str]) -> Option<Self> {
+        Self::parse(listed, true, true)
+    }
+
+    /// With `exact`, strict parsing applies the capture-time replay
+    /// constraints of [`captured`](Self::captured).
+    fn parse(listed: &[&'r str], strict: bool, exact: bool) -> Option<Self> {
+        let number = |text: &str| match exact {
+            true => canonical(text),
+            false => text.parse::<u32>().ok(),
+        };
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
             matches!(*word, "multicast" | "local" | "broadcast" | "anycast")
@@ -2479,8 +2501,9 @@ impl<'r> RouteWords<'r> {
         if strict && destination != "default" {
             let (address, prefix) = destination.split_once('/').unwrap_or((destination, "32"));
             let address = u32::from(address.parse::<Ipv4Addr>().ok()?);
+            let length = prefix_length(prefix)?;
             // The kernel refuses a destination with a bit set below its prefix length.
-            if address & !mask(prefix_length(prefix)?) != 0 {
+            if exact && address & !mask(length) != 0 {
                 return None;
             }
         }
@@ -2536,12 +2559,14 @@ impl<'r> RouteWords<'r> {
                 }
                 "scope" => {
                     let scope = *words.next()?;
-                    // Strict parsing accepts `ip` scope names and requires canonical decimal for numeric scopes.
-                    let number = scope.parse::<u8>().is_ok();
-                    let replayed =
-                        scope_number(scope).is_some() && (!number || canonical(scope).is_some());
-                    if strict && !replayed {
-                        return None;
+                    if strict {
+                        let listed = match exact {
+                            true => named_scope(scope)
+                                .map(u32::from)
+                                .or_else(|| canonical(scope)),
+                            false => scope_number(scope).map(u32::from),
+                        };
+                        listed.filter(|scope| *scope <= 255)?;
                     }
                     route.scope = Some(scope);
                 }
@@ -2584,7 +2609,7 @@ impl<'r> RouteWords<'r> {
                 }
                 "metric" => {
                     let metric = *words.next()?;
-                    if strict && canonical(metric).is_none() {
+                    if strict && number(metric).is_none() {
                         return None;
                     }
                     route.metric = Some(metric);
@@ -2593,14 +2618,14 @@ impl<'r> RouteWords<'r> {
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
-                    if strict && canonical(realm).is_none() {
+                    if strict && number(realm).is_none() {
                         return None;
                     }
                 }
                 "realms" => {
                     let realms = *words.next()?;
                     let sides = realms.split_once('/');
-                    let small = |side: &str| canonical(side).is_some_and(|realm| realm <= 255);
+                    let small = |side: &str| number(side).is_some_and(|realm| realm <= 255);
                     if strict && !sides.is_some_and(|(from, to)| small(from) && small(to)) {
                         return None;
                     }
@@ -2611,7 +2636,14 @@ impl<'r> RouteWords<'r> {
                         words.next();
                     }
                     let value = *words.next()?;
-                    if strict && word != "congctl" && canonical(value).is_none() {
+                    let limit = match word {
+                        "hoplimit" => 255,
+                        "mtu" => 65_520,
+                        "advmss" => 65_495,
+                        _ => u32::MAX,
+                    };
+                    let stored = |value: u32| !exact || value <= limit;
+                    if strict && word != "congctl" && !number(value).is_some_and(stored) {
                         return None;
                     }
                 }

@@ -568,7 +568,12 @@ numeric `realm`, a numeric `realms` pair with each side at most 255,
 `mtu`, `advmss`, `window`, `ssthresh`, `cwnd`, `initcwnd`, `initrwnd`,
 `reordering`, `hoplimit` and `congctl`, each with an optional `lock`,
 `quickack` and `fastopen_no_cookie` of 0 or 1, and `features` of one
-feature. `ip` prints the route state flags `linkdown` and `dead` where a
+feature. A bind refuses a route whose destination holds a bit below its
+prefix length, one whose prefix length, `metric`, numeric `scope`,
+`realm`, side of `realms` or numeric metric stands in another form than
+decimal digits with no leading zero, and one whose `hoplimit` is above
+255, `mtu` above 65520 or `advmss` above 65495: a release would write
+another route for it, or none. `ip` prints the route state flags `linkdown` and `dead` where a
 word may stand; a bind reads past each, and a release writes the route
 without them. A route with any other word refuses, for example a tunnel
 encapsulation, an `rtt`, `rttvar` or `rto_min` metric, an offload or trap
@@ -1255,8 +1260,13 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   a release assigns the addresses in the recorded order, and the kernel
   takes each prefix's primary and a route's source from that order. So an
   address that changes its place among the ENI's addresses between the
-  two checks, with every address and route kept, refuses the bind once,
-  before any driver write, and the same command run again binds.
+  two checks, with every address and route kept, refuses the bind with
+  `Changed` and no driver write for the ENI. A bind that names a volume
+  as well has moved the controller by then and returns it to `nvme`, and
+  answers `Unrestored` with the record kept where that return fails, as
+  stated above for the route-step lock. Such a change of place costs one
+  refused bind and one more run of the same command, which reads the new
+  order in both checks unless the refused bind's record stayed.
   At a release, the device sits on a driver that a release does not
   unbind, its driver could not be read, or another hand bound it again
   behind the release's unbind, to `vfio-pci` or to any driver but its
@@ -1340,7 +1350,8 @@ operator's to hold: the tool reads no hosted client's history. Where one
 ran, or where that cannot be shown, release and bind nothing, leave the
 record in place and escalate to the owner of the host's bindings.
 
-A release of such a directory clears the record. Where the record names
+A release of a state directory whose record names a bind of an earlier
+boot clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,
 and each device it names stands at its recorded address with PCI IDs the
 record admits, on its kernel driver, `nvme` for a controller and `ena` for

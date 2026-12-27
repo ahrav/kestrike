@@ -1304,7 +1304,15 @@ fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
             ));
         }
     }
-    assert_eq!(rows.len(), 30);
+    for (metric, limit) in [("hoplimit", 255), ("mtu", 65_520), ("advmss", 65_495)] {
+        for lock in ["", "lock "] {
+            rows.push((
+                format!("{gateway} {metric} {lock}{}", limit + 1),
+                format!("{gateway} {metric} {lock}{limit}"),
+            ));
+        }
+    }
+    assert_eq!(rows.len(), 36);
     let bound_as_listed = |route: &str| {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
         let batch = released_batch(PRIMARY, &listed)?;
