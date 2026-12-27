@@ -4474,6 +4474,68 @@ fn a_resend_that_a_late_entry_of_the_next_tick_would_carry_past_the_bound_leaves
     assert_eq!(cell.fixture.world.requests.len(), 2);
 }
 
+#[test]
+fn a_resend_whose_first_copy_a_hold_delayed_waits_behind_a_first_copy_while_its_bound_leaves_it_a_tick()
+ {
+    let mut cell = shared_candidate_under(41 * S);
+    let tick_us = cell.bounds.config().tick_us;
+    let hold = |cell: &mut Actuated, held: bool| {
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.zone_hold = held;
+    };
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    let admitted_us = cell.now_us - tick_us;
+    hold(&mut cell, true);
+    for _ in 0..4 {
+        turn_over(&mut cell, None);
+    }
+    assert_eq!(cell.fixture.world.requests.len(), 0);
+    hold(&mut cell, false);
+    turn_over(&mut cell, None);
+    let first_us = cell.now_us - tick_us;
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    assert_eq!(
+        (cell.now_us - admitted_us, cell.now_us - first_us),
+        (70 * S, 20 * S),
+        "the resend is due 70 s behind the admission and 20 s behind the first copy"
+    );
+    cell.call_us = tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(
+        to,
+        [cell.shard(1).owner, second.owner],
+        "the latest entry of the next actuation stands 40 s less a microsecond behind the first copy, inside \
+         the bound of 41 s, so the first copy takes the tick's one delivery"
+    );
+    cell.call_us = 0;
+    turn_over(&mut cell, None);
+    let resent = cell.fixture.world.requests.last().map(|(to, _)| *to);
+    assert_eq!(cell.fixture.world.requests.len(), 3);
+    assert_eq!(resent, Some(cell.shard(1).owner));
+    assert_ne!(cell.zone.deployed().unwrap().state, State::Halted);
+}
+
 /// The owner of shard `number` restarts in place: the record's `E` rises by one and its host reports the build `NEW`.
 fn restart_in_place(cell: &mut Actuated, number: u32) {
     let record = cell.shard(number);
