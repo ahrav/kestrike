@@ -7703,7 +7703,8 @@ fn an_enrolled_slot_host_whose_report_reads_its_volume_detached_takes_no_designa
         for role in [RecordedRole::Standby, RecordedRole::Unrecorded] {
             let held = plan(detached_entry(role));
             assert!(held.steps.is_empty(), "{road}, {role:?}: {:?}", held.steps);
-            assert_eq!(state_of(&held, 1).0, enrolled, "{road}, {role:?}");
+            let unseen = (enrolled, Some(Blocker::NoEligibleHost));
+            assert_eq!(state_of(&held, 1), unseen, "{road}, {role:?}");
         }
     }
 }

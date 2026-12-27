@@ -661,11 +661,8 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             let row = &survey.status().shards[0];
             assert_eq!((row.overdue, cell.shard(1).owner), (false, record.owner));
         }
-        assert_eq!(
-            named_at.is_some_and(|at| at < 30),
-            gone,
-            "{gone}: {named_at:?}"
-        );
+        assert_eq!(named_at.is_some(), gone, "{gone}: {named_at:?}");
+        assert!(named_at.is_none_or(|at| at < 30), "{gone}: {named_at:?}");
     }
 }
 

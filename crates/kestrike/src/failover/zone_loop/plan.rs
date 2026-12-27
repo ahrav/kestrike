@@ -2326,6 +2326,12 @@ impl<'a> Zone<'a> {
                     .then_some(Blocker::NoEligibleHost))
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| view.unhealthy > 0 && volume.enrolled(host).is_some())
+                    .then_some(Blocker::NoEligibleHost))
+                .or((self.hosts.get(&host))
+                    .is_some_and(|view| {
+                        let detached = blind_on(view.report.as_ref(), shard, record.active);
+                        detached && volume.enrolled(host).is_some()
+                    })
                     .then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
