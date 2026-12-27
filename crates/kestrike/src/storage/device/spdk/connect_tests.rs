@@ -1106,8 +1106,9 @@ fn restart_over(
         limits(),
     )
     .map(drop);
+    let left = BETWEEN_RESTART_READS.take();
     assert!(
-        BETWEEN_RESTART_READS.with_borrow(Option::is_none),
+        left.is_none(),
         "the restart ran the rewrite between its two reads"
     );
     refused
