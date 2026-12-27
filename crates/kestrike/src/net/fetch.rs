@@ -12,7 +12,7 @@
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that starts in the turn `poll` hands the request's first GET to its `send` and restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
 //! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. The count is of retries that fell due, whether or not the transport took each one's frame. No retry falls due ahead of the request's first GET: while `poll` has handed no GET of the request to its `send`, or `unsend` put back the one it handed, the request waits on its deadline alone with its GET due, so it counts no retry and cannot end for want of attempts, at a limit of zero either. A START that arrives while the first GET is still due is ignored: it binds no manifest and starts no ACK retry. A GET handed to `send` and not put back counts as handed over whether or not it reached the owner: the client puts back the frames of a send the transport refused and none of a send the transport failed, whose frames count as sent and lost. Progress is an answer. The owner's PARKED frame is one too: a PARKED frame that names an undecided request, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth retry on a parked request's retry falls due once at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline. One whose owner stops answering ends `attempts` retries and one wait behind the last retry that fell due before its last answer arrived, a sum of scheduled waits of at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. That sum and the ladder's hold where each due retry is polled at its time: a late poll adds its lateness to every wait behind it. A PARKED frame that names another request, key or session, or a decided request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
-//! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once, while one held by its own buffers reads the grant from its next receipt ACK.
+//! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once.
 //! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release or the request's first GET is still due, otherwise the earlier of the deadline and the retry; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, as do the hand-over of its first GET and the put-back of its only one, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
 //! - A fragment's window entry follows from the base's entry by one offset and one conditional subtraction. `tick` returns at once before the timers' floor, which is at most the least timer: a lower timer becomes the floor, raising the timer at the floor recomputes the bounds on its path, at once for the first raise after a read and at the next `deadline` otherwise, and a scan folds once after its retries. `poll` goes round robin from its cursor, visiting only the slots the core marks as having a frame to send and the slots the release board marks as having a release to fold. It hands the GET frames of one poll to `send` with no other frame between them: the slot of an ACK or CANCEL it selects after a GET waits until the scan ends, and its frame, of the kind selected, is built then. A lease that `send` releases for a waiting request marks its slot on the release board, and the scan folds that release when it reaches the slot again, so a waiting ACK carries the raised grant. Each visit clears the core's mark of its slot, so a slot that reaches a visit with that mark clear and with a CANCEL or an ACK already due is a waiting one, and it keeps its one place. A request's GET is selected ahead of its ACK and never after its CANCEL, so each request's frames reach `send` in the order of their selection.
 
@@ -561,6 +561,17 @@ impl Fetch {
     /// The advertised grant admits at most one burst beyond the highest fragment received, so the owner's next burst can reach its credit limit.
     fn credit_low(&self) -> bool {
         self.advertised.saturating_sub(self.seen_to) <= self.burst
+    }
+
+    /// A `true` result means the advertised grant stops short of the manifest's last fragment and an ACK carrying `grant` gives the owner credit for every remaining fragment, including the last fragment.
+    fn completes(&self, grant: u32) -> bool {
+        self.manifest
+            .is_some_and(|manifest| self.advertised < manifest.count() && grant >= manifest.count())
+    }
+
+    /// While fragments remain owed, a raised grant makes a grant-only ACK due if the advertised grant admits at most one burst beyond the highest fragment received or if `self.advertised < manifest.count() <= grant`. Otherwise, the next receipt ACK can carry `grant`.
+    fn grant_due(&self, grant: u32) -> bool {
+        grant > self.advertised && self.owed() && (self.credit_low() || self.completes(grant))
     }
 
     /// The time [`FetchCore::tick`] next acts on an undecided request: its deadline while every granted fragment awaits the application's release or its first GET is still due, and otherwise the earliest of its deadline, its retry and its next gap ACK.
@@ -1125,7 +1136,7 @@ impl<'p> FetchCore<'p> {
         fetch.seen_to = fetch.seen_to.max(header.index + 1);
         fetch.burst = fetch.burst.max(fetch.seen_to - fetch.acked_base);
         // A grant folded while the owner had credit goes out as soon as this fragment leaves the advertised grant within a burst of the highest received.
-        if fetch.granted > fetch.advertised && fetch.owed() && fetch.credit_low() {
+        if fetch.grant_due(fetch.granted) {
             fetch.ack_due = true;
             self.marked.set(id.slot());
         }
@@ -1459,7 +1470,7 @@ impl<'p> FetchCore<'p> {
         self.timers.fold(end);
     }
 
-    /// Whether a frame waits for [`poll`](Self::poll): a CANCEL, GET or ACK that is due, or a grant above the advertised one while fragments remain owed and the advertised credit is within a burst of the highest fragment received.
+    /// Returns `true` when [`poll`](Self::poll) has a CANCEL, GET, or ACK ready. A grant-only ACK is due when fragments remain owed, the grant exceeds the advertised grant, and either (1) the advertised grant admits at most one burst beyond the highest fragment received or (2) only the raised grant covers the manifest's last fragment.
     #[inline]
     pub fn due(&self, requests: &ClientRequests<'_>) -> bool {
         self.check_pair(requests);
@@ -1491,7 +1502,7 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// Whether the request in table slot `slot` has a frame for the next `poll`: a decided request its CANCEL, an undecided one its GET or ACK, or a grant above the advertised one while fragments remain owed and the advertised credit is within a burst of the highest fragment received.
+    /// Whether the request in table slot `slot` has a frame for the next `poll`: a decided request its CANCEL, an undecided one its GET or ACK, or a grant above the advertised one while fragments remain owed and either the advertised credit is within a burst of the highest fragment received or the grant covers the manifest's last fragment and the advertised one stops short of it.
     fn has_frame(&self, requests: &ClientRequests<'_>, slot: u32) -> bool {
         let Some(id) = requests.table().live_id(slot) else {
             return slot == requests.table().slots() && requests.left_due();
@@ -1502,11 +1513,7 @@ impl<'p> FetchCore<'p> {
         if fetch.outcome.is_some() {
             return fetch.cancel_due.is_some();
         }
-        fetch.get_due
-            || fetch.ack_due
-            || (fetch.owed()
-                && fetch.credit_low()
-                && fetch.grant(self.releases.released(id)) > fetch.advertised)
+        fetch.get_due || fetch.ack_due || fetch.grant_due(fetch.grant(self.releases.released(id)))
     }
 
     /// Ends every undecided request of session `epoch` with `status` and queues no CANCEL, since a replaced or unrouted session carries none; a decided request keeps its outcome and any CANCEL it queued.
@@ -1657,10 +1664,9 @@ impl<'p> FetchCore<'p> {
                     let timer = fetch.timer(config.retry_us);
                     timers.set(next as usize, Some(timer));
                 }
-                // A grant above the advertised one queues an ACK while the advertised credit is within a burst of the highest fragment received; otherwise the next receipt ACK carries it.
+                // While fragments remain owed, a raised grant makes a grant-only ACK due if the advertised grant admits at most one burst beyond the highest fragment received or if `advertised < manifest.count() <= grant`. Otherwise, the next receipt ACK can carry the raised grant.
                 let was_ack_due = fetch.ack_due;
-                fetch.ack_due |=
-                    fetch.owed() && fetch.credit_low() && fetch.granted > fetch.advertised;
+                fetch.ack_due |= fetch.grant_due(fetch.granted);
                 let Some(due) = Due::of(fetch) else {
                     continue;
                 };
@@ -1779,9 +1785,7 @@ impl FetchCore<'_> {
             assert_eq!(timer, Some(at), "slot {slot}'s timer");
             due |= fetch.get_due
                 || fetch.ack_due
-                || (fetch.owed()
-                    && fetch.credit_low()
-                    && fetch.grant(self.releases.released(id)) > fetch.advertised);
+                || fetch.grant_due(fetch.grant(self.releases.released(id)));
             earliest = Some(earliest.map_or(at, |earliest: u64| earliest.min(at)));
         }
         due |= requests.left_due();
