@@ -4,7 +4,9 @@
 //! One check refuses every text outside the form ahead of any reading:
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
 //! output. A text the check refuses is read for nothing. A bind reads the
-//! version's line, its capture's address listing and each listing of the
+//! version's line, its capture's address listing, the three listings of
+//! its capture's IPv6 program (the host's links, routes and rules) and
+//! each listing of the
 //! ENI's neighbor entries, and fails closed on each; a release reads that line
 //! and each of its two link listings, and fails its `network` step on any
 //! of them with the
@@ -24,6 +26,15 @@
 //! | An entry of a neighbor listing | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent or a string; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type |
 //! | The listing of one device's ordinary entries | each entry in its row, its `dev` absent, as the tool prints none in a listing asked by a device, or the name the listing was asked by | a `dev` of another name; a `dst` that an earlier entry of the array holds, with the same members or others |
 //! | The listing of every device's proxy entries | each entry in its row and with `proxy`, its `dev` absent for an entry of no device, which the kernel holds for every device, and else the name of its device | an entry without `proxy`; a `dst` that an earlier entry of the array holds for the same device, or for none where the entry has none |
+//! | A route object of `ip -json -details -N route show table all` | `dst` a string; `type`, `table`, `protocol` and `scope` numbers in strings, each present; `dev` absent or a string; `encap` absent or an object, in a route and in an item of `nexthops`; `nexthops` absent or an array of objects, each with `dev` a string; `metric` absent or an unsigned whole number that fits 32 bits; `flags` absent or an array of strings; every other member unread by the row | an element that is no object; one of those members of another type; `type`, `dst`, `table`, `protocol` or `scope` absent, as each route of a listing of one table lacks `table`; a string `encap`, the form of 6.2.0, which prints the encapsulation's own members beside the route's |
+//! | A route's device | the name in `dev`, and in each item of `nexthops`, is the `ifname` of exactly one object of the link array that the same `ip` process printed ahead of the routes; that object's `ifindex` decides whose route it is | a name that no object or two objects carry |
+//! | A rule object of `ip -json -details -N rule show` | `priority` an unsigned whole number that fits 32 bits; `src` a string; `dst`, `iif` and `oif` each absent or a string; `table` absent or a number in a string; every other member unread | an element that is no object; one of those members of another type; `priority` or `src` absent |
+//!
+//! The route row holds each route of a listing, whichever device it
+//! names. What a route of the ENI may hold beside the row's members is
+//! the judgment of the read that takes the listing: a capture admits an
+//! IPv6 route of the device only where it is one of the kernel's own
+//! entries, member for member.
 //!
 //! A number the binder reads is an unsigned whole number. A member it does
 //! not read may hold any number of JSON's form: the tool prints a bridge's
@@ -61,7 +72,8 @@
 //! listing prints it, with `addr_info` beside the other members: the
 //! array of addresses stands third and an address fourth, under the
 //! bound. A neighbor listing nests three deep: the array of entries, an
-//! entry and its `state` array.
+//! entry and its `state` array. A rule listing nests two deep, the array
+//! of rules and a rule.
 //!
 //! One more text the tool prints for a valid host stands outside the form: a
 //! control byte in a string of a device,
@@ -132,6 +144,15 @@ pub(crate) enum Refusal {
     /// the word is the member that does, and `element` for an entry that
     /// is no object.
     Neighbor(&'static str),
+    /// A route of a route listing stands outside its row of the form: the
+    /// word is the member that does, `element` for a route that is no
+    /// object, and `dev` as well for a device's name that no link of the
+    /// same process's link listing carries, or more than one.
+    Route(&'static str),
+    /// A rule of a rule listing stands outside its row of the form: the
+    /// word is the member that does, and `element` for a rule that is no
+    /// object.
+    Rule(&'static str),
 }
 
 impl fmt::Display for Refusal {
@@ -184,6 +205,14 @@ impl fmt::Display for Refusal {
                 f,
                 "an entry of the neighbor listing stands outside its row: `{member}`"
             ),
+            Self::Route(member) => write!(
+                f,
+                "a route of the listing stands outside its row: `{member}`"
+            ),
+            Self::Rule(member) => write!(
+                f,
+                "a rule of the listing stands outside its row: `{member}`"
+            ),
         }
     }
 }
@@ -206,7 +235,9 @@ impl From<Refusal> for io::Error {
             | Refusal::Member(_)
             | Refusal::Device
             | Refusal::Address(_)
-            | Refusal::Neighbor(_) => io::ErrorKind::InvalidData,
+            | Refusal::Neighbor(_)
+            | Refusal::Route(_)
+            | Refusal::Rule(_) => io::ErrorKind::InvalidData,
         };
         io::Error::new(kind, refusal)
     }
@@ -515,6 +546,20 @@ fn strings<'v>(members: &'v [(String, Value)], name: &str) -> Result<Option<Vec<
     strings.collect::<Result<_, _>>().map(Some)
 }
 
+/// The string member `name` of an object's `members`, and `None` for an
+/// object that holds no such member.
+///
+/// # Errors
+///
+/// `Err` where the member is no string.
+fn text<'v>(members: &'v [(String, Value)], name: &str) -> Result<Option<&'v str>, ()> {
+    match member(members, name) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(()),
+    }
+}
+
 /// One device of a link listing: the members the binder decides from.
 #[derive(Debug)]
 pub(crate) struct Link<'v> {
@@ -619,6 +664,9 @@ pub(crate) fn sole_name<'v>(links: &[Link<'v>], own: &Link<'v>) -> Option<&'v st
 
 /// What a capture takes from a device's address listing.
 pub(crate) struct Addressed {
+    /// The device's interface index, which the kernel keeps for a device
+    /// across its renames.
+    pub(crate) index: u32,
     /// The device's alternative names.
     pub(crate) altnames: Vec<String>,
     /// Each IPv4 address of the device as a capture records it, in listed
@@ -628,7 +676,8 @@ pub(crate) struct Addressed {
 }
 
 /// The device `device` of `listing`, the array
-/// `ip -json -details -N addr show dev <device>` printed: its alternative
+/// `ip -json -details -N addr show dev <device>` printed: its interface
+/// index, its alternative
 /// names and its IPv4 addresses.
 ///
 /// # Errors
@@ -657,6 +706,7 @@ pub(crate) fn addressed(listing: &[Value], device: &str) -> Result<Addressed, Re
         .map(|name| (*name).to_owned())
         .collect();
     Ok(Addressed {
+        index: link.index,
         altnames,
         addresses,
     })
@@ -763,18 +813,14 @@ impl<'v> Neighbor<'v> {
             return Err(Refusal::Neighbor("element"));
         };
         // The string member `name`, where the entry holds it.
-        let text = |name: &'static str| match member(members, name) {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.as_str())),
-            Some(_) => Err(Refusal::Neighbor(name)),
-        };
-        let address = text("dst")?.and_then(|address| address.parse().ok());
-        let device = text("dev")?;
-        text("protocol")?;
+        let string = |name: &'static str| text(members, name).map_err(|()| Refusal::Neighbor(name));
+        let address = string("dst")?.and_then(|address| address.parse().ok());
+        let device = string("dev")?;
+        string("protocol")?;
         Ok(Self {
             address: address.ok_or(Refusal::Neighbor("dst"))?,
             device,
-            link_address: text("lladdr")?,
+            link_address: string("lladdr")?,
             states: strings(members, "state").map_err(|()| Refusal::Neighbor("state"))?,
             proxy: member(members, "proxy").is_some(),
         })
@@ -842,4 +888,232 @@ pub(crate) fn proxies(listing: &[Value]) -> Result<Vec<Neighbor<'_>>, Refusal> {
         true => Err(Refusal::Neighbor("dst")),
         false => Ok(entries),
     }
+}
+
+/// The number of the main table, as `-N` prints it in the member `table`.
+pub(crate) const MAIN: u32 = 254;
+
+/// One route of a route listing: the members the binder decides from.
+#[derive(Debug)]
+pub(crate) struct Route<'v> {
+    /// The number of the route's type, the member `type`: 1 for a unicast
+    /// route, 2 for a local one and 5 for a multicast one.
+    pub(crate) kind: u32,
+    /// The member `dst`: `default`, an address with its prefix length, or
+    /// an address alone for a host route.
+    pub(crate) destination: &'v str,
+    /// The numbers of the members `table`, `protocol` and `scope`.
+    pub(crate) table: u32,
+    pub(crate) protocol: u32,
+    pub(crate) scope: u32,
+    /// The interface index of the route's device: that of the one link
+    /// whose name the member `dev` holds. `None` for a route with no such
+    /// member.
+    pub(crate) device: Option<u32>,
+    /// The interface index of each next hop's device, in listed order;
+    /// empty for a route with no member `nexthops`.
+    pub(crate) hops: Vec<u32>,
+    /// The member `metric`, where the route holds one.
+    pub(crate) metric: Option<u32>,
+    /// The words of the member `flags`; none for a route without it.
+    pub(crate) flags: Vec<&'v str>,
+    /// Every member of the route's object, the unread ones among them.
+    members: &'v [(String, Value)],
+}
+
+impl<'v> Route<'v> {
+    /// The route `object` describes, an element of a route listing whose
+    /// process listed `links` ahead of it.
+    fn read(object: &'v Value, links: &[Link<'_>]) -> Result<Self, Refusal> {
+        let Value::Object(members) = object else {
+            return Err(Refusal::Route("element"));
+        };
+        let string = |members: &'v [(String, Value)], name: &'static str| {
+            text(members, name).map_err(|()| Refusal::Route(name))
+        };
+        // A member that holds a number as its decimal digits in a string.
+        let number = |name: &'static str| {
+            string(members, name)?
+                .and_then(|digits| canonical_number::<u32>(digits.as_bytes()))
+                .ok_or(Refusal::Route(name))
+        };
+        // The tool prints an encapsulation as an object from 6.3.0 on. At 6.2.0 it prints a
+        // string, and the encapsulation's own members stand beside the route's.
+        let encapsulated = |members: &'v [(String, Value)]| match member(members, "encap") {
+            None | Some(Value::Object(_)) => Ok(()),
+            Some(_) => Err(Refusal::Route("encap")),
+        };
+        // The interface index of the one link named `name`.
+        let index = |name: &str| {
+            let mut named = links.iter().filter(|link| link.name == name);
+            match (named.next(), named.next()) {
+                (Some(link), None) => Ok(link.index),
+                _ => Err(Refusal::Route("dev")),
+            }
+        };
+        encapsulated(members)?;
+        let hops = match member(members, "nexthops") {
+            None => Vec::new(),
+            Some(Value::Array(hops)) => (hops.iter())
+                .map(|hop| {
+                    let Value::Object(hop) = hop else {
+                        return Err(Refusal::Route("nexthops"));
+                    };
+                    encapsulated(hop)?;
+                    index(string(hop, "dev")?.ok_or(Refusal::Route("dev"))?)
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(Refusal::Route("nexthops")),
+        };
+        let metric = match member(members, "metric") {
+            None => None,
+            Some(Value::Number(metric)) => {
+                Some(u32::try_from(*metric).map_err(|_| Refusal::Route("metric"))?)
+            }
+            Some(_) => return Err(Refusal::Route("metric")),
+        };
+        let flags = strings(members, "flags").map_err(|()| Refusal::Route("flags"))?;
+        Ok(Self {
+            kind: number("type")?,
+            destination: string(members, "dst")?.ok_or(Refusal::Route("dst"))?,
+            table: number("table")?,
+            protocol: number("protocol")?,
+            scope: number("scope")?,
+            device: string(members, "dev")?.map(index).transpose()?,
+            hops,
+            metric,
+            flags: flags.unwrap_or_default(),
+            members,
+        })
+    }
+
+    /// Whether every member of the route's object is one of `names`.
+    pub(crate) fn holds_only(&self, names: &[&str]) -> bool {
+        (self.members.iter()).all(|(name, _)| names.contains(&name.as_str()))
+    }
+
+    /// Whether the route's member `name` is the string `text`.
+    pub(crate) fn holds(&self, name: &str, text: &str) -> bool {
+        matches!(member(self.members, name), Some(Value::String(held)) if held == text)
+    }
+
+    /// The route as [`words`] shows it.
+    pub(crate) fn words(&self) -> String {
+        words(self.members)
+    }
+}
+
+/// The routes of `listing`, the array `ip -json -details -N` printed for a
+/// `route show table all`, in listed order, where the same process listed
+/// `links` ahead of it: the tool names a route's device by the name its
+/// process first read for the device's index, which the link listing
+/// ahead of the routes gives for each device that stood at that listing.
+/// A destination may stand in several routes, by table, metric and type,
+/// so the listing holds no route to one key.
+///
+/// # Errors
+///
+/// [`Refusal::Route`] with the member's word for a route outside its row
+/// of the form, `table` for a route without that member among them, and
+/// with `dev` for a device's name that no link or more than one carries.
+pub(crate) fn routes<'v>(
+    listing: &'v [Value],
+    links: &[Link<'_>],
+) -> Result<Vec<Route<'v>>, Refusal> {
+    (listing.iter())
+        .map(|object| Route::read(object, links))
+        .collect()
+}
+
+/// One rule of a rule listing: the members the binder decides from.
+#[derive(Debug)]
+pub(crate) struct Rule<'v> {
+    /// The member `src`: `all`, `0` or an address.
+    pub(crate) source: &'v str,
+    /// The member `dst`, which a rule to every destination does not hold.
+    pub(crate) destination: Option<&'v str>,
+    /// The device names of the members `iif` and `oif`, each as the kernel
+    /// holds it for the rule.
+    pub(crate) incoming: Option<&'v str>,
+    pub(crate) outgoing: Option<&'v str>,
+    /// Every member of the rule's object, the unread ones among them.
+    members: &'v [(String, Value)],
+}
+
+impl<'v> Rule<'v> {
+    /// The rule `object` describes, an element of a rule listing.
+    fn read(object: &'v Value) -> Result<Self, Refusal> {
+        let Value::Object(members) = object else {
+            return Err(Refusal::Rule("element"));
+        };
+        let string = |name: &'static str| text(members, name).map_err(|()| Refusal::Rule(name));
+        let priority = match member(members, "priority") {
+            Some(Value::Number(priority)) => u32::try_from(*priority).ok(),
+            _ => None,
+        };
+        if priority.is_none() {
+            return Err(Refusal::Rule("priority"));
+        }
+        // A rule that looks no table up holds no `table`, and one that does holds the table's
+        // number.
+        let table = string("table")?;
+        if table.is_some_and(|digits| canonical_number::<u32>(digits.as_bytes()).is_none()) {
+            return Err(Refusal::Rule("table"));
+        }
+        Ok(Self {
+            source: string("src")?.ok_or(Refusal::Rule("src"))?,
+            destination: string("dst")?,
+            incoming: string("iif")?,
+            outgoing: string("oif")?,
+            members,
+        })
+    }
+
+    /// The rule as [`words`] shows it.
+    pub(crate) fn words(&self) -> String {
+        words(self.members)
+    }
+}
+
+/// The rules of `listing`, the array `ip -json -details -N` printed for a
+/// `rule show`, in listed order.
+///
+/// # Errors
+///
+/// [`Refusal::Rule`] with the member's word for a rule outside its row of
+/// the form.
+pub(crate) fn rules(listing: &[Value]) -> Result<Vec<Rule<'_>>, Refusal> {
+    listing.iter().map(Rule::read).collect()
+}
+
+/// The members of an object as a line of words, in listed order: each
+/// member's name and then its value, a string and a number as they
+/// stand, the elements of an array and the members of an object in their
+/// order. A member that holds `null`, or a number the form reads no value
+/// of, shows by its name alone, and one that holds an empty array or
+/// object is left out.
+fn words(members: &[(String, Value)]) -> String {
+    fn said(held: &Value, line: &mut Vec<String>) {
+        match held {
+            Value::Null | Value::OtherNumber => {}
+            Value::Bool(flag) => line.push(flag.to_string()),
+            Value::Number(number) => line.push(number.to_string()),
+            Value::String(text) => line.push(text.clone()),
+            Value::Array(elements) => elements.iter().for_each(|element| said(element, line)),
+            Value::Object(members) => object(members, line),
+        }
+    }
+    fn object(members: &[(String, Value)], line: &mut Vec<String>) {
+        for (name, held) in members {
+            let empty = matches!(held, Value::Array(elements) if elements.is_empty())
+                || matches!(held, Value::Object(members) if members.is_empty());
+            if !empty {
+                line.push(name.clone());
+                said(held, line);
+            }
+        }
+    }
+    let mut line = Vec::new();
+    object(members, &mut line);
+    line.join(" ")
 }

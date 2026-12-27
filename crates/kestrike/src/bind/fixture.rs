@@ -1622,14 +1622,6 @@ pub(super) const ENS6_LOCAL: &str =
 pub(super) const LOOPBACK_LOCAL: &str =
     "local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 \n";
 
-/// The local-table entry the kernel derives from the loopback's IPv6
-/// address, as the complete listing of the host's IPv6 routes prints it.
-/// The fake kernel prints it for that listing until a case scripts the
-/// listing.
-#[cfg(test)]
-pub(super) const LOOPBACK6_LOCAL: &str =
-    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
-
 /// A change another actor makes to the fixture host.
 #[cfg(test)]
 pub(super) type Action = Box<dyn FnOnce()>;
@@ -1793,6 +1785,17 @@ impl FakeKernel {
         links
     }
 
+    /// What the fixture's own tables print for `line`, one of the three
+    /// listings of a capture's IPv6 program ([`fake_routes::READ6`]): its
+    /// links, its IPv6 routes and its IPv6 rules. `None` for another line.
+    pub(super) fn listed6(&self, line: &str) -> Option<String> {
+        match fake_routes::READ6.iter().position(|read| *read == line)? {
+            0 => Some(fake_links::json_numeric(&self.links6())),
+            1 => Some(fake_routes::json(&self.routes6.borrow())),
+            _ => Some(fake_routes::rules_json(&self.rules6.borrow())),
+        }
+    }
+
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
@@ -1808,13 +1811,6 @@ impl FakeKernel {
             (
                 ROUTE_READ[1].to_owned(),
                 Some(ENS6_LOCAL.to_owned()),
-            ),
-            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
-            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
-            // holds an IPv6 address table.
-            (
-                "ip -6 -o route show table all".to_owned(),
-                Some(LOOPBACK6_LOCAL.to_owned()),
             ),
             (
                 fake_links::address_listing("ens6"),
@@ -1883,9 +1879,8 @@ impl FakeKernel {
     /// entry's JSON object a line, and a listing prints them as one array. As
     /// in the kernel, proxy entries
     /// are a table of their own: `neigh/<netdev>` answers only the `nud all`
-    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`.
-    /// Asked by a device, that listing prints the device's file alone.
-    /// Asked by none, it prints
+    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`,
+    /// which is asked by no device and prints
     /// the entries of every `proxy/<netdev>` file, each with its device's
     /// name as the member `dev`, and then those of the file
     /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
@@ -1900,8 +1895,8 @@ impl FakeKernel {
             return None;
         }
         let root = &self.host.root;
-        let listed = |table: &str, netdev: &str| {
-            let table = neighbor_table(&root.join(table).join(netdev));
+        let listed = |netdev: &str| {
+            let table = neighbor_table(&root.join("neigh").join(netdev));
             Some(table.map(|table| fake_neighbors::json(&table)))
         };
         let proxies = || -> io::Result<String> {
@@ -1930,19 +1925,8 @@ impl FakeKernel {
                 netdev,
                 "nud",
                 "all",
-            ] => listed("neigh", netdev),
+            ] => listed(netdev),
             ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => Some(proxies()),
-            [
-                "ip",
-                "-4",
-                "-json",
-                "-N",
-                "neigh",
-                "show",
-                "proxy",
-                "dev",
-                netdev,
-            ] => listed("proxy", netdev),
             ["ip", "-4", "neigh", "flush", "to", hop, "dev", netdev] => {
                 self.remove_neighbor(netdev, hop.parse().unwrap());
                 Some(Ok(String::new()))
@@ -2225,12 +2209,7 @@ impl Kernel for FakeKernel {
                 }
                 // The three listings of a capture's IPv6 program that no case scripted show the
                 // fixture's own links, IPv6 routes and IPv6 rules.
-                None => match fake_routes::READ6.iter().position(|read| *read == line) {
-                    Some(0) => stdout.push_str(&fake_links::json_numeric(&self.links6())),
-                    Some(1) => stdout.push_str(&fake_routes::json(&self.routes6.borrow())),
-                    Some(_) => stdout.push_str(&fake_routes::rules_json(&self.rules6.borrow())),
-                    None => {}
-                },
+                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
             }
             if let Some(phase) = stopped {
                 self.restore_network(&line);

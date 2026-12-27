@@ -14,6 +14,7 @@ use super::binder::{
 };
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
+use super::fake_routes::READ6;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
@@ -4755,8 +4756,9 @@ fn a_bind_on_a_host_without_ipv6_admits_the_eni() {
     let binder = new_binder(&fixture);
     assert!(!fixture.root.join("proc/thread-self/net/if_inet6").exists());
     let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert("ip -6 -o route show table all dev ens6".into(), None);
-    outputs.insert("ip -6 -o rule show".into(), None);
+    for listing in READ6 {
+        outputs.insert(listing.into(), None);
+    }
     drop(outputs);
     let bound = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new());
     assert!(bound.is_ok(), "{bound:?}");

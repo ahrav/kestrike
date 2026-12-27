@@ -63,6 +63,7 @@ use super::binder_tests::{
 };
 use super::eni::{Eni, EniError, NetState};
 use super::fake_links::{self, Address};
+use super::fake_routes::READ6;
 use super::fixture::{
     BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, output_quiet,
     status_quiet, temp_base, tmpfs_or_temp_dir,
@@ -150,8 +151,8 @@ fn listed(link: &fake_links::Link, address: Address) -> String {
 
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 const SHOW_RULE: &str = "ip -4 -o rule show";
-const SHOW_ROUTE6: &str = "ip -6 -o route show table all dev ens6";
-const SHOW_RULE6: &str = "ip -6 -o rule show";
+const SHOW_ROUTE6: &str = READ6[1];
+const SHOW_RULE6: &str = READ6[2];
 const MAIN_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
 const DEFAULT_RULES: &str =
     "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
@@ -268,7 +269,8 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
         name: "ipv6-other-table",
         outputs: &[(
             SHOW_ROUTE6,
-            "fe80::/64 proto kernel metric 256 pref medium\n2001:db8::/64 table 7 metric 1024 pref medium\n",
+            "[{\"type\":\"1\",\"dst\":\"fe80::/64\",\"dev\":\"ens6\",\"table\":\"254\",\"protocol\":\"2\",\"scope\":\"0\",\"metric\":256,\"flags\":[],\"pref\":\"medium\"},\
+             {\"type\":\"1\",\"dst\":\"2001:db8::/64\",\"dev\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\",\"scope\":\"0\",\"metric\":1024,\"flags\":[],\"pref\":\"medium\"}]\n",
         )],
         inet6: None,
         device: None,
@@ -278,7 +280,9 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
         name: "ipv6-rule-device",
         outputs: &[(
             SHOW_RULE6,
-            "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
+            "[{\"priority\":0,\"src\":\"all\",\"table\":\"255\",\"protocol\":\"2\"},\
+             {\"priority\":32765,\"src\":\"all\",\"iif\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\"},\
+             {\"priority\":32766,\"src\":\"all\",\"table\":\"254\",\"protocol\":\"2\"}]\n",
         )],
         inet6: None,
         device: None,
@@ -650,7 +654,10 @@ fn refused_between_captures(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
     for (command, output) in attribute.planted() {
+        // A listing no case scripted reads, at the first capture, as the fixture's own tables
+        // print it, and as an empty text where the fixture holds none for it.
         let first = binder.kernel.outputs.borrow().get(&command).cloned();
+        let first = first.or_else(|| binder.kernel.listed6(&command).map(Some));
         binder.kernel.queued.borrow_mut().insert(
             command,
             [first.unwrap_or(Some(String::new())), Some(output)].into(),

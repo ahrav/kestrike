@@ -117,9 +117,9 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_proces
 /// ASCII space or one outside ASCII between its words, is one string of the
 /// member `protocol`: the hop takes the MAC and the state of its entry's
 /// own members. The names are made for the case: under `-N` the tool
-/// prints a protocol as its number. A reader of printed words ends a word
-/// at each ASCII space: it took the second name's `lladdr` for the
-/// entry's own and gave the hop the MAC inside the name.
+/// prints a protocol as its number. The case rejects a reader that ends a
+/// word at each ASCII space: such a reader takes the second name's
+/// `lladdr` for the entry's own and gives the hop the MAC inside the name.
 #[test]
 fn a_name_that_spells_the_read_s_words_is_one_member_of_its_entry() {
     let names = [

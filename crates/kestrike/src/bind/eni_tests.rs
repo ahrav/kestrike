@@ -8,13 +8,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
-use super::eni_classes_tests::{COMPLETE6, ROOT6, ROUTES6, set};
+use super::eni_classes_tests::{ROOT6, set};
 use super::fake_links::{self, Address};
 use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
+use super::fake_routes::{self, Hop, READ6, Route, Rule};
 use super::fixture::{
     ENI, ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
-    LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
-    rename_listed, tmpfs_or_temp_dir,
+    NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed,
+    tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -866,25 +867,27 @@ fn the_capture_refuses_other_tables_and_rules_naming_the_eni() {
 /// The capture admits the kernel's own IPv6 entries of the device's one
 /// link-local address, and refuses any other IPv6 route of the device, an
 /// IPv6 rule naming it, a rule of either family naming one of its altnames,
-/// and a link line of another device. An altname spelled as the route flag
-/// `dead` or `linkdown` names the device like any other: a rule keeps the
-/// word, and only a route line sheds it as a flag.
+/// and an address listing of another device. An altname spelled as the
+/// route flag `dead` or `linkdown` names the device like any other: a rule
+/// that selects by it names the device, in the member of an IPv6 rule as
+/// in the word of an IPv4 rule's line.
 #[test]
 fn the_capture_admits_only_derived_ipv6_entries_and_refuses_rules_by_any_name() {
+    const ADDRESS: &str = "fe80::811:22ff:fe33:4455";
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file(
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let (routes6, rules6, rules) = (
-        "ip -6 -o route show table all dev ens6".to_owned(),
-        "ip -6 -o rule show".to_owned(),
-        "ip -4 -o rule show".to_owned(),
-    );
-    let derived = "fe80::/64 proto kernel metric 256 pref medium\n\
-                   local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
-                   multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
+    let rules = "ip -4 -o rule show".to_owned();
+    let derived = || {
+        vec![
+            Route::link_local("ens6"),
+            Route::local(ADDRESS, "ens6"),
+            Route::multicast("ens6"),
+        ]
+    };
     let set = |command: &String, output: String| {
         kernel
             .outputs
@@ -896,68 +899,80 @@ fn the_capture_admits_only_derived_ipv6_entries_and_refuses_rules_by_any_name() 
         .altname("dead")
         .altname("linkdown");
     fake_links::script_addresses(&kernel, &named, &[fake_links::ens6_address()]);
-    set(&routes6, derived.into());
-    set(
-        &rules6,
-        "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n".into(),
-    );
+    kernel.routes6.replace(derived());
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
+    let multipath = Route::to("fe80::/64")
+        .protocol(2)
+        .metric(256)
+        .hop(Hop::on("ens6").via("fe80::1"))
+        .hop(Hop::on("ens6").via("fe80::2"));
     for route in [
-        "2001:db8::/64 table 7 metric 1024 pref medium",
-        "2001:db8:1::/64 proto static metric 1024 pref medium",
-        "local fe80::5 table local proto kernel metric 0 pref medium",
-        "anycast fe80:: table local proto kernel metric 0 pref medium",
-        "fe80::/64 proto static metric 256 pref medium",
-        "fe80::/64 table 7 proto kernel metric 256 pref medium",
-        "multicast ff00::/8 table 7 proto kernel metric 256 pref medium",
-        "fe80::/64 via fe80::1 proto kernel metric 1024 pref medium",
-        "fe80::/64 proto kernel metric 1024 pref medium",
-        "fe80::/64 proto kernel metric 256 pref medium\\\tnexthop via fe80::1 dev ens6 weight 1\\\tnexthop via fe80::2 dev ens6 weight 1",
-        "local fe80::811:22ff:fe33:4455 table local proto kernel metric 1024 pref medium",
-        "multicast ff00::/8 table local proto kernel metric 1024 pref medium",
-        "2001:db8:: metric 1024 pref medium",
-        "2001:db8::/64 nhid 6 metric 1024 pref medium",
-        "2001:db8:1:: table 7 metric 1024 pref medium",
+        Route::to("2001:db8::/64").dev("ens6").table(7),
+        Route::to("2001:db8:1::/64").dev("ens6").protocol(4),
+        Route::local("fe80::5", "ens6"),
+        Route::local("fe80::", "ens6").kind(4),
+        Route::link_local("ens6").protocol(4),
+        Route::link_local("ens6").table(7),
+        Route::multicast("ens6").table(7),
+        Route::link_local("ens6").via("fe80::1").metric(1024),
+        Route::link_local("ens6").metric(1024),
+        multipath,
+        Route::local(ADDRESS, "ens6").metric(1024),
+        Route::multicast("ens6").metric(1024),
+        Route::to("2001:db8::").dev("ens6"),
+        Route::to("2001:db8::/64").ahead(",\"nhid\":6").dev("ens6"),
+        Route::to("2001:db8:1::").dev("ens6").table(7),
     ] {
-        set(&routes6, format!("{derived}{route}\n"));
+        let listed: Vec<Route> = derived().into_iter().chain([route.clone()]).collect();
+        kernel.routes6.replace(listed);
         assert_eq!(
             fixture.host.net_state(&kernel, "ens6"),
             Err(EniError::Unverifiable("routes")),
-            "{route}"
+            "{route:?}"
         );
     }
-    set(&routes6, derived.into());
-    for (command, rule) in [
-        (&rules6, "32765:\tfrom all iif ens6 lookup 7"),
-        (&rules6, "32765:\tfrom all oif enp0s6 lookup 7"),
-        (&rules, "32765:\tfrom all iif enp0s6 lookup 7"),
-        (&rules6, "32765:\tfrom all iif dead lookup 7"),
-        (&rules6, "32765:\tnot from all oif linkdown lookup 7"),
-        (&rules, "32765:\tfrom all iif dead lookup 7"),
-        (&rules, "32765:\tfrom all oif linkdown lookup 7"),
-        (&rules6, "32765:\tfrom fe80::811:22ff:fe33:4455 lookup 7"),
-        (
-            &rules6,
-            "32765:\tfrom all to fe80::811:22ff:fe33:4455/128 lookup 7",
-        ),
+    kernel.routes6.replace(derived());
+    let rule = || Rule::lookup(32765, 7);
+    for rule6 in [
+        rule().iif("ens6"),
+        rule().oif("enp0s6"),
+        rule().iif("dead"),
+        rule().not().oif("linkdown"),
+        rule().from(ADDRESS, None),
+        rule().to(ADDRESS, None),
     ] {
-        set(command, format!("0:\tfrom all lookup local\n{rule}\n"));
+        let listed: Vec<Rule> = (fake_routes::host_rules().into_iter())
+            .chain([rule6.clone()])
+            .collect();
+        kernel.rules6.replace(listed);
         assert_eq!(
             fixture.host.net_state(&kernel, "ens6"),
             Err(EniError::Unverifiable("rules")),
-            "{rule}"
+            "{rule6:?}"
         );
-        set(command, String::new());
+    }
+    kernel.rules6.replace(fake_routes::host_rules());
+    for rule4 in [
+        "32765:\tfrom all iif enp0s6 lookup 7",
+        "32765:\tfrom all iif dead lookup 7",
+        "32765:\tfrom all oif linkdown lookup 7",
+    ] {
+        set(&rules, format!("0:\tfrom all lookup local\n{rule4}\n"));
+        assert_eq!(
+            fixture.host.net_state(&kernel, "ens6"),
+            Err(EniError::Unverifiable("rules")),
+            "{rule4}"
+        );
+        set(&rules, String::new());
     }
     // The kernel's `fe80::/64` belongs to a link-local address the device holds.
     fixture.file(
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334466 03 40 20 80     ens5\n",
     );
-    set(
-        &routes6,
-        "fe80::/64 proto kernel metric 256 pref medium\n".into(),
-    );
+    kernel
+        .routes6
+        .replace(vec![Route::link_local("ens6"), Route::local("::1", "lo")]);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         Err(EniError::Unverifiable("routes"))
@@ -990,10 +1005,14 @@ fn the_capture_admits_a_hand_assigned_link_local_address_and_absent_derived_entr
             .borrow_mut()
             .insert(command.to_owned(), Some(output.to_owned()));
     };
-    let (routes, routes6) = (
-        "ip -4 -o route show table all dev ens6",
-        "ip -6 -o route show table all dev ens6",
-    );
+    let routes = "ip -4 -o route show table all dev ens6";
+    let own6 = |address: &str| {
+        vec![
+            Route::link_local("ens6"),
+            Route::local(address, "ens6"),
+            Route::multicast("ens6"),
+        ]
+    };
     fake_links::script_addresses(
         &kernel,
         &fake_links::ens6(),
@@ -1010,12 +1029,7 @@ fn the_capture_admits_a_hand_assigned_link_local_address_and_absent_derived_entr
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    set(
-        routes6,
-        "fe80::/64 proto kernel metric 256 pref medium\n\
-         local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
-         multicast ff00::/8 table local proto kernel metric 256 pref medium\n",
-    );
+    kernel.routes6.replace(own6("fe80::811:22ff:fe33:4455"));
     let generated = fixture.host.net_state(&kernel, "ens6").unwrap();
     assert_eq!(generated.addresses, ["10.0.1.5/24 brd 10.0.1.255"]);
     assert_eq!(
@@ -1029,29 +1043,21 @@ fn the_capture_admits_a_hand_assigned_link_local_address_and_absent_derived_entr
         "proc/thread-self/net/if_inet6",
         "fe800000000000000000000000000005 03 40 20 80     ens6\n",
     );
-    set(
-        routes6,
-        "fe80::/64 proto kernel metric 256 pref medium\n\
-         local fe80::5 table local proto kernel metric 0 pref medium\n\
-         multicast ff00::/8 table local proto kernel metric 256 pref medium\n",
-    );
+    kernel.routes6.replace(own6("fe80::5"));
     assert_eq!(fixture.host.net_state(&kernel, "ens6").unwrap(), generated);
     set(routes, "10.9.0.0/16 via 10.0.1.1\n");
-    set(
-        routes6,
-        "multicast ff00::/8 table local proto kernel metric 256 pref medium\n",
-    );
+    kernel.routes6.replace(vec![Route::multicast("ens6")]);
     let absent = fixture.host.net_state(&kernel, "ens6").unwrap();
     assert_eq!(absent.addresses, generated.addresses);
     assert_eq!(absent.routes, ["10.9.0.0/16 via 10.0.1.1"]);
 }
 
-/// The complete IPv6 listing holds what `ip` before 6.10 leaves out of a
-/// listing by device: a multipath route with a next hop on the device, and
-/// a route through a nexthop object that lists no device. Each refuses the
-/// capture, since the bind removes it and release replays no IPv6 route.
-/// The routes of other devices and the listing's own copy of the device's
-/// derived entries leave the capture unchanged.
+/// The complete IPv6 listing holds what a listing by device leaves out
+/// under `ip` before 6.10: a multipath route with a next hop on the
+/// device, and a route through a nexthop object that names no device.
+/// Each refuses the capture, since the bind removes it and release
+/// replays no IPv6 route. The routes of other devices beside the device's
+/// own entries leave the capture unchanged.
 #[test]
 fn an_ipv6_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -1060,38 +1066,45 @@ fn an_ipv6_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_c
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let set = |output: &str| {
-        kernel.outputs.borrow_mut().insert(
-            "ip -6 -o route show table all".to_owned(),
-            Some(output.to_owned()),
-        );
-    };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
-    set("fe80::/64 dev ens6 proto kernel metric 256 pref medium\n\
-         local fe80::811:22ff:fe33:4455 dev ens6 table local proto kernel metric 0 pref medium\n\
-         fe80::/64 dev d1 proto kernel metric 256 pref medium\n\
-         local ::1 dev lo table local proto kernel metric 0 pref medium\n\
-         2001:db8:2::/64 nhid 6 via fe80::1 dev d1 metric 1024 pref medium\n\
-         2001:db8:1::/64 metric 1024 pref medium \\\tnexthop via fe80::1 dev d1 weight 1 \\\tnexthop via fe80::2 dev d2 weight 1\n");
+    let object = ",\"nhid\":6";
+    kernel.routes6.replace(vec![
+        Route::link_local("ens6"),
+        Route::local("fe80::811:22ff:fe33:4455", "ens6"),
+        Route::link_local("d1"),
+        Route::local("::1", "lo"),
+        Route::to("2001:db8:2::/64")
+            .ahead(object)
+            .via("fe80::1")
+            .dev("d1"),
+        Route::to("2001:db8:1::/64")
+            .hop(Hop::on("d1").via("fe80::1"))
+            .hop(Hop::on("d2").via("fe80::2")),
+    ]);
     assert_eq!(fixture.host.net_state(&kernel, "ens6").unwrap(), alone);
     for route in [
-        "2001:db8:1::/64 metric 1024 pref medium \\\tnexthop via fe80::1 dev d1 weight 1 \\\tnexthop via fe80::2 dev ens6 weight 1",
-        "2001:db8:2::/64 nhid 6 metric 1024 pref medium",
+        Route::to("2001:db8:1::/64")
+            .hop(Hop::on("d1").via("fe80::1"))
+            .hop(Hop::on("ens6").via("fe80::2")),
+        Route::to("2001:db8:2::/64").ahead(object),
     ] {
-        set(&format!("{route}\n"));
+        kernel
+            .routes6
+            .replace(vec![Route::local("::1", "lo"), route.clone()]);
         assert_eq!(
             fixture.host.net_state(&kernel, "ens6"),
             Err(EniError::Unverifiable("routes")),
-            "{route}"
+            "{route:?}"
         );
     }
 }
 
-/// The capture reads the complete IPv6 listing through its one route
-/// reader, which takes the name behind `vrftable` of a `seg6local` block
-/// whatever it spells. A route of another device whose table is named `in`
-/// or `metric` keeps its device and leaves the capture unchanged, and a
-/// next hop on the device behind a table named `out` refuses it.
+/// The capture reads the complete IPv6 listing through the route row,
+/// which holds a `seg6local` encapsulation as the object `encap`: the
+/// table behind `vrftable` is a member of that object, under `-N` its
+/// number, and no member of the route. A route of another device with
+/// such an encapsulation keeps its device and leaves the capture
+/// unchanged, and a next hop on the device with one refuses it.
 #[test]
 fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     let fixture = Fixture::new(512);
@@ -1100,21 +1113,30 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let set = |output: &str| {
-        kernel.outputs.borrow_mut().insert(
-            "ip -6 -o route show table all".to_owned(),
-            Some(format!("{LOOPBACK6_LOCAL}{output}")),
-        );
+    let set = |routes: Vec<Route>| {
+        let listed = [Route::local("::1", "lo")].into_iter().chain(routes);
+        kernel.routes6.replace(listed.collect());
+    };
+    let block = |table: u32| {
+        format!(
+            "\"encap\":{{\"encap_type\":\"seg6local\",\"action\":\"End.DT4\",\"vrftable\":\"{table}\"}}"
+        )
     };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
-    set(
-        "2001:db8:3::/64  encap seg6local action End.DT4 vrftable in dev vrf100 metric 1024 pref medium\n\
-         2001:db8:4::/64  encap seg6local action End.DT4 vrftable metric dev other0 metric 1024 pref medium\n",
-    );
+    set(vec![
+        Route::to("2001:db8:3::/64")
+            .ahead(&format!(",{}", block(100)))
+            .dev("vrf100"),
+        Route::to("2001:db8:4::/64")
+            .ahead(&format!(",{}", block(254)))
+            .dev("other0"),
+    ]);
     assert_eq!(fixture.host.net_state(&kernel, "ens6"), Ok(alone));
-    set(
-        "2001:db8:5::/64 metric 1024 pref medium \\\tnexthop encap seg6local action End.DT4 vrftable out dev ens6 weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n",
-    );
+    set(vec![
+        Route::to("2001:db8:5::/64")
+            .hop(Hop::on("ens6").ahead(&format!("{},", block(7))))
+            .hop(Hop::on("d1").via("fe80::1")),
+    ]);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         Err(EniError::Unverifiable("routes"))
@@ -1136,20 +1158,13 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let set = |command: &str, output: String| {
-        kernel
-            .outputs
-            .borrow_mut()
-            .insert(command.to_owned(), Some(output));
-    };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
     let captured = |altnames: &[&str], named: &str| {
         let link = (altnames.iter()).fold(fake_links::ens6(), |link, name| link.altname(name));
         fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
-        set(
-            "ip -6 -o rule show",
-            format!("0:\tfrom all lookup local\n32765:\tfrom all iif {named} lookup 7\n"),
-        );
+        let listed =
+            (fake_routes::host_rules().into_iter()).chain([Rule::lookup(32765, 7).iif(named)]);
+        kernel.rules6.replace(listed.collect());
         fixture.host.net_state(&kernel, "ens6")
     };
     let refused = Err(EniError::Unverifiable("rules"));
@@ -1177,82 +1192,78 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
     );
 }
 
-/// `ip` ends a word at ASCII whitespace alone, so a name with a space
-/// outside it is one word to `ip` and several to a reader that ends a word
-/// at any whitespace. Here a table named `blue`, a no-break space and
-/// `metric` stands behind `vrftable` in a next hop: read as several words,
-/// `vrftable` takes `blue`, `metric` takes the hop's `dev`, and the hop's
-/// device is lost, so a multipath route with that hop on the device reads
-/// as a route of other devices. The capture refuses a route's line of the
-/// IPv6 listings that holds such a space, whatever the line reads as, as
-/// it refuses one of the IPv4 listings: the route with that hop on the
-/// device, the route with it on another device, and a line of the device's
-/// own listing that would else read as the kernel's entry. The em space,
-/// U+2003, in the no-break space's place refuses the route with that hop
-/// on the device the same way. The control,
-/// the route with a table of an ASCII name and both next hops on other
-/// devices, leaves the capture unchanged.
+/// A string of the listing holds its text whole, a space outside ASCII
+/// among it, so a name with such a space stands in its one member and
+/// takes no word of its route. Here a program named `blue`, a no-break
+/// space and `metric` stands in the encapsulation of a next hop: the
+/// hop's device is its member `dev` whatever the name spells, so the
+/// route with that hop on the device refuses the capture, under the em
+/// space, U+2003, as under the no-break space, and the route with it on
+/// another device leaves the capture unchanged, as the control does, the
+/// route with a program of an ASCII name. The device's main-table entry
+/// whose preference holds a no-break space behind `medium` is none of
+/// the kernel's own entries and refuses the capture.
 #[test]
 fn an_ipv6_route_line_with_a_space_outside_ascii_whitespace_refuses_the_capture() {
-    const COMPLETE: &str = "ip -6 -o route show table all";
-    const OWN: &str = "ip -6 -o route show table all dev ens6";
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file(
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let captured = |command: &str, output: &str| {
-        let mut outputs = kernel.outputs.borrow_mut();
-        let listed = match command {
-            COMPLETE => format!("{LOOPBACK6_LOCAL}{output}"),
-            _ => output.to_owned(),
-        };
-        let before = outputs.insert(command.to_owned(), Some(listed));
-        drop(outputs);
-        let state = fixture.host.net_state(&kernel, "ens6");
-        let mut outputs = kernel.outputs.borrow_mut();
-        match before {
-            Some(before) => outputs.insert(command.to_owned(), before),
-            None => outputs.remove(command),
-        };
-        state
+    let captured = |route: Route| {
+        (kernel.routes6).replace(vec![Route::local("::1", "lo"), route]);
+        fixture.host.net_state(&kernel, "ens6")
     };
-    let multipath = |table: &str, device: &str| {
-        format!(
-            "2001:db8:5::/64 metric 1024 pref medium \\\tnexthop encap seg6local action End.DT4 vrftable {table} dev {device} weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n"
-        )
+    let multipath = |name: &str, device: &str| {
+        let block = format!(
+            "\"encap\":{{\"encap_type\":\"seg6local\",\"action\":\"End.BPF\",\"endpoint\":\"{name}\"}},"
+        );
+        Route::to("2001:db8:5::/64")
+            .hop(Hop::on(device).ahead(&block))
+            .hop(Hop::on("d1").via("fe80::1"))
     };
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
     let refused = Err(EniError::Unverifiable("routes"));
     assert_eq!(
         [
-            captured(COMPLETE, &multipath("blue_metric", "d2")),
-            captured(COMPLETE, &multipath("blue\u{a0}metric", "ens6")),
-            captured(COMPLETE, &multipath("blue\u{a0}metric", "d2")),
-            captured(OWN, "fe80::/64 proto kernel\u{a0}metric 256 pref medium\n"),
-            captured(COMPLETE, &multipath("blue\u{2003}metric", "ens6")),
+            captured(multipath("blue_metric", "d2")),
+            captured(multipath("blue\u{a0}metric", "ens6")),
+            captured(multipath("blue\u{a0}metric", "d2")),
+            captured(multipath("blue\u{2003}metric", "ens6")),
         ],
         [
+            Ok(alone.clone()),
+            refused.clone(),
             Ok(alone),
-            refused.clone(),
-            refused.clone(),
-            refused.clone(),
-            refused
+            refused.clone()
         ],
-        "(an ASCII name, the no-break space ahead of a next hop on the device, ahead of one on another \
-         device, a line of the device's own listing, the em space ahead of a next hop on the device)"
+        "(an ASCII name, the no-break space in the name of a next hop on the device, in one on \
+         another device, the em space in the name of a next hop on the device)"
     );
+    let own = fake_routes::json(&[Route::local("::1", "lo"), Route::link_local("ens6")]);
+    let spaced = own.replace(
+        "\"metric\":256,\"flags\":[],\"pref\":\"medium\"",
+        "\"metric\":256,\"flags\":[],\"pref\":\"medium\u{a0}\"",
+    );
+    assert_ne!(spaced, own, "premise: the device's entry holds the space");
+    set(&kernel, READ6[1], Some(spaced));
+    assert_eq!(fixture.host.net_state(&kernel, "ens6"), refused);
+    set(&kernel, READ6[1], Some(own));
+    assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
 }
 
-/// A route of the complete IPv6 listing with a program's annotation
-/// refuses the capture, whatever its other words read as: the annotation
-/// prints as it stands. A multipath route, where the annotation's words
-/// `audit out` take the `dev` of a next hop on the device; a route of
-/// another device with that annotation and one next hop; and a route of a
-/// device-less type, which the kernel lists under the loopback device. The
-/// control, the route of another device with a tunnel encapsulation that
-/// names no program, leaves the capture unchanged.
+/// A program's annotation is one string inside the object `encap`, as
+/// iproute2 prints an encapsulation from 6.3.0 on, and takes no word of
+/// its route. A multipath route whose next hop on the device holds the
+/// annotation `audit out dev d2` refuses the capture, by that hop's own
+/// `dev`. A route of another device with an annotation and one next hop,
+/// a route of a device-less type with one, which the kernel lists under
+/// the loopback device, and the route of another device with a tunnel
+/// encapsulation that names no program each leave the capture unchanged.
+/// In the form of iproute2 6.2.0, where `encap` is a string and the
+/// program's name stands among the route's own members, the annotated
+/// route of another device refuses the capture.
 #[test]
 fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -1261,89 +1272,112 @@ fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let set = |output: &str| {
-        kernel.outputs.borrow_mut().insert(
-            "ip -6 -o route show table all".to_owned(),
-            Some(format!("{LOOPBACK6_LOCAL}{output}")),
-        );
+    let captured = |route: Route| {
+        (kernel.routes6).replace(vec![Route::local("::1", "lo"), route]);
+        fixture.host.net_state(&kernel, "ens6")
     };
+    let program = |name: &str| format!("\"encap\":{{\"encap_type\":\"bpf\",\"in\":\"{name}\"}}");
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
-    set("2001:db8:6::/64  encap mpls 100 via fe80::1 dev d1 metric 1024 pref medium\n");
-    assert_eq!(fixture.host.net_state(&kernel, "ens6"), Ok(alone));
-    for refused in [
-        "2001:db8:6::/64 metric 1024 pref medium \\\tnexthop encap bpf in audit out dev ens6 weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n",
-        "2001:db8:6::/64  encap bpf in audit out via fe80::1 dev d1 metric 1024 pref medium\n",
-        "blackhole 2001:db8:8::/64  encap bpf in policy dev lo metric 1024 pref medium\n",
+    let tunnel = ",\"encap\":{\"encap_type\":\"mpls\",\"dst\":\"100\"}";
+    let annotated = Route::to("2001:db8:6::/64")
+        .ahead(&format!(",{}", program("audit out")))
+        .via("fe80::1")
+        .dev("d1");
+    for unchanged in [
+        Route::to("2001:db8:6::/64")
+            .ahead(tunnel)
+            .via("fe80::1")
+            .dev("d1"),
+        annotated.clone(),
+        Route::to("2001:db8:8::/64")
+            .kind(6)
+            .ahead(&format!(",{}", program("policy")))
+            .dev("lo"),
     ] {
-        set(refused);
         assert_eq!(
-            fixture.host.net_state(&kernel, "ens6"),
-            Err(EniError::Unverifiable("routes")),
-            "{refused}"
+            captured(unchanged.clone()),
+            Ok(alone.clone()),
+            "{unchanged:?}"
         );
     }
+    let on_the_device = Route::to("2001:db8:6::/64")
+        .hop(Hop::on("ens6").ahead(&format!("{},", program("audit out dev d2"))))
+        .hop(Hop::on("d1").via("fe80::1"));
+    let refused = Err(EniError::Unverifiable("routes"));
+    assert_eq!(captured(on_the_device), refused);
+    let object = fake_routes::json(&[Route::local("::1", "lo"), annotated]);
+    let flat = object.replace(
+        "\"encap\":{\"encap_type\":\"bpf\",\"in\":\"audit out\"}",
+        "\"encap\":\"bpf\",\"in\":\"audit out\"",
+    );
+    assert_ne!(
+        flat, object,
+        "premise: the encapsulation in the form of 6.2.0"
+    );
+    set(&kernel, READ6[1], Some(flat));
+    assert_eq!(fixture.host.net_state(&kernel, "ens6"), refused);
 }
 
 /// The name behind `endpoint` of a `seg6local` block is a program's
-/// annotation, which `ip` prints as it stands, as it prints one behind
-/// `in`, `out` and `xmit`. Here the annotation `audit oif` takes the `dev`
-/// of a next hop on the device, beside a next hop on another device: the
-/// multipath route refuses the capture, in the complete IPv6 listing and in
-/// the complete IPv4 listing. A route of another device with such a
-/// program and one next hop refuses it as well, and the same route with a
-/// `seg6local` block that names no program leaves the capture unchanged.
+/// annotation, one string inside the object `encap` of an IPv6 route and
+/// words as they stand in a line of the IPv4 listing. A multipath route
+/// whose next hop on the device holds the annotation `audit oif` beside a
+/// next hop on another device refuses the capture, in the complete IPv6
+/// listing by that hop's `dev` and in the complete IPv4 listing by the
+/// annotation. An IPv6 route of another device with such a program and
+/// one next hop, and the same route with a block that names no program,
+/// leave the capture unchanged.
 #[test]
 fn a_multipath_route_with_an_endpoint_program_s_annotation_refuses_the_capture() {
-    const COMPLETE: [&str; 2] = [
-        "ip -6 -o route show table all",
-        "ip -4 -o route show table all",
-    ];
+    const COMPLETE4: &str = "ip -4 -o route show table all";
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file(
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    let captured = |command: &str, output: &str| {
-        let mut outputs = kernel.outputs.borrow_mut();
-        let listed = match command {
-            "ip -6 -o route show table all" => format!("{LOOPBACK6_LOCAL}{output}"),
-            _ => output.to_owned(),
-        };
-        let before = outputs.insert(command.to_owned(), Some(listed));
-        drop(outputs);
-        let state = fixture.host.net_state(&kernel, "ens6");
-        let mut outputs = kernel.outputs.borrow_mut();
-        match before {
-            Some(before) => outputs.insert(command.to_owned(), before),
-            None => outputs.remove(command),
-        };
-        state
+    let captured = |route: Route| {
+        (kernel.routes6).replace(vec![Route::local("::1", "lo"), route]);
+        fixture.host.net_state(&kernel, "ens6")
     };
+    let block =
+        |members: &str| format!("\"encap\":{{\"encap_type\":\"seg6local\",\"action\":{members}}}");
     let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
     let refused = Err(EniError::Unverifiable("routes"));
+    let plain = block("\"End.DX6\",\"nh6\":\"fc00::1\"");
+    let program = block("\"End.BPF\",\"endpoint\":\"audit\"");
+    let spelled = block("\"End.BPF\",\"endpoint\":\"audit oif\"");
+    let single = |block: &str| {
+        Route::to("2001:db8:7::/64")
+            .ahead(&format!(",{block}"))
+            .dev("d1")
+    };
+    let multipath = Route::to("2001:db8:7::/64")
+        .hop(Hop::on("ens6").ahead(&format!("{spelled},")))
+        .hop(Hop::on("d1").via("fe80::1"));
     assert_eq!(
         [
-            captured(
-                COMPLETE[0],
-                "2001:db8:7::/64  encap seg6local action End.DX6 nh6 fc00::1 dev d1 metric 1024 pref medium\n",
-            ),
-            captured(
-                COMPLETE[0],
-                "2001:db8:7::/64  encap seg6local action End.BPF endpoint audit dev d1 metric 1024 pref medium\n",
-            ),
-            captured(
-                COMPLETE[0],
-                "2001:db8:7::/64 metric 1024 pref medium \\\tnexthop encap seg6local action End.BPF endpoint audit oif dev ens6 weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n",
-            ),
-            captured(
-                COMPLETE[1],
-                "10.70.0.0/16 \\\tnexthop encap seg6local action End.BPF endpoint audit oif dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \n",
-            ),
+            captured(single(&plain)),
+            captured(single(&program)),
+            captured(multipath),
         ],
-        [Ok(alone), refused.clone(), refused.clone(), refused],
-        "(a block with no program, one next hop on another device, the IPv6 multipath route, the IPv4 \
-         multipath route)"
+        [Ok(alone.clone()), Ok(alone), refused.clone()],
+        "(a block with no program, a program on a route of another device, the IPv6 multipath \
+         route)"
+    );
+    (kernel.routes6).replace(vec![Route::local("::1", "lo")]);
+    set(
+        &kernel,
+        COMPLETE4,
+        Some(
+            "10.70.0.0/16 \\\tnexthop encap seg6local action End.BPF endpoint audit oif dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \n"
+                .to_owned(),
+        ),
+    );
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        refused,
+        "the IPv4 multipath route"
     );
 }
 
@@ -1392,16 +1426,15 @@ fn a_host_without_ipv6_feeds_its_ipv6_program_no_command() {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     assert!(!fixture.root.join("proc/thread-self/net/if_inet6").exists());
-    let mut outputs = kernel.outputs.borrow_mut();
-    outputs.insert("ip -6 -o route show table all dev ens6".into(), None);
-    outputs.insert("ip -6 -o rule show".into(), None);
-    drop(outputs);
+    for listing in READ6 {
+        set(&kernel, listing, None);
+    }
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
     let runs = kernel.runs.borrow();
     let ipv6: Vec<&String> = runs.iter().filter(|run| run.starts_with("ip -6")).collect();
     assert!(ipv6.is_empty(), "{ipv6:?}");
     assert!(
-        (kernel.starts.borrow().iter()).any(|start| start == "ip -6 -o -batch -"),
+        (kernel.starts.borrow().iter()).any(|start| start == "ip -6 -json -details -N -batch -"),
         "the capture starts its IPv6 program on every host"
     );
 }
@@ -4268,9 +4301,11 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
 /// words behind a newline of a text `ip` prints. A label is one string of
 /// the address listing: one with a newline is another label than the
 /// device's name and refuses with `label`. The device name a rule selects
-/// by prints as it stands in the rule's line, and the line its second part
-/// opens, which no index leads, refuses with `text`, in the IPv4 program's
-/// listings and in the IPv6 program's. A link's alias is one
+/// by prints as it stands in a line of the IPv4 program's rule listing,
+/// and the line its second part opens, which no index leads, refuses with
+/// `text`; in the IPv6 program's listing the name is one string of its
+/// rule, which names no device of the capture and shows no table. A
+/// link's alias is one
 /// string of a member the capture does not read: with one the capture ends
 /// as the control with no such text does, with `tables` beside the one
 /// route of the table a host names `all` and with its routes beside a
@@ -4349,41 +4384,40 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
          second line an index leads, beside the named table's route alone and beside a route that lists \
          its table"
     );
-    // The IPv6 program prints its rules as the IPv4 one does: a local-table
-    // entry's words behind the newline of a rule's device name are no route
-    // and no witness of the tables.
+    // The IPv6 program prints the device name a rule selects by as one
+    // string: a local-table entry's words behind its newline are no route
+    // and no witness of the tables, and the rule names no device of the
+    // capture.
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file(
         "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
-    assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
-    kernel.outputs.borrow_mut().insert(
-        "ip -6 -o rule show".into(),
-        Some(
-            "0:\tfrom all lookup local\n100:\tfrom all iif x\n\
-             local ::1 dev lo table local proto kernel metric 0 pref medium\n"
-                .into(),
-        ),
-    );
+    let plain = fixture.host.net_state(&kernel, "ens6");
+    assert!(plain.is_ok());
+    let selected = Rule::lookup(100, 7)
+        .iif("x\nlocal ::1 dev lo table local proto kernel metric 0 pref medium");
+    let listed = fake_routes::host_rules().into_iter().chain([selected]);
+    kernel.rules6.replace(listed.collect());
+    assert_eq!(fixture.host.net_state(&kernel, "ens6"), plain);
+    (kernel.routes6).replace(vec![Route::to("2001:db8:9::/64").dev("ens5")]);
     let behind_a_rule = fixture.host.net_state(&kernel, "ens6");
-    assert_eq!(behind_a_rule.map(|state| state.routes), text());
+    assert_eq!(behind_a_rule.map(|state| state.routes), tables());
 }
 
 /// The IPv6 program of a capture looks the word `all` up on its own, in
 /// names files it reads on its own, so a witness among the IPv4 listings
-/// says nothing of the tables the IPv6 listings hold. Where the network
+/// says nothing of the tables the IPv6 listing holds. Where the network
 /// namespace holds an IPv6 address, whose local-table entry a listing of
-/// every table prints with its `table` word, the capture takes its IPv6
-/// listings as of every table only where one route of either, with no
-/// encapsulation block, lists a `table`, and refuses with `tables` where
-/// none does: beside the one route of a named table alone, beside it with
-/// the ENI's main-table entry in its own listing, and beside a route whose
-/// encapsulation block lists a `table`. The controls hold one route that
-/// lists its table, the loopback's local-table entry in the complete
-/// listing and the ENI's own in its own listing, and a host without IPv6,
-/// whose capture asks for no IPv6 route. A namespace that holds no IPv6
+/// every table holds, the capture takes its IPv6 listing as of every
+/// table only where one route of it stands in another table than main,
+/// and refuses with `tables` where none does: beside one main-table route
+/// alone, beside it with the ENI's main-table entry, beside it and a
+/// route whose encapsulation holds a member `table`, and beside an empty
+/// listing. The controls hold one route of the local table, the
+/// loopback's entry and the ENI's own, and a host without IPv6, whose
+/// capture asks for no IPv6 route. A namespace that holds no IPv6
 /// address is judged by the kernel's own listing of its IPv6 routes, which
 /// `a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the_kernel_lists_an_ipv6_route`
 /// holds. Each capture's IPv4 listings hold the
@@ -4391,51 +4425,49 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
 #[test]
 fn the_capture_judges_its_ipv6_listings_by_a_witness_of_their_own_where_the_namespace_holds_an_ipv6_address()
  {
-    const OWN6: &str = "ip -6 -o route show table all dev ens6";
-    const COMPLETE6: &str = "ip -6 -o route show table all";
     const LOOPBACK: &str = "00000000000000000000000000000001 01 80 10 80       lo\n";
     const LINK_LOCAL: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
-    const NAMED: &str = "2001:db8:9::/64 dev ens5 metric 1024 pref medium\n";
-    const ENCAP: &str = "2001:db8:a::/64  encap seg6local action End.T table 100 dev ens5 metric 1024 pref medium\n";
-    const OWN_MAIN: &str = "fe80::/64 proto kernel metric 256 pref medium\n";
-    const OWN_LOCAL: &str =
-        "local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n";
-    let captured = |addresses: Option<&str>, own: &str, complete: &str| {
+    const ENCAP: &str =
+        ",\"encap\":{\"encap_type\":\"seg6local\",\"action\":\"End.T\",\"table\":\"100\"}";
+    let named = || Route::to("2001:db8:9::/64").dev("ens5");
+    let captured = |addresses: Option<&str>, routes: Vec<Route>| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         if let Some(addresses) = addresses {
             fixture.file("proc/thread-self/net/if_inet6", addresses);
         }
-        let mut outputs = kernel.outputs.borrow_mut();
-        outputs.insert(OWN6.to_owned(), Some(own.to_owned()));
-        outputs.insert(COMPLETE6.to_owned(), Some(complete.to_owned()));
-        drop(outputs);
+        kernel.routes6.replace(routes);
         let host: &Host = &fixture.host;
         host.net_state(&kernel, "ens6").map(drop)
     };
     let refused = || Err(EniError::Unverifiable("tables"));
     let both = format!("{LOOPBACK}{LINK_LOCAL}");
+    let encapsulated = Route::to("2001:db8:a::/64").ahead(ENCAP).dev("ens5");
     assert_eq!(
         [
-            captured(Some(LOOPBACK), "", NAMED),
-            captured(Some(&both), OWN_MAIN, NAMED),
-            captured(Some(LOOPBACK), "", &format!("{NAMED}{ENCAP}")),
-            captured(Some(LOOPBACK), "", ""),
+            captured(Some(LOOPBACK), vec![named()]),
+            captured(Some(&both), vec![Route::link_local("ens6"), named()]),
+            captured(Some(LOOPBACK), vec![named(), encapsulated]),
+            captured(Some(LOOPBACK), vec![]),
         ],
         [refused(), refused(), refused(), refused()],
-        "in a namespace with an IPv6 address: beside the named table's route, beside it with the \
-         ENI's main-table entry in its own listing, beside it and a route whose encapsulation lists a \
-         table, and beside empty listings"
+        "in a namespace with an IPv6 address: beside a main-table route, beside it with the ENI's \
+         main-table entry, beside it and a route whose encapsulation holds a table, and beside an \
+         empty listing"
     );
+    let own = vec![
+        Route::link_local("ens6"),
+        Route::local("fe80::811:22ff:fe33:4455", "ens6"),
+        named(),
+    ];
     assert_eq!(
         [
-            captured(Some(LOOPBACK), "", &format!("{NAMED}{LOOPBACK6_LOCAL}")),
-            captured(Some(&both), &format!("{OWN_MAIN}{OWN_LOCAL}"), NAMED),
-            captured(None, "", NAMED),
+            captured(Some(LOOPBACK), vec![named(), Route::local("::1", "lo")]),
+            captured(Some(&both), own),
+            captured(None, vec![named()]),
         ],
         [Ok(()), Ok(()), Ok(())],
-        "the controls: the loopback's local-table entry in the complete listing, the ENI's own in its \
-         own listing; a host without IPv6"
+        "the controls: the loopback's local-table entry, the ENI's own; a host without IPv6"
     );
 }
 
@@ -5422,56 +5454,62 @@ fn the_capture_refuses_a_broadcast_entry_the_kernel_does_not_derive() {
 /// the local table, and can take a route in the main table. The capture's
 /// IPv6 program looks the
 /// word `all` up on its own: where a names file gains a table of that
-/// name behind the IPv4 program's load, the IPv6 listings hold that one
-/// table, with no `table` word on any route, and leave the ENI's routes
-/// out. The bind would then remove a route no record holds. So where no
-/// route of the IPv6 listings without an encapsulation block lists a
-/// table and the namespace holds no
+/// name behind the IPv4 program's load, the IPv6 listing holds that one
+/// table, with no member `table` on any route, and leaves the ENI's
+/// routes out. The bind would then remove a route no record holds. So
+/// where no route of the IPv6 listing stands in another table than main
+/// and the namespace holds no
 /// address, the capture reads the kernel's own listing of the routes of
 /// every IPv6 table, which takes no table's name, and refuses with
 /// `tables` where that listing holds a route.
 ///
 /// The three captures of that bind. The first, beside the ENI's multicast
-/// entry, returns the record. The closing one beside listings of every
-/// table, which hold the route the ENI gained, `2001:db8:1::/64`, refuses
-/// with `routes`. The closing one beside listings of the one table named
-/// `all`, empty or holding another device's route, refuses with `tables`:
-/// a capture that asked nothing of those listings would return the first
+/// entry, returns the record. The closing one beside a listing of every
+/// table, which holds the route the ENI gained, `2001:db8:1::/64`, refuses
+/// with `routes`. The closing one beside a listing of the one table named
+/// `all`, empty or holding another device's route with no member `table`,
+/// refuses with `tables`:
+/// a capture that asked nothing of that listing would return the first
 /// capture's record again, and the bind would go on.
 ///
 /// The kernel lists, with a table's routes, the entry it keeps at the
 /// table's root while the table holds no route to `::/0`, and a namespace
 /// with nothing else in that listing holds
-/// no IPv6 route: no route that lists a table is asked of its IPv6
-/// listings, as on a host that has
+/// no IPv6 route: no route of another table than main is asked of its
+/// IPv6 listing, as on a host that has
 /// IPv6 disabled on every device. A line that differs from the root's
 /// entry in its destination, its prefix length, its metric or its flags,
 /// or that names no device, is a route. A listing that cannot be read
-/// refuses as one with a route does, and asks nothing beside a route
-/// without an encapsulation block that
-/// lists a table. A route of another device alone, in the main table,
-/// refuses beside listings of every table: no route of them lists a
-/// table. The last of these rows is a namespace whose only IPv6 address is
-/// tentative and holds no local-table entry:
-/// it refuses with `tables` beside listings of every table and a kernel
+/// refuses as one with a route does, and asks nothing beside a route of
+/// another table than main. A route of another device alone, in the main
+/// table, refuses beside a listing of every table: no route of it stands
+/// in another table. The last of these rows is a namespace whose only
+/// IPv6 address is tentative and holds no local-table entry:
+/// it refuses with `tables` beside a listing of every table and a kernel
 /// listing with no route, since a namespace that holds an address is
 /// asked for the witness whatever the kernel lists. The rows behind it
 /// carry comments of their own.
 #[test]
 fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the_kernel_lists_an_ipv6_route()
  {
-    const OWN6: &str = "ip -6 -o route show table all dev ens6";
-    const COMPLETE6: &str = "ip -6 -o route show table all";
-    // The kernel's multicast entry of an interface that is up with IPv6 enabled, as `ip` of iproute2
-    // 6.10 prints it on Linux 6.12 in the listing by device and in the complete listing.
-    const OWN_MULTICAST: &str =
-        "multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
-    const MULTICAST: &str =
-        "multicast ff00::/8 dev ens6 table local proto kernel metric 256 pref medium\n";
-    const OWN_GAINED: &str = "2001:db8:1::/64 metric 1024 pref medium\n";
-    const GAINED: &str = "2001:db8:1::/64 dev ens6 metric 1024 pref medium\n";
-    const NAMED: &str = "2001:db8:9::/64 dev ens5 metric 1024 pref medium\n";
+    const EMPTY: &str = "[]\n";
     const TENTATIVE: &str = "fe80000000000000081122fffe334466 02 40 20 c0     ens5\n";
+    // The kernel's multicast entry of an interface that is up with IPv6 enabled, the route the ENI
+    // gains in the main table, and another device's route there.
+    let multicast6 = || Route::multicast("ens6");
+    let gained6 = || Route::to("2001:db8:1::/64").dev("ens6");
+    let named6 = || Route::to("2001:db8:9::/64").dev("ens5");
+    // A listing of every table, and one of a single table, whose routes hold no member `table`.
+    let every = |routes: &[Route]| fake_routes::json(routes);
+    let one_table = |routes: &[Route]| {
+        let listed = fake_routes::json(routes);
+        let single = listed.replace(",\"table\":\"254\"", "");
+        assert_ne!(
+            single, listed,
+            "premise: the routes of one table hold no `table`"
+        );
+        single
+    };
     let zero = "0".repeat(32);
     // A line of the kernel's listing with no source and no gateway.
     let entry = |destination: &str, prefix: &str, metric: &str, flags: &str, device: &str| {
@@ -5485,17 +5523,14 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     let multicast = v6_route_line("ff000000000000000000000000000000", "08", "ens6");
     let gained = v6_route_line("20010db8000100000000000000000000", "40", "ens6");
     let named = v6_route_line("20010db8000900000000000000000000", "40", "ens5");
-    let captured = |addresses: &str, table: Option<&str>, own: &str, complete: &str| {
+    let captured = |addresses: &str, table: Option<&str>, listed: &str| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", addresses);
         if let Some(table) = table {
             fixture.file("proc/thread-self/net/ipv6_route", table);
         }
-        let mut outputs = kernel.outputs.borrow_mut();
-        outputs.insert(OWN6.to_owned(), Some(own.to_owned()));
-        outputs.insert(COMPLETE6.to_owned(), Some(complete.to_owned()));
-        drop(outputs);
+        set(&kernel, READ6[1], Some(listed.to_owned()));
         let host: &Host = &fixture.host;
         host.net_state(&kernel, "ens6")
     };
@@ -5503,37 +5538,36 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     let tables = || Err(EniError::Unverifiable("tables"));
     let held = format!("{roots}{multicast}");
     let closing = format!("{roots}{multicast}{gained}");
-    let record = captured("", Some(&held), OWN_MULTICAST, MULTICAST);
+    let record = captured("", Some(&held), &every(&[multicast6()]));
     assert!(
         record.is_ok(),
         "premise: the first capture, beside the ENI's multicast entry, returns the record: {record:?}"
     );
     assert_eq!(
         [
+            captured("", Some(&closing), &every(&[gained6(), multicast6()])),
+            captured("", Some(&closing), EMPTY),
             captured(
                 "",
-                Some(&closing),
-                &format!("{OWN_GAINED}{OWN_MULTICAST}"),
-                &format!("{GAINED}{MULTICAST}"),
+                Some(&format!("{closing}{named}")),
+                &one_table(&[named6()])
             ),
-            captured("", Some(&closing), "", ""),
-            captured("", Some(&format!("{closing}{named}")), "", NAMED),
         ],
         [routes(), tables(), tables()],
-        "the closing capture behind the route the ENI gained: beside listings of every table, beside \
-         listings of an empty table named `all`, and beside listings of such a table that holds \
+        "the closing capture behind the route the ENI gained: beside a listing of every table, beside \
+         a listing of an empty table named `all`, and beside a listing of such a table that holds \
          another device's route; the first capture returned {record:?}"
     );
     assert_eq!(
         [
-            captured("", Some(&roots), "", ""),
-            captured("", Some(""), "", ""),
-            captured("", None, OWN_MULTICAST, MULTICAST),
+            captured("", Some(&roots), EMPTY),
+            captured("", Some(""), EMPTY),
+            captured("", None, &every(&[multicast6()])),
         ],
         [record.clone(), record.clone(), record.clone()],
         "the controls return the record: a kernel listing of the tables' root entries alone and an \
-         empty one, each beside empty listings, and a kernel listing that cannot be read beside a \
-         route that lists its table"
+         empty one, each beside an empty listing, and a kernel listing that cannot be read beside a \
+         route of the local table"
     );
     let shaped = [
         entry(&"0".repeat(31), "00", "ffffffff", "00200200", "lo"),
@@ -5551,30 +5585,30 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     ];
     for line in &shaped {
         assert_eq!(
-            captured("", Some(&format!("{roots}{line}")), "", ""),
+            captured("", Some(&format!("{roots}{line}")), EMPTY),
             tables(),
-            "beside empty listings, a kernel listing that holds {line:?} behind the root entries"
+            "beside an empty listing, a kernel listing that holds {line:?} behind the root entries"
         );
     }
     assert_eq!(
         [
-            captured("", None, "", ""),
-            captured("", Some(&format!("{roots}{named}")), "", NAMED),
-            captured(TENTATIVE, Some(&roots), "", ""),
+            captured("", None, EMPTY),
+            captured("", Some(&format!("{roots}{named}")), &every(&[named6()])),
+            captured(TENTATIVE, Some(&roots), EMPTY),
         ],
         [tables(), tables(), tables()],
-        "a kernel listing that cannot be read beside empty listings; another device's main-table \
-         route alone beside listings of every table; a namespace whose only IPv6 address is \
-         tentative beside listings of every table and a kernel listing with no route"
+        "a kernel listing that cannot be read beside an empty listing; another device's main-table \
+         route alone in a listing of every table; a namespace whose only IPv6 address is \
+         tentative beside an empty listing and a kernel listing with no route"
     );
     // The kernel separates the fields of its listing with ASCII spaces and prints a device's name as it
     // stands, and a name can hold a space outside ASCII. A root's entry on a loopback device of such a
     // name is ten fields all the same, and the capture returns the record as beside the roots above.
     let spaced = entry(&zero, "00", "ffffffff", "00200200", "lo\u{2003}x");
     assert_eq!(
-        captured("", Some(&spaced.repeat(2)), "", ""),
+        captured("", Some(&spaced.repeat(2)), EMPTY),
         record,
-        "beside empty listings, root entries alone whose device name holds U+2003: {spaced:?}"
+        "beside an empty listing, root entries alone whose device name holds U+2003: {spaced:?}"
     );
     // The seventh field of a line is the entry's reference count as the kernel reads it when it lists the
     // entry, a counter and no part of the entry's shape. The capture does not read it: root entries at
@@ -5582,9 +5616,9 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     let counted =
         format!("{zero} 00 {zero} 00 {zero} ffffffff 00000003 00000000 00200200       lo\n");
     assert_eq!(
-        captured("", Some(&counted.repeat(2)), "", ""),
+        captured("", Some(&counted.repeat(2)), EMPTY),
         record,
-        "beside empty listings, root entries alone at another reference count: {counted:?}"
+        "beside an empty listing, root entries alone at another reference count: {counted:?}"
     );
     // A root's entry holds no source. A line that differs from one in its source alone, or in the prefix
     // length of its source alone, is a route: the kernel lists so a reject route to `::/0` from a source
@@ -5597,9 +5631,9 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         from(&zero, "40"),
     ] {
         assert_eq!(
-            captured("", Some(&format!("{roots}{line}")), "", ""),
+            captured("", Some(&format!("{roots}{line}")), EMPTY),
             tables(),
-            "beside empty listings, a kernel listing that holds {line:?} behind the root entries"
+            "beside an empty listing, a kernel listing that holds {line:?} behind the root entries"
         );
     }
     // The capture holds the destination of a root's entry to zero by itself, and not through the source,
@@ -5609,9 +5643,9 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     let paired =
         format!("{paired} 00 {paired} 00 {zero} ffffffff 00000001 00000000 00200200       lo\n");
     assert_eq!(
-        captured("", Some(&format!("{roots}{paired}")), "", ""),
+        captured("", Some(&format!("{roots}{paired}")), EMPTY),
         tables(),
-        "beside empty listings, a kernel listing that holds {paired:?} behind the root entries"
+        "beside an empty listing, a kernel listing that holds {paired:?} behind the root entries"
     );
     // The kernel's own `multicast ff00::/8` of an ENI that is up, at the metric the kernel gives it, is a
     // route of the kernel's listing and no root's entry: alone behind the root entries, beside listings
@@ -5624,27 +5658,27 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         "ens6",
     );
     assert_eq!(
-        captured("", Some(&format!("{roots}{multicast_alone}")), "", ""),
+        captured("", Some(&format!("{roots}{multicast_alone}")), EMPTY),
         tables(),
-        "beside empty listings, a kernel listing that holds the kernel's multicast entry of the ENI \
+        "beside an empty listing, a kernel listing that holds the kernel's multicast entry of the ENI \
          alone behind the root entries: {multicast_alone:?}"
     );
-    // The judgment of the tables stands behind every refusal of what the listings hold. A route that the
-    // complete listing alone names under the ENI refuses with `routes`, beside a kernel listing that
-    // holds it and listings in which no route lists its table: the same listings without that route
-    // refuse with `tables` above.
+    // The judgment of the tables stands behind every refusal of what the listing holds. A main-table
+    // route of the ENI that is none of the kernel's entries refuses with `routes`, beside a kernel
+    // listing that holds it and a listing in which no route stands in another table than main: the
+    // same listing without that route refuses with `tables` above.
     assert_eq!(
-        captured("", Some(&closing), "", GAINED),
+        captured("", Some(&closing), &every(&[gained6()])),
         routes(),
-        "a route the complete listing alone names under the ENI, beside a kernel listing that holds it \
-         and listings in which no route lists its table"
+        "a main-table route of the ENI, beside a kernel listing that holds it and a listing in which \
+         no route stands in another table than main"
     );
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
 /// own, settled, behind the run of both `ip` programs, and only where that
 /// listing decides. Each row but the two on an untaken listing is a
-/// namespace with no IPv6 address beside empty IPv6 listings, whose kernel
+/// namespace with no IPv6 address beside an empty IPv6 listing, whose kernel
 /// lists the entries at its tables' roots. The first returns the record
 /// beside three root entries, as a namespace with a third, empty table
 /// lists them: the listing holds as many lines as one of two tables with a
@@ -5666,7 +5700,8 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// with an earlier one under a still census: behind root entries alone
 /// under a still census and the same across a deletion, the next two
 /// listings show the route, and the capture refuses. Beside a route of
-/// the IPv6 listings that lists its table the capture returns the record,
+/// the IPv6 listing that stands in the local table the capture returns the
+/// record,
 /// and in a namespace that holds an address and no such route it refuses,
 /// each with the kernel's listing untaken: the case reads, behind the
 /// capture, the one listing it held ready. A
@@ -5685,10 +5720,6 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_ip_programs() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
     const LISTING: &str = "proc/thread-self/net/ipv6_route";
-    const OWN_MULTICAST: &str =
-        "multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
-    const MULTICAST: &str =
-        "multicast ff00::/8 dev ens6 table local proto kernel metric 256 pref medium\n";
     const TENTATIVE: &str = "fe80000000000000081122fffe334466 02 40 20 c0     ens5\n";
     let roots = ROOT6.repeat(2);
     // The kernel lists a table's routes ahead of the entry at its root: the main table's, then the
@@ -5702,8 +5733,7 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         let kernel = FakeKernel::new(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", "");
         fixture.file(LISTING, &roots);
-        set(&kernel, ROUTES6, Some(String::new()));
-        set(&kernel, COMPLETE6, Some(String::new()));
+        kernel.routes6.replace(vec![]);
         (fixture, kernel)
     };
     let tables = Err(EniError::Unverifiable("tables"));
@@ -5782,29 +5812,26 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     listings.all_taken();
     stats.all_taken();
-    // Where the IPv6 listings hold a route that lists its table, or the namespace an address, the
-    // kernel's listing decides nothing and the capture opens it at no point: the one listing that stands
-    // ready, which holds the ENI's route, is still the next to be read behind the capture.
-    for (addresses, own, complete, answer, row) in [
+    // Where the IPv6 listing holds a route of another table than main, or the namespace an address,
+    // the kernel's listing decides nothing and the capture opens it at no point: the one listing that
+    // stands ready, which holds the ENI's route, is still the next to be read behind the capture.
+    for (addresses, listed, answer, row) in [
         (
             "",
-            OWN_MULTICAST,
-            MULTICAST,
+            vec![Route::multicast("ens6")],
             &record,
-            "beside the ENI's multicast entry, which lists its table",
+            "beside the ENI's multicast entry, which stands in the local table",
         ),
         (
             TENTATIVE,
-            "",
-            "",
+            vec![],
             &tables,
-            "in a namespace whose only IPv6 address is tentative, beside empty listings",
+            "in a namespace whose only IPv6 address is tentative, beside an empty listing",
         ),
     ] {
         let (fixture, kernel) = namespace();
         fixture.file("proc/thread-self/net/if_inet6", addresses);
-        set(&kernel, ROUTES6, Some(own.to_owned()));
-        set(&kernel, COMPLETE6, Some(complete.to_owned()));
+        kernel.routes6.replace(listed);
         let listings = table_reads(&fixture, LISTING, &[&closing]);
         assert_eq!(&fixture.host.net_state(&kernel, "ens6"), answer, "{row}");
         assert_eq!(
@@ -5817,7 +5844,7 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     let (fixture, kernel) = namespace();
     let (listing, gained) = (fixture.root.join(LISTING), closing.clone());
     let gain = Box::new(move || fs::write(listing, gained).unwrap());
-    kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
+    kernel.during_run.replace(Some((READ6[1].into(), gain)));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         tables,
@@ -5829,7 +5856,8 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     let (fixture, kernel) = namespace();
     kernel.at_finish.set(true);
-    let fed = (kernel.start("ip", &["-6", "-o", "-batch", "-"]).unwrap()).feed("rule show\n");
+    let program = ["-6", "-json", "-details", "-N", "-batch", "-"];
+    let fed = (kernel.start("ip", &program).unwrap()).feed("rule show\n");
     assert!(
         kernel.runs.borrow().is_empty(),
         "premise: under the switch, a program the fixture's kernel was fed has not run"
@@ -5837,12 +5865,12 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     fed.finish().unwrap();
     assert_eq!(
         *kernel.runs.borrow(),
-        ["ip -6 -o rule show"],
+        [READ6[2]],
         "premise: under the switch, a fed program runs at its finish"
     );
     let listing = fixture.root.join(LISTING);
     let gain = Box::new(move || fs::write(listing, closing).unwrap());
-    kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
+    kernel.during_run.replace(Some((READ6[1].into(), gain)));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         tables,
