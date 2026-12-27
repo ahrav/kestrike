@@ -377,8 +377,9 @@ mod pmull {
     }
     // The six products of a gathered pair with its pair keys, the half sums' key loaded from `$sums` into v6, into v22 to v27; one `eor3` adds each kind's two to the pair's set of sums `$l`, `$h` and `$m`.
     macro_rules! multiply {
-        ($sums:literal, $kl:literal, $kh:literal, $tl:literal, $th:literal, $ts:literal, $l:literal, $h:literal, $m:literal) => {
+        ($sums:literal, $kl:literal, $kh:literal, $tl:literal, $th:literal, $ts:literal, $l:literal, $h:literal, $m:literal, $beside:ident, $low:literal, $high:literal) => {
             concat!(
+                $beside!(0, $low, $high),
                 "ldr q6, ",
                 $sums,
                 "\n",
@@ -392,6 +393,7 @@ mod pmull {
                 ".2d, v",
                 $kl,
                 ".2d\n",
+                $beside!(1, $low, $high),
                 "pmull v24.1q, v",
                 $th,
                 ".1d, v",
@@ -402,6 +404,7 @@ mod pmull {
                 ".2d, v",
                 $kh,
                 ".2d\n",
+                $beside!(2, $low, $high),
                 "pmull v26.1q, v",
                 $ts,
                 ".1d, v6.1d\n",
@@ -411,6 +414,7 @@ mod pmull {
                 xor_eor3!($l, $l, "v22", "v23"),
                 xor_eor3!($h, $h, "v24", "v25"),
                 xor_eor3!($m, $m, "v26", "v27"),
+                $beside!(3, $low, $high),
             )
         };
     }
@@ -421,8 +425,10 @@ mod pmull {
         };
     }
     macro_rules! multiply_a {
-        ($sums:literal) => {
-            multiply!($sums, "4", "5", "28", "29", "30", "v16", "v17", "v18")
+        ($sums:literal, $beside:ident, $low:literal, $high:literal) => {
+            multiply!(
+                $sums, "4", "5", "28", "29", "30", "v16", "v17", "v18", $beside, $low, $high
+            )
         };
     }
     // An even pair keeps its keys in v0 and v1, its halves in v2, v7 and v31 and its sums in v19 to v21.
@@ -432,8 +438,10 @@ mod pmull {
         };
     }
     macro_rules! multiply_b {
-        ($sums:literal) => {
-            multiply!($sums, "0", "1", "2", "7", "31", "v19", "v20", "v21")
+        ($sums:literal, $beside:ident, $low:literal, $high:literal) => {
+            multiply!(
+                $sums, "0", "1", "2", "7", "31", "v19", "v20", "v21", $beside, $low, $high
+            )
         };
     }
     // `reduce!` computes [`Sums::reduce`] with the low, high and middle sums in v8, v9 and v10 and [`P1`] in v11, and writes the accumulator to v3. Parts 1 to 6 run in order, one after each of the next step's first six pairs, so the reduction overlaps that step's independent products. After the last step, all six parts run in a row.
@@ -475,7 +483,7 @@ mod pmull {
             )
         };
     }
-    // Each pass handles one step of 64 blocks. `$open` starts the pass, `$last` addresses blocks 62 and 63, and `$beside!()` follows the products of each of the 32 pairs.
+    // Each pass processes one step of 64 blocks. `$open` starts the pass; `$last` addresses blocks 62 and 63. All four parts of `$beside!` receive the pair's block offsets relative to the step's midpoint.
     macro_rules! passes {
         ($open:literal, $last:literal, $beside:ident) => {
             concat!(
@@ -496,106 +504,74 @@ mod pmull {
                 "movi v21.2d, #0\n",
                 gather_a!("[{data}, #32]", "[{keys}, #64]", ""),
                 gather_b!("[{data}, #64]", "[{keys}, #128]", ""),
-                multiply_a!("[{keys}, #96]"),
-                $beside!(),
+                multiply_a!("[{keys}, #96]", $beside, "-512", "-496"),
                 reduce!(1),
                 gather_a!("[{data}, #96]", "[{keys}, #192]", ""),
-                multiply_b!("[{keys}, #160]"),
-                $beside!(),
+                multiply_b!("[{keys}, #160]", $beside, "-480", "-464"),
                 reduce!(2),
                 gather_b!("[{data}, #128]", "[{keys}, #256]", ""),
-                multiply_a!("[{keys}, #224]"),
-                $beside!(),
+                multiply_a!("[{keys}, #224]", $beside, "-448", "-432"),
                 reduce!(3),
                 gather_a!("[{data}, #160]", "[{keys}, #320]", ""),
-                multiply_b!("[{keys}, #288]"),
-                $beside!(),
+                multiply_b!("[{keys}, #288]", $beside, "-416", "-400"),
                 reduce!(4),
                 gather_b!("[{data}, #192]", "[{keys}, #384]", ""),
-                multiply_a!("[{keys}, #352]"),
-                $beside!(),
+                multiply_a!("[{keys}, #352]", $beside, "-384", "-368"),
                 reduce!(5),
                 gather_a!("[{data}, #224]", "[{keys}, #448]", ""),
-                multiply_b!("[{keys}, #416]"),
-                $beside!(),
+                multiply_b!("[{keys}, #416]", $beside, "-352", "-336"),
                 reduce!(6),
                 gather_b!("[{data}, #256]", "[{keys}, #512]", ""),
-                multiply_a!("[{keys}, #480]"),
-                $beside!(),
+                multiply_a!("[{keys}, #480]", $beside, "-320", "-304"),
                 gather_a!("[{data}, #288]", "[{keys}, #576]", ""),
-                multiply_b!("[{keys}, #544]"),
-                $beside!(),
+                multiply_b!("[{keys}, #544]", $beside, "-288", "-272"),
                 gather_b!("[{data}, #320]", "[{keys}, #640]", ""),
-                multiply_a!("[{keys}, #608]"),
-                $beside!(),
+                multiply_a!("[{keys}, #608]", $beside, "-256", "-240"),
                 gather_a!("[{data}, #352]", "[{keys}, #704]", ""),
-                multiply_b!("[{keys}, #672]"),
-                $beside!(),
+                multiply_b!("[{keys}, #672]", $beside, "-224", "-208"),
                 gather_b!("[{data}, #384]", "[{keys}, #768]", ""),
-                multiply_a!("[{keys}, #736]"),
-                $beside!(),
+                multiply_a!("[{keys}, #736]", $beside, "-192", "-176"),
                 gather_a!("[{data}, #416]", "[{keys}, #832]", ""),
-                multiply_b!("[{keys}, #800]"),
-                $beside!(),
+                multiply_b!("[{keys}, #800]", $beside, "-160", "-144"),
                 gather_b!("[{data}, #448]", "[{keys}, #896]", ""),
-                multiply_a!("[{keys}, #864]"),
-                $beside!(),
+                multiply_a!("[{keys}, #864]", $beside, "-128", "-112"),
                 gather_a!("[{data}, #480]", "[{keys}, #960]", ""),
-                multiply_b!("[{keys}, #928]"),
-                $beside!(),
+                multiply_b!("[{keys}, #928]", $beside, "-96", "-80"),
                 gather_b!("[{data}, #512]", "[{keys_hi}]", ""),
-                multiply_a!("[{keys}, #992]"),
-                $beside!(),
+                multiply_a!("[{keys}, #992]", $beside, "-64", "-48"),
                 gather_a!("[{data}, #544]", "[{keys_hi}, #64]", ""),
-                multiply_b!("[{keys_hi}, #32]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #32]", $beside, "-32", "-16"),
                 gather_b!("[{data}, #576]", "[{keys_hi}, #128]", ""),
-                multiply_a!("[{keys_hi}, #96]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #96]", $beside, "0", "16"),
                 gather_a!("[{data}, #608]", "[{keys_hi}, #192]", ""),
-                multiply_b!("[{keys_hi}, #160]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #160]", $beside, "32", "48"),
                 gather_b!("[{data}, #640]", "[{keys_hi}, #256]", ""),
-                multiply_a!("[{keys_hi}, #224]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #224]", $beside, "64", "80"),
                 gather_a!("[{data}, #672]", "[{keys_hi}, #320]", ""),
-                multiply_b!("[{keys_hi}, #288]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #288]", $beside, "96", "112"),
                 gather_b!("[{data}, #704]", "[{keys_hi}, #384]", ""),
-                multiply_a!("[{keys_hi}, #352]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #352]", $beside, "128", "144"),
                 gather_a!("[{data}, #736]", "[{keys_hi}, #448]", ""),
-                multiply_b!("[{keys_hi}, #416]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #416]", $beside, "160", "176"),
                 gather_b!("[{data}, #768]", "[{keys_hi}, #512]", ""),
-                multiply_a!("[{keys_hi}, #480]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #480]", $beside, "192", "208"),
                 gather_a!("[{data}, #800]", "[{keys_hi}, #576]", ""),
-                multiply_b!("[{keys_hi}, #544]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #544]", $beside, "224", "240"),
                 gather_b!("[{data}, #832]", "[{keys_hi}, #640]", ""),
-                multiply_a!("[{keys_hi}, #608]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #608]", $beside, "256", "272"),
                 gather_a!("[{data}, #864]", "[{keys_hi}, #704]", ""),
-                multiply_b!("[{keys_hi}, #672]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #672]", $beside, "288", "304"),
                 gather_b!("[{data}, #896]", "[{keys_hi}, #768]", ""),
-                multiply_a!("[{keys_hi}, #736]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #736]", $beside, "320", "336"),
                 gather_a!("[{data}, #928]", "[{keys_hi}, #832]", ""),
-                multiply_b!("[{keys_hi}, #800]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #800]", $beside, "352", "368"),
                 gather_b!("[{data}, #960]", "[{keys_hi}, #896]", ""),
-                multiply_a!("[{keys_hi}, #864]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #864]", $beside, "384", "400"),
                 gather_a!($last, "[{keys_hi}, #960]", ""),
-                multiply_b!("[{keys_hi}, #928]"),
-                $beside!(),
+                multiply_b!("[{keys_hi}, #928]", $beside, "416", "432"),
                 gather_b!("[{data}]", "[{keys}]", "eor v22.16b, v22.16b, v3.16b\n"),
-                multiply_a!("[{keys_hi}, #992]"),
-                $beside!(),
-                multiply_b!("[{keys}, #32]"),
-                $beside!(),
+                multiply_a!("[{keys_hi}, #992]", $beside, "448", "464"),
+                multiply_b!("[{keys}, #32]", $beside, "480", "496"),
                 // The step's sums, the two sets joined, wait for the next pass or the end.
                 "eor v8.16b, v16.16b, v19.16b\n",
                 "eor v9.16b, v17.16b, v20.16b\n",
@@ -611,21 +587,33 @@ mod pmull {
         };
     }
     macro_rules! alone {
-        () => {
+        ($part:tt, $low:literal, $high:literal) => {
             ""
         };
     }
-    // `crc_pair!()` folds one pair of blocks, 32 bytes in stream order, into the crc32c register `{crc}` and advances `{bytes}` to the next pair.
+    // `crc_pair!` folds the block pair into `{crc}` in stream order, eight bytes per part. Parts 0 and 2 load the blocks from `{bytes}` at offsets `$low` and `$high`, respectively. `multiply!` schedules part 0 before the products, parts 1 and 2 after the second and fourth products, respectively, and part 3 after the sums.
     macro_rules! crc_pair {
-        () => {
+        (0, $low:literal, $high:literal) => {
             concat!(
-                "ldp {a}, {b}, [{bytes}], #16\n",
-                "ldp {c}, {d}, [{bytes}], #16\n",
+                "ldp {a}, {b}, [{bytes}, #",
+                $low,
+                "]\n",
                 "crc32cx {crc:w}, {crc:w}, {a}\n",
-                "crc32cx {crc:w}, {crc:w}, {b}\n",
-                "crc32cx {crc:w}, {crc:w}, {c}\n",
-                "crc32cx {crc:w}, {crc:w}, {d}\n",
             )
+        };
+        (1, $low:literal, $high:literal) => {
+            "crc32cx {crc:w}, {crc:w}, {b}\n"
+        };
+        (2, $low:literal, $high:literal) => {
+            concat!(
+                "ldp {c}, {d}, [{bytes}, #",
+                $high,
+                "]\n",
+                "crc32cx {crc:w}, {crc:w}, {c}\n",
+            )
+        };
+        (3, $low:literal, $high:literal) => {
+            "crc32cx {crc:w}, {crc:w}, {d}\n"
         };
     }
     /// The accumulator after `count` steps of 64 blocks that start at `steps` and follow `sum`'s stream. The reduction of each step's sums runs among the first pairs of the next step, and the last step's after it. The accumulator arrives and leaves as an integer, in general registers, because a vector crosses into a function with other CPU features through memory.
@@ -694,14 +682,14 @@ mod pmull {
         count: usize,
     ) -> (u128, u32) {
         let (low, high, folded): (u64, u64, u32);
-        // SAFETY: the caller gives `count` steps of 1,024 readable bytes at `steps`. The loop runs once per step. A pass reads its step's 1,024 bytes through `data`, the last 32 at `data + 992`, and reads the same bytes again through `bytes`, 16 per load. `data` advances by 1024 per pass and `bytes` by 16 per load, so both enter each pass at that pass's step. A pass also reads the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps or `entries`. Every register the instructions write is an output or a clobber, and they touch no stack.
+        // SAFETY: the caller gives `count` steps of 1,024 readable bytes at `steps`. The loop runs once per step. A pass reads its step's 1,024 bytes through `data`, the last 32 at `data + 992`. It sets `bytes` to `data + 512` and reads the same bytes again, 16 per load, at offsets from -512 to 496. `data` advances by 1024 per pass. A pass also reads the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps or `entries`. Every register the instructions write is an output or a clobber, and they touch no stack.
         unsafe {
             std::arch::asm!(
-                passes!("", "[{data}, #992]", crc_pair),
+                passes!("add {bytes}, {data}, #512\n", "[{data}, #992]", crc_pair),
                 low = inout(reg) sum as u64 => low,
                 high = inout(reg) (sum >> 64) as u64 => high,
                 data = inout(reg) steps => _,
-                bytes = inout(reg) steps => _,
+                bytes = out(reg) _,
                 crc = inout(reg) register => folded,
                 a = out(reg) _,
                 b = out(reg) _,
