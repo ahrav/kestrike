@@ -1756,11 +1756,11 @@ process therefore rest on the code alone, on the cases the obligation record
 A page-0 fence of the ended process can commit after the resume's admission
 and before the resume fences page 0. Page 0 then reads fenced at the
 generation, so the code can record and enroll a standby while the resume
-runs. The Rust case above shows the resume fencing over that write; no case
-runs a standby's admission in the interval, and the model, whose `fb` moves
-only at an attempt's own FB, holds no such state. The resume's exact-version
-bump, its reread behind the fresh Report and its Confirm decide what follows
-there, in the code alone.
+runs. The Rust case above shows the resume fencing over that write. A second
+case admits a standby at the resume's Acquire, and the reread behind the fresh
+Report then refuses the volume record. The model, whose `fb` moves only at an
+attempt's own FB, holds no such state, so the resume's exact-version bump, that
+reread and its Confirm decide what follows there, in the code alone.
 
 The restart schedule and the takeover schedule step the resume through
 `resumeReport` and `resumeFail`, and the restart schedule alone steps its
