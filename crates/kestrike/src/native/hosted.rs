@@ -2661,11 +2661,14 @@ pub(crate) fn admitted_on(
     Ok(((lock, own), mappings, run))
 }
 
-/// `identity` accepts at most [`RUN_BYTES`] bytes from `source`.
+/// `identity` accepts at most [`RUN_BYTES`] bytes from `source`. It judges
+/// the trimmed text and returns the text as read, a line feed at its end
+/// included.
 ///
 /// # Errors
 ///
-/// `identity` returns an error if `source` exceeds [`RUN_BYTES`] bytes.
+/// `identity` returns an error if `source` cannot be opened or read, or
+/// if it exceeds [`RUN_BYTES`] bytes.
 /// `identity` requires `source` to be a regular file. It returns an error
 /// for a FIFO, a directory or a device node.
 /// `identity` returns an error if reading `source` as UTF-8 fails, if its
