@@ -995,6 +995,20 @@ impl Kernel for Withholding {
         Ok(Box::new(Running::new(program).listing()))
     }
 
+    /// A settled listing run is this kernel's listing run. The fake answers
+    /// a listing from its one scripted table, which nothing writes between
+    /// two answers, so its one answer is whole; and a withheld program is
+    /// dropped ahead of its feed as the first run of the system kernel's
+    /// settled listing run is, a listing run that no further run has
+    /// followed.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.fake.solicit(netdev, hop)
     }
