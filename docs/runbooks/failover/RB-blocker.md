@@ -1010,10 +1010,11 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   healthy device) or `Limit` (the state passes a limit of the reader's storage or stands in a form the reader
   does not restore: another build or a changed limit of this storage can produce it, and so can one build on one
   storage, under one engine budget once the warm plan outgrows it:
-  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold)); the cause
-  `Clock` and an end with no cause, the code `Limits` included, hold. The code `units` ends with no cause on
-  sound saved state: where the restored units pass the capacity and fit it once the entries are left out that
-  the load's own clock reading keeps as members that read expired (`Volume::mark` in `storage/volume/warm.rs`);
+  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold)); the code
+  `units` ends with no cause on sound saved state, where the restored units pass the capacity and fit it once
+  the entries are left out that the load's own clock reading keeps as members that read expired (`Volume::mark`
+  in `storage/volume/warm.rs`); the cause
+  `Clock` and an end with no cause, the code `Limits` included, hold;
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
   units leaves each of them unread; a slot read that ends in an unrecovered read error at a tenure that runs
