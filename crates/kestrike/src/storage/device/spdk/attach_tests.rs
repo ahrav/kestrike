@@ -1390,7 +1390,7 @@ fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each
 fn the_soak_s_attach_of_an_nvme_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none()
 {
     use crate::failover::admission::AdmissionError;
-    let bdf = "0000:ae:00.0";
+    let bdf = "0000:ae:02.5";
     let recorded = &RECORDED[1];
     assert_eq!(recorded.kind, DeviceKind::Nvme, "premise: the nvme row");
     let setup = recorded_setup(recorded, bdf);

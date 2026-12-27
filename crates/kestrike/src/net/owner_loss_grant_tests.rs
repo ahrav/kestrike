@@ -1,14 +1,22 @@
 //! The tests compare owner replies with the device available and with device loss latched.
+//!
+//! The cases at the end of the file turn the composed endpoint of `net::composed_tests`, an owner that transmits through the burst logic on a mock port, and hold the one exception to the rule that a frame the transport was offered keeps its send sequence: an offer the transport refused as recovery due, which it did not post.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use super::tests::{install_view, query_body, session_header, token};
 use super::*;
-use crate::net::owner_tests::PRINCIPALS;
+use crate::native::Link;
+use crate::net::composed_tests::{Composed, PAIR, PEER, SECOND, composed_among};
+use crate::net::composed_uncertain_reply_tests::{
+    Offers, arm, open, recovered, second_hello, sent_to, set_aside, watch_offers,
+};
+use crate::net::owner_tests::{PRINCIPALS, entries, key};
 use crate::net::owner_view::tenure_of;
 use crate::net::put_tests::{Scene, scene};
 use crate::storage::gate_fixture::Latching;
+use crate::storage::owner_fixture::storage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Site {
@@ -342,6 +350,8 @@ fn a_reply_site_withholds_its_reply_behind_a_latched_device_loss_and_grants_it_w
 enum Step {
     Fail,
     Close,
+    /// The transport refuses the call as recovery due.
+    Due,
     Take(usize),
 }
 
@@ -541,6 +551,7 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted<'_> {
                 });
             }
             Some(Step::Close) => return Err(crate::net::datagram::DatagramError::Closed),
+            Some(Step::Due) => return Err(crate::net::datagram::DatagramError::RecoveryDue),
             Some(Step::Take(taken)) => taken.min(batch.len()),
             None => batch.len(),
         };
@@ -2378,4 +2389,330 @@ fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_its_newest_sequence
             "an ended session takes no sequence back and is counted once"
         );
     });
+}
+
+/// The next send sequence of `peer`'s session at the owner, read by a take that goes straight back.
+fn next_send(c: &mut Composed<'_>, peer: PeerId) -> Result<u64, SessionReject> {
+    let next = c.owner.sessions.take_sequence(peer);
+    if let Ok(sequence) = next {
+        c.owner.sessions.give_back(peer, sequence);
+    }
+    next
+}
+
+/// The send sequence of each frame of `kind` toward the client's station among `chains`, in their order.
+fn sequences_toward_the_client(chains: &[Vec<u8>], kind: Kind) -> Vec<u64> {
+    (chains.iter().map(|chain| sent_to(chain)))
+        .filter(|(station, frame)| *station == PEER.ip && frame.kind == kind)
+        .map(|(_, frame)| frame.sequence)
+        .collect()
+}
+
+/// The one exception to the rule that a frame the transport was offered keeps its send sequence: an offer the
+/// transport refused as recovery due, which it did not post. The owner transmits through the burst logic on a
+/// mock port, as in `net::composed_uncertain_reply_tests`. The client's GET of a key the owner does not hold
+/// leaves one ERROR staged while the port takes no chain, and the client's session is then set at its last send
+/// sequence. A second peer's HELLO reaches the owner, and its CHALLENGE, which a turn sends ahead of its data
+/// round, meets the uncertain post. The data round of that turn stages the ERROR under the last sequence, and the
+/// transport refuses it as recovery due: the sequence goes back to the session and no send counts failed. Behind
+/// the recovery the ERROR leaves once, under that last sequence, and the session is still active. The case reads
+/// what left two polls behind the uncertain turn, so it holds whether the poll whose reclaim ran the recovery
+/// sends or the one behind it does. It rejects a round that leaves the refused frame's sequence spent: the next
+/// staging of the ERROR then finds none, the round counts the ERROR consumed unsent and the session ends.
+#[test]
+fn an_error_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_behind_the_recovery()
+{
+    let storage = storage(8);
+    let mut c = composed_among(&storage, &[], |_| {}, &PAIR);
+    let peer = PeerId(0);
+    c.port().accept = 0;
+    let offers = watch_offers(&mut c);
+    let asked = (c.client)
+        .get(key(9), 0, 1 << 20, c.turn * 100, 30_000_000)
+        .is_ok();
+    let refusal = |offers: &Offers| {
+        let offers = offers.borrow();
+        let error = |last: &Vec<(Kind, u64, u32)>| last.iter().any(|frame| frame.0 == Kind::Error);
+        offers.last().is_some_and(error)
+    };
+    let staged = asked && c.turns_until(40, |_| refusal(&offers));
+    let second = second_hello();
+    let before = (
+        c.owner.report(),
+        c.owner.sessions.report().exhausted_sessions,
+    );
+    c.owner.sessions.set_send(peer, LAST);
+    c.arrive_from(&SECOND, &second);
+    arm(&mut c);
+    c.turn();
+    let (station, kept) = set_aside(&mut c);
+    let quarantined = c.owner.transport().report().quarantined;
+    let refused = (
+        next_send(&mut c, peer),
+        c.owner.report().failed - before.0.failed,
+    );
+    open(&mut c);
+    c.tap();
+    c.turns(2);
+    let left = sequences_toward_the_client(&c.tapped_chains(), Kind::Error);
+    let after = (
+        c.owner.sessions.active(peer).is_some(),
+        c.owner.sessions.report().exhausted_sessions - before.1,
+        c.owner.report().failed - before.0.failed,
+        recovered(&c),
+    );
+    drop(c);
+    drop(storage);
+
+    assert!(
+        staged,
+        "premise: the owner offered the GET's ERROR while the port took no chain"
+    );
+    assert_eq!(
+        (quarantined, station, kept.kind),
+        (1, SECOND.ip, Kind::Challenge),
+        "premise: the uncertain post set the second peer's CHALLENGE aside"
+    );
+    assert_eq!(
+        refused,
+        (Ok(LAST), 0),
+        "behind the refusal the session's next send sequence is its last one again, and no send counts failed"
+    );
+    assert_eq!(
+        left,
+        [LAST],
+        "behind the recovery the ERROR leaves once, under the last send sequence"
+    );
+    assert_eq!(
+        after,
+        (true, 0, 0, (1, 1, Link::Up)),
+        "the session is active, none ended by exhaustion, no send failed and one recovery left the link up"
+    );
+}
+
+/// What one poll of a round's frames over the scripted transport comes to: the count the send returns, each
+/// call's offers as (request, sequence), the requests taken, the sends counted failed and whether the session is
+/// active behind it.
+type Polled = (usize, Vec<Vec<(u64, u64)>>, Vec<u64>, u64, bool);
+
+fn polled(sent: &Sent) -> Polled {
+    let call = |(call, sequences): (&Vec<Seen>, &Vec<u64>)| {
+        let offers = call.iter().zip(sequences);
+        offers
+            .map(|(seen, sequence)| (seen.request, *sequence))
+            .collect()
+    };
+    let offers = sent.offered.iter().zip(&sent.sequences).map(call);
+    let taken = sent.taken.iter().map(|seen| seen.request).collect();
+    (
+        sent.consumed,
+        offers.collect(),
+        taken,
+        sent.failed,
+        sent.active,
+    )
+}
+
+/// The send round's rule for a call the transport refuses as recovery due, over the scripted transport, with the
+/// session two sequences from its end and an ERROR, a COMPLETE and a second ERROR to send, of which the third
+/// finds no sequence. A first call so refused is the one offer made of its frames: their sequences go back, and
+/// the next poll offers both frames under the same two sequences. Behind a failed call the frames that call
+/// offered keep their sequences, as behind any offer: a retry refused as recovery due gives none back, and the
+/// next poll's staging finds none and ends the session. The first row rejects a round that leaves the sequences
+/// of a refused first call spent, and the second a round that gives back a sequence an earlier call of the
+/// round offered.
+#[test]
+fn a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_refused_gives_none()
+{
+    let trio = [Kind::Error, Kind::Complete, Kind::Error].map(on);
+    let both = vec![(1, LAST - 1), (2, LAST)];
+    let two_polls = |script: &[Step]| {
+        run_two_polls(&trio, script, Latch::Unlatched, LAST - 1)
+            .map(|(first, second)| (polled(&first), polled(&second)))
+    };
+    assert_eq!(
+        two_polls(&[Step::Due]),
+        Ok((
+            (0, vec![both.clone()], vec![], 0, true),
+            (3, vec![both.clone()], vec![1, 2], 0, false),
+        )),
+        "a first call refused as recovery due returns no frame as consumed and counts none failed, and the \
+         next poll offers the two frames under the same sequences: (first poll, second poll)"
+    );
+    assert_eq!(
+        two_polls(&[Step::Fail, Step::Due]),
+        Ok((
+            (1, vec![both.clone(), vec![(2, LAST)]], vec![], 1, true),
+            (2, vec![], vec![], 0, false),
+        )),
+        "behind a failed call the COMPLETE keeps the sequence that call offered it under, so the next poll's \
+         staging finds none and ends the session: (first poll, second poll)"
+    );
+}
+
+/// A PROBE of the client's active session about the owner's shard, sealed under the client's key and numbered
+/// by the client's own session, which names no tenure above the owner's: the question a bound WRONG OWNER
+/// answers.
+fn probe_of_the_client(c: &mut Composed<'_>) -> Vec<u8> {
+    let peer = PeerId(0);
+    let token = (c.owner.volume.serving_token()).expect("premise: the owner serves");
+    let body = query_body(Kind::Probe, token.shard, None);
+    let session = c
+        .owner
+        .sessions
+        .active(peer)
+        .zip(c.owner.sessions.nonces(peer));
+    let (admitted, (owner_nonce, client_nonce)) =
+        session.expect("premise: the client's session is active at the owner");
+    let sequence = c.client.sessions_mut().next_sequence(peer);
+    let question = Header {
+        datagram_len: body.len() as u32,
+        principal: PRINCIPALS[0],
+        key_epoch: c.owner.ring.epoch(),
+        owner_nonce,
+        client_nonce,
+        sequence: sequence.expect("premise: the client's session has a send sequence"),
+        epoch: admitted.epoch,
+        ..header(Kind::Probe, 0, [0; 32])
+    };
+    let mut encoded = [0; HEADER_LEN];
+    encode(c.owner.crc, &question, [&body, &[]], &mut encoded).unwrap();
+    let budget = &mut EngineBudget::new(1 << 20);
+    let ring = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, budget).unwrap();
+    let outbound = (c.owner.config.endpoint, Direction::ClientToOwner);
+    let mut digest = [0; 16];
+    let input = ring.mac_input(peer, &encoded, [&body, &[]], outbound, &mut digest);
+    let tag = ring.tag(peer, &input.unwrap()).unwrap();
+    seal(&mut encoded, tag);
+    let mut datagram = encoded.to_vec();
+    datagram.extend_from_slice(&body);
+    datagram
+}
+
+/// How the transport leaves a bound claim reply with its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Untaken {
+    /// The transport refuses the reply as recovery due, behind the uncertain post of a second peer's CHALLENGE.
+    RecoveryDue,
+    /// The port takes no chain, so the transport takes none of the send and reports no error.
+    NoRoom,
+}
+
+/// What a bound claim reply at its session's last send sequence comes to.
+#[derive(Debug, PartialEq, Eq)]
+struct Reclaimed {
+    /// Whether the turn of the untaken reply visited the bootstrap replies ahead of the ownership replies, the
+    /// station and the kind of the chain the uncertain post set aside, and whether the bound WRONG OWNER stands
+    /// queued again behind that turn.
+    premises: (bool, Option<([u8; 4], Kind)>, bool),
+    /// Behind that turn: the session's next send sequence, and the sends the owner counted failed and sent in it.
+    untaken: (Result<u64, SessionReject>, u64, u64),
+    /// The send sequence of each WRONG OWNER that left toward the client in the two polls behind that turn.
+    left: Vec<u64>,
+    /// Behind those polls: whether the session is active, the sessions ended by exhaustion, the sends counted
+    /// failed and whether an ownership reply still waits.
+    after: (bool, u64, u64, bool),
+}
+
+/// The client's PROBE reaches the owner in a turn that visits the bootstrap replies first, with the client's
+/// session at its last send sequence, and the transport leaves the bound WRONG OWNER that answers it with the
+/// owner as `untaken` says. Two further polls follow with the port open.
+fn bound_reply_untaken_at_the_last_sequence(untaken: Untaken) -> Reclaimed {
+    let storage = storage(8);
+    let mut c = composed_among(&storage, &[], |_| {}, &PAIR);
+    let peer = PeerId(0);
+    // A batch gives the ownership replies the first visit every other turn.
+    if !c.owner.ownership_leads {
+        c.turn();
+    }
+    let probe = probe_of_the_client(&mut c);
+    let second = second_hello();
+    let before = (
+        c.owner.report(),
+        c.owner.sessions.report().exhausted_sessions,
+    );
+    c.owner.sessions.set_send(peer, LAST);
+    c.arrive_from(&PEER, &probe);
+    match untaken {
+        Untaken::RecoveryDue => {
+            c.arrive_from(&SECOND, &second);
+            arm(&mut c);
+        }
+        Untaken::NoRoom => c.port().accept = 0,
+    }
+    c.turn();
+    let aside = (untaken == Untaken::RecoveryDue).then(|| {
+        let (station, kept) = set_aside(&mut c);
+        (station, kept.kind)
+    });
+    let queued = matches!(
+        c.owner.ownership[0],
+        Some((reply, Some(_))) if reply.kind == Kind::WrongOwner
+    );
+    let premises = (!c.owner.ownership_leads, aside, queued);
+    let report = c.owner.report();
+    let untaken = (
+        next_send(&mut c, peer),
+        report.failed - before.0.failed,
+        report.sent - before.0.sent,
+    );
+    open(&mut c);
+    c.tap();
+    c.turns(2);
+    let left = sequences_toward_the_client(&c.tapped_chains(), Kind::WrongOwner);
+    let after = (
+        c.owner.sessions.active(peer).is_some(),
+        c.owner.sessions.report().exhausted_sessions - before.1,
+        c.owner.report().failed - before.0.failed,
+        c.owner.ownership[0].is_some(),
+    );
+    drop(c);
+    drop(storage);
+    Reclaimed {
+        premises,
+        untaken,
+        left,
+        after,
+    }
+}
+
+/// A bound claim reply takes its send sequence ahead of its send. Where the transport refuses that send as
+/// recovery due, which it did not post, the reply returns to its queue and its sequence to its session: behind
+/// the recovery the WRONG OWNER leaves once, under the session's last send sequence, and the session is still
+/// active. The case reads what left two polls behind the refusal, so it holds whether the poll whose reclaim ran
+/// the recovery sends or the one behind it does. It rejects an owner that queues the refused reply again with
+/// its sequence spent: the retry then finds none and retires the peer with the reply unsent.
+#[test]
+fn a_bound_claim_reply_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_behind_the_recovery()
+ {
+    assert_eq!(
+        bound_reply_untaken_at_the_last_sequence(Untaken::RecoveryDue),
+        Reclaimed {
+            premises: (true, Some((SECOND.ip, Kind::Challenge)), true),
+            untaken: (Ok(LAST), 0, 1),
+            left: vec![LAST],
+            after: (true, 0, 0, false),
+        },
+        "the CHALLENGE alone counts sent in the turn of the refusal, the reply's sequence is the session's next \
+         one again, and behind the recovery the reply leaves once under it with the session active"
+    );
+}
+
+/// The control of the case above, the standing rule: a bound claim reply of which the transport takes none and
+/// reports no error returns to its queue with its send sequence spent, so at the session's last sequence the
+/// retry finds none and retires the peer with the reply unsent. It rejects an owner that gives the sequence back
+/// behind every send the transport did not take.
+#[test]
+fn a_bound_claim_reply_the_transport_takes_none_of_at_the_last_send_sequence_keeps_it_spent() {
+    assert_eq!(
+        bound_reply_untaken_at_the_last_sequence(Untaken::NoRoom),
+        Reclaimed {
+            premises: (true, None, true),
+            untaken: (Err(SessionReject::Exhausted), 0, 0),
+            left: Vec::new(),
+            after: (false, 1, 0, false),
+        },
+        "the reply's sequence stays spent behind the send, and the retry ends the session by exhaustion with \
+         no WRONG OWNER sent"
+    );
 }
