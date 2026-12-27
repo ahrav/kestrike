@@ -26,6 +26,11 @@
 //!   open when its mode lacks that bit. The change goes through the pin's
 //!   path when the pinned file has a link count of one and resides on the
 //!   directory's mount.
+//!   `acquire` sets the owner write bit before opening the file only when
+//!   the calling thread's effective user is the file's owner: setting the
+//!   bit before the open helps the file's owner alone. A caller whose
+//!   effective user differs from the file's owner opens the file with its
+//!   existing mode.
 //!   Where none stands, a caller that is the directory's owner makes the
 //!   file, with that mode and by a create that fails where an entry
 //!   stands by then; any other caller is refused with nothing made, so
@@ -453,10 +458,14 @@ impl OwnerLock {
     ///   the opened file is another than the pin's or stands on another mount, or where a read of either's
     ///   identity fails, or of either's mount with another error than `Unsupported`.
     ///   Before opening the pinned regular file for writing, if the file and directory have the same owner
-    ///   and the file's owner write bit is clear, `acquire` returns the `statx` error of the file's mount
+    ///   and the file's owner write bit is clear, `acquire` returns the error of the read of
+    ///   `/proc/thread-self`, whose owner is the calling thread's effective user. `acquire` sets the owner
+    ///   write bit before opening the file only when the calling thread's effective user is the file's owner.
+    ///   For that caller, `acquire` returns the `statx` error of the file's mount
     ///   read or of the directory's, `Unsupported` if either `statx` result omits the mount ID or inode,
     ///   `PermissionDenied` if the file's link count differs from one or the
     ///   file and directory are on different mounts, or any error from changing the file's mode through the pin.
+    ///   A caller whose effective user differs from the file's owner opens the file with its existing mode.
     ///   Then the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
     ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
@@ -602,7 +611,7 @@ impl OwnerLock {
     /// `PermissionDenied`, with no file made, for a caller that is another user than `owner`; the create's
     /// error. On `AlreadyExists`, `made` propagates errors from pinning the entry or from [`stood`](Self::stood).
     fn made(directory: &HeldDirectory, owner: u32) -> io::Result<File> {
-        let caller = fs::metadata("/proc/thread-self")?.uid();
+        let caller = Self::caller()?;
         if caller != owner {
             let absent = format!(
                 "the directory of user {owner} holds no lock file {LOCK_NAME}, and user {caller} makes none there"
@@ -619,6 +628,11 @@ impl OwnerLock {
             }
             made => made,
         }
+    }
+
+    /// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`.
+    fn caller() -> io::Result<u32> {
+        Ok(fs::metadata("/proc/thread-self")?.uid())
     }
 
     /// LOCK-FILE: `stood` gives the initial pin and the pin obtained after `AlreadyExists` the same
@@ -655,12 +669,21 @@ impl OwnerLock {
     /// pin's `/proc/thread-self/fd` path because `fchmod` rejects `O_PATH` descriptors. `owner_writable`
     /// requires [`sole`](Self::sole) before the mode change.
     ///
+    /// `owner_writable` changes the mode before the open only when the calling thread's effective user is the
+    /// file's owner. A non-owner who relies on the group or other write bit would lose that access to a mode
+    /// of `0o600`. That caller opens the file with the mode as it stood, and [`tightened`](Self::tightened)
+    /// sets the mode on the opened descriptor.
+    ///
     /// # Errors
     ///
-    /// The mode change returns `EPERM` to a caller that is neither the file's owner nor privileged.
+    /// `owner_writable` propagates errors from the pin's metadata read, [`caller`](Self::caller), the mount
+    /// read, [`sole`](Self::sole) and the mode change.
     fn owner_writable(directory: &HeldDirectory, pinned: &File, owner: u32) -> io::Result<()> {
         let found = pinned.metadata()?;
         if !found.is_file() || found.uid() != owner || found.mode() & 0o200 != 0 {
+            return Ok(());
+        }
+        if Self::caller()? != found.uid() {
             return Ok(());
         }
         Self::sole(found.nlink(), directory.shares_mount(pinned)?)?;
