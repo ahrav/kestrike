@@ -231,6 +231,7 @@ enum Gets {
     Cut(Option<u8>),
     Refill(u8),
     Owed(u64),
+    Churned(u8),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -322,6 +323,8 @@ fn duties_of<'w>(
         },
         ..wide()
     };
+    let by_need = BY_NEED.get() && !matches!(plan.gets, Gets::Plain);
+    let step_us = if by_need { 1 << 40 } else { STEP_US };
     let mut duties = Duties::new(
         (
             &HostGate::qualified(),
@@ -331,11 +334,11 @@ fn duties_of<'w>(
         records_for(identity.host),
         None,
         bounds,
-        periods().with_step(NonZeroU64::new(STEP_US).unwrap()),
+        periods().with_step(NonZeroU64::new(step_us).unwrap()),
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
-    duties.period_only = !(BY_NEED.get() && !matches!(plan.gets, Gets::Plain));
+    duties.period_only = !by_need;
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -490,10 +493,14 @@ fn live<'w>(
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
-    let waits = Cell::new(matches!(plan.gets, Gets::Settled | Gets::Owed(_)));
+    let waits = Cell::new(matches!(
+        plan.gets,
+        Gets::Settled | Gets::Owed(_) | Gets::Churned(_)
+    ));
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
+    let mut churned = None::<u8>;
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
@@ -549,7 +556,7 @@ fn live<'w>(
             warm.get_or_insert_with(|| owner.recovery_report());
             let log = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
             log_end = log.as_ref().ok().map(|log| (log.0, log.1));
-            if matches!(plan.gets, Gets::Settled | Gets::Owed(_)) {
+            if matches!(plan.gets, Gets::Settled | Gets::Owed(_) | Gets::Churned(_)) {
                 waits.set(owner.replacing());
             }
             if let Gets::Owed(turns) = plan.gets
@@ -559,6 +566,22 @@ fn live<'w>(
                 ended.set(owed > turns);
             }
             let live = owner.readiness() == crate::storage::Readiness::Live;
+            if let Gets::Churned(count) = plan.gets
+                && live
+                && owner.replacing()
+                && duties.open == Open::Opened
+                && mutations.removals < u64::from(count)
+                && let Some(n) =
+                    (held.keys().copied()).find(|n| churned.is_none_or(|last| *n > last))
+            {
+                churned = Some(n);
+                let mut budget = WorkBudget::new(1 << 20);
+                let removal = owner.invalidate(&object_key(n), 4, &mut budget);
+                if removal.is_ok_and(|removal| removal.removed.is_some()) {
+                    held.remove(&n);
+                    mutations.removals += 1;
+                }
+            }
             if let Gets::Refill(n) = plan.gets
                 && !ended.get()
                 && live
@@ -641,7 +664,7 @@ fn live<'w>(
             exit
         },
     );
-    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled);
+    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled | Gets::Churned(_));
     assert!(
         checks_done.get() || !sweeps,
         "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",
