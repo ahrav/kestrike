@@ -470,6 +470,11 @@ fn a_first_format_that_the_guard_holds_back_leaves_every_byte_of_the_delta_regio
             volume.guard_first_format();
             let outcome = run(&mut volume, &control, 128);
             assert_eq!(outcome, MetadataOutcome::Unformatted, "{case}");
+            assert_eq!(
+                volume.format_from(fixture_format),
+                Err(MetadataOutcome::Unformatted),
+                "{case}: a caller that asks no check"
+            );
             let held = volume.first_format_held();
             let expected = match held {
                 Some(HeldBack::Signature) => signed,
@@ -532,6 +537,79 @@ fn a_guarded_first_format_reads_both_slots_twice_and_then_each_signature_place_a
         expected.extend(ROOTS);
         assert_eq!(written(&control), expected, "{write:?}");
         assert_eq!(generations(&store), [Some(volume.session()); 2]);
+    }
+}
+
+#[test]
+fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach_clears_and_opens()
+{
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+        let store = blank_slots();
+        let before = store.borrow().clone();
+        let authority = || {
+            let laid = ServingAuthority::fixture().laid_out(SMALL);
+            laid.labeled(Labeled::Unlabeled)
+        };
+        {
+            let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+            let (disk, control) = device(&store, 16_384);
+            let mut volume = attach_with(&storage, &arena, disk, authority());
+            volume.guard_first_format();
+            let mut faulted = false;
+            for _ in 0..128 {
+                if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                    break;
+                }
+                let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                if let Some(&(token, 16_384)) = submitted(&control, Operation::Read).last()
+                    && volume.looking()
+                    && !faulted
+                {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted = true;
+                }
+                control.tick(64);
+            }
+            assert!(faulted, "{write:?}: the look read its first place");
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unformatted,
+                "{write:?}"
+            );
+            assert_eq!(
+                volume.format_from(fixture_format),
+                Err(MetadataOutcome::Unformatted),
+                "{write:?}"
+            );
+            assert_eq!(
+                volume.first_format_held(),
+                Some(HeldBack::Unread),
+                "{write:?}"
+            );
+            for _ in 0..8 {
+                tick(&mut volume, &control);
+            }
+            assert_eq!(written(&control), [], "{write:?}");
+        }
+        assert!(*store.borrow() == before, "{write:?}: a byte changed");
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach_with(&storage, &arena, disk, authority());
+        volume.guard_first_format();
+        assert_eq!(
+            run(&mut volume, &control, 128),
+            MetadataOutcome::Unformatted,
+            "{write:?}"
+        );
+        assert_eq!(volume.first_format_held(), None, "{write:?}");
+        volume
+            .format_from(fixture_format)
+            .expect("the second look passed");
+        assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+        let mut expected = runs(SMALL_AT, 7, (16_384, 4_096));
+        expected.extend(ROOTS);
+        assert_eq!(written(&control), expected, "{write:?}");
     }
 }
 
