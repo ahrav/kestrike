@@ -825,6 +825,7 @@ const SPAN: &str = "a code span in a link's text, or one whose text opens or end
 const OUTSIDE: &str = "a `|` outside a table ahead of the first step";
 const INDENTED: &str = "an indented line outside a step's item";
 const CODED: &str = "a short code `:name:` outside a code span";
+const FOOTNOTE: &str = "a `^` directly behind a `[`, which opens a footnote";
 
 /// `everywhere` is one verdict at each of the five places.
 const fn everywhere(verdict: &'static str) -> [&'static str; 5] {
@@ -859,7 +860,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 98] = [
+const TABLE: [(&str, bool, [&str; 5]); 102] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -873,7 +874,11 @@ const TABLE: [(&str, bool, [&str; 5]); 98] = [
     ("a?", false, spanless("the mark `?`")),
     ("a@b.c", false, spanless("`@` outside a code span")),
     ("`kestrike-owner@.service`", false, marked_up("")),
-    ("[^1]", false, marked_up("the mark `^`")),
+    ("[^1]", false, marked_up(FOOTNOTE)),
+    ("[^1]: text", false, marked_up(FOOTNOTE)),
+    ("[^a](b)", false, marked_up(FOOTNOTE)),
+    ("[a^b](c)", false, marked_up("")),
+    ("2^30", false, ["", "", "", EFFECT_FORM, ""]),
     ("`a<b`", false, marked_up("")),
     ("`a\\b &c <d> ~e !f g? ^h`", false, marked_up("")),
     ("`a\\`", false, marked_up("")),

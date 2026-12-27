@@ -226,11 +226,15 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
                 return Err(format!("`{}` outside a code span", char::from(byte)));
             }
             // A code span's text is read as it stands, and a mark is refused outside one.
-            b'\\' | b'&' | b'<' | b'>' | b'~' | b'!' | b'?' | b'^' => {
+            b'\\' | b'&' | b'<' | b'>' | b'~' | b'!' | b'?' => {
                 return Err(format!(
                     "the mark `{}` outside a code span",
                     char::from(byte)
                 ));
+            }
+            // A caret opens a footnote directly behind a `[`, and is text everywhere else.
+            b'^' if ahead == Some(b'[') => {
+                return Err("a `^` directly behind a `[`, which opens a footnote".to_owned());
             }
             b'|' => return Err(BAR.to_owned()),
             b':' if text[at..].starts_with("://") => {
