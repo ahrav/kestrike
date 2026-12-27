@@ -105,18 +105,17 @@ const ALONE: Duration = Duration::from_secs(60);
 /// directory that hold a lock, each as its directory and its name, sorted.
 /// A file holds one where a second open file of it is refused the lock
 /// because the lock is held, and none where that file takes the lock. An
-/// entry that is no regular file holds none. An entry that is gone at the
-/// read of its type or at its open holds none either: a bind in flight
-/// can remove one behind the probe's listing.
+/// entry that is no regular file holds none. Each probe runs on the thread
+/// of the bind or the release it looks into, so no entry changes between
+/// its listing and its open.
 ///
 /// # Panics
 ///
 /// Where a directory cannot be listed, with the error and the directory's
-/// path. Where an entry's type cannot be read or its open fails, for a
-/// cause other than the entry's absence, and where its lock attempt fails
-/// for a cause other than a held lock, with the error and the entry's
-/// path. So each entry the result leaves out was looked at: its lock was
-/// free, it is no regular file, or it was gone.
+/// path. Where an entry's type cannot be read, where its open fails, and
+/// where its lock attempt fails for a cause other than a held lock, with
+/// the error and the entry's path. So each entry the result leaves out
+/// was looked at: its lock was free, or it is no regular file.
 fn locked(fixture: &Fixture) -> Vec<String> {
     let mut locked = Vec::new();
     let dirs = [
@@ -139,7 +138,6 @@ fn locked(fixture: &Fixture) -> Vec<String> {
             let held = match file.map(|file| file.try_lock()) {
                 Ok(Ok(())) => false,
                 Ok(Err(fs::TryLockError::WouldBlock)) => true,
-                Err(gone) if gone.kind() == io::ErrorKind::NotFound => false,
                 Ok(Err(fs::TryLockError::Error(error))) | Err(error) => panic!(
                     "premise: the lock probe tells whether {} holds a lock: {error}",
                     path.display()
