@@ -2074,3 +2074,151 @@ fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading(
         }
     }
 }
+
+/// A storage of `units` payload units whose charge is nine units, with no watermarks, holding one object for
+/// each entry of `sizes`, key `n + 1` for entry `n`, of that many units, placed from unit zero in the order
+/// of their publication; and the objects' identities in that order.
+fn nine_unit_charge(units: usize, sizes: &[usize]) -> (Storage<TestPlatform>, Vec<AllocationId>) {
+    let unit = crate::storage::IO_UNIT;
+    let storage = super::maintain_tests::storage_arena(units, None, 9 * unit - 1024, 1, 0, 40);
+    let mut ids = Vec::new();
+    let mut start = 0;
+    for (n, &size) in sizes.iter().enumerate() {
+        let body = vec![0; (size - 1) * unit + 100];
+        let id = super::lookup_tests::publish(&storage, key(n as u8 + 1), DEADLINE, &body);
+        let held = storage
+            .live_pool()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .tables()
+            .held(id.slot_index());
+        let super::held::Held::Direct(locator) = held else {
+            panic!("premise: object {n} holds one extent");
+        };
+        assert_eq!(
+            (locator.start_unit(), locator.len_units() as usize),
+            (start, size),
+            "premise: object {n} stands behind the ones published ahead of it"
+        );
+        start += size as u64;
+        ids.push(id);
+    }
+    (storage, ids)
+}
+
+fn evicted(report: &EvictReport) -> AllocationId {
+    match report.commit {
+        Some(Commit::Evicted { victim, .. }) => victim,
+        other => panic!("expected an eviction, got {other:?}"),
+    }
+}
+
+/// Invalidates the keys `first..=last` and returns their extents to the allocator.
+fn vacate(storage: &Storage<TestPlatform>, first: u8, last: u8) {
+    for n in first..=last {
+        super::attempt_tests::invalidate(storage, &key(n)).unwrap();
+    }
+    drain(storage);
+}
+
+/// Twelve objects fill units 0 to 12 of 31, one unit each but the eleventh, which holds units 10 and 11,
+/// and the 18 units behind them are two whole charges of nine. Keys 3 to 10 leave, so units 2 to 9 stand
+/// free, eight units between key 2 in unit 1 and key 11.
+fn eight_free_between_a_unit_and_two() -> (Storage<TestPlatform>, Vec<AllocationId>) {
+    let (storage, ids) = nine_unit_charge(31, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1]);
+    vacate(&storage, 3, 10);
+    (storage, ids)
+}
+
+/// SIEVE's victim is key 1, whose return frees unit 0 beside the held unit 1 and completes no charge. Key
+/// 2 is the next member: its return joins its unit with the eight free ones into a charge of nine, nine
+/// placeable units for one unit. The step takes key 2 and rests the hand on key 1. Once that unit has
+/// returned, nine units stand free: key 1's return makes ten, which hold the same one charge, and so does
+/// the return of key 11, so the next step takes SIEVE's victim.
+#[test]
+fn a_member_whose_return_completes_a_charge_is_taken_ahead_of_sieve_s_victim_and_the_hand_rests_on_that_victim()
+ {
+    let (storage, ids) = eight_free_between_a_unit_and_two();
+    let report = evict(&storage);
+    assert_eq!(
+        (
+            evicted(&report),
+            report.joined,
+            report.visited,
+            super::policy_tests::hand(&storage)
+        ),
+        (ids[1], true, 2, ids[0].slot_index() as u32),
+        "key 2's return completes a charge: {report:?}"
+    );
+    drain(&storage);
+    let report = evict(&storage);
+    assert_eq!(
+        (evicted(&report), report.joined),
+        (ids[0], false),
+        "nine free units are one whole charge, so no return completes another: {report:?}"
+    );
+}
+
+/// The same scene with key 2 read once. Its visited bit keeps it out of the choice, and key 11 behind it
+/// would free the same charge of nine for its two units, below eight placeable units a unit. The read
+/// ends in front of key 12, the newest. The step takes SIEVE's victim and clears no bit.
+#[test]
+fn a_read_member_and_a_member_of_two_units_that_would_complete_a_charge_both_stay() {
+    let (storage, ids) = eight_free_between_a_unit_and_two();
+    let mut reader = storage.register().unwrap();
+    drop(lookup(&mut reader, &key(2), RETRIES).unwrap());
+    let report = evict(&storage);
+    assert_eq!(
+        (
+            evicted(&report),
+            report.joined,
+            report.cleared,
+            report.visited
+        ),
+        (ids[0], false, 0, 3),
+        "{report:?}"
+    );
+    let word = storage.live_pool().unwrap().word(ids[1].slot_index());
+    assert_ne!(
+        word & super::word::VISITED,
+        0,
+        "the choice cleared a visited bit"
+    );
+}
+
+/// Nine one-unit objects fill units 0 to 8 of 35, so 26 units stand free behind the newest: two charges of
+/// nine and eight units over. The newest member's return would complete a third charge, and the newest
+/// member is the one the choice never takes: the step reads the seven members in front of it and takes
+/// SIEVE's victim.
+#[test]
+fn the_newest_member_is_not_taken_for_the_charge_its_own_placement_split() {
+    let (storage, ids) = nine_unit_charge(35, &[1; 9]);
+    let report = evict(&storage);
+    assert_eq!(
+        (evicted(&report), report.joined, report.visited),
+        (ids[0], false, 8),
+        "{report:?}"
+    );
+}
+
+/// Twenty one-unit objects fill units 0 to 19 of 38, and keys 11 to 18 leave, so key 10 stands in front of
+/// eight free units. From key 1 it is the ninth member past SIEVE's victim: the step reads eight members
+/// and takes its victim. From key 2 it is the eighth: the next step takes it.
+#[test]
+fn a_member_past_the_eighth_read_is_not_taken_and_the_eighth_is() {
+    let (storage, ids) = nine_unit_charge(38, &[1; 20]);
+    vacate(&storage, 11, 18);
+    let report = evict(&storage);
+    assert_eq!(
+        (evicted(&report), report.joined, report.visited),
+        (ids[0], false, 9),
+        "{report:?}"
+    );
+    let report = evict(&storage);
+    assert_eq!(
+        (evicted(&report), report.joined, report.visited),
+        (ids[9], true, 9),
+        "{report:?}"
+    );
+}

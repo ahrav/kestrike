@@ -33,6 +33,24 @@
 //! the clean reserve `R` plus the escrow `U` of units promised to builders,
 //! and some detached extent waits for readers.
 //!
+//! Join choice. On a volume whose charge `c` is above one unit, a step whose
+//! SIEVE victim holds one extent and fits the retired allowance at once asks
+//! whether that victim's return would add a placeable unit. When it would
+//! not, the step reads up to [`JOIN_LOOKAHEAD`] members past the hand, with
+//! no clear and no detach, ending in front of the head, and takes the first
+//! candidate among them that holds one extent, fits the allowance and whose
+//! return would join the free runs beside it into whole charges of at least
+//! [`JOIN_LEVERAGE`] placeable units for each unit it holds, beyond the
+//! charges of its own extent. The hand rests on SIEVE's victim, which the
+//! next step examines first. Headroom counts placeable units, whole charges
+//! of free runs, so a victim whose return completes none leaves the volume
+//! as short as it was; the choice orders the members that SIEVE would evict
+//! next by what their return adds to that count, as a collector takes first
+//! the region with the most garbage (Detlefs et al., *Garbage-First Garbage
+//! Collection*, ISMM 2004). It takes no visited member, no held
+//! one and not the newest, and it reads the bitmap as it stands, so an
+//! extent in flight beside a candidate counts as held.
+//!
 //! Commit. After the pool gate is released, exact removal of the copied
 //! identity under the shard gate, routed from the copied fingerprint without
 //! a hash pass, refusing a victim whose fingerprint has a current,
@@ -95,6 +113,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use super::allocation::{AllocationId, RetireOutcome};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
+use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
@@ -127,6 +146,16 @@ pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
 const MARK_TRY: usize = 2;
+
+/// Members a step reads past the hand for a candidate whose return completes
+/// a whole charge; each one read costs a visit.
+pub(crate) const JOIN_LOOKAHEAD: usize = 8;
+
+/// Placeable units the join of a candidate's return must complete for each
+/// unit the candidate holds, before the step takes it ahead of SIEVE's
+/// victim. Below it a member of many units is taken for the one charge that
+/// its own placement split.
+pub(crate) const JOIN_LEVERAGE: u64 = 8;
 
 /// Why an eviction step did nothing at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +256,9 @@ pub(crate) struct EvictReport {
     /// first refused candidate. Each costs one comparison.
     pub priced: usize,
     pub hand_gate: Option<GateError>,
+    /// The victim is a candidate behind SIEVE's own, taken because its
+    /// return joins the free runs beside its extent into a whole charge.
+    pub joined: bool,
     /// Units the chosen candidate's extents hold, read under the selection
     /// hold; zero when selection chose none.
     pub units: usize,
@@ -316,6 +348,13 @@ impl<P: Platform> Storage<P> {
                 &mut report,
                 &mut ahead,
             );
+            let chosen = match chosen {
+                Some(first) if report.passed_over == 0 && report.priced == 0 => {
+                    let peeks = JOIN_LOOKAHEAD.min(visits.saturating_sub(report.visited));
+                    Some(joining(tables, live, first, peeks, &mut report, &mut ahead))
+                }
+                chosen => chosen,
+            };
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
@@ -735,6 +774,78 @@ fn select_within_allowance(
     tables.queue().set_hand(hand);
     *ahead = hand;
     None
+}
+
+/// Garbage-first by a bounded choice, for a volume whose charge `c` is above
+/// one unit. `first` is the victim SIEVE chose, and the hand rests past it.
+/// `first` stays the victim when it holds an extent sequence, which this
+/// choice does not price, or when the return of its one extent would add
+/// a placeable unit. Otherwise `joining` reads up to `peeks` members from
+/// the hand toward the head, with no clear and no detach, and takes the
+/// first candidate among them that holds one extent, fits the retired
+/// allowance and whose return would join the free runs beside it into
+/// whole charges of at least [`JOIN_LEVERAGE`] placeable units for each
+/// unit it holds, beyond the whole charges of its own extent. The hand then
+/// rests on `first`, which the next step examines first, so `first` and the
+/// members between keep their place and their clear visited bit, and a
+/// member is passed over only for one whose return frees a whole charge at
+/// an eighth of its units or less. The read ends in front of the head and
+/// does not wrap to the tail: the charge beside the newest member is the one
+/// its own placement split, and a step that took that member would undo
+/// each publication that splits a charge while the hand stands near the
+/// head. Each member read counts one visit; the bitmap words the gains read
+/// are not counted.
+#[inline(never)]
+fn joining(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    first: Victim,
+    peeks: usize,
+    report: &mut EvictReport,
+    ahead: &mut u32,
+) -> Victim {
+    if peeks == 0 || !tables.extents().joins_complete_charges() {
+        return first;
+    }
+    let own = first.id.slot().0;
+    let Held::Direct(held) = tables.held(own) else {
+        return first;
+    };
+    if tables.extents().return_gain(held).0 > 0 {
+        return first;
+    }
+    let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+    let records = live.records();
+    let mut at = tables.queue().start();
+    for _ in 0..peeks {
+        if at == POLICY_NONE || at as usize == own {
+            break;
+        }
+        let slot = at as usize;
+        let record = &records[slot];
+        let newer = record.prev();
+        if newer == POLICY_NONE {
+            break;
+        }
+        let current = record.ident.load(Ordering::Relaxed);
+        report.visited += 1;
+        if candidate(current)
+            && let Held::Direct(locator) = tables.held(slot)
+        {
+            let (gain, whole) = tables.extents().return_gain(locator);
+            let units = u64::from(locator.len_units());
+            if gain - whole >= JOIN_LEVERAGE * units && room.is_some_and(|room| units <= room) {
+                report.units = units as usize;
+                report.joined = true;
+                tables.queue().set_hand(own as u32);
+                *ahead = own as u32;
+                prefetch_after_selection(tables, live, slot, own as u32);
+                return Victim::read(live, slot, word::incarnation(current));
+            }
+        }
+        at = newer;
+    }
+    first
 }
 
 /// Pricing one member against the retired allowance costs one comparison.
