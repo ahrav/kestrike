@@ -1593,6 +1593,7 @@ fn the_status_builder_gives_the_wave_halted_row() {
             halt: None,
             abandoned: Vec::new(),
             abandoned_omitted: 0,
+            abandoned_rows: 0,
             release: None,
         });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
@@ -1635,6 +1636,7 @@ fn the_status_builder_gives_the_wave_held_row() {
             halt: None,
             abandoned: Vec::new(),
             abandoned_omitted: 0,
+            abandoned_rows: 0,
             release: None,
         });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();

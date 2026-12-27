@@ -6,7 +6,7 @@
 //!   `None` when the tick holds no fresh report of the operation's host. [`GateReading::abandoned`] lists the
 //!   same unspent abandoned actions as [`Gate::abandoned`].
 
-use super::{Action, Gate, Observation, Progress, Reason, State};
+use super::{Action, Gate, Observation, Progress, Reason, State, load};
 use crate::failover::records::Host;
 use crate::failover::report::ExitOperation;
 use crate::failover::rollout::grade::{admitted_entries, in_progress, records, target};
@@ -65,6 +65,7 @@ pub struct GateReading {
     pub abandoned: Vec<Abandoned>,
     /// The count of abandoned operations that can still run and precede `abandoned`.
     pub abandoned_omitted: usize,
+    pub abandoned_rows: usize,
     pub release: Option<Installed>,
 }
 
@@ -132,6 +133,7 @@ impl Gate {
             halt: self.halt,
             abandoned,
             abandoned_omitted,
+            abandoned_rows: load(&self.actions).1,
             release,
         }
     }

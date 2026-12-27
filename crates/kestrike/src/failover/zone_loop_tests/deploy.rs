@@ -1135,6 +1135,7 @@ fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_ti
         halt: None,
         abandoned: Vec::new(),
         abandoned_omitted: 0,
+        abandoned_rows: 0,
         release: None,
     };
     let record = zone.record();
@@ -1190,6 +1191,7 @@ fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_ti
             exiting: Some(true),
         }],
         abandoned_omitted: 0,
+        abandoned_rows: 1,
         release: Some(Installed {
             release: 1,
             target: NEW,
@@ -8232,6 +8234,7 @@ fn a_whole_survey_ahead_of_the_first_deploy_phase_publishes_the_gate_as_it_stand
         halt: None,
         abandoned: Vec::new(),
         abandoned_omitted: 0,
+        abandoned_rows: 0,
         release: None,
     };
     assert_eq!(survey.status().gate, Some(standing));
