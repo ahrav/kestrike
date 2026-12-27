@@ -1606,6 +1606,29 @@ fn posture_selection_admits_exactly_the_two_supported_combinations() {
     }
 }
 
+/// What a start reads ahead of its environment is its port's two readings,
+/// each as the port gives it: every pair of the three readings of each,
+/// the unreadable one among them, comes back as it was set. The port's
+/// address mode stays undecided, as ahead of an environment.
+///
+/// The case rejects a read that gives an unreadable observation as a
+/// definite one, or one observation in the other's place.
+#[test]
+fn the_start_s_first_read_gives_each_of_the_port_s_two_readings_as_read() {
+    let readings = [None, Some(false), Some(true)];
+    for guest_iommu in readings {
+        for vfio_no_iommu in readings {
+            let fake = Fake::iommu();
+            fake.observe(IovaMode::Undecided, guest_iommu, vfio_no_iommu);
+            let set = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+            };
+            assert_eq!(DmaObserved::read(&fake), set);
+        }
+    }
+}
+
 #[test]
 fn a_failed_undo_step_names_the_step_and_keeps_the_arena_held() {
     for (call, done) in [(Call::SpdkUnregister, 3), (Call::ExtmemUnregister, 5)] {
