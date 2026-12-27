@@ -857,12 +857,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     found = true;
                 }
                 Ok(None) if follows || found || lapped => break,
-                // At the end of the scan past `page_after`, a job holding only due `page_waiting` requests resumes
-                // at the lowest page in the same turn. An empty job resumes there next turn.
                 Ok(None) => {
                     self.page_after = None;
                     lapped = true;
-                    if requests.is_empty() {
+                    let due = self.page_until.first().is_some_and(|&until| until <= now);
+                    if requests.is_empty() && !due {
                         break;
                     }
                 }

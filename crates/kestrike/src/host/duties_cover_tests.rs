@@ -710,7 +710,7 @@ fn a_page_throttled_ten_times_in_a_row_waits_alone_while_another_page_is_acknowl
     });
 }
 
-fn throttled_without_end(lowest: bool) {
+fn throttled_without_end(lowest: bool, after: usize) {
     staged(|mut stage| {
         let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
         let store = stage.store.clone();
@@ -734,7 +734,7 @@ fn throttled_without_end(lowest: bool) {
                     hold(owner, held);
                     slow = Some((held, commits(&store, stuck)));
                 }
-                if writes == 3 && other.is_none() {
+                if writes == after && other.is_none() {
                     let held = entry(key_on(free, pages, 0));
                     hold(owner, held);
                     other = Some((held, now, commits(&store, free)));
@@ -768,14 +768,15 @@ fn throttled_without_end(lowest: bool) {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        assert!(writes >= 4, "{writes} writes of the throttled page");
+        assert!(writes > after, "{writes} writes of the throttled page");
     });
 }
 
 #[test]
 fn a_page_throttled_without_end_leaves_the_next_page_job_to_an_entry_of_another_page() {
-    throttled_without_end(true);
-    throttled_without_end(false);
+    throttled_without_end(true, 3);
+    throttled_without_end(false, 3);
+    throttled_without_end(false, 1);
 }
 
 /// One page job carries a throttled write of page 0 and a write of the last page whose outcome is unknown. The
