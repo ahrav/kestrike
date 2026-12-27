@@ -743,20 +743,7 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: matches!(
-                error,
-                StoreError::Throttled
-                    | StoreError::Absent
-                    | StoreError::Codec(_)
-                    | StoreError::Successor(_)
-                    | StoreError::Flip(_)
-                    | StoreError::Stale(_)
-                    | StoreError::AttemptsExhausted
-                    | StoreError::Regression(_)
-                    | StoreError::Withdrawn
-                    | StoreError::Namespace
-            )
-            .then_some(own),
+            flip: confirm_flips(&error).then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
@@ -802,6 +789,22 @@ fn uncommitted(error: &StoreError) -> bool {
     matches!(
         error,
         StoreError::Refused(Refusal::Condition | Refusal::Unsent)
+    )
+}
+
+fn confirm_flips(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Throttled
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Regression(_)
+            | StoreError::Withdrawn
+            | StoreError::Namespace
     )
 }
 

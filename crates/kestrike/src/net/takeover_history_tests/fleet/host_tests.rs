@@ -14880,7 +14880,7 @@ pub(super) fn declared(root: u64, holds: Holds, defect: Option<&'static str>) ->
 }
 
 /// The owner changes each shard's record history commits, in shard order.
-fn shard_owner_changes(report: &Report) -> Vec<u32> {
+pub(super) fn shard_owner_changes(report: &Report) -> Vec<u32> {
     (report.evidence.histories.iter())
         .map(|(_, versions)| owner_changes(versions))
         .collect()
