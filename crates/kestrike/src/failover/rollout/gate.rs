@@ -5447,20 +5447,34 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 }
 
 /// For each family, the first flag requires the running build to read every version the target writes, and the
-/// second requires the target to read every version the running build writes.
-pub(super) const OWN: [(Family, bool, bool); 8] = [
-    (Family::ShardRecord, true, true),
-    (Family::VolumeRecord, true, true),
-    (Family::CoveragePage, true, false),
-    (Family::Report, true, false),
-    (Family::Request, false, true),
-    (Family::AttachmentEra, true, false),
-    (Family::TakeoverFence, false, true),
-    (Family::WaveGrade, false, true),
-];
+/// second requires the target to read every version the running build writes. A new family compiles only with
+/// its two flags.
+pub(super) const fn own(family: Family) -> (bool, bool) {
+    match family {
+        Family::ShardRecord | Family::VolumeRecord => (true, true),
+        Family::CoveragePage | Family::Report | Family::AttachmentEra => (true, false),
+        Family::Request | Family::TakeoverFence | Family::WaveGrade => (false, true),
+        Family::Census
+        | Family::Receipt
+        | Family::HostRecord
+        | Family::Activation
+        | Family::RecordHeader
+        | Family::RecoveryBlock
+        | Family::CheckpointUnit
+        | Family::Watermark
+        | Family::Assignment
+        | Family::Frame
+        | Family::ClockContract
+        | Family::Mappings
+        | Family::Link
+        | Family::Heartbeat
+        | Family::Probe => (false, false),
+    }
+}
 
 /// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
-/// each row of [`OWN`] in the directions the row marks.
+/// each family in the directions that [`own`] marks. The gate reports the first incompatible family in
+/// [`Family::ALL`].
 fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
     let digest = release.target;
     let target = release.formats(&digest).ok_or((Reason::Digest, None))?;
@@ -5468,17 +5482,18 @@ fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
     if super::tests::planted(super::tests::Plant::OwnBuildUnread) {
         return Ok(());
     }
-    let own = FormatSet::current();
+    let current = FormatSet::current();
     let unread = |detail: Detail| Err((Reason::Incompatible, Some(detail)));
-    for (family, reads, writes) in OWN {
+    for family in Family::ALL {
+        let (reads, writes) = own(family);
         #[cfg(test)]
         if super::tests::planted(super::tests::Plant::OwnRowOut(family)) {
             continue;
         }
-        if reads && !own.reads(target, family) {
+        if reads && !current.reads(target, family) {
             return unread(Detail::OwnReads { family });
         }
-        if writes && !target.reads(&own, family) {
+        if writes && !target.reads(&current, family) {
             return unread(Detail::OwnWrites { family, digest });
         }
     }

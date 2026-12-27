@@ -161,6 +161,11 @@ fn each_command_reads_each_row_in_its_directions_to_the_ends_of_its_ranges() {
     let mut rows = vec![
         ("reports at the low end", seals(low, low), None),
         ("reports at the high end", seals(high, high), None),
+        (
+            "reports at the high end under a reader of that end alone",
+            row(report, (high, high), (high, high)),
+            None,
+        ),
         ("reports over the whole range", seals(low, high), None),
         ("reports one below", seals(low - 1, low - 1), reads(report)),
         (
@@ -504,7 +509,8 @@ const TAKEN: &str = "a target that one row of the gate's own comparison refuses 
 fn control_a_row_taken_out_admits_the_target_that_this_row_alone_refuses() {
     let rows = refused_by_one_row();
     let families: Vec<Family> = rows.iter().map(|row| row.0).collect();
-    let table = crate::failover::rollout::gate::OWN.map(|row| row.0);
+    let compared = |family: &Family| crate::failover::rollout::gate::own(*family) != (false, false);
+    let table: Vec<Family> = Family::ALL.into_iter().filter(compared).collect();
     assert_eq!(families, table, "one refused target for each row");
     for (family, listed, detail) in rows {
         for (command, kind) in commands() {
@@ -516,8 +522,8 @@ fn control_a_row_taken_out_admits_the_target_that_this_row_alone_refuses() {
                 ["a target that one row of the gate's own comparison refuses was admitted"],
                 "{kind}: {family:?}"
             );
-            for other in table.into_iter().filter(|other| *other != family) {
-                let kept = with_plant(Plant::OwnRowOut(other), failures);
+            for other in table.iter().filter(|other| **other != family) {
+                let kept = with_plant(Plant::OwnRowOut(*other), failures);
                 assert_eq!(kept, Vec::<&str>::new(), "{kind}: {family:?}, {other:?}");
             }
         }
@@ -558,6 +564,12 @@ fn a_release_lists_one_set_for_its_target_ahead_of_the_comparison_of_the_gate_s_
         (
             "one unread set twice",
             vec![(OLD, present), (NEW, above), (NEW, above)],
+            unread,
+            own_reads(),
+        ),
+        (
+            "the target's unread set and none for the hosts' build",
+            vec![(NEW, above)],
             unread,
             own_reads(),
         ),
