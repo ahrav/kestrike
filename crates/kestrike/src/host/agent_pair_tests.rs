@@ -4,11 +4,13 @@ use super::{
 };
 use crate::failover::detect::host::Reading;
 use crate::failover::detect::tests::{DECLARED, SILENT, bounds, clock};
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
 use crate::failover::sim::host;
 use crate::host::HostGate;
-use crate::host::link::Inbound;
+use crate::host::link::tests::run;
+use crate::host::link::{Inbound, Status};
+use crate::net::ownership::ActivatedEpoch;
 
 const PEER: u64 = 11;
 const WINDOWS: u64 = 120;
@@ -192,25 +194,53 @@ fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
 }
 
 fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize, usize) {
-    publishing(first_holds, (second, u64::MAX), cut)
+    let owned = Owned {
+        second: &|_| Some(status(2, second)),
+        bumped: None,
+        grace: None,
+    };
+    let (failed, second) = publishing(first_holds, &owned, cut);
+    (failed, second.len())
+}
+
+struct Owned<'a> {
+    second: &'a dyn Fn(u64) -> Option<Status>,
+    bumped: Option<u64>,
+    grace: Option<u64>,
 }
 
 fn publishing(
     first_holds: bool,
-    (second, until): (Phase, u64),
+    owned: &Owned<'_>,
     cut: std::ops::Range<u64>,
-) -> (usize, usize) {
+) -> (usize, Vec<u64>) {
     let records = [record(1, PEER, Some(OWN)), record(2, PEER, Some(OWN))];
+    let bumped = [
+        records[0],
+        ShardRecord {
+            attempts: records[1].attempts + 1,
+            ..records[1]
+        },
+    ];
     let placement = placement();
-    let synced = Synced {
-        records: &records,
-        placement: &placement,
+    let synced = |now: u64| {
+        let records = match Some(now) == owned.bumped {
+            true => &bumped,
+            false => &records,
+        };
+        (now == 0 || Some(now) == owned.bumped).then_some(Synced {
+            records,
+            placement: &placement,
+        })
     };
     let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
     let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);
     owner.set_stale(30);
+    if let Some(grace) = owned.grace {
+        owner.set_restart_grace(grace);
+    }
     let mut inbound: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
-    let mut sent = [0, 0];
+    let (mut failed, mut second) = (0, Vec::new());
     for now in (0..=WINDOWS * 10).step_by(10) {
         let reading = if first_holds {
             DECLARED
@@ -225,14 +255,17 @@ fn publishing(
                 statuses: &[status(1, Phase::Standby), status(2, Phase::Standby)],
                 heartbeats: &slices(&beats),
                 probes: &slices(&replies),
-                sync: (now == 0).then_some(synced),
+                sync: synced(now),
                 clock: clock(now),
                 ..Inputs::NONE
             },
         );
         for (volume, message) in &out.messages {
             if matches!(message, Inbound::Nominate(_)) {
-                sent[usize::from(*volume == records[1].active)] += 1;
+                match *volume == records[1].active {
+                    true => second.push(now),
+                    false => failed += 1,
+                }
             }
         }
         let to_owner = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(PEER));
@@ -242,14 +275,16 @@ fn publishing(
         } else {
             Phase::Serving
         };
-        let statuses = [status(1, first), status(2, second)];
+        let statuses: Vec<Status> = (std::iter::once(status(1, first)))
+            .chain((owned.second)(now))
+            .collect();
         let beats = std::mem::take(&mut inbound[1]);
         let out = owner.turn(
             now,
             Inputs {
-                statuses: &statuses[..if now < until { 2 } else { 1 }],
+                statuses: &statuses,
                 heartbeats: &slices(&beats),
-                sync: (now == 0).then_some(synced),
+                sync: synced(now),
                 clock: clock(now),
                 ..Inputs::NONE
             },
@@ -258,7 +293,7 @@ fn publishing(
         let to_standby = (out.heartbeats.into_iter()).filter(|(to, _)| heard && *to == host(OWN));
         inbound[0].extend(to_standby.map(|(_, bytes)| bytes));
     }
-    (sent[0], sent[1])
+    (failed, second)
 }
 
 fn cut_off(first_holds: bool, cut: std::ops::Range<u64>) -> (usize, usize) {
@@ -482,16 +517,83 @@ fn a_shard_that_still_loads_beside_a_held_one_is_nominated_with_it() {
     }
 }
 
+const GRACE: u64 = 400;
+const NONE: [u64; 0] = [];
+
+fn kept(second: &dyn Fn(u64) -> Option<Status>, bumped: Option<u64>) -> Vec<u64> {
+    let owned = Owned {
+        second,
+        bumped,
+        grace: Some(GRACE),
+    };
+    let (failed, second) = publishing(true, &owned, 0..0);
+    assert!(failed > 0, "the held shard is nominated");
+    second
+}
+
 #[test]
-fn a_served_shard_whose_status_goes_stale_leaves_the_heartbeat_and_is_nominated() {
-    let (failed, listed) = publishing(true, (Phase::Serving, u64::MAX), 0..0);
+fn a_served_shard_of_a_declared_owner_stays_listed_for_one_restart_grace_behind_its_last_status() {
+    let serving = || status(2, Phase::Serving);
+    assert_eq!(kept(&|_| Some(serving()), None), NONE, "every window");
+    let late = |now: u64| (!(300..370).contains(&now)).then(serving);
+    assert_eq!(kept(&late, None), NONE, "a status seven windows late");
+    let stops = |now: u64| (now < 300).then(serving);
+    let nominated = kept(&stops, None);
     assert!(
-        failed > 0 && listed == 0,
-        "a status in every window: {failed} {listed}"
+        matches!(nominated.first(), Some(&at) if at >= 690),
+        "the last status arrives at 290 behind the turn of 280 with a Report 7 old, the heartbeat of 680 is the \
+         first whose Report age passes 400, and the standby admits it at 690: {nominated:?}"
     );
-    let (failed, stale) = publishing(true, (Phase::Serving, 300), 0..0);
+}
+
+#[test]
+fn a_shard_of_a_declared_owner_whose_process_starts_again_stays_listed_until_it_serves_or_the_grace_ends()
+ {
+    let serving = status(2, Phase::Serving);
+    let next = |phase: Phase| Status::idle(serving.shard, serving.volume, run(12), phase);
+    let (generation, _) = serving.tenure.unwrap();
+    let again = Status {
+        tenure: Some((generation, ActivatedEpoch::new(6).unwrap())),
+        ..next(Phase::Serving)
+    };
+    let again = Status {
+        report_age_us: serving.report_age_us,
+        ..again
+    };
+    let returns = |now: u64| {
+        Some(match now {
+            ..300 => serving,
+            300..400 => next(Phase::Starting),
+            _ => again,
+        })
+    };
+    assert_eq!(
+        kept(&returns, Some(330)),
+        NONE,
+        "it serves again ten windows on, behind its bump of E"
+    );
+    let loads = |now: u64| {
+        Some(if now < 300 {
+            serving
+        } else {
+            next(Phase::Starting)
+        })
+    };
+    let nominated = kept(&loads, Some(330));
     assert!(
-        failed > 0 && stale > 0,
-        "no status behind window 30, stale three windows on: {failed} {stale}"
+        matches!(nominated.first(), Some(&at) if at >= 690),
+        "a start that never serves leaves the heartbeat of 680: {nominated:?}"
+    );
+    let holds = |now: u64| {
+        Some(match now {
+            ..300 => serving,
+            300..330 => next(Phase::Starting),
+            _ => next(Phase::Held),
+        })
+    };
+    let nominated = kept(&holds, None);
+    assert!(
+        matches!(nominated.first(), Some(&at) if at <= 400),
+        "a start that holds leaves the heartbeat of 330: {nominated:?}"
     );
 }

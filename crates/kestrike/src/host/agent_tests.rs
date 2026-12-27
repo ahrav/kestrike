@@ -493,6 +493,50 @@ fn a_heartbeat_dates_a_status_from_the_turn_before_the_one_that_received_it() {
     assert!(beat_to(&stale, 11).1.is_empty());
 }
 
+#[test]
+fn an_unhealthy_heartbeat_lists_a_tenure_until_its_last_report_is_one_restart_grace_old() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let listed = |first: Phase, later: Option<Phase>, now: u64| {
+        let served = status(2, Phase::Serving);
+        let mut agent = synced(&records, &[status(1, first), served]);
+        if let Some(phase) = later {
+            let next = Status::idle(served.shard, served.volume, run(12), phase);
+            let out = agent.turn(
+                H,
+                Inputs {
+                    statuses: &[next],
+                    clock: clock(H),
+                    ..Inputs::NONE
+                },
+            );
+            assert!(out.refused.is_empty(), "{:?}", out.refused);
+        }
+        let (header, entries) = beat_to(&at(&mut agent, now, &[]), 11);
+        assert_eq!(header.healthy, first == Phase::Serving);
+        let of = |e: &beat::Entry| (e.shard.get(), e.epoch.get(), e.report_age_us);
+        entries.iter().map(of).collect::<Vec<_>>()
+    };
+    let grace = RESTART_GRACE_US;
+    assert_eq!(
+        listed(Phase::Held, None, grace - 7),
+        [(2, 4, grace)],
+        "a status far past the staleness bound whose Report, 7 old at time 0, is one grace old"
+    );
+    assert_eq!(listed(Phase::Held, None, grace - 6), []);
+    assert_eq!(
+        listed(Phase::Held, Some(Phase::Starting), 2 * H),
+        [(2, 4, 7 + 2 * H)],
+        "the next incarnation names no tenure, and the entry keeps the served one at its Report's age"
+    );
+    assert_eq!(listed(Phase::Held, Some(Phase::Held), 2 * H), []);
+    assert_eq!(listed(Phase::Held, Some(Phase::Parked), 2 * H), []);
+    assert_eq!(
+        listed(Phase::Serving, Some(Phase::Starting), 2 * H),
+        [(1, 4, 7 + 2 * H)],
+        "a healthy heartbeat lists the fresh statuses' own tenures"
+    );
+}
+
 fn health(records: &[ShardRecord], statuses: &[Status], silent_for: u64) -> bool {
     let mut agent = synced(records, statuses);
     let out = at(&mut agent, silent_for.max(H), &[]);
@@ -6892,7 +6936,7 @@ fn declared_owner_s_listing_and_nominations(
 #[test]
 fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_standbys_nomination() {
     let superseded = ShardRecord {
-        attempts: 3,
+        attempts: 4,
         ..record(4, 11, Some(OWN))
     };
     let records = [

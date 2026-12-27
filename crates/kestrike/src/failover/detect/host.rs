@@ -768,11 +768,19 @@ impl Watch {
         if !header.healthy {
             let host = p.host;
             for t in self.targets.iter_mut().filter(|t| t.target.owner == host) {
+                let before = t.target.attempts.checked_sub(1);
+                let before = before.and_then(|attempts| {
+                    held_tenure(Target {
+                        attempts,
+                        ..t.target
+                    })
+                });
                 let tenure = held_tenure(t.target);
                 t.listed = tenure.is_some_and(|tenure| {
                     entries.clone().any(|e| {
+                        let named = (e.generation, e.epoch);
                         e.shard == t.shard
-                            && (e.generation, e.epoch) == tenure
+                            && (named == tenure || Some(named) == before)
                             && e.volume == VolumeState::Active
                             && e.report_age_us <= OWNER_REPORT_US
                     })

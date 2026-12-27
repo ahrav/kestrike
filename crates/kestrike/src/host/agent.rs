@@ -246,6 +246,18 @@ struct Received {
     /// The process published the status after the agent's previous turn. This field records that turn's timestamp,
     /// or zero on the agent's first turn.
     published_after: u64,
+    /// The row retains the volume's latest qualifying Report metadata. A status qualifies when its phase differs
+    /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
+    reported: Option<Reported>,
+}
+
+/// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
+/// arrived.
+#[derive(Debug, Clone, Copy)]
+struct Reported {
+    tenure: (ShardGeneration, ActivatedEpoch),
+    age_us: u64,
+    published_after: u64,
 }
 
 impl Received {
@@ -935,10 +947,20 @@ impl Agent {
                 };
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
+            let activated =
+                (taken.tenure).filter(|(_, a)| a.is_activated() && taken.phase != Phase::Standby);
+            let own = activated
+                .zip(taken.report_age_us)
+                .map(|(tenure, age_us)| Reported {
+                    tenure,
+                    age_us,
+                    published_after: self.turned_at,
+                });
             let received = Received {
                 status: taken,
                 at: now,
                 published_after: self.turned_at,
+                reported: own.or(row.as_ref().and_then(|kept| kept.reported)),
             };
             match row {
                 Some(kept) => *kept = received,
@@ -1093,8 +1115,7 @@ impl Agent {
             (self.unreported.iter()).any(|&(.., since)| now.saturating_sub(since) > grace);
         let quiet = |kept: &Received| {
             let status = &kept.status;
-            let held = status.phase == Phase::Held
-                || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
+            let held = Self::holds(status);
             let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
                 && !Self::unheld_park(status);
             let silent = now.saturating_sub(kept.at) > grace && !exempt;
@@ -1111,6 +1132,11 @@ impl Agent {
 
     fn grace(&self) -> u64 {
         self.grace_us
+    }
+
+    fn holds(status: &Status) -> bool {
+        status.phase == Phase::Held
+            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving)
     }
 
     fn unheld_park(status: &Status) -> bool {
@@ -1211,17 +1237,26 @@ impl Agent {
         }
     }
 
-    /// The heartbeat entry of `received` at `now`, when it holds an activated tenure. The entry's Report and read
-    /// ages grow by the time since [`Received::published_after`]. That span covers the status's wait for the agent's
-    /// turn and its time in the agent's table, so each age is at least the status's age plus the time since its
-    /// publication.
-    fn entry(&self, received: &Received, now: u64) -> Option<Entry> {
+    fn entry(&self, received: &Received, now: u64, healthy: bool) -> Option<Entry> {
         let status = &received.status;
         let waited = now.saturating_sub(received.published_after);
         if status.phase == Phase::Standby {
             return None;
         }
-        let (generation, epoch) = status.tenure.filter(|(_, a)| a.is_activated())?;
+        let kept = !healthy && !Self::holds(status) && status.phase != Phase::Parked;
+        let ((generation, epoch), report_age_us) = match received.reported.filter(|_| kept) {
+            Some(last) => {
+                let since = now.saturating_sub(last.published_after);
+                (last.tenure, last.age_us.saturating_add(since))
+            }
+            None => {
+                let age = status.report_age_us;
+                (
+                    status.tenure.filter(|(_, a)| a.is_activated())?,
+                    age.map_or(u64::MAX, |age| age.saturating_add(waited)),
+                )
+            }
+        };
         // A tenure is retired when its own entry reads its volume from Retired on, or when the last sync names
         // another volume active for a shard this host still holds a role on.
         let displaced = (self.roles.iter())
@@ -1239,8 +1274,7 @@ impl Agent {
             } else {
                 VolumeState::Active
             },
-            report_age_us: (status.report_age_us)
-                .map_or(u64::MAX, |age| age.saturating_add(waited)),
+            report_age_us,
             read_age_us: status.read_age_us.map(|age| age.saturating_add(waited)),
         })
     }
@@ -1255,13 +1289,15 @@ impl Agent {
         let listed = |received: &&Received| {
             planted || (self.roles).contains(&(received.status.shard, received.status.volume))
         };
-        let fresh =
-            || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
         let grace = self.grace();
         let healthy = healthy && self.synced.is_some();
-        let entries: Vec<_> = (fresh().filter(listed))
-            .chain(fresh().filter(|received| !listed(received)))
-            .filter_map(|received| self.entry(received, now))
+        let rows = || {
+            (self.statuses.iter())
+                .filter(|received| !healthy || received.fresh_at(now, self.stale_us))
+        };
+        let entries: Vec<_> = (rows().filter(listed))
+            .chain(rows().filter(|received| !listed(received)))
+            .filter_map(|received| self.entry(received, now, healthy))
             .filter(|entry| healthy || entry.report_age_us <= grace)
             .take(beat::MAX_ENTRIES)
             .collect();
