@@ -9779,7 +9779,9 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
 /// is judged as the boot ID's own path, while the kernel follows the descriptor to the file it holds. Under the
 /// whole `proc` alone the cover rules pass the entry, and the rule's open of it with no magic link followed
 /// refuses it on the kernel's word. Under the admitted bind the cover rules refuse it first: the link's absolute
-/// text puts the lookup outside `proc`, which the bind does not answer for, and the entry is not opened. Each
+/// text puts the lookup outside `proc`, which the bind does not answer for, and the entry is not opened, as the
+/// count of the rule's calls shows in
+/// `an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered`. Each
 /// layout holds its own refusal by the error's text. The boot ID by its own path and through an ordinary link
 /// reads under both, an absent name and a name below a file pass as the kernel's own absence, and an entry
 /// under `sys` is not opened: the asset tag reads through the same kind of link.
@@ -9912,6 +9914,10 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// first call alone: read as an absence it would pass, by a second call that the kernel answers, and it is
 /// refused behind one call. `ENOENT` and `ENOTDIR` for a link to itself, whose plain lookup fails with `ELOOP`,
 /// are refused the same way: an error of the plain lookup other than absence vouches for nothing.
+///
+/// An entry that the cover rules refuse is not opened. The boot ID under a mount over it, and a descriptor link
+/// under the admitted bind, are each refused with the cover rules' text behind no call of `openat2`, with every
+/// call left to the kernel: a probe made ahead of the cover rules would be counted.
 #[test]
 fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered() {
     exact_child::run(
@@ -9919,6 +9925,7 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
         CHILD_DEADLINE,
         || {
             use std::os::unix::fs::MetadataExt;
+            const COVERED: &str = "a mount covers the entry";
             type Answer = Option<Result<i64, libc::c_int>>;
             type Shown = Result<Option<String>, io::ErrorKind>;
             let fixture = Fixture::new(4096);
@@ -10092,6 +10099,39 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                     (Err(io::ErrorKind::Other), 1),
                     "the probe of a name whose plain lookup fails with ELOOP, and its calls of openat2, \
                      the first answered error number {errno} and a second left to the kernel"
+                );
+            }
+            let held_boot = File::open(&boot).unwrap();
+            fs::create_dir(host.proc.join("held")).unwrap();
+            let link = host.proc.join("held/descriptor");
+            symlink(format!("/proc/self/fd/{}", held_boot.as_raw_fd()), &link).unwrap();
+            let over_boot =
+                "24 22 0:40 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n";
+            for (records, entry, what) in [
+                (over_boot, &boot, "the boot ID under a mount over it"),
+                (
+                    OWN_SYS_BIND,
+                    &link,
+                    "a descriptor link under the admitted bind",
+                ),
+            ] {
+                fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{records}"));
+                let mut asked = 0;
+                let shown = super::fixture::answered(
+                    &filter,
+                    || {
+                        let shown = host.kernel(entry).map(drop);
+                        shown.map_err(|refused| (refused.kind(), refused.to_string()))
+                    },
+                    |_call| {
+                        asked += 1;
+                        None
+                    },
+                );
+                assert_eq!(
+                    (shown, asked),
+                    (Err((io::ErrorKind::Other, COVERED.to_owned())), 0),
+                    "{what}, and the rule's calls of openat2, each left to the kernel"
                 );
             }
         },
