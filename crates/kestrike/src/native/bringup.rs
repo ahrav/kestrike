@@ -771,9 +771,9 @@ pub(crate) trait Stages<P: Platform> {
     /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
     fn stop_function(&mut self) -> std::io::Result<()>;
     /// The environment's native log of initialization, taken once, where
-    /// the stages kept it for their caller in place of its write to the
-    /// process's error stream; `None` where they wrote it there or made
-    /// none.
+    /// the stages kept it for their caller in place of its echo to the
+    /// native libraries' log stream; `None` where they echoed it there or
+    /// made none.
     fn native_log(&mut self) -> Option<String> {
         None
     }
@@ -842,8 +842,8 @@ impl Custody {
 #[derive(Debug, Default)]
 pub(crate) struct Native {
     /// `Some` for a start that keeps the environment's native log to
-    /// itself: the environment's stage puts the log here and writes none of
-    /// it to standard error.
+    /// itself: the environment's stage puts the log here and echoes none of
+    /// it to the native libraries' log stream.
     log: Option<String>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,

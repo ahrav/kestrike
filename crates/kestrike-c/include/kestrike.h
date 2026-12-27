@@ -31,9 +31,12 @@
  * caller's memory. The library writes to the process's error stream from a
  * thread of its own (the native libraries' log lines, which it takes from a
  * bounded queue, the native log of the port driver's re-initialization, in
- * a port's recovery, among them; the start does not replay the log it
- * captured of the
- * environment's initialization, which is no promise of silence there: the
+ * a port's recovery, among them; a start replays the log it captured of the
+ * environment's initialization only where it returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT, through that queue and ahead of that
+ * return, so that a host reads there why its environment did not start,
+ * and elsewhere replays none of it, which is no promise of silence there:
+ * the
  * capture takes the environment's log stream and no other sink, and where
  * it cannot be set up the initialization runs with that stream as it stood)
  * and from the thread of a call that panics (the panic's report, ahead of
@@ -67,7 +70,13 @@
  * gave it. The polling thread writes
  * none of the native libraries' lines: the queue takes a line without a
  * wait or drops and counts it, and a stop waits for that thread and, for at
- * most two seconds, for the queue's. A host holds no lock of its error
+ * most two seconds, for the queue's; a start that returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT has waited for the queue's thread twice,
+ * for at most two seconds each. The queue's thread writes to the file that
+ * descriptor 2 named at the start's environment stage, whatever that
+ * descriptor names later. A start whose descriptor 2 is closed at that
+ * stage is refused with KESTRIKE_START_STAGE_ENVIRONMENT, so a host keeps
+ * descriptor 2 open across kestrike_start. A host holds no lock of its error
  * stream across a call of the library, and keeps that stream drained. The
  * guide
  * `docs/agents/c-interface.md` states the rest of what a caller relies on.

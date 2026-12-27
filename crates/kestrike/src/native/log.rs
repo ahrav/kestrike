@@ -20,17 +20,26 @@
 //!   write to the descriptor.
 //! - ONE BOUNDED WAIT: the one wait for the queue is [`written`], and it
 //!   stands where the calling thread polls no port: in an initialization
-//!   that returns a refusal, where no port exists, and in the environment's
-//!   finish, behind the port's close. It waits at most [`LAST_LINES`] for
+//!   that returns a refusal, where no port exists, in the environment's
+//!   finish, behind the port's close, and in the C boundary's start that
+//!   is refused at its environment's stage, behind its echo of the log
+//!   that stage kept. It waits at most [`LAST_LINES`] for
 //!   the queue's thread to write what the queue holds, so a process that
-//!   exits right behind either call has given a reader that drains its
+//!   exits right behind such a call has given a reader that drains its
 //!   error stream the native lines the call produced. With the stream
-//!   full it costs that time once, and the lines the queue then still
-//!   holds are lost with the process.
+//!   full it costs that time once at each, and the lines the queue then
+//!   still holds are lost with the process. The wait runs at every
+//!   initialization that returns a refusal, `Config` and
+//!   `AlreadyInitialized` among them, which a hosted start does not reach:
+//!   its own checks and its reservation stand ahead of the environment's.
 //! - COUNTED: a line the queue refuses is counted, and the count goes out
 //!   as one line, `kestrike: dropped N native log lines`, ahead of the next
 //!   line the queue takes, where the dropped lines would have stood, or at
-//!   the next [`written`].
+//!   the next [`written`]. The count rides with that next line as one entry
+//!   of the queue, taken or refused together, so a count never takes the
+//!   slot of the line behind it; refused together, the count stays and
+//!   rises by one. A line handed over in parts takes a slot for each part,
+//!   and a count for each part the queue refuses.
 //! - ORDER: the stream's lock orders the lines of every thread and of both
 //!   libraries, and the queue's one writer keeps that order.
 //! - FOR THE PROCESS: the destination is set up once, ahead of the first
@@ -40,6 +49,16 @@
 //!   environment's finish or at the process's exit is taken as well. Such
 //!   a line stands behind every [`written`]: it is written only where the
 //!   queue's thread runs before the process ends.
+//!
+//! One limit is the handoff's: a line the descriptor took a part of ends
+//! the native log for the process's life. The handoff's thread writes no
+//! line behind such a part, so each later line is taken and counted as
+//! failed in the handoff's tally, which no count line reports.
+//!
+//! The shim's install, which the setup asks for its callback, also opens
+//! the shim's own stream and starts the shim's writer thread. With the
+//! destination's stream as DPDK's, no line reaches that stream, and the
+//! shim's thread stands idle.
 //!
 //! In test and measure builds a hold of the hardware cell can open the
 //! shim's stream ahead of the environment. Its buffer then takes both
@@ -61,41 +80,72 @@ use super::handoff::Handoff;
 /// Lines the queue holds at most, beside the one its thread is writing.
 const LINES: usize = 1024;
 
-/// The longest line the queue takes, in bytes: a pipe takes a write of at
-/// most this length whole. A longer line is offered in parts of this
-/// length.
-const LINE_BYTES: usize = libc::PIPE_BUF;
+/// The longest entry the queue takes, in bytes: a pipe takes a write of at
+/// most this length whole.
+pub(super) const LINE_BYTES: usize = libc::PIPE_BUF;
+
+/// The room a count line takes ahead of the line it rides with, in bytes:
+/// the line's fixed words and the twenty digits of the largest count.
+const COUNT_BYTES: usize = 56;
+
+/// The longest part of a line the stream offers, in bytes, so that a part
+/// and a count ahead of it are one entry of at most [`LINE_BYTES`]. A
+/// longer line is offered in parts of this length.
+const PART_BYTES: usize = LINE_BYTES - COUNT_BYTES;
 
 /// The queue in front of the error stream, with the lines it refused since
 /// the last count went out (COUNTED).
-struct Queue {
+pub(super) struct Queue {
     lines: Handoff,
     dropped: AtomicU64,
 }
 
 impl Queue {
+    /// A queue over `lines` that has refused no line.
+    pub(super) fn over(lines: Handoff) -> Self {
+        Self {
+            lines,
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    /// The count line for `dropped` lines.
+    fn counted(dropped: u64) -> Vec<u8> {
+        format!("kestrike: dropped {dropped} native log lines\n").into_bytes()
+    }
+
     /// Offers the count of the lines dropped since the last count went
-    /// out, where one stands. The count stands as dropped until the queue
+    /// out, where one stands, as an entry of its own: [`written`] calls it
+    /// where no line follows. The count stands as dropped until the queue
     /// takes it. The caller holds the stream's lock.
     fn count(&self) {
         let mut lines = &self.lines;
         let dropped = self.dropped.load(Ordering::Acquire);
-        if dropped > 0 {
-            let count = format!("kestrike: dropped {dropped} native log lines\n");
-            if lines.write(count.as_bytes()).is_ok() {
-                self.dropped.fetch_sub(dropped, Ordering::AcqRel);
-            }
+        if dropped > 0 && lines.write(&Self::counted(dropped)).is_ok() {
+            self.dropped.fetch_sub(dropped, Ordering::AcqRel);
         }
     }
 
-    /// Takes `line` or counts it as dropped, without a wait, behind the
-    /// count of the lines dropped ahead of it. The caller holds the
-    /// stream's lock.
-    fn offer(&self, line: &[u8]) {
-        self.count();
+    /// Takes `line`, of at most [`PART_BYTES`] bytes, or counts it as
+    /// dropped, without a wait. Where lines were dropped ahead of it, their
+    /// count rides with it as one entry, which the queue takes or refuses
+    /// whole: a count offered by itself would take each slot a slow reader
+    /// frees, and no line would get through. Refused together, the count
+    /// stays and rises by one. The caller holds the stream's lock.
+    pub(super) fn offer(&self, line: &[u8]) {
         let mut lines = &self.lines;
-        if lines.write(line).is_err() {
+        let dropped = self.dropped.load(Ordering::Acquire);
+        let taken = if dropped == 0 {
+            lines.write(line).is_ok()
+        } else {
+            let mut entry = Self::counted(dropped);
+            entry.extend_from_slice(line);
+            lines.write(&entry).is_ok()
+        };
+        if !taken {
             self.dropped.fetch_add(1, Ordering::AcqRel);
+        } else if dropped > 0 {
+            self.dropped.fetch_sub(dropped, Ordering::AcqRel);
         }
     }
 }
@@ -129,7 +179,7 @@ unsafe extern "C" {
     fn funlockfile(stream: *mut libc::FILE);
 }
 
-/// The stream's write hook. It offers each line of `text` to the queue behind `cookie`, a line longer than [`LINE_BYTES`] in parts, and answers `len`, so the stream reads every write as taken (NO-WAIT). The C library calls it under the stream's lock, one call at a time (ORDER).
+/// The stream's write hook. It offers each line of `text` to the queue behind `cookie`, a line longer than [`PART_BYTES`] in parts, and answers `len`, so the stream reads every write as taken (NO-WAIT). The C library calls it under the stream's lock, one call at a time (ORDER).
 unsafe extern "C" fn wrote(cookie: *mut c_void, text: *const c_char, len: usize) -> isize {
     // SAFETY: `cookie` is the queue `open` leaked for this stream, and the C library passes `len` readable bytes at `text`.
     let (queue, text) = unsafe {
@@ -139,7 +189,7 @@ unsafe extern "C" fn wrote(cookie: *mut c_void, text: *const c_char, len: usize)
         )
     };
     for line in text.split_inclusive(|byte| *byte == b'\n') {
-        for part in line.chunks(LINE_BYTES) {
+        for part in line.chunks(PART_BYTES) {
             queue.offer(part);
         }
     }
@@ -159,10 +209,7 @@ fn open() -> Result<Destination, i32> {
         .map_err(code)?;
     let lines =
         Handoff::over(File::from(error), "kestrike-log", LINES, LINE_BYTES).map_err(code)?;
-    let queue = Box::into_raw(Box::new(Queue {
-        lines,
-        dropped: AtomicU64::new(0),
-    }));
+    let queue = Box::into_raw(Box::new(Queue::over(lines)));
     let hooks = Hooks {
         read: None,
         write: Some(wrote),
@@ -219,7 +266,7 @@ pub(super) const LAST_LINES: Duration = Duration::from_secs(2);
 /// How long [`written`] sleeps between two reads of the queue's counts.
 const LOOK: Duration = Duration::from_micros(200);
 
-/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`], with the count of dropped lines offered first (ONE BOUNDED WAIT). An initialization that returns a refusal and the environment's finish call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
+/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`], with the count of dropped lines offered first (ONE BOUNDED WAIT). An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
 pub(super) fn written() {
     let Some(Ok(destination)) = DESTINATION.get() else {
         return;

@@ -888,7 +888,7 @@ const PROBED: [&str; 2] = [
 /// DPDK's line for a call on a port ID that names no device, as the pinned `rte_ethdev.h` logs it for the detached port's ID.
 const NO_PORT: &str = "ETHDEV: Invalid port_id=65535\n";
 
-/// A port's re-initialization runs on the polling thread under the recovery's watch. With the error stream full it returns inside that watch, here one of thirty seconds that no supervisor is asked under, and it still reads the low-latency line from the captured report: the port attached with a 128-byte entry passes the placement check and fails at the detached port's configure, and the same port over a report of 256 bytes is refused `Llq`. The reader of the error stream then gets, behind the fill, each report's lines and DPDK's own line of the refused configure, in the order the step produced them. Runs in a child of the test executable, whose start set up what a start sets up for the native log.
+/// A port's re-initialization runs on the polling thread under the recovery's watch. With the error stream full it returns inside that watch, here one of thirty seconds that no supervisor is asked under, and inside half the time the native log's one wait takes at the most, which stands nowhere on this path; and it still reads the low-latency line from the captured report: the port attached with a 128-byte entry passes the placement check and fails at the detached port's configure, and the same port over a report of 256 bytes is refused `Llq`. The reader of the error stream then gets, behind the fill, each report's lines and DPDK's own line of the refused configure, in the order the step produced them. Runs in a child of the test executable, whose start set up what a start sets up for the native log.
 #[test]
 fn a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads_its_placement() {
     use super::log_tests::{CHILD, Unread, refused_start};
@@ -902,11 +902,15 @@ fn a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads
             let supervisor = Arc::new(Recorder::new());
             let mut watch = RecoveryWatch::new(Duration::from_secs(30), supervisor.clone());
             assert!(watch.arm(), "premise: the watch arms");
+            let began = std::time::Instant::now();
             let (step, attached, start) = reinitialized_over(PROBED[0]);
             let (_, other, _) = reinitialized_over(PROBED[1]);
+            let took = began.elapsed();
             let expired = watch.disarm();
             error.restored();
             assert!(!expired, "the watch expired");
+            let half = super::log::LAST_LINES / 2;
+            assert!(took < half, "the two re-initializations took {took:?}");
             assert_eq!(supervisor.requests(), 0);
             assert!(
                 matches!(attached, Some(PortError::Native("configure", _))),
