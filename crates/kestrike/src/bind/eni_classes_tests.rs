@@ -1170,3 +1170,59 @@ fn a_capture_whose_name_carries_another_mac_behind_its_pass_hands_out_no_state()
         }
     }
 }
+
+/// If `ens6` changes MAC during `ROUTES`, `net_state_listed` returns `EniClasses::default()` and an
+/// `Unverifiable` error: `"rules"` if rules are refused, `"name"` otherwise if `uevent_seqnum` changes, and
+/// `"class/net"` otherwise.
+#[test]
+fn a_name_whose_mac_changes_while_a_listing_runs_hands_out_no_state_and_no_class() {
+    let carried = Some([0x0a, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    let rule = listed(&["32765: from 10.0.1.5 lookup 10001"]);
+    let rows = [
+        (false, false, "class/net"),
+        (false, true, "name"),
+        (true, false, "rules"),
+        (true, true, "rules"),
+    ];
+    let mut failed = Vec::new();
+    for (refused, counter_moves, expected) in rows {
+        for changes in [false, true] {
+            let fixture = Fixture::new(512);
+            let kernel = FakeKernel::new(&fixture.host);
+            if refused {
+                set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
+            }
+            if changes {
+                let entry = fixture.host.sys.join("class/net/ens6/address");
+                let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+                let act = Box::new(move || {
+                    std::fs::write(&entry, "0a:11:22:33:44:99\n").unwrap();
+                    if counter_moves {
+                        std::fs::write(&counter, "7066\n").unwrap();
+                    }
+                });
+                kernel.during_run.replace(Some((ROUTES.into(), act)));
+            }
+            let (state, listings) = (fixture.host).net_state_listed(&kernel, None, "ens6", carried);
+            let ran = kernel.during_run.borrow().is_none();
+            let (answer, classes) = (state.map(drop), listings.classes());
+            let held = match (changes, refused) {
+                (false, false) => answer.is_ok(),
+                (false, true) => {
+                    answer == Err(EniError::Unverifiable("rules")) && classes.rules == rule
+                }
+                (true, _) => {
+                    answer == Err(EniError::Unverifiable(expected))
+                        && classes == EniClasses::default()
+                }
+            };
+            if !(ran && held) {
+                failed.push(format!(
+                    "refused {refused}, counter moves {counter_moves}, changes {changes}, ran {ran}: \
+                     {answer:?} {classes:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

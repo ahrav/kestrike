@@ -160,7 +160,6 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
@@ -336,8 +335,8 @@ pub struct Eni {
 /// The kernel network state of the ENI's device, which release restores:
 /// its MTU, its administrative link state, its IPv4 addresses and its
 /// main-table IPv4 routes. The capture admits only the module's restoration
-/// domain. A bind compares two captures with `same_configuration`, which holds each prefix to its primary and otherwise
-/// ignores the order of addresses and routes. Release replays a record as it
+/// domain. A bind uses `same_configuration` to compare addresses in listed
+/// order and routes as a multiset. Release replays a record as it
 /// stands, whatever the admission rule a later binder applies: that holds for
 /// the captured addresses and routes, and not for a record that the mappings
 /// read refuses, which no release replays.
@@ -735,23 +734,19 @@ pub(crate) fn next_hop(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> Ipv4Addr {
 
 impl NetState {
     /// Whether `other` records the same configuration: the MTU, the link
-    /// state, the same addresses with the same primary for each prefix, and
-    /// the same routes. A prefix's primary is the first address listed with
-    /// that network and prefix length. The secondaries and the routes
-    /// compare as multisets.
+    /// state, the addresses in listed order, and the routes as a multiset.
+    ///
+    /// Release assigns the addresses in recorded order, and the kernel uses
+    /// that order: the first address of a network and prefix length is the
+    /// prefix's primary, a route with no `src` takes its source from the
+    /// first primary its lookup admits, and an earlier address's
+    /// `broadcast` entry precedes a later address's local entry (see
+    /// `Reach`).
     pub(crate) fn same_configuration(&self, other: &Self) -> bool {
         fn sorted(items: &[String]) -> Vec<&str> {
             let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
             items.sort_unstable();
             items
-        }
-        fn primaries(addresses: &[String]) -> BTreeMap<Option<(u32, u32)>, &str> {
-            let mut first = BTreeMap::new();
-            for address in addresses {
-                let prefix = address.split_whitespace().next().and_then(network);
-                first.entry(prefix).or_insert(address.as_str());
-            }
-            first
         }
         let Self {
             mtu,
@@ -759,13 +754,9 @@ impl NetState {
             addresses,
             routes,
         } = self;
-        let same = |items: &[String], others: &[String]| {
-            items == others || sorted(items) == sorted(others)
-        };
         (*mtu, *up) == (other.mtu, other.up)
-            && same(addresses, &other.addresses)
-            && primaries(addresses) == primaries(&other.addresses)
-            && same(routes, &other.routes)
+            && *addresses == other.addresses
+            && (*routes == other.routes || sorted(routes) == sorted(&other.routes))
     }
 
     /// Whether one of the device's addresses is `ip`.
@@ -2398,9 +2389,18 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
     Some((u32::from(address) & mask(length), length))
 }
 
-fn prefix_length(text: &str) -> Option<u8> {
-    let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
-    (length.to_string() == text).then_some(length)
+/// The number `text` spells in canonical decimal: digits only, with a
+/// leading zero only for `0`. `ip` reads a prefix length and a route's
+/// numeric words in base 0: it reads `010` as 8 and refuses `08`. Release
+/// replays each word as recorded.
+fn canonical(text: &str) -> Option<u32> {
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    let plain = digits && (text == "0" || !text.starts_with('0'));
+    text.parse().ok().filter(|_| plain)
+}
+
+fn prefix_length(text: &str) -> Option<u32> {
+    canonical(text).filter(|length| *length <= 32)
 }
 
 /// The bits of an address that a prefix of `length` bits holds, for a
@@ -2478,8 +2478,11 @@ impl<'r> RouteWords<'r> {
         let destination = *words.next()?;
         if strict && destination != "default" {
             let (address, prefix) = destination.split_once('/').unwrap_or((destination, "32"));
-            address.parse::<Ipv4Addr>().ok()?;
-            prefix_length(prefix)?;
+            let address = u32::from(address.parse::<Ipv4Addr>().ok()?);
+            // The kernel refuses a destination with a bit set below its prefix length.
+            if address & !mask(prefix_length(prefix)?) != 0 {
+                return None;
+            }
         }
         // A strict read keeps the route's words, at most the listed ones, in one allocation.
         let mut kept = Vec::new();
@@ -2533,7 +2536,11 @@ impl<'r> RouteWords<'r> {
                 }
                 "scope" => {
                     let scope = *words.next()?;
-                    if strict && scope_number(scope).is_none() {
+                    // Strict parsing accepts `ip` scope names and requires canonical decimal for numeric scopes.
+                    let number = scope.parse::<u8>().is_ok();
+                    let replayed =
+                        scope_number(scope).is_some() && (!number || canonical(scope).is_some());
+                    if strict && !replayed {
                         return None;
                     }
                     route.scope = Some(scope);
@@ -2577,7 +2584,7 @@ impl<'r> RouteWords<'r> {
                 }
                 "metric" => {
                     let metric = *words.next()?;
-                    if strict && metric.parse::<u32>().is_err() {
+                    if strict && canonical(metric).is_none() {
                         return None;
                     }
                     route.metric = Some(metric);
@@ -2586,14 +2593,14 @@ impl<'r> RouteWords<'r> {
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
-                    if strict && realm.parse::<u32>().is_err() {
+                    if strict && canonical(realm).is_none() {
                         return None;
                     }
                 }
                 "realms" => {
                     let realms = *words.next()?;
                     let sides = realms.split_once('/');
-                    let small = |side: &str| side.parse::<u32>().is_ok_and(|realm| realm <= 255);
+                    let small = |side: &str| canonical(side).is_some_and(|realm| realm <= 255);
                     if strict && !sides.is_some_and(|(from, to)| small(from) && small(to)) {
                         return None;
                     }
@@ -2604,7 +2611,7 @@ impl<'r> RouteWords<'r> {
                         words.next();
                     }
                     let value = *words.next()?;
-                    if strict && word != "congctl" && value.parse::<u32>().is_err() {
+                    if strict && word != "congctl" && canonical(value).is_none() {
                         return None;
                     }
                 }

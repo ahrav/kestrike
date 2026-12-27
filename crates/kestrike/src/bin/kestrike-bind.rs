@@ -4595,11 +4595,30 @@ mod tests {
             !lines[2].contains("Mappings(Boot)"),
             "the remedy sends a record of an earlier boot to the release and to no escalation: {lines:#?}"
         );
-        let rule = lines[2].find("no hosted client ran on this boot of the host");
-        assert!(
-            rule.is_some() && rule < lines[2].find("kestrike-bind --release"),
-            "the rule that bars a release and a bind stands ahead of the first release: {lines:#?}"
-        );
+        let at = |words: &str| {
+            let found = lines[2].find(words);
+            found.unwrap_or_else(|| panic!("the remedy lacks {words:?}: {lines:#?}"))
+        };
+        let rule = at("no hosted client ran on this boot of the host");
+        for act in [
+            "kestrike-bind --release",
+            "run that same release",
+            "run this bind again",
+        ] {
+            assert!(
+                rule < at(act),
+                "the rule that bars a release and a bind stands ahead of {act:?}: {lines:#?}"
+            );
+        }
+        for ahead in [
+            "compare the record with the devices this bind meant",
+            "keep every other bind, release and client start off the directory",
+        ] {
+            assert!(
+                at(ahead) < at("kestrike-bind --release"),
+                "{ahead:?} stands ahead of the release command: {lines:#?}"
+            );
+        }
         assert_eq!(
             lines[2].matches("kestrike-bind --release").count(),
             1,

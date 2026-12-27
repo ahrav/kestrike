@@ -195,8 +195,8 @@ must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
 F2FS, bcachefs or overlayfs. The manifest must be a regular file on one of
 those file system types: the tool refuses with `Manifest("file system")` a
 manifest on another type, and with `Manifest("file")` a path that names a
-symbolic link, a FIFO, a directory or a device, a manifest whose open,
-file system type read, `fstat` or read fails, and one that holds more than
+symbolic link, a FIFO, a socket, a directory or a device, a manifest whose
+open, file system type read, `fstat` or read fails, and one that holds more than
 1,048,576 bytes. The state directory's file system must take
 an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
 and refuses at its `mappings` step, before any driver write, where the
@@ -1250,7 +1250,13 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   ahead of the bind's return, than the one its second check resolved;
   or the ENI,
   its driver, its driver override or its network configuration differs
-  from its first check.
+  from its first check. The network configuration is the ENI's MTU, its
+  link state, its addresses in listed order and its routes in any order:
+  a release assigns the addresses in the recorded order, and the kernel
+  takes each prefix's primary and a route's source from that order. So an
+  address that changes its place among the ENI's addresses between the
+  two checks, with every address and route kept, refuses the bind once,
+  before any driver write, and the same command run again binds.
   At a release, the device sits on a driver that a release does not
   unbind, its driver could not be read, or another hand bound it again
   behind the release's unbind, to `vfio-pci` or to any driver but its
@@ -1326,6 +1332,13 @@ a device that a bind of another state directory moved stays where that
 bind left it. A link or any other entry at the record's name is refused
 with its `Mappings` line and exit 1, and a state directory that does not
 stand is refused by name with exit 1.
+
+Make a release or a bind only where no hosted client ran on this boot of
+the host, whatever state directory it used and also where it has exited,
+as the Entry conditions of RB-bind-volume state. The rule is the
+operator's to hold: the tool reads no hosted client's history. Where one
+ran, or where that cannot be shown, release and bind nothing, leave the
+record in place and escalate to the owner of the host's bindings.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,
