@@ -1347,7 +1347,19 @@ What the read does not see:
     with the device uncontained. Start nothing on `{bind_host}`, run no bind, run no release, and escalate
     to `{escalation_owner}` for the host's containment, with the journal's line and the reads above. A client
     whose state is not established is left the same way: this Deviation stops no client. By the Entry
-    conditions' rule, the state of a client that runs is not established. Where the lock is held
+    conditions' rule, the state of a client that runs is not established.
+    A hosted client's start lays a mark of the boot, the entry `cell-unstopped` of `{bind_state_dir}`, ahead
+    of its arena, and lifts it only behind a release that ran to its end with its network function out of
+    reach. A client that parked, one whose release held and one whose process ended ahead of its release each
+    leave that mark, and it stands once the process is gone. A later `kestrike-client` start that names
+    `{bind_state_dir}/mappings`, under any state directory, then ends with status 1 and the line
+    `kestrike-client: the mappings' directory: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
+    with no record removed, no count read and no stage called, and a service that hosts the client through
+    the library reads the same refusal from its start. That line is a reason to keep custody and lifts
+    nothing: do not remove the file, which a start in the next boot removes itself.
+    The mark refuses the starts that name this directory alone, so a host with clients under two such
+    directories stays under the operator's rule: the host is rebooted before a further start.
+    Where the lock is held
     with no client up and no bind or release running, do not remove or replace `bind.lock`: the next command
     would then lock a new file while the holder keeps the old one. Escalate to `{escalation_owner}` with the
     line and the output of Read: `ls -ln {bind_state_dir}/bind.lock` and, of the process, what this Deviation lets an
