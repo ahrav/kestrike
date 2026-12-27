@@ -278,8 +278,7 @@ impl Display for Unheld {
 }
 
 /// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
-pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
-    let budgets = plan::budgets();
+pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unheld> {
     match reading {
         Err(failed) => Err(Unheld::Unread(failed)),
         Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
@@ -445,7 +444,7 @@ impl Start<'_> {
             return self.ended(End::Failed, line);
         }
         // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
-        if let Err(unheld) = held((self.memory)()) {
+        if let Err(unheld) = held((self.memory)(), plan.budgets()) {
             return self.ended(End::Failed, unheld);
         }
         let storage = match plan.storage(LinuxPlatform) {

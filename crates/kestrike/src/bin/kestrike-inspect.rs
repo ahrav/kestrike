@@ -1038,16 +1038,17 @@ mod plan_word {
     use std::process::ExitCode;
 
     use kestrike::failover::records::Layout;
+    use kestrike::host::config::ENGINE_BYTES;
     use kestrike::host::plan::sizing::Sizing;
 
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
-  builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
-  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
+  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -1070,7 +1071,7 @@ mod plan_word {
         } = sizing.layout;
         let Sizing {
             delta_blocks,
-            engine_bytes,
+            engine_charge,
             engine_budget,
             placed_bytes,
             rest,
@@ -1078,7 +1079,7 @@ mod plan_word {
         } = *sizing;
         format!(
             "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
-             engine charge_bytes={engine_bytes} budget_bytes={engine_budget}\n\
+             engine charge_bytes={engine_charge} budget_bytes={engine_budget}\n\
              rest objects={rest} placed_bytes={placed_bytes}\n"
         )
     }
@@ -1088,24 +1089,34 @@ mod plan_word {
             return ExitCode::from(2);
         }
         let refused = |sentence: String| refused("plan", &sentence);
-        let names = ["--volume-bytes", "--keys-max", "--object-bytes"];
+        let names = [
+            "--volume-bytes",
+            "--keys-max",
+            "--object-bytes",
+            "--engine-bytes",
+        ];
         let values = match options(names, args) {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        let [Some(volume), Some(keys), Some(object)] = values else {
+        let [Some(volume), Some(keys), Some(object), engine] = values else {
             return refused(format!(
                 "--volume-bytes, --keys-max and --object-bytes are required; {PLAN}"
             ));
         };
-        let counts = count(names[0], &volume)
-            .and_then(|volume| Ok((volume, count(names[1], &keys)?, count(names[2], &object)?)));
-        let (volume, keys, object) = match counts {
+        let counts = count(names[0], &volume).and_then(|volume| {
+            let (keys, object) = (count(names[1], &keys)?, count(names[2], &object)?);
+            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine))?;
+            Ok((volume, keys, object, engine))
+        });
+        let (volume, keys, object, engine) = match counts {
             Ok(counts) => counts,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        let asked = format!("sizing volume_bytes={volume} keys_max={keys} object_bytes={object}\n");
-        match Sizing::of(volume, keys, object) {
+        let asked = format!(
+            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}\n"
+        );
+        match Sizing::of(volume, keys, object, engine) {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
             Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
         }
