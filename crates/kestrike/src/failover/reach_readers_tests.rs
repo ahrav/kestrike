@@ -177,6 +177,9 @@ fn the_source_scan_ends_at_an_entry_replaced_behind_the_read_of_its_type() {
     std::fs::remove_dir_all(&aside).unwrap();
 }
 
+/// `workspace_within` panics at a symbolic link in `crates` and at one named `src` in a crate's directory, so no file
+/// outside the workspace is read as a source of it. A directory of `crates` with neither a manifest nor `src`, and
+/// a file in `crates`, are passed over.
 #[test]
 fn the_workspace_scan_ends_at_a_linked_crate_or_a_linked_src() {
     let root = crate::scratch::own_dir(&std::env::temp_dir(), "workspace-links", 0o700);

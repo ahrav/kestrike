@@ -41,8 +41,27 @@ fn attached(
     label: Labeled,
     fault: Option<u64>,
 ) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
-    use super::super::device::sim::{Captured, Fault};
-    use super::super::device::{DeviceStatus, Operation};
+    use super::super::device::DeviceStatus;
+    use super::super::device::sim::Fault;
+    let mut left = fault;
+    let ended = faulted(store, label, |_, start| {
+        let met = left == Some(start);
+        left = left.filter(|_| !met);
+        met.then_some(Fault::Status(DeviceStatus::Kernel(-5)))
+    });
+    assert!(left.is_none(), "the planted fault met its read");
+    ended
+}
+
+/// During a cold attach under `label`, `faulted` calls `plant` once per bootstrap read with the read's zero-based
+/// submission index and device byte offset.
+fn faulted(
+    store: &super::super::device::sim::Media,
+    label: Labeled,
+    mut plant: impl FnMut(usize, u64) -> Option<super::super::device::sim::Fault>,
+) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
+    use super::super::device::Operation;
+    use super::super::device::sim::Captured;
     use super::bootstrap_tests::submitted;
     let arena = arena();
     let storage = plain(2);
@@ -50,22 +69,20 @@ fn attached(
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
     let mut volume = attach_with(&storage, &arena, disk, authority);
-    let mut faulted = fault.is_none();
+    let mut asked = 0;
     for _ in 0..256 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
-        if !faulted
-            && let Some(&(token, _)) = submitted(&control, Operation::Read)
-                .iter()
-                .find(|(_, start)| Some(*start) == fault)
-        {
-            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-            faulted = true;
+        let reads = submitted(&control, Operation::Read);
+        for (nth, &(token, start)) in reads.iter().enumerate().skip(asked) {
+            if let Some(fault) = plant(nth, start) {
+                control.fault(token, fault);
+            }
         }
+        asked = reads.len();
         tick(&mut volume, &control);
     }
-    assert!(faulted, "the planted fault met its read");
     let outcome = volume.metadata_outcome();
     assert_ne!(
         outcome,
@@ -179,6 +196,260 @@ fn a_blank_device_under_a_committed_label_ends_blank_device_with_no_write() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod grids {
+    use super::super::super::device::{BlockWrite, Operation};
+    use super::super::super::recovery::label_tests::grids::{
+        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, handed_out, held_over,
+        outcome, pairs, root, slot,
+    };
+    use super::super::super::volume_fixture::OneBlock;
+    use super::super::sealed_sim_tests::{sectored, wide_root};
+    use super::*;
+
+    const UNIT: usize = LAYOUT.unit as usize;
+
+    fn image(held: Held, generation: u64, at: Slot, write: BlockWrite) -> Option<Vec<u8>> {
+        let formats = (FORMAT, OTHER);
+        match write {
+            BlockWrite::Atomic => slot(held, formats, generation, LAYOUT.metadata_units, at, UNIT),
+            BlockWrite::Sealed => {
+                let (clock, feed) = (crate::storage::TEST_CLOCK, crate::storage::TEST_FEED);
+                let reset = Root::reset(generation, clock.encode(), feed.encode());
+                let of = |format| sectored(LAYOUT.metadata_units, format, &reset, at);
+                held_over(held, of(FORMAT), of(OTHER))
+            }
+        }
+    }
+
+    fn holds(label: Labeled, grid: &Grid) {
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+            holds_on(write, label, grid);
+        }
+    }
+
+    fn holds_on(write: BlockWrite, label: Labeled, grid: &Grid) {
+        for (held_a, held_b) in pairs() {
+            let store = media(MEDIA);
+            let mut fault = None;
+            for (at, held) in [(Slot::B, held_b), (Slot::A, held_a)] {
+                let start = at.block() as usize * UNIT;
+                match image(held, below(), at, write) {
+                    Some(bytes) => store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes),
+                    None => fault = Some(start as u64),
+                }
+            }
+            assert_eq!(
+                fault.is_some(),
+                [held_a, held_b].contains(&Held::Unread),
+                "premise: an unread slot is a read that fails"
+            );
+            let before = store.borrow().clone();
+            let ended = outcome(cell(grid, held_a, held_b));
+            let writes = match ended {
+                MetadataOutcome::Open => 2,
+                _ => 0,
+            };
+            assert_eq!(
+                opened_at(&store, label, fault),
+                (ended, writes),
+                "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
+            );
+            assert_eq!(
+                *store.borrow() == before,
+                writes == 0,
+                "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_over_another_device_s_root_pair_reads_the_own_root_at_another_position() {
+        let far = root(FORMAT, below(), LAYOUT.metadata_units, Slot::B, 16_384);
+        far_root(BlockWrite::Atomic, 16_384, &far);
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        far_root(BlockWrite::Sealed, 8192, &wide_root(8192, false, Slot::B));
+    }
+
+    type Image<'a> = (&'a [(FormatId, usize)], Option<u64>, MetadataOutcome);
+
+    #[test]
+    fn a_cold_attach_over_a_damaged_root_at_another_position_reads_neither_another_nor_a_blank_device()
+     {
+        let damaged = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+            for (held_a, held_b, lost) in [
+                (Held::Zero, Held::Zero, MetadataOutcome::BlankDevice),
+                (Held::Other, Held::Zero, MetadataOutcome::OtherDevice),
+                (Held::Zero, Held::Other, MetadataOutcome::OtherDevice),
+                (Held::Other, Held::Other, MetadataOutcome::OtherDevice),
+            ] {
+                for unit in [8192, 12_288, 16_384] {
+                    let far = root(FORMAT, below(), LAYOUT.metadata_units, Slot::B, unit);
+                    for (flipped, ended) in [(unit - 1, damaged), (9, damaged), (0, lost)] {
+                        let store = media(MEDIA);
+                        for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                            let start = at.block() as usize * UNIT;
+                            let bytes = image(held, below(), at, write).expect("bytes");
+                            store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
+                        }
+                        store.borrow_mut()[unit..2 * unit].copy_from_slice(&far);
+                        store.borrow_mut()[unit + flipped] ^= 1;
+                        let before = store.borrow().clone();
+                        let row = format!(
+                            "{write:?}: {held_a:?} in A, {held_b:?} in B, byte {flipped} of the root at {unit}"
+                        );
+                        assert_eq!(
+                            opened(&store, Labeled::Committed(FORMAT)),
+                            (ended, 0),
+                            "{row}"
+                        );
+                        assert!(*store.borrow() == before, "{row}: the medium");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_reads_the_own_root_behind_another_device_s_root_at_two_other_positions() {
+        let label = Labeled::Committed(FORMAT);
+        let (mismatch, other) = (
+            MetadataOutcome::FormatMismatch,
+            MetadataOutcome::OtherDevice,
+        );
+        let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        let rows: [Image<'_>; 10] = [
+            (&[(FORMAT, 8192)], None, mismatch),
+            (&[(FORMAT, 12_288)], None, mismatch),
+            (&[(FORMAT, 16_384)], None, mismatch),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], None, mismatch),
+            (&[(FORMAT, 8192), (OTHER, 16_384)], None, mismatch),
+            (&[(OTHER, 8192), (OTHER, 16_384)], None, other),
+            (&[(OTHER, 8192)], Some(16_384), unread),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], Some(12_288), unread),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], Some(16_384), unread),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], Some(20_480), unread),
+        ];
+        for (held_a, held_b) in [
+            (Held::Zero, Held::Zero),
+            (Held::Other, Held::Zero),
+            (Held::Zero, Held::Other),
+            (Held::Other, Held::Other),
+        ] {
+            for (roots, fault, ended) in rows {
+                let store = media(MEDIA);
+                for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                    let start = at.block() as usize * UNIT;
+                    let bytes = image(held, below(), at, BlockWrite::Atomic).expect("bytes");
+                    store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
+                }
+                for &(format, unit) in roots {
+                    let far = root(format, below(), LAYOUT.metadata_units, Slot::B, unit);
+                    store.borrow_mut()[unit..2 * unit].copy_from_slice(&far);
+                }
+                let before = store.borrow().clone();
+                let row = format!("{held_a:?}, {held_b:?}, then {roots:?} with {fault:?} unread");
+                assert_eq!(opened_at(&store, label, fault), (ended, 0), "{row}");
+                assert!(*store.borrow() == before, "{row}: the medium");
+            }
+        }
+    }
+
+    fn far_root(write: BlockWrite, at_far: usize, far: &[u8]) {
+        let label = Labeled::Committed(FORMAT);
+        let stale = crate::storage::session_at(1, 7).get();
+        for (held_a, held_b) in [
+            (Held::Other, Held::Zero),
+            (Held::Zero, Held::Other),
+            (Held::Other, Held::Other),
+        ] {
+            for generation in [below(), stale] {
+                let store = media(MEDIA);
+                for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                    let start = at.block() as usize * UNIT;
+                    let bytes = image(held, generation, at, write).expect("bytes");
+                    store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
+                }
+                let row = format!("{write:?}: {held_a:?} in A, {held_b:?} in B at {generation}");
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::OtherDevice, 0),
+                    "{row}: no root of the label at another position"
+                );
+                assert_eq!(
+                    opened_at(&store, label, Some(at_far as u64)),
+                    (MetadataOutcome::SlotUnreadable { slot: Slot::B }, 0),
+                    "{row}: another position unread"
+                );
+                store.borrow_mut()[at_far..at_far + far.len()].copy_from_slice(far);
+                let before = store.borrow().clone();
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::FormatMismatch, 0),
+                    "{row}: the label's own root at byte {at_far}"
+                );
+                assert!(*store.borrow() == before, "{row}: the medium");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_under_a_committed_label_ends_every_pair_of_slots_as_its_grid_states() {
+        holds(Labeled::Committed(FORMAT), &COLD_COMMITTED);
+    }
+
+    #[test]
+    fn a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_and_its_zeroed_root_area_reads_blank()
+     {
+        let label = Labeled::Committed(FORMAT);
+        let unread_b = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let sealed = write == BlockWrite::Sealed;
+            let _facts = sealed.then(|| OneBlock::hold(write));
+            let every_position = attached(&media(MEDIA), label, None).1;
+            assert_eq!(
+                every_position.contains(&(Operation::Read, 20_480)),
+                !sealed,
+                "{write:?}: premise: an atomic area reads the slots of every layout"
+            );
+            for (zeros, ended) in [(4096, unread_b), (16_384, MetadataOutcome::BlankDevice)] {
+                let store = media(MEDIA);
+                let len = store.borrow().len();
+                let disk = handed_out(zeros, len);
+                store.borrow_mut().copy_from_slice(&disk);
+                assert_eq!(
+                    opened(&store, label),
+                    (ended, 0),
+                    "{write:?}: {zeros} bytes"
+                );
+                assert!(*store.borrow() == disk, "{write:?}: the medium unchanged");
+                store.borrow_mut()[..32_768].fill(0);
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::BlankDevice, 0),
+                    "{write:?}: {zeros} bytes, then a zeroed root area"
+                );
+                store.borrow_mut().copy_from_slice(&disk);
+                assert_eq!(
+                    opened(&store, Labeled::Pending(FORMAT)),
+                    (MetadataOutcome::Unformatted, 0),
+                    "{write:?}: {zeros} bytes under a pending label wait for their format"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_under_a_pending_label_and_under_none_ends_every_pair_of_slots_as_its_grid_states()
+     {
+        holds(Labeled::Pending(FORMAT), &COLD_PENDING);
+        holds(Labeled::Unlabeled, &COLD_UNLABELED);
+    }
+}
+
 #[test]
 fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
     for label in [
@@ -193,6 +464,132 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
             "{label:?}"
         );
     }
+}
+
+const READ: super::super::device::Operation = super::super::device::Operation::Read;
+
+/// `ATOMIC_SCAN` lists device byte offsets in cold-attach read order after the two nominal slots.
+const ATOMIC_SCAN: [u64; 6] = [8192, 12_288, 16_384, 20_480, 24_576, 28_672];
+
+fn reads_at(commands: &[(super::super::device::Operation, u64)], start: u64) -> usize {
+    let reads = commands.iter().filter(|command| **command == (READ, start));
+    reads.count()
+}
+
+fn own_roots(sealed: bool) -> super::super::device::sim::Media {
+    if !sealed {
+        return rooted(FORMAT, below());
+    }
+    let root = Root::reset(
+        below(),
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let store = media(MEDIA);
+    super::sealed_sim_tests::place_sectored(&store, FORMAT, &root, Slot::A);
+    super::sealed_sim_tests::place_sectored(&store, FORMAT, &root, Slot::B);
+    store
+}
+
+#[test]
+fn a_blank_device_is_unformatted_under_no_label_or_a_pending_one_behind_a_second_read_of_each_nominal_slot()
+ {
+    use super::super::device::BlockWrite;
+    use super::super::volume_fixture::OneBlock;
+    for sealed in [false, true] {
+        let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        let scan: &[u64] = match sealed {
+            true => &super::sealed_sim_tests::CANDIDATES,
+            false => &ATOMIC_SCAN,
+        };
+        let once = [0, 4096].into_iter().chain(scan.iter().copied());
+        let twice: Vec<_> = once.chain([0, 4096]).map(|start| (READ, start)).collect();
+        for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+            assert_eq!(
+                attached(&media(MEDIA), label, None),
+                (MetadataOutcome::Unformatted, twice.clone()),
+                "{label:?}, sealed {sealed}: each nominal slot is read a second time behind the scan"
+            );
+        }
+        for (label, ended) in [
+            (Labeled::Shared, MetadataOutcome::Unformatted),
+            (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+        ] {
+            let (outcome, commands) = attached(&media(MEDIA), label, None);
+            assert_eq!(
+                (outcome, reads_at(&commands, 0), reads_at(&commands, 4096)),
+                (ended, 1, 1),
+                "{label:?}, sealed {sealed}: one reading of each nominal slot decides"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_start_that_misreads_both_nominal_slots_once_ends_slot_unreadable_with_no_write() {
+    use super::super::device::BlockWrite;
+    use super::super::device::sim::Fault;
+    use super::super::volume_fixture::OneBlock;
+    for sealed in [false, true] {
+        let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+            let store = own_roots(sealed);
+            let before = store.borrow().clone();
+            let (outcome, commands) = faulted(&store, label, |nth, _| {
+                (nth < 2).then_some(Fault::CorruptSuccess)
+            });
+            assert_eq!(
+                outcome,
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                "{label:?}, sealed {sealed}: slot A's two readings differ"
+            );
+            assert_eq!(
+                (reads_at(&commands, 0), reads_at(&commands, 4096)),
+                (2, 1),
+                "{label:?}, sealed {sealed}: the bootstrap ends at slot A's second read"
+            );
+            assert_eq!(commands.last(), Some(&(READ, 0)), "{label:?}: no write");
+            assert!(*store.borrow() == before, "{label:?}: the media unchanged");
+        }
+    }
+}
+
+#[test]
+fn a_second_reading_that_fails_or_differs_ends_slot_unreadable_at_its_slot_with_no_write() {
+    use super::super::device::DeviceStatus;
+    use super::super::device::sim::Fault;
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    let second = |start: u64, fault: Fault| {
+        let mut met = 0;
+        move |_: usize, at: u64| {
+            met += usize::from(at == start);
+            (at == start && met == 2).then_some(fault)
+        }
+    };
+    for (start, slot) in [(0, Slot::A), (4096, Slot::B)] {
+        let store = media(MEDIA);
+        let (outcome, commands) = faulted(&store, Labeled::Pending(FORMAT), second(start, failed));
+        assert_eq!(outcome, MetadataOutcome::SlotUnreadable { slot });
+        assert_eq!(commands.last(), Some(&(READ, start)), "{slot:?}: no write");
+        assert!(
+            store.borrow().iter().all(|&byte| byte == 0),
+            "{slot:?}: the media unchanged"
+        );
+    }
+    let store = own_roots(false);
+    let before = store.borrow().clone();
+    let mut misread_a = second(0, Fault::CorruptSuccess);
+    let (outcome, commands) = faulted(&store, Labeled::Pending(FORMAT), |nth, at| {
+        let again = misread_a(nth, at);
+        again.or((nth < 2).then_some(Fault::CorruptSuccess))
+    });
+    assert_eq!(
+        outcome,
+        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        "slot A's readings agree and slot B's differ"
+    );
+    assert_eq!(commands.last(), Some(&(READ, 4096)), "no write");
+    assert!(*store.borrow() == before, "the media unchanged");
 }
 
 #[test]

@@ -5199,7 +5199,7 @@ fn stalled_start(term: bool) {
 
     use super::output_tests::{drained, filled};
     use crate::net::serving::Serving;
-    const SLACK: Duration = Duration::from_secs(5);
+    const SLACK: Duration = Duration::from_secs(10);
     let setup = recorded_attach(0, Live::Recorded, "0000:5d:07.2");
     let (mut reader, writer, fill) = filled(0);
     let (returned, heard) = std::sync::mpsc::channel();

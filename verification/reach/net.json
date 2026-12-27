@@ -60,6 +60,7 @@
 {"enum":"net::client::PutRefused","variant":"RequestNumbersSpent","sites":[["net/client.rs","Client::invalidate","path"]],"state":"unmeasured"},
 {"enum":"net::datagram::DatagramError","variant":"Closed","sites":[["native/burst.rs","Burst::transmit","path"],["native/burst.rs","Burst::take_received","path"]],"state":"unreached","count":0,"measured":"file-not-run","reason":"file-not-run:native-burst"},
 {"enum":"net::datagram::DatagramError","variant":"Failed","sites":[["native/burst.rs","Burst::transmit","struct"],["native/burst.rs","Burst::transmit","struct"],["native/burst.rs","Burst::transmit","struct"],["native/burst.rs","Burst::transmit","struct"],["native/burst.rs","Burst::take_received","struct"],["native/burst.rs","Burst::take_received","struct"]],"state":"unreached","count":0,"measured":"file-not-run","reason":"file-not-run:native-burst"},
+{"enum":"net::datagram::DatagramError","variant":"RecoveryDue","sites":[["native/burst.rs","Burst::transmit","path"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Entries","sites":[["net/driver/mod.rs","Driver::new","path"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Clients","sites":[["net/driver/mod.rs","Driver::new","path"]],"state":"unmeasured"},
 {"enum":"net::driver::config::DriverError","variant":"Slots","sites":[["net/driver/mod.rs","Driver::new","path"]],"state":"unmeasured"},

@@ -788,6 +788,38 @@ fn a_profile_with_two_kill_roles_is_refused_and_one_kill_role_passes() {
     );
 }
 
+/// The sentence with which the manifest check refuses the fixture's base under `edits`, a JSON array
+/// of edits in the form of `copies.json`, or `None` where the check passes the copy.
+fn checked(edits: &str) -> Option<String> {
+    let fixture = json::parse(COPIES).expect("the fixture is JSON");
+    let Value::Object(fixture) = fixture else {
+        panic!("the fixture is an object")
+    };
+    let Value::Array(edits) = json::parse(edits).expect("the edits are JSON") else {
+        panic!("the edits are an array")
+    };
+    let mut document = fixture.get("base").expect("a base").clone();
+    for edit in &edits {
+        let Value::Array(edit) = edit else {
+            panic!("an edit is an array")
+        };
+        apply(&mut document, edit);
+    }
+    match check_manifest(&document) {
+        Ok(_) => None,
+        Err(Error::Refused(sentence)) => Some(sentence.to_string()),
+        Err(other) => panic!("{edits:?}: {other}"),
+    }
+}
+
+/// The first case of the base's role `owner` of the profile `pair`, `a`: the path of its `inputs`.
+const INPUTS: &str = r#"["profiles", "pair", "roles", "owner", "cases", 0, "inputs"]"#;
+
+/// The path of the member `name` of that role's `env`.
+fn pinned(name: &str) -> String {
+    format!(r#"["profiles", "pair", "roles", "owner", "env", "{name}"]"#)
+}
+
 /// The lane gives a case the names of its `inputs` and of its role's `env` and takes the case's
 /// mappings file from `KESTRIKE_MAPPINGS` ahead of `KESTRIKE_RELEASE_STATE_DIR`, while a case that
 /// releases its binding reads the state directory's file. So a case that can receive both names is
@@ -798,31 +830,7 @@ fn a_profile_with_two_kill_roles_is_refused_and_one_kill_role_passes() {
 /// compares the two values passes the copy whose two values name one file.
 #[test]
 fn a_case_with_both_selectors_of_its_mappings_file_is_refused_and_one_selector_passes() {
-    let fixture = json::parse(COPIES).expect("the fixture is JSON");
-    let Value::Object(fixture) = fixture else {
-        panic!("the fixture is an object")
-    };
-    let base = fixture.get("base").expect("a base");
-    let checked = |edits: &str| {
-        let Value::Array(edits) = json::parse(edits).expect("the edits are JSON") else {
-            panic!("the edits are an array")
-        };
-        let mut document = base.clone();
-        for edit in &edits {
-            let Value::Array(edit) = edit else {
-                panic!("an edit is an array")
-            };
-            apply(&mut document, edit);
-        }
-        match check_manifest(&document) {
-            Ok(_) => None,
-            Err(Error::Refused(sentence)) => Some(sentence.to_string()),
-            Err(other) => panic!("{edits:?}: {other}"),
-        }
-    };
-    // The first case of the base's role `owner` of the profile `pair`, `a`, and that role's `env`.
-    let inputs = r#"["profiles", "pair", "roles", "owner", "cases", 0, "inputs"]"#;
-    let pinned = |name: &str| format!(r#"["profiles", "pair", "roles", "owner", "env", "{name}"]"#);
+    let inputs = INPUTS;
     let (file, directory) = ("KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR");
     let refused = "malformed hardware manifest: case a names both KESTRIKE_MAPPINGS and \
                    KESTRIKE_RELEASE_STATE_DIR, two selectors of its mappings file";
@@ -855,4 +863,29 @@ fn a_case_with_both_selectors_of_its_mappings_file_is_refused_and_one_selector_p
     ] {
         assert_eq!(checked(&edits), None, "{edits}");
     }
+}
+
+/// The lane sets `KESTRIKE_RECORD_SHA256` in a case's environment itself, to the SHA-256 it recorded
+/// of the case's mappings file ahead of the case. So a case that names the variable among its
+/// `inputs`, and a case whose role's `env` pins it, is refused with the sentence `KESTRIKE_EPISODE`
+/// gets, and the base passes. A check that refuses the episode's name alone passes both copies, and
+/// the lane would then hand such a case a declared value where it has no digest of its own to set.
+#[test]
+fn a_case_that_names_the_record_digest_the_lane_sets_is_refused() {
+    let refused = "malformed hardware manifest: case a names KESTRIKE_RECORD_SHA256, which the lane \
+                   sets itself";
+    let copies = [
+        format!(r#"[["set", {INPUTS}, ["KESTRIKE_RECORD_SHA256"]]]"#),
+        format!(
+            r#"[["set", {}, "{}"]]"#,
+            pinned("KESTRIKE_RECORD_SHA256"),
+            "0".repeat(64)
+        ),
+        "[]".to_owned(),
+    ];
+    assert_eq!(
+        copies.map(|edits| checked(&edits)),
+        [Some(refused.to_owned()), Some(refused.to_owned()), None],
+        "(the name among the case's inputs, the name in its role's env, the base)"
+    );
 }

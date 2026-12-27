@@ -21,7 +21,7 @@
 //!   parked status; duties that hold no status link have no ending status, and a park behind them publishes the
 //!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
 //!   nothing behind its `Starting` status, so the agent's
-//!   silence rule reads the host as it reads a process that holds no tenure; the two exceptions publish a parked
+//!   silence rule reads the host as it reads a process that holds no tenure; when [`Unbegun::unheld`] is `None`, the two exceptions publish a parked
 //!   status with the exit's label and no entry: a request to retire that a fresh acquisition or a bring-up short
 //!   of `Live` ended with, and a volume record that names another shard while the shard record still names this
 //!   host owner and that volume active, since a known local refusal is no silence on the host's detector. Where
@@ -32,11 +32,7 @@
 //!   [`incarnate`] parks a restart refused `Unheld` on the status of `recover::unheld_status`, whose entry carries
 //!   the refusal. That status determines what the park publishes regardless of the shard named by a role read.
 //!   Once a park publishes for such a pair, its first successful role read whose volume record names its own shard or none clears the parked status and ends the park with [`Rerun::RoleChanged`].
-//!   Where the judged read returns such a pair the
-//!   park publishes from it on, and the status stays its status for the park's life. Where the name then
-//!   leaves the volume's record, the park's next role read that returns the two records ends the park
-//!   with [`Rerun::RoleChanged`], whatever role that read returns: the process's restart is its
-//!   supervisor's or an operator's act. Where that read returns any other pair, or fails, the park publishes
+//!   Where the judged read returns any other pair, or fails, the park publishes
 //!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
 //!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
 //!   judgment as one that returns does: the park reads its role again a period later, and no later read is
@@ -54,10 +50,12 @@
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
 //!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported. Behind an unwind
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
-//!   the unwind with its own payload. The serving clock that no authority took and the connect that no fencer
-//!   called drop inside boundaries of their own as well, in the phase that holds each at its end. LENT-DROPS
+//!   the unwind with its own payload. At its end each phase drops what it still holds of the serving clock, the
+//!   connect and the [`Single`] admission, each in a separate unwind boundary. LENT-DROPS
 //!   in [`super`] lists the lent values whose drop the incarnation contains, with the paths, and holds every
 //!   other value its caller lends to a drop that does not unwind.
+//!   When `begin` fills [`Unbegun::unheld`], `parked` publishes that status at park entry and before each call of
+//!   `park`.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of its own hand-over of a final status the bring-up left
 //!   unpublished and of the custody's release. [`incarnate`] hands [`settle`] the checkpoint the tenure's warm
@@ -98,6 +96,7 @@
 //!   failed to start; and a rerun, which holds no text, for a role read that failed and for an unwind of the
 //!   role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start or
 //!   of its error's drop, of the reading behind it or of the duties' build.
+//!   For a single-reach device, a standby role returns `Exit::Fault` with message [`UNSERVED`].
 //! - ONE-LINE: [`incarnate`] offers one open line for each open to the writer its caller gave
 //!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
 //!   `opened`, and no other code of the crate writes one. The wait of a standby or unnamed role that ends ahead
@@ -114,6 +113,9 @@
 //! ends on its bound only as the readings of `now_us` advance inside the call: a clock that stands still never
 //! ends one, and never ends a drain at a patience of zero either; a take's bound of zero waits for no take. So a
 //! caller on one thread passes a clock that advances with its readings, whatever else that clock drives.
+//!
+//! A single-reach bring-up runs its renewal reads and label writes on the owner's thread, between two readings of
+//! `now_us`: a slow store call delays the stop-flag check and [`Owner::poll`] until the call returns.
 
 use std::cell::Cell;
 use std::fmt;
@@ -131,8 +133,9 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
+    device_status, discarded, fresh_rerun_status, hand_over, held_status, recover, retried,
+    stand_by, survey, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -154,16 +157,19 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Execution, Host, NamedCheckpoint, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
-use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{
+    Ended as Label, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind, RecoveryNext,
+    RecoveryRefusal, RecoveryStatus, VolumeEntry,
+};
 use crate::failover::restart::LocalSource;
-use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
-use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::failover::single_reach::{self, HoldRecords, HoldSource, SingleReachCheck};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, Volume, WarmSource, contain,
+    Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource, contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -178,7 +184,7 @@ pub const MISREAD: &str = "incarnation: the volume read returned another volume'
 /// reason follows it.
 pub const UNVETTED: &str =
     "incarnation: the caller's vetting step refused the records of the role read";
-/// `UNSERVED` prefixes the debug representation of the reach check in a standby role's fault.
+/// For `Role::Standby`, [`begin`] appends `: {check:?}` to `UNSERVED`. [`standby`] faults with `UNSERVED` itself.
 pub const UNSERVED: &str = "incarnation: the device serves no standby over the shard record";
 /// The fault of an incarnation whose serving periods do not keep their window under the bounds of its inputs.
 pub const UNWINDOWED: &str =
@@ -202,6 +208,7 @@ pub struct Announce<'l> {
     /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
     /// the hand-over ([`settle`]).
     pub ended: Option<Label>,
+    pub unsettled: bool,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
     /// How long [`begin`] waits for the agent to take the `Starting` status before its role read, in microseconds
@@ -222,28 +229,34 @@ pub struct Device<'a, P: Platform, C> {
 }
 
 pub struct Single<'a> {
+    /// [`begin`] requires `mapped.volume` to match the holder's volume.
     pub mapped: NvmeBinding,
+    /// The fresh sequence calls `admit` after its local record, hold and enrollment writes and before its bump.
+    /// `Fresh::run` returns `Err(Binding)` if `admit(reach)` differs from `mapped`.
     pub admit: Admit<'a>,
 }
 
-type Lent<'a, C> = (Box<dyn ServingClock>, Option<C>, Option<Admit<'a>>);
+type Lent<'a, C> = (Box<dyn ServingClock>, C, Option<Admit<'a>>);
 
-/// [`unsequenced`] ends [`begin`] or [`standby`] before fencer creation with the caller's `exit` and `cause`. It
+/// [`unsequenced`] ends [`begin`], [`standby`] or [`incarnate`] ahead of fencer creation. It
 /// drops `clock`, `connect`, and `admit` in that order, each through a separate call to [`discarded`].
 fn unsequenced<'a, D: Disk, C>(
     (clock, connect, admit): Lent<'a, C>,
     exit: Exit,
     cause: Option<Cause>,
 ) -> Box<Ended<'a, D>> {
-    let unsequenced = Ended {
+    let unclocked = discarded(clock, unconnected(exit, cause));
+    discarded(admit, discarded(connect, unclocked))
+}
+
+fn unconnected<'a, D: Disk>(exit: Exit, cause: Option<Cause>) -> Box<Ended<'a, D>> {
+    Box::new(Ended {
         exit,
         device: Release::Unconnected,
         refusal: None,
         cause,
         bumped: false,
-    };
-    let unclocked = discarded(clock, Box::new(unsequenced));
-    discarded(admit, discarded(connect, unclocked))
+    })
 }
 
 /// What a standby's wait is told beside the incarnation's link, its run and the volume's recovery status: the
@@ -288,9 +301,11 @@ pub enum Begun<'a, P: Platform, D: Disk> {
     /// The incarnation ended ahead of a tenure: the `Starting` status went unpublished ([`UNANNOUNCED`]), the
     /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), a reading of the turn clock or the
     /// lookup of an instance unwound ahead of the sequence ([`Rerun::Unwound`]), the volume read returned another
-    /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, the caller's
+    /// volume's record ([`MISREAD`]), the record's reach is none the handed device serves, the caller's
     /// vetting step refused the records ([`UNVETTED`]) or unwound ([`Rerun::Unwound`]), [`recover`] ended, or
     /// [`standby`]'s wait ended.
+    /// [`begin`] also refuses a restart or a fresh role for a `mapped.volume` other than the holder's and for an
+    /// `Err` of `Fencer::try_single_reach`.
     Ended(Box<Unbegun<'a, D>>),
 }
 
@@ -336,6 +351,7 @@ pub struct Unbegun<'a, D: Disk> {
     pub exit: Exit,
     /// The refused open's cause: the one [`recover`] or [`stand_by`] returned, the reach check [`begin`] built
     /// for a record of another reach, or else the exit.
+    /// A refusal by [`begin`] stores `Cause::Open(OpenReason::SingleReach(check))` with its [`SingleReachCheck`].
     pub cause: Cause,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]).
     pub refusal: Option<RecoveryRefusal>,
@@ -363,6 +379,9 @@ pub struct Unbegun<'a, D: Disk> {
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
     /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
     pub unpublished: Option<Box<Status>>,
+    /// Holds the status of `Refusal::Restart(Check::Unheld)`, or of [`Refusal::SingleReach`] over a record whose
+    /// reach is `Instance` or `Attached`.
+    /// When `unheld` is `Some`, [`incarnate`] parks on that status even if `retiring` or `foreign` is true.
     pub unheld: Option<Status>,
 }
 
@@ -380,6 +399,25 @@ pub struct Unbegun<'a, D: Disk> {
 ///
 /// `recovery` is the volume's recovery status as the caller gives it, which `begin` does not reset: a caller
 /// whose incarnation is one process gives `RecoveryStatus::NO_ATTEMPT` ([`Composition::recovery`]).
+///
+/// For a single-reach record, `begin` requires `single` to contain a mapped entry of the record's reach and
+/// `C::TAKES_ADMITTED` to be `true`. A shared record requires `single == None` and `C::TAKES_ADMITTED == false`.
+/// If `single` or `C::TAKES_ADMITTED` fails the record's requirements, `begin` returns
+/// `Exit::Refused(Refusal::SingleReach(SingleReachCheck::Reach(record.reach)))` for `Role::Restart` and `Role::Fresh`.
+/// For `Role::Standby` it returns [`Exit::Fault`] with [`UNSERVED`] and that check.
+///
+/// If the mapped entry names a volume other than the holder's, `begin` refuses `Role::Restart` and `Role::Fresh`
+/// with `SpdkAttachError::Authority(AdmissionError::Binding)`.
+/// Both refusals precede the peers' lookup, `vet`, the sequence's writes and the connect.
+/// After `vet`, a refused `Fencer::try_single_reach` ends the role with the constructor's check, before the
+/// sequence's writes.
+///
+/// Over a single-reach record, each of these refusals counts one refused attempt of the role's kind on `recovery`,
+/// and [`Unbegun::unheld`] is the status `single_refused_status` returns.
+///
+/// A single-reach connect receives `Kept::Admission` for `Role::Fresh` and `Kept::Built` for `Role::Restart`.
+/// If `connect` fails on `Kept::Admission`, `Role::Fresh` has already completed its bump.
+///
 /// A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
 /// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
 /// that dates the start, ahead of the `Starting` status, and behind that status a reading of the wait for the
@@ -395,17 +433,16 @@ pub struct Unbegun<'a, D: Disk> {
 /// sequence's own client, so they open no second store and raise the one watermark. A caller with nothing to
 /// vet passes a closure that returns `Ok(())`.
 ///
-/// A role read of `Role::Standby` or `Role::Unnamed` reaches [`standby`] behind the check of the volume read and ahead of
-/// the reach check, the lookup of the peers, the vetting step and the fencer, which are a restart's and a fresh
+/// A role read of `Role::Standby` or `Role::Unnamed` reaches [`standby`] only when the volume read returned `holder.volume` and the device fits the record's reach, ahead of
+/// the lookup of the peers, the vetting step and the fencer, which are a restart's and a fresh
 /// acquisition's: the branch builds the standby's fencer, unconnected (STANDBY-UNCONNECTED), and waits through
 /// `waiting`, with the link and the run of `announce` and with `recovery`. The first reading of `now_us` dates
-/// no attempt for that role: each takeover's attempt is dated on `waiting.now`. The vetting step is not called
-/// for that role: the records of this role read select the wait alone, and a takeover reads its own. `begin`
+/// no attempt for that role: each takeover's attempt is dated on `waiting.now`. `begin`
 /// drops the uncalled step, and the closures of `waiting`, as it returns: outside every unwind boundary, and
 /// behind the tenure or the released driver where a takeover reached the device. A caller of this phase passes
 /// a step and closures whose drops do not unwind, or lends ones that own nothing, as [`incarnate`] does. The
 /// serving clock and the connect of `device` are another matter: an end of `begin` ahead of its sequence and of
-/// the wait took no clock and built no fencer, and drops the clock and then the connect, which was never
+/// the wait took no clock and built no fencer, and drops the clock, then the connect and then the admission of [`Single`], which were never
 /// called, each inside an unwind boundary of its own, where a drop that unwinds changes that end's exit to
 /// [`Rerun::Unwound`] and keeps its cause; [`recover`] and [`stand_by`] hold their ends to the same
 /// (LENT-DROPS in [`super`]). A
@@ -420,11 +457,11 @@ pub struct Unbegun<'a, D: Disk> {
 pub fn begin<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     announce: &Announce<'_>,
-    (inputs, instance, execution, vet): (
+    (inputs, instance, execution, mut vet): (
         &Inputs,
         &dyn Fn(Host) -> Option<InstanceId>,
         Execution,
-        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
     ),
     sources: Sources<'_, S, L, R, K>,
     device: Device<'a, P, C>,
@@ -452,15 +489,15 @@ where
         clock: steps,
         single,
     } = device;
-    let ended = |lent: Lent<'a, C>, exit: Exit, cause: Option<Cause>, role: Option<Role>| {
+    let unbegun = |ended: Box<Ended<'a, D>>, role: Option<Role>| {
         let Ended {
             exit,
             device,
             refusal,
             cause,
             ..
-        } = *unsequenced(lent, exit, cause);
-        Begun::Ended(Box::new(Unbegun {
+        } = *ended;
+        Box::new(Unbegun {
             cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
             exit,
             refusal,
@@ -470,19 +507,22 @@ where
             foreign: false,
             unpublished: None,
             unheld: None,
-        }))
+        })
     };
+    let ended =
+        |lent: Lent<'a, C>, exit, role| Begun::Ended(unbegun(unsequenced(lent, exit, None), role));
     let unused = |clock, connect, single: Option<Single<'a>>| -> Lent<'a, C> {
-        (clock, Some(connect), single.map(|single| single.admit))
+        (clock, connect, single.map(|single| single.admit))
     };
     // The clock and the lookup of `instance` are the caller's: an unwind of the reading that dates the start, of a
     // reading of the wait for the take or of the lookup ends the incarnation through its one exit, with no
     // device touched, as an unwind of the role read does.
-    let unwound = |lent| ended(lent, Exit::Rerun(Rerun::Unwound), None, None);
+    let unwound = |lent| ended(lent, Exit::Rerun(Rerun::Unwound), None);
     if let Err(refused) = time_namespace::check(time) {
         let exit = Exit::Rerun(Rerun::TimeNamespace);
-        let cause = Cause::TimeNamespace(refused);
-        return ended(unused(clock, connect, single), exit, Some(cause), None);
+        let cause = Some(Cause::TimeNamespace(refused));
+        let lent = unused(clock, connect, single);
+        return Begun::Ended(unbegun(unsequenced(lent, exit, cause), None));
     }
     let Ok(started) = contain(&mut now_us) else {
         return unwound(unused(clock, connect, single));
@@ -493,7 +533,7 @@ where
     };
     if retried(tries, || cell.publish(starting)).is_err() {
         let fault = Exit::Fault(UNANNOUNCED.to_owned());
-        return ended(unused(clock, connect, single), fault, None, None);
+        return ended(unused(clock, connect, single), fault, None);
     }
     let bound = announce.taken_us.min(STATUS_US);
     while bound > 0 && cell.waiting() {
@@ -510,14 +550,14 @@ where
         Ok(Ok(surveyed)) => surveyed,
         Ok(Err(_)) => {
             let rerun = Exit::Rerun(Rerun::Records);
-            return ended(unused(clock, connect, single), rerun, None, None);
+            return ended(unused(clock, connect, single), rerun, None);
         }
         Err(_) => return unwound(unused(clock, connect, single)),
     };
     // A volume read that returned another volume's record is refused for every role.
     if volume.volume != holder.volume {
         let fault = Exit::Fault(MISREAD.to_owned());
-        return ended(unused(clock, connect, single), fault, None, None);
+        return ended(unused(clock, connect, single), fault, None);
     }
     let reach = single.as_ref().map_or(Reach::Shared, |single| {
         identity_reach(single.mapped.kind, single.mapped.pci)
@@ -528,16 +568,45 @@ where
     let served = record.reach == reach && single.is_some() == lone && C::TAKES_ADMITTED == lone;
     let fenced = matches!(role, Role::Restart | Role::Fresh | Role::Standby { .. });
     let alone = lone && role == Role::Unnamed;
+    let key = (&holder, shard, announce.run);
+    // When `lone` is true, `recovery` counts a pre-sequence single-reach refusal as one refused attempt.
+    let refused = |lent, check: SingleReachCheck, recovery: &mut RecoveryStatus| {
+        let cause = Cause::Open(OpenReason::SingleReach(check.clone()));
+        let exit = Exit::Refused(Refusal::SingleReach(check.clone()));
+        let mut end = unbegun(unsequenced(lent, exit, Some(cause)), Some(role));
+        // A `Shared` record can name a standby, and a parked entry keeps its host healthy and would hold back that
+        // standby's takeover. Only a single-reach record publishes the refusal.
+        if lone {
+            let kind = match role {
+                Role::Fresh => RecoveryKind::Fresh,
+                _ => RecoveryKind::Restart,
+            };
+            let ahead = single_reach::Refused {
+                check,
+                recovery: None,
+            };
+            recovery.start(kind, started);
+            let refusal = RecoveryRefusal::of_single_reach(&ahead, RecoveryNext::Stop);
+            recovery.refuse(refusal);
+            end.unheld = single_refused_status(key, &end.exit, recovery);
+        }
+        Begun::Ended(end)
+    };
     if (fenced && !served) || alone {
         let check = SingleReachCheck::Reach(record.reach);
         let lent = unused(clock, connect, single);
         if let Role::Standby { .. } | Role::Unnamed = role {
             let fault = Exit::Fault(format!("{UNSERVED}: {check:?}"));
-            return ended(lent, fault, None, Some(role));
+            return ended(lent, fault, Some(role));
         }
-        let cause = Cause::Open(OpenReason::SingleReach(check.clone()));
-        let exit = Exit::Refused(Refusal::SingleReach(check));
-        return ended(lent, exit, Some(cause), Some(role));
+        return refused(lent, check, recovery);
+    }
+    // A mapped volume mismatch refuses `Role::Restart` and `Role::Fresh` before the sequence's first write.
+    let held = |single: &Single<'_>| single.mapped.volume == holder.volume.as_str();
+    if matches!(role, Role::Restart | Role::Fresh) && !single.as_ref().is_none_or(held) {
+        let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+        let lent = unused(clock, connect, single);
+        return refused(lent, SingleReachCheck::Attach(binding), recovery);
     }
     // A standby role runs no sequence of its own: it waits, and a nomination it accepts starts its takeover.
     if let Role::Standby { .. } | Role::Unnamed = role {
@@ -547,34 +616,16 @@ where
             clock: steps,
             single,
         };
-        let records = (&mut *sources.client, &*sources.local);
-        let published = (announce.link, announce.run);
-        let selected = (inputs, instance);
+        let records = (&mut *sources.client, sources.plane, &*sources.local);
+        let mut settling = Settling::new(announce.unsettled);
+        let published = (announce.link, announce.run, &mut settling);
+        let selected = (inputs, instance, &mut vet as Vet<'_, S, L>);
         let gates = (gate, enrolling, time);
         return match standby(
             gates, published, selected, records, device, clock, recovery, waiting,
         ) {
             Ok(tenure) => Begun::Tenure { tenure, role },
-            Err(ended) => {
-                let Ended {
-                    exit,
-                    device,
-                    refusal,
-                    cause,
-                    ..
-                } = *ended;
-                Begun::Ended(Box::new(Unbegun {
-                    cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
-                    exit,
-                    refusal,
-                    device,
-                    role: Some(role),
-                    parking: Parking::behind(role, false),
-                    foreign: false,
-                    unpublished: None,
-                    unheld: None,
-                }))
-            }
+            Err(end) => Begun::Ended(unbegun(end, Some(role))),
         };
     }
     // HOLD-UNDER-NAMED-SHARD: the two records of the role read decide whether its retired role is the refusal of
@@ -588,7 +639,7 @@ where
             Ok(Some(peers)) => peers,
             Ok(None) => {
                 let fault = Exit::Fault(MISREAD.to_owned());
-                return ended(unused(clock, connect, single), fault, None, None);
+                return ended(unused(clock, connect, single), fault, None);
             }
             Err(_) => return unwound(unused(clock, connect, single)),
         },
@@ -598,30 +649,29 @@ where
     // reads through the client the sequence holds from here on, so a refusal is ahead of every write and of
     // the connect, and an unwind of it ends as an unwind of the lookup does.
     if matches!(role, Role::Restart | Role::Fresh) {
-        match contain(|| vet(&mut *sources.client, role, &volume, &record)) {
+        let (client, read) = (&mut *sources.client, (&volume, &record));
+        match contain(move || vet(client, role, read.0, read.1)) {
             Ok(Ok(())) => {}
             Ok(Err(reason)) => {
                 let exit = Exit::Fault(format!("{UNVETTED}: {reason}"));
-                return ended(unused(clock, connect, single), exit, None, Some(role));
+                return ended(unused(clock, connect, single), exit, Some(role));
             }
             Err(_) => return unwound(unused(clock, connect, single)),
         }
     }
-    let fencer = match single {
+    let (fencer, spare) = match single {
         Some(Single { mapped, admit }) if matches!(role, Role::Restart | Role::Fresh) => {
-            match Fencer::single_reach(gate, &mapped, (connect, admit), arena) {
-                Ok(fencer) => fencer,
-                Err(check) => {
-                    let cause = Cause::Open(OpenReason::SingleReach(check.clone()));
-                    let exit = Exit::Refused(Refusal::SingleReach(check));
-                    return ended((clock, None, None), exit, Some(cause), Some(role));
+            match Fencer::try_single_reach(gate, &mapped, (connect, admit), arena) {
+                Ok(fencer) => (fencer, None),
+                Err((check, connect, admit)) => {
+                    return refused((clock, connect, Some(admit)), check, recovery);
                 }
             }
         }
-        // Retired and unnamed roles bypass the `served` check, so their fencer can receive an admission even on
-        // the `Fencer::new` path.
-        unused => Fencer::new(gate, connect, inputs.limits(), arena, steps)
-            .keeping(unused.map(|single| single.admit)),
+        spare => (
+            Fencer::new(gate, connect, inputs.limits(), arena, steps),
+            spare.map(|single| single.admit),
+        ),
     };
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
@@ -636,20 +686,19 @@ where
         dated,
     ) {
         Recovery::Tenure(tenure) => Begun::Tenure { tenure, role },
-        Recovery::Ended(ended) => {
+        Recovery::Ended(end) => {
             let Ended {
                 exit,
                 device,
                 refusal,
                 cause,
                 bumped,
-            } = *ended;
+            } = *discarded(spare, end);
             // The reading that dates a final status is taken for an end that hands one over alone, inside an
             // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
             // Whether an end hands a status over does not turn on the reading, which dates the recovery part
             // alone, so that is decided at the start's time first: a held end with no status to hand over, and
             // every other end with none, read no clock here.
-            let key = (&holder, shard, announce.run);
             let status_at = |at| {
                 held_status(key, &exit, recovery, at)
                     .or_else(|| fresh_rerun_status(key, &exit, recovery, at))
@@ -662,6 +711,7 @@ where
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
             // read's alone, and the park behind this end judges one role read of its own for that name.
             let unheld = unheld_status(key, &exit, recovery);
+            let unheld = unheld.or_else(|| single_refused_status(key, &exit, recovery));
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
@@ -678,6 +728,34 @@ where
         // above returned for both.
         Recovery::Waits => unreachable!("a waiting role reached the sequence of begin"),
     }
+}
+
+/// The entry copies the last attempt recorded by `recovery`.
+fn single_refused_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+) -> Option<Status> {
+    #[cfg(test)]
+    if SILENT.get() {
+        return None;
+    }
+    let Exit::Refused(Refusal::SingleReach(_)) = exit else {
+        return None;
+    };
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery: RecoveryPart {
+            age_us: None,
+            ..recovery.recovery(0)
+        },
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    let status = Status {
+        entry: Some(entry),
+        ..Status::idle(shard, holder.volume, run, Phase::Parked)
+    };
+    Some(status.parked(exit))
 }
 
 /// HOLD-UNDER-NAMED-SHARD: whether `volume`, the record of `holder`'s volume, names another shard than `record`'s
@@ -723,17 +801,17 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 /// boundary and without unwinding (LENT-DROPS in [`super`]).
 ///
 /// A `device` with `single`, or with a connect that takes an admission, ends the branch [`Exit::Fault`] with
-/// [`UNSERVED`] through [`unsequenced`] before fencer construction or wait entry.
+/// [`UNSERVED`].
 #[expect(
     clippy::too_many_arguments,
     reason = "the branch takes both gates, the link and the run, the standby's inputs, its two record sources, \
               the device, the serving clock, the recovery status and the signals of the wait"
 )]
-pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
+pub fn standby<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
-    (link, run): (&Link, Run),
-    (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
-    (client, local): (&mut Client<S, L>, &R),
+    (link, run, settling): (&Link, Run, &mut Settling),
+    (inputs, instance, vet): Selected<'_, S, L>,
+    (client, plane, local): (&mut Client<S, L>, &mut K, &R),
     device: Device<'a, P, C>,
     clock: Box<dyn ServingClock>,
     recovery: &mut RecoveryStatus,
@@ -746,6 +824,7 @@ where
     S: Store,
     L: WatermarkLog,
     R: LocalSource,
+    K: ControlPlane,
     W: FnMut(u64) -> bool,
     T: FnMut() -> u64,
     F: FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
@@ -757,7 +836,7 @@ where
         single,
     } = device;
     if single.is_some() || C::TAKES_ADMITTED {
-        let lent = (clock, Some(connect), single.map(|single| single.admit));
+        let lent = (clock, connect, single.map(|single| single.admit));
         return Err(unsequenced(lent, Exit::Fault(UNSERVED.to_owned()), None));
     }
     let fencer = Fencer::new(gate, connect, inputs.limits(), arena, steps);
@@ -780,11 +859,12 @@ where
         run,
         window_us,
         recovery,
+        settling,
     };
     stand_by(
         (gate, enrolling, time),
-        (inputs, instance),
-        client,
+        (inputs, instance, vet),
+        (client, plane),
         local,
         (persist, attached),
         fencer,
@@ -1540,6 +1620,9 @@ pub enum Stopped<Z, T> {
 /// unwinds leaves the unwind as it is. The client and the transport drop in the frame that
 /// unwound, and no disk was connected.
 ///
+/// For refused periods, [`incarnate`] drops [`Composition::clock`], the connect and the [`Single`] admission in that
+/// order, each inside its own unwind boundary.
+///
 /// A role read that names the host standby waits in [`standby`], inside [`begin`]: `park` is the wait's view
 /// period, [`Composition::stop`] ends the wait, and [`Composition::witness_us`], [`Composition::window_us`] and
 /// [`Composition::persist`] are the rest of its signals. A takeover's tenure goes on as a restart's does,
@@ -1568,7 +1651,7 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
     mut now_us: impl FnMut() -> u64,
     (vet, lane, opened): (
-        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
         impl FnOnce(&Opening),
     ),
@@ -1615,6 +1698,7 @@ where
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
+    let unsettled = announce.unsettled;
     // The offer of the open's line and the caller's report are one call that is taken once, the offer first: no
     // path offers a line without the report behind it, or either of them twice. The writer is the caller's: its
     // unwind is dropped as its error is, inside a boundary of its own, so the report still runs.
@@ -1648,23 +1732,10 @@ where
         let indexed = attachment.storage.index_geometry().is_some();
         let side = unserved(&serving, &inputs.bounds(), *budget, (arena, indexed));
         if let Err(fault) = side.clone() {
-            // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
-            // device's connect: the clock and then the connect, never called, drop here through `discarded`,
-            // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the
-            // three drops is the exit.
-            let unclocked = discarded(
-                clock,
-                Box::new(Ended::<D> {
-                    exit: fault.clone(),
-                    device: Release::Unconnected,
-                    refusal: None,
-                    cause: None,
-                    bumped: false,
-                }),
-            );
-            let unconnected = discarded(device.connect, unclocked);
-            let unadmitted = device.single.map(|single| single.admit);
-            let unconnected = discarded(unadmitted, unconnected);
+            // On refusal, `unsequenced` drops `clock`, `device.connect`, and `admit` in that order.
+            let admit = device.single.map(|single| single.admit);
+            let lent = (clock, device.connect, admit);
+            let unconnected = unsequenced::<D, C>(lent, fault.clone(), None);
             break 'ended Unstopped {
                 open: Opening::Refused(Cause::Exit(fault)),
                 exit: unvetted(&mut vet).unwrap_or(unconnected.exit),
@@ -1683,16 +1754,19 @@ where
             plane,
             refusals,
         };
-        // `begin` drops a vetting step it does not call as it returns, outside every unwind boundary, so it is
-        // given this closure in the step's place, which owns nothing. `begin` calls its step at most once; a
-        // call that found the step taken would refuse the records.
-        let vetting = |client: &mut Client<S, L>,
-                       role: Role,
-                       volume: &VolumeRecord,
-                       record: &ShardRecord| match vet.take() {
-            Some(vet) => vet(client, role, volume, record),
-            None => Err("the vetting step was taken".to_owned()),
-        };
+        // `vetting` borrows `vet`, so dropping the closure when `begin` returns leaves any uncalled step in `vet`.
+        let vetting =
+            |client: &mut Client<S, L>, role: Role, volume: &VolumeRecord, record: &ShardRecord| {
+                let step = match role {
+                    Role::Standby { .. } | Role::Unnamed => {
+                        vet.as_mut().map(|vet| vet(client, role, volume, record))
+                    }
+                    Role::Restart | Role::Fresh | Role::Retired => {
+                        vet.take().map(|mut vet| vet(client, role, volume, record))
+                    }
+                };
+                step.unwrap_or_else(|| Err("the vetting step was taken".to_owned()))
+            };
         let selecting = (inputs, instance, execution, vetting);
         let dated = (&mut *recovery, &mut now_us);
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
@@ -1726,9 +1800,9 @@ where
         // A vetting step `begin` did not call is dropped here, inside an unwind boundary, whatever `begin`
         // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
         let burst = unvetted(&mut vet);
-        let (tenure, role) = match (begun, burst) {
+        let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
-            // A standby's takeover acquired this tenure with its step uncalled. Where the step's drop unwound,
+            // Where the step's drop unwound,
             // the tenure is not brought up: the incarnation ends on that unwind's exit as a refused open, and
             // the tenure's driver goes to the caller's stop.
             (Begun::Tenure { tenure, role }, Some(exit)) => {
@@ -1790,6 +1864,7 @@ where
         };
         read = Some(role);
         let accepted = Opening::accepted(&tenure, role);
+        tenure.capturing(serving.capture.is_some());
         // The checkpoint the tenure's load is given, for the fallback of a bring-up that ends short: the warm
         // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
         // tenure's read, which the fallback's drop conditions on.
@@ -1818,6 +1893,8 @@ where
         };
         let mut stated = budget.stating(side.unwrap_or(0));
         let brought = {
+            // `enrolled` is `Some` for a single-reach tenure, whose bring-up reads the shard record to open its window
+            // and writes the label through `client`.
             let mut renewal = (tenure.enrolled.is_some()).then(|| Renewal::new(&mut client));
             bring_up(
                 (gate, time),
@@ -1846,8 +1923,8 @@ where
                     (cell, announce.tries),
                     bounded,
                 );
-                // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone.
                 let retiring = matches!(settled.exit, Exit::Retire(_));
+                let refused = device_status((&holder, shard, run), &settled.exit);
                 break 'ended Unstopped {
                     exit: settled.exit,
                     open: Opening::Refused(settled.cause),
@@ -1855,7 +1932,7 @@ where
                     unpublished: settled.unpublished,
                     held: Ok(settled.held),
                     store: Kept::Client(Box::new(client)),
-                    parks_on: retiring.then_some(starting),
+                    parks_on: refused.or(retiring.then_some(starting)),
                     parks_named: None,
                     parking: Some(Parking::Restart),
                 };
@@ -2076,6 +2153,10 @@ where
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
+            let left = match left {
+                Exit::Rerun(Rerun::RoleChanged) if unsettled => Exit::Rerun(Rerun::RoleUnsettled),
+                left => left,
+            };
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
             // park that publishes nothing is no hand-over, and leaves an unpublished status as it is.
@@ -2169,15 +2250,15 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first
-/// period and is judged as every later one: a read of `role` or of a retired role keeps the park, and every
+/// period. From the first read onward, a read of `role` or a retired role keeps the park unless
+/// the park holds `named` as its status and the read's volume record names this shard or none, and every
 /// other role ends it [`Rerun::RoleChanged`], so a role that changed before the park began ends it with no
 /// period passed. A `stop` that is set as the park begins ends it ahead of its first role read. The park issues
 /// role reads alone. A role read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on
 /// a usable client is read again a period later, and a role read that unwinds, the first or a later one, ends
 /// it [`Rerun::Unwound`].
-/// A park that stored `named` as its status ends with [`Rerun::RoleChanged`] at its first later read that returns
-/// `volume` and `record` for which `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
-/// If a park begins with both `status` and `named`, the first successful role read with `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` clears the parked status and ends the park with [`Rerun::RoleChanged`].
+/// If the park stored `named` on its first read or started with both `status` and `named`, it clears the parked status and ends with [`Rerun::RoleChanged`] on the first subsequent successful role read for which
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
 /// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
@@ -2195,8 +2276,10 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A park that reads no role,
 /// one that begins with the `stop` set among them, takes none.
 ///
-/// Returns how the park ended and the parked status it published, where it published one, with whether the
-/// cell took that status.
+/// The result identifies how the park ended, its final parked status, and whether the cell took that status at
+/// any publication. If the cell refused every publication of the final status, the park returns
+/// `Some((status, false))` for the supervisor's hand-over. The park returns `None` for the status where it never
+/// had one, or where it cleared `named` on the role read that ended the park.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     (inputs, cell, status, mut named): (&Inputs, &StatusCell, Option<Status>, Option<Status>),
@@ -2293,6 +2376,7 @@ thread_local! {
     /// A test build's plant: while set, [`standby`] starts its fencer's device ahead of the arm, so the wait is
     /// handed a fencer that connected.
     pub(crate) static EARLY: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static SILENT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Holds the plant of an early device start ([`EARLY`]) at the value it was made with, and clears the plant

@@ -440,7 +440,7 @@ fn roots_vary_the_topology_inside_its_ranges() {
 /// passing terminal.
 #[test]
 fn a_cluster_bundle_replays_to_its_digest() {
-    let manifest = manifest("cluster-broad", 5);
+    let manifest = manifest("cluster-broad", 4);
     replays_to_its_digest(admit(&manifest).unwrap());
 }
 
@@ -793,7 +793,7 @@ fn controls_planted_after_cuts_still_fail() {
     let corrupt = (1..=6)
         .find_map(|root| late(shape("cluster-late-corrupt").unwrap(), root))
         .expect("the changed byte fails");
-    let stale = late(shape("cluster-late-stale").unwrap(), 12);
+    let stale = late(shape("cluster-late-stale").unwrap(), 13);
     assert_eq!(
         stale,
         Some(super::Failure::Violation(
@@ -1971,7 +1971,7 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
             .count();
         assert_eq!(observed, 1, "{profile}");
     }
-    let passing_bytes = traced(admit(&manifest("cluster-broad", 5)).unwrap(), Vec::new()).sink;
+    let passing_bytes = traced(admit(&manifest("cluster-broad", 4)).unwrap(), Vec::new()).sink;
     assert_eq!(
         unsuccessful_rule(&load(&passing_bytes, u64::MAX).unwrap()),
         None

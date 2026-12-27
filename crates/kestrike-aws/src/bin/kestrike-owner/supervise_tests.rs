@@ -33,13 +33,7 @@ use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own
 /// The unit file of the supervisor, beside the binary's crate.
 const UNIT: &str = include_str!("../../../kestrike-owner@.service");
 
-/// Each of the eleven statuses of `run` names its label and whether the supervisor starts no child behind
-/// it: a stop, a rerun, a hold, a deposal and a fault name theirs, the cycle's end names a fault, a start
-/// that ended short, a refusal and a start the mark of the boot refused keep the label the start carried,
-/// and a waiting role, a line that was not written whole and a status outside the table name none. A
-/// refusal and the cycle's end alone are followed by no start. Each label is a row of the one table of the
-/// labels' words. A table of `run` that gained a status would fail the first comparison until this case
-/// states its row.
+/// Only a refusal and the cycle's end suppress the next child start.
 #[test]
 fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child() {
     let statuses: Vec<i32> = ENDS
@@ -48,8 +42,8 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
         .collect();
     assert_eq!(
         statuses,
-        (0..=10).collect::<Vec<i32>>(),
-        "the table's eleven statuses"
+        (0..=11).collect::<Vec<i32>>(),
+        "the table's twelve statuses"
     );
     for carried in [None, Some(Label::Held), Some(Label::Fault)] {
         let named = [
@@ -64,7 +58,7 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
             (8, None, false),
             (9, Some(Label::Fault), true),
             (10, carried, false),
-            (11, None, false),
+            (11, Some(Label::Rerun), false),
             (101, None, false),
             (127, None, false),
             (255, None, false),
@@ -72,7 +66,13 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
         ];
         for (status, label, last) in named {
             let read = exited(status, carried);
-            assert_eq!(read, Exited { label, last }, "{status} behind {carried:?}");
+            let planned = status == 11;
+            let expected = Exited {
+                label,
+                last,
+                planned,
+            };
+            assert_eq!(read, expected, "{status} behind {carried:?}");
             let rows = LABELS.iter().filter(|(_, listed)| *listed == read.label);
             assert_eq!(rows.count(), 1, "{status} behind {carried:?}");
         }
@@ -89,6 +89,7 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         config: PathBuf::from("/etc/owner.conf"),
         incarnation: Incarnation::new(7).expect("an incarnation"),
         ended: Some(Label::Held),
+        unsettled: true,
     };
     let line = [
         "run",
@@ -98,6 +99,8 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         "7",
         "--ended",
         "held",
+        "--takeover",
+        "unsettled",
     ];
     assert_eq!(held.written(), words(&line));
     for (_, ended) in LABELS {
@@ -363,13 +366,16 @@ fn tabled() {
     let refused = "kestrike-owner: supervise: the child ended with status 2, a refusal";
     let (ended, said, written) = held_then_refused;
     assert!(ended == 2 && said.starts_with(refused), "{ended}: {said}");
-    let words = format!("{run} {first} --ended none\n{run} {second} --ended held\n");
+    let unsettled = "--takeover unsettled";
+    let words = format!(
+        "{run} {first} --ended none {unsettled}\n{run} {second} --ended held {unsettled}\n"
+    );
     assert_eq!(written, words);
     let ending =
         "kestrike-owner: supervise: the child ended with status 9, the end of its store cycle";
     let (ended, said, written) = cycle;
     assert!(ended == 9 && said.starts_with(ending), "{ended}: {said}");
-    assert_eq!(written, format!("{run} {third} --ended none\n"));
+    assert_eq!(written, format!("{run} {third} --ended none {unsettled}\n"));
     removed([files, state]);
 }
 

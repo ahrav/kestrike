@@ -646,8 +646,11 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
     );
     assert!(
         case.stdout().ends_with(
-            "the alarms are no longer watched: start the instance, then run restore. A start \
-             before 411 may end the judge's observation before the run window's end\n"
+            "from here no command reads the alarms: run watch now, which reads the target's \
+             state, and no alarm, to the run window's end; where an alarm fires, end watch and \
+             follow GD-2's restoration steps before any start; start the instance and run \
+             restore once watch has exited 0. A start before 411 may end the judge's \
+             observation before the run window's end\n"
         ),
         "a wall reading past the bound names no wait: {}",
         case.stdout()
@@ -716,13 +719,16 @@ fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it()
         );
         let bound =
             "A start before 411 may end the judge's observation before the run window's end";
+        let watch = "run watch now, which reads the target's state, and no alarm, to the run \
+                     window's end; where an alarm fires, end watch and follow GD-2's restoration \
+                     steps before any start; start the instance and run restore once watch has \
+                     exited 0";
         let ended = match wait {
             Some(wait) => format!(
-                "no longer watched: wait {wait} s, then start the instance and run restore. \
-                 {bound}. The wait counts from this line on this host's wall clock, and the \
-                 bound is a POSIX second on that clock\n"
+                "{watch} and {wait} s have passed. {bound}. The wait counts from this line on \
+                 this host's wall clock, and the bound is a POSIX second on that clock\n"
             ),
-            None => format!("no longer watched: start the instance, then run restore. {bound}\n"),
+            None => format!("{watch}. {bound}\n"),
         };
         assert!(
             case.stdout().ends_with(&ended),
@@ -747,10 +753,12 @@ fn a_wall_step_inside_the_last_marks_write_moves_the_wait_the_run_prints() {
     assert_eq!(case.plane.borrow().wall(), 409.8);
     assert!(
         case.stdout().ends_with(
-            "no longer watched: wait 2 s, then start the instance and run restore. A start before \
-             411 may end the judge's observation before the run window's end. The wait counts \
-             from this line on this host's wall clock, and the bound is a POSIX second on that \
-             clock\n"
+            "from here no command reads the alarms: run watch now, which reads the target's \
+             state, and no alarm, to the run window's end; where an alarm fires, end watch and \
+             follow GD-2's restoration steps before any start; start the instance and run \
+             restore once watch has exited 0 and 2 s have passed. A start before 411 may end \
+             the judge's observation before the run window's end. The wait counts from this \
+             line on this host's wall clock, and the bound is a POSIX second on that clock\n"
         ),
         "{}",
         case.stdout()

@@ -243,6 +243,38 @@ fn an_owner_heard_again_ahead_of_the_standby_s_seal_keeps_its_shard_and_one_hear
 }
 
 #[test]
+fn an_owner_cut_off_from_round_33_keeps_its_attach_unless_it_is_silent_at_the_seal_of_round_40() {
+    const CUT: u64 = 33;
+    const NEXT_SEAL: u64 = 2 * SEAL;
+    let cut = |heal| episode(Trigger::AtTime(CUT), vec![AT], Action::Partition, heal);
+    // `CUT` counts as round 1 when locating `FIRST_WITNESS`.
+    let first_witness = CUT + FIRST_WITNESS - 1;
+    for rounds in [4, 5, 6] {
+        let ran = ran(vec![cut(Some(rounds))], |_, _| {});
+        let healed = CUT + rounds;
+        assert_eq!(ran.changed, Some(healed));
+        let row = format!("silent for {rounds} rounds");
+        let witnesses = &ran.report.hosts.addressed_witnesses;
+        let nominated = first_witness < healed + RETURN_READ_ROUNDS;
+        assert_eq!(!witnesses.is_empty(), nominated, "{row}: {witnesses:?}");
+        let refusals = ran.refusals();
+        let sealed = refusals.iter().find(|of| of.0 == NEXT_SEAL).copied();
+        let expected = nominated.then_some((NEXT_SEAL, BOOT, None));
+        assert_eq!(sealed, expected, "{row}: a refusal with no age");
+        ran.keeps_its_owner(&[BOOT], &row);
+    }
+    for heal in [Some(7), None] {
+        let ran = ran(vec![cut(heal)], |_, _| {});
+        let row = format!("silent for {heal:?} rounds");
+        assert_eq!(ran.ends(), [(NEXT_SEAL, StepVerdict::Advance)], "{row}");
+        assert_eq!(ran.mark(), Some(NEXT_SEAL + 50), "{row}");
+        assert_eq!(ran.tenures(), [(H3, BOOT), (H0, BOOT + 1)], "{row}");
+        let taken = taken(&ran.report);
+        assert_eq!(taken, [(ran.before.shard.get(), H0)], "{row}");
+    }
+}
+
+#[test]
 fn a_raise_ahead_of_the_end_s_parked_volume_write_is_taken_over_at_the_mark_with_no_new_nomination()
 {
     let release = episode(

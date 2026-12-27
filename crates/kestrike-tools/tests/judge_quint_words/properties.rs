@@ -317,7 +317,15 @@ const MODELS: [(&str, &[&str]); 50] = [
     ),
     (
         "overlap.qnt",
-        &["endBounded", "lockExcludes", "noH1", "noH2", "withinBound"],
+        &[
+            "endBounded",
+            "lockExcludes",
+            "noH1",
+            "noH2",
+            "noH3",
+            "noH4",
+            "withinBound",
+        ],
     ),
     (
         "parked.qnt",

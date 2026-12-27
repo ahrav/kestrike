@@ -58,6 +58,66 @@ fn each_argv_takes_the_given_executable_directory_and_port() {
 }
 
 #[test]
+fn each_case_of_the_hold_is_its_unlocked_twin_under_w_and_each_planted_hold_edits_the_target_s_search()
+ {
+    let held: Vec<&Case> = CASES
+        .iter()
+        .filter(|case| case.fields().name.starts_with("overlap-W-"))
+        .collect();
+    assert_eq!(held.len(), 19);
+    let mut planted = Vec::new();
+    for case in held {
+        let name = &case.fields().name;
+        let twin = match name.split_once("-mutant-") {
+            Some((_, rest)) => {
+                let (plant, target) = rest.split_once('-').unwrap();
+                let mutations = &case.fields().mutations;
+                planted.push((plant.to_owned(), target.to_owned(), mutations.clone()));
+                edit(named(&format!("overlap-W-{target}")), |f| {
+                    f.name.clone_from(name);
+                    f.expected = Expected::Violation;
+                    f.after = once(Expected::Violation);
+                    f.mutations.clone_from(mutations);
+                })
+            }
+            None => {
+                let unlocked = match name.as_str() {
+                    "overlap-W-reach-witnessAckBesideF" => "overlap-U-reach-witnessAck".into(),
+                    name => name.replace("overlap-W-", "overlap-U-"),
+                };
+                edit(named(&unlocked), |f| {
+                    f.name.clone_from(name);
+                    f.settings.insert("CONFIG".into(), "\"W\"".into());
+                    if unlocked.ends_with("-H3") || unlocked.ends_with("-H4") {
+                        assert_eq!(f.expected, Expected::Violation, "{unlocked}");
+                        f.expected = Expected::Ok;
+                        f.after = None;
+                    }
+                    if unlocked.ends_with("witnessAck") {
+                        let beside = "\"witnessAckBesideF\"";
+                        f.settings.insert("WATCH".into(), beside.into());
+                        f.extra = "  val unreached = not(witnessAckBesideF)\n".into();
+                    }
+                })
+            }
+        };
+        assert_eq!(case, &twin, "{name}");
+    }
+    let edits = |old: &str, new: &str| vec![(old.to_owned(), new.to_owned())];
+    let crossing = r#"closed: if (CONFIG == "W") s.clock + HOLD else NONE"#;
+    let last = "closed: if (m.closed == NONE) now else later(m.closed, now),";
+    let short = ("pure val HOLD = DELTA\n", "pure val HOLD = DELTA - 2\n");
+    let rows = [
+        ("noHold", "H3", edits(crossing, "closed: NONE")),
+        ("noHold", "H4", edits(crossing, "closed: NONE")),
+        ("shortHold", "H3", edits(short.0, short.1)),
+        ("failedReadReplaces", "H3", edits(last, "closed: now,")),
+    ];
+    let rows = rows.map(|(plant, target, edits)| (plant.to_owned(), target.to_owned(), edits));
+    assert_eq!(planted, rows);
+}
+
+#[test]
 fn an_ordinary_replay_reads_the_model() {
     probe_unbound_replay("overlap");
 }
@@ -474,6 +534,8 @@ const CELLS: &[(&str, &str, &str)] = &[
     ("U", "noH1", "H1"),
     ("D", "noH2", "H2"),
     ("U", "noH2", "H2"),
+    ("W", "noH3", "H3"),
+    ("W", "noH4", "H4"),
 ];
 const SUPPORTING: &[(&str, u64, &str)] = &[("endBounded", 32, "H1"), ("withinBound", 33, "every")];
 
@@ -484,7 +546,7 @@ fn predicate(case: &Case) -> String {
 
 /// Returns, sorted, each requirement of the record that the overlap TLC cases of `cases` leave
 /// unmet. `gaps` counts the unmutated passing cases with empty definitions by invariant and
-/// rendered instance: exactly one checks each cell of `CELLS`, and those five are the only target
+/// rendered instance: exactly one checks each cell of `CELLS`, and those seven are the only target
 /// searches; exactly one checks each check of `SUPPORTING` in each configuration.
 fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
     let family: BTreeMap<&str, &Case> = cases
@@ -505,7 +567,11 @@ fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
         .collect();
     let target = |c: &Case| {
         let f = c.fields();
-        f.extra.is_empty() && matches!(f.invariant.as_deref(), Some("noH1" | "noH2"))
+        f.extra.is_empty()
+            && matches!(
+                f.invariant.as_deref(),
+                Some("noH1" | "noH2" | "noH3" | "noH4")
+            )
     };
     let searches: Vec<&Case> = passing.iter().copied().filter(|c| target(c)).collect();
     let mut stated: Vec<(String, &str)> = CELLS
@@ -518,7 +584,7 @@ fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
         })
         .collect();
     for (invariant, bound, watch) in SUPPORTING {
-        for config in ["L", "D", "U"] {
+        for config in ["L", "D", "U", "W"] {
             stated.push((
                 format!(
                     "{invariant} at BOUND = {bound}, CONFIG = \"{config}\", WATCH = \"{watch}\""
@@ -550,7 +616,7 @@ fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
         searched
             .iter()
             .filter(|cell| !stated.iter().any(|(s, _)| s == *cell))
-            .map(|cell| format!("{cell}: a target search outside the record's five")),
+            .map(|cell| format!("{cell}: a target search outside the record's seven")),
     );
     for c in &searches {
         if !violated.iter().any(|v| {
@@ -663,7 +729,7 @@ fn the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_cont
     assert_eq!(record.tests.len() + record.controls.len(), CASES.len());
     let (tests, controls) = (&record.tests, &record.controls);
     let moved = controls[0].0.clone();
-    let reach = ("overlap-D-H3", "violation noH3");
+    let reach = ("overlap-L-reach-witnessHitInWindow", "violation unreached");
     // `never` passes under its own definition of `unreached`, so the reach cases stay tests.
     let never = edit(named("overlap-L-reach-witnessHitInWindow"), |f| {
         f.name = "overlap-L-never".into();
@@ -737,7 +803,7 @@ fn the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_cont
 type Edited = (Record, Vec<Case>);
 
 #[test]
-fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control() {
+fn the_record_s_seven_target_searches_stand_and_each_held_invariant_has_a_control() {
     let record = record(&CATALOG).unwrap();
     assert!(gaps(&record, &ALL).is_empty());
     let h1 = named("overlap-L-H1");
@@ -761,7 +827,7 @@ fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control
         (
             vec![
                 r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "H1": no target search"#.into(),
-                r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "witnessPastNaming": a target search outside the record's five"#.into(),
+                r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "witnessPastNaming": a target search outside the record's seven"#.into(),
                 "overlap-L-H1: no mutant control in its instance".into(),
             ],
             (record.clone(), swapped(h1, |f| { f.settings.insert("WATCH".into(), "\"witnessPastNaming\"".into()); })),
@@ -808,7 +874,7 @@ fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control
             (listed(&record, &["overlap-L-end-again"], &[]), with(&CASES, &[end_again])),
         ),
         (
-            vec![r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "H2": a target search outside the record's five"#.into()],
+            vec![r#"noH1 at BOUND = 32, CONFIG = "L", WATCH = "H2": a target search outside the record's seven"#.into()],
             (
                 listed(
                     &record,

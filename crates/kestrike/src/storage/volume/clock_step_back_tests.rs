@@ -170,7 +170,7 @@ fn a_check_that_read_the_window_s_end_keeps_it_ended_when_the_clock_steps_back_a
         assert_eq!(
             volume.standing(),
             (None, (Some(start), Some(end), None), None, sample),
-            "{basis:?}: the refused checks record nothing"
+            "{basis:?}: the refused checks record no refusal, no close and no fault, and leave the deadline sample"
         );
         assert!(volume.pass(), "{basis:?}: the pass on that reading faults");
         assert_eq!(
