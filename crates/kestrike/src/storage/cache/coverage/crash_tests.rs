@@ -2067,7 +2067,7 @@ fn a_reread_below_the_fence_at_the_known_version_withdraws_as_a_regression() {
 /// The third row shows the compare by the saturation alone, behind a size rejection: the store goes back to what it
 /// held ahead of the tenure's fence and takes, at the version of the fence write, the fence write's page with its
 /// saturation set. That page holds the known page's entries, none, and keeps the successor rule over it. A write on
-/// the version the store holds passes its condition, so the store's size limit alone refuses the coverage write.
+/// the version the store holds would pass its condition, so the store's size limit alone refuses the coverage write.
 #[test]
 fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a_regression() {
     let store = seeded();
@@ -2398,8 +2398,9 @@ fn a_reread_below_the_known_version_answers_the_form_check_first() {
 
 /// A re-read under the tenure's own fence that reads saturated and holds no entry is a store regression below the
 /// version the tenure knows, on each road. The form check accepts the page, and it keeps the successor rule over the
-/// known page, since it blocks every pair; the version alone refuses it. The held coverage takes no saturation from
-/// the refused page. The store goes back to what it held ahead of the tenure's fence, and the page commits over that.
+/// known page, since it keeps the fence and blocks every pair there; the version alone refuses it. The held coverage
+/// takes no saturation from the refused page. The store goes back to what it held ahead of the tenure's fence, and the
+/// page commits over that.
 #[test]
 fn a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regression() {
     let planted = CoveragePage {
