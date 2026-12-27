@@ -438,7 +438,10 @@ error, and exits 64. The unit restarts such a start every 30 seconds,
 so its journal holds the cause and that line for each attempt.
 `sim-host --help`, or `-h`, as the only word prints the usage on
 standard output and exits 0. A flag's value of no bytes is refused:
-`--state "$STATE"` with the variable unset reads no directory.
+`--state "$STATE"` with the variable unset reads no directory. A word
+that is one of the command's own flags is no value either, so the flag
+ahead of it is named as lacking its value; a relative path of such a
+name is passed behind `./`, as `--state ./--bucket`.
 
 At start the runner moves itself into `runner/` under the unit's cgroup,
 enables the `cpu`, `memory` and `pids` controllers for that cgroup's

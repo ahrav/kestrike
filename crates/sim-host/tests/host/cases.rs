@@ -250,6 +250,10 @@ pub const CASES: &[(&str, fn())] = &[
         status_names_the_path_of_a_record_that_does_not_read,
     ),
     (
+        "status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot",
+        status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot,
+    ),
+    (
         "check_reads_only_the_assignment",
         check_reads_only_the_assignment,
     ),
@@ -1738,14 +1742,33 @@ fn answered(words: &[&str]) -> Output {
 
 /// A refused command line prints its cause and the help line and nothing
 /// else: the usage stands behind `--help` alone, so its lines push no
-/// cause off a terminal's screen.
+/// cause off a terminal's screen. An empty value and one of the command's
+/// own flags in a value's place are refused at the same exit: a reader
+/// that took either would leave the line to its command, which answers
+/// at an exit of its own.
 fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
-    let refusals: [(&[&str], &str); 5] = [
+    let refusals: [(&[&str], &str); 9] = [
         (&[], "no command"),
         (&["sweep"], "unknown command \"sweep\""),
         (&["status"], "status needs --state"),
         (&["status", "--help"], "status takes no \"--help\""),
         (&["--help", "status"], "unknown command \"--help\""),
+        (
+            &["status", "--state", ""],
+            "--state needs a value, and the one given is empty",
+        ),
+        (
+            &["status", "--state", "--state"],
+            "--state needs a value, and --state follows it",
+        ),
+        (
+            &["check", "--bucket", "--system-cores"],
+            "--bucket needs a value, and --system-cores follows it",
+        ),
+        (
+            &["report", "--bucket", "--build"],
+            "--bucket needs a value, and --build follows it",
+        ),
     ];
     for (words, cause) in refusals {
         let output = answered(words);
@@ -3611,6 +3634,58 @@ fn status_names_the_path_of_a_record_that_does_not_read() {
             && through_a_file.ends_with("(os error 20)"),
         "the kernel's refusal of a path through a file carries the path: {through_a_file}"
     );
+}
+
+/// An empty `--state` names no directory: `status` started in a state
+/// directory refuses the line and prints no record, where a reader that
+/// takes the empty word judges the record of the directory it stands in.
+/// A directory whose name is the command's own flag is refused as a value
+/// by that name and read behind `./`, the form that passes such a path.
+fn status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot() {
+    let case = Case::new("status-empty-state");
+    let here = case.dir.join("here");
+    let named = here.join("--state");
+    fs::create_dir_all(&named).expect("a directory named as the flag");
+    for (dir, stint) in [(&here, 3), (&named, 7)] {
+        let record = json!({
+            "format": 1, "written": sim_host::host::now_s(), "stint_seconds": 3600,
+            "phase": "sweeping", "alarm": false, "confirmation": "idle", "stint": stint,
+            "stint_cpu_usec": 648_000_000_000u64, "stint_capacity_usec": 691_200_000_000u64,
+        });
+        fs::write(dir.join("health.json"), record.to_string()).expect("a health record");
+    }
+    let status = |state: &str| {
+        case.command(&["status", "--state", state])
+            .current_dir(&here)
+            .output()
+            .expect("status runs")
+    };
+    for (state, stint) in [(".", 3), ("./--state", 7)] {
+        let output = status(state);
+        assert_eq!(output.status.code(), Some(0), "--state {state}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("a report");
+        assert_eq!(report["stint"], stint, "--state {state}: {report:#}");
+    }
+    for (state, cause) in [
+        ("", "--state needs a value, and the one given is empty"),
+        ("--state", "--state needs a value, and --state follows it"),
+    ] {
+        let output = status(state);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "--state {state:?}: {output:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "--state {state:?} prints no record: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "--state {state:?}"
+        );
+    }
 }
 
 fn check_reads_only_the_assignment() {
