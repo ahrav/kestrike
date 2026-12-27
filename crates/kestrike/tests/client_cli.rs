@@ -2098,12 +2098,8 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
     assert_eq!(check.wait().unwrap().code(), Some(0));
 }
 
-/// A refused command line ends at 2 though its error stream takes no
-/// byte: the usage is a best effort that the step waits on for a bound of
-/// its own, two seconds. A start with a recovery deadline of zero, whose
-/// error stream is a full pipe that this case does not read while the
-/// start runs, exits 2 inside this case's bound of thirty seconds, with
-/// nothing on standard output and no entry made in its state directory.
+/// Usage output has a two-second timeout independent of `--recovery-ms`.
+/// When a full pipe blocks usage output, `serve` with `--recovery-ms 0` exits with status 2, leaves stdout empty, and preserves its state directory's contents.
 /// The pipe ends with the process and holds its fill alone: no byte of the
 /// line went in.
 #[test]
