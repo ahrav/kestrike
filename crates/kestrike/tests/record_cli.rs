@@ -924,9 +924,9 @@ fn example_text() -> String {
 
 fn example() -> String {
     example_text()
-        .replace("<profile>", "read")
-        .replace("<region>", "r")
-        .replace("<table>", "t")
+        .replace("{store_read_profile}", "read")
+        .replace("{region}", "r")
+        .replace("{store_table}", "t")
 }
 
 fn request(pk: &str) -> String {
@@ -1380,9 +1380,9 @@ fn the_help_s_example_takes_the_table_s_name_at_one_place() {
     let dir = example_dir("one-place");
     let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
     let entered = example_text()
-        .replace("<profile>", "read")
-        .replace("<region>", "r")
-        .replacen("<table>", "t", 1);
+        .replace("{store_read_profile}", "read")
+        .replace("{region}", "r")
+        .replacen("{store_table}", "t", 1);
     let output = run_script(&dir, "", &entered, b"shard#7\n", VALID);
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
@@ -1391,6 +1391,25 @@ fn the_help_s_example_takes_the_table_s_name_at_one_place() {
         format!("pk: shard#7\nver: 5\n{fields}")
     );
     assert_eq!(asked(&stderr), request("shard#7"));
+}
+
+/// A name of the example that stands as the help prints it reaches the AWS CLI as text: the case enters the
+/// example with no name filled and requires the request to carry the three names, and the reading of a reply
+/// under the table's name as written. An example that writes a name between `<` and `>` starts no CLI: bash
+/// reads the two marks as redirections and fails on a file of the name's spelling.
+#[test]
+fn a_name_the_help_s_example_leaves_unfilled_reaches_the_cli_as_text() {
+    let dir = example_dir("unfilled");
+    let reply = "printf '{store_table}\\tNone\\tNone\\tNone\\tNone\\n'";
+    let output = run_script(&dir, "", &example_text(), b"shard#7\n", reply);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(text(&output.stdout), "pk: shard#7\nno item: shard#7\n");
+    let named = request("shard#7")
+        .replace("arg read\n", "arg {store_read_profile}\n")
+        .replace("arg r\n", "arg {region}\n")
+        .replace("arg t\n", "arg {store_table}\n");
+    assert_eq!(asked(&stderr), named);
 }
 
 fn store_read_section(readme: &str) -> &str {
@@ -1411,11 +1430,7 @@ fn store_read_blocks(readme: &str) -> Vec<&str> {
 fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
     let readme = fs::read_to_string(path).unwrap();
-    let expected = example_text()
-        .replace("<profile>", "{store_read_profile}")
-        .replace("<region>", "{region}")
-        .replace("<table>", "{store_table}");
-    assert_eq!(store_read_blocks(&readme), [expected.as_str()]);
+    assert_eq!(store_read_blocks(&readme), [example_text().as_str()]);
 }
 
 /// The `aws` stand-in uses `$RECORD.body` as the reply when the file contains exactly one JSON object.

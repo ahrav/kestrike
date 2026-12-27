@@ -19,7 +19,10 @@ under the operator file's store-read profile, Region and table, gives the
 table's name, in the reply's consumed capacity, and the item's pk, ver, val
 and wid from one reply, as in the commands below. The commands hold the
 table's name at one place, their line `table=`, which the request and the
-check of the reply's first field both read. Enter the
+check of the reply's first field both read. In the commands,
+`{store_read_profile}`, `{region}` and `{store_table}` stand for that
+profile, Region and table: put each value in its name's place. A name left
+as it stands reaches the AWS CLI as text. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
 they wait. The commands read the key in their own subshell, into a name they
 unset there first, as a name reference and then as a variable, so no value,
@@ -46,9 +49,9 @@ listed and escalate it.
     [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
       printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
-    table='<table>'
+    table='{store_table}'
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-        get-item --profile <profile> --region <region> --table-name "$table" \
+        get-item --profile {store_read_profile} --region {region} --table-name "$table" \
         --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
         --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
         --output text && echo .) ||
