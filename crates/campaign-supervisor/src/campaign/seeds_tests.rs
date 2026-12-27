@@ -3340,11 +3340,41 @@ fn a_read_whose_sync_of_the_list_s_directory_fails_counts_no_line() {
     let reached = crate::step::install(None).unwrap().reached;
     assert!(matches!(&read, Err(Error::Held(_))), "{read:?}");
     assert!(
-        reached.ends_with(&[Step::Sync, Step::Open, Step::Sync]),
+        reached.ends_with(&[Step::Sync, Step::Sync]),
         "premise: the failed sync is the directory's, behind the list's own: {reached:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
     let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
+    assert!(matches!(read, Ok((1, 1))), "{read:?}");
+}
+
+#[test]
+fn a_read_syncs_the_directory_it_opened_the_list_in_whatever_the_root_s_path_gives() {
+    use crate::step::Step;
+    let case = Case::new();
+    let (root, aside) = (case.root.join("root"), case.root.join("aside"));
+    std::fs::create_dir(&root).unwrap();
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    crate::store::append_host(&root.join("suspects.jsonl"), format!("{line}\n").as_bytes())
+        .unwrap();
+    let (from, to, mut stands) = (root.clone(), aside.clone(), true);
+    let observe = move |step| {
+        if step == Step::Sync && std::mem::take(&mut stands) {
+            std::fs::rename(&from, &to).unwrap();
+        }
+    };
+    let (read, reached) = crate::store::fixture::traced(observe, || suspects(&root, 0));
+    let read = read.map(|(listed, lines)| (listed.len(), lines));
+    let scan = reached.iter().position(|step| *step == Step::Read).unwrap();
+    assert_eq!(
+        reached[scan - 2..scan],
+        [Step::Sync, Step::Sync],
+        "{reached:?}"
+    );
+    assert!(
+        aside.is_dir() && !root.exists(),
+        "premise: the root left its path behind the check of the list's name"
+    );
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
 

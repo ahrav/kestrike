@@ -46,6 +46,15 @@ use std::collections::VecDeque;
 
 use crate::net::ownership::Shard;
 
+pub(crate) fn past_cap(inherited: bool, (rows, slots): (u64, usize), entry_cap: u64) -> bool {
+    let replayed = if inherited {
+        rows.max(slots as u64)
+    } else {
+        rows
+    };
+    replayed > entry_cap
+}
+
 use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
@@ -195,7 +204,7 @@ impl SuffixLog {
     /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
     /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
     /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
-    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a position names, the log sets its head to
+    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a tenure's journal issues, the log sets its head to
     /// `suffix.start` and stays closed (LSN-WITHIN-LIMIT). A used log is unchanged.
     pub fn open(
         &mut self,
@@ -322,12 +331,7 @@ impl SuffixLog {
     /// tenure it is also at least `slots`, the entries a replay keeps, which share no slot. False while admission
     /// is not open, when `record` refuses every change.
     pub fn past_entry_cap(&self, rows: u64, slots: usize) -> bool {
-        let replayed = if self.inherited {
-            rows.max(slots as u64)
-        } else {
-            rows
-        };
-        self.open.is_some() && replayed > self.entry_cap
+        self.open.is_some() && past_cap(self.inherited, (rows, slots), self.entry_cap)
     }
 
     /// Closes admission and drops the open block with every record in it; the sealed blocks keep draining through
@@ -425,6 +429,10 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
+    pub fn empty_from(&self, cut: u64) -> bool {
+        self.open.is_some() && self.opened.is_none() && self.head == cut
+    }
+
     /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
     /// checkpoint-unit command.
     pub fn pending(&self) -> bool {
@@ -465,6 +473,7 @@ impl SuffixLog {
     }
 
     /// The highest end the log admits: `min(floor, start) + J` for the settled floor.
+    #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
@@ -493,6 +502,26 @@ impl SuffixLog {
         self.open.is_some()
             && self.reserved < self.capacity
             && self.head.saturating_add(margin) >= self.reserved
+    }
+
+    pub fn extension(&self, step: u64, margin: u64) -> Option<u64> {
+        let end = self.head.saturating_add(step).min(self.capacity);
+        (self.needs_extension(margin) && end > self.reserved).then_some(end)
+    }
+
+    pub fn certification_due(&self, margin: u64) -> bool {
+        self.open.is_some_and(|(limits, _)| {
+            self.durable > self.certified
+                && self.head.saturating_add(margin)
+                    >= self.certified.saturating_add(limits.uncertified)
+        })
+    }
+
+    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
+    pub fn ends_stamp(&self) -> u64 {
+        [self.durable, self.certified, self.reserved, self.capacity]
+            .iter()
+            .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 
     #[cfg(test)]

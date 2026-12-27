@@ -368,8 +368,9 @@ pub enum Execution {
     Read(&'static str),
 }
 
-/// `classed` runs `body` as `bash --noprofile --norc -e -c <body>` in a scratch tree with the `jq`
-/// stand-in first on `PATH`. `RUNNER_TEMP`, `EXECUTION_FILE`, `GITHUB_OUTPUT`, and
+/// `classed` runs `body` as `bash -e <file>`, the form in which a Linux runner of GitHub Actions
+/// starts a step that names no shell, with the body as the file `step.sh` of a scratch tree and
+/// the `jq` stand-in first on `PATH`. `RUNNER_TEMP`, `EXECUTION_FILE`, `GITHUB_OUTPUT` and
 /// `GITHUB_STEP_SUMMARY` name paths in the scratch tree. `Execution::Read(line)` sets `JQ_LINE` to
 /// `line`. `classed` returns the run and the text of the output file.
 pub fn classed(body: &str, execution: Execution) -> (Run, String) {
@@ -384,9 +385,12 @@ pub fn classed(body: &str, execution: Execution) -> (Run, String) {
     let (output, summary) = (root.join("output"), root.join("summary"));
     write(&output, "");
     write(&summary, "");
+    let step = root.join("step.sh");
+    write(&step, body);
     let mut command = Command::new("bash");
     command
-        .args(["--noprofile", "--norc", "-e", "-c", body])
+        .arg("-e")
+        .arg(&step)
         .current_dir(root)
         .env_clear()
         .env("PATH", path)

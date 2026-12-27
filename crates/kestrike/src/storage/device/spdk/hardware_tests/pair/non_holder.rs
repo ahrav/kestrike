@@ -529,7 +529,7 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     // Read ahead of the environment's initialization, so the lines' times count from ahead of it.
     let started = Started::now();
     let host = Host::system();
-    let read = mapped().1;
+    let read = mapped();
     let function = (read.nvme.clone()).expect("the mappings record a volume");
     // Ahead of the environment's initialization and of every open of the function: a withheld run's bound claim
     // and, only behind it, the read of the function. An entry read from the mappings file carries no mark.
@@ -538,7 +538,7 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     let (mut lock, env) = bound();
     // The claim and `found` are of the entry the owner lock holds: mappings that changed between this case's
     // read and the lock's end the case here, ahead of every attach.
-    locked_as_read(&lock, &read).unwrap_or_else(|why| panic!("{why}"));
+    locked_as_read(&lock, &read, None).unwrap_or_else(|why| panic!("{why}"));
     if run == Run::Register {
         recorded(&mut lock, &host, &Imds::connect(60).unwrap(), 1);
         held_to_entry(&lock, 1).unwrap_or_else(|why| panic!("{why}"));

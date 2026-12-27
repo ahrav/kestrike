@@ -61,6 +61,16 @@ pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
+pub(super) const UNBOUNDED_US: u64 = u64::MAX;
+
+pub(super) fn awaiting<'e>(
+    dir: &std::path::Path,
+    ended: &'e AtomicBool,
+) -> Result<Remote<impl FnMut() -> Option<u64> + use<'e>>, String> {
+    let clock = move || (!ended.load(Ordering::Acquire)).then_some(0);
+    Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
+}
+
 pub(super) fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
     let state = dir.to_str().unwrap().to_owned();
     let cycle = CYCLE.to_string();
@@ -218,15 +228,17 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     PLANT.with(|planted| {
         *planted.borrow_mut() = Plant {
             link: Some(link),
+            wait_us: Some(UNBOUNDED_US),
             ..Plant::default()
         }
     });
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
+    let ended = AtomicBool::new(false);
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _stop = Raised(&stop);
-            let mut remote = remote(&dir)?;
+            let mut remote = awaiting(&dir, &ended)?;
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
@@ -237,12 +249,19 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             patience_us: 200_000,
             ..Run::of(1)
         };
-        let tenured = tenured_by(rig, doubled, setup, run);
+        let tenured = {
+            let _ended = Raised(&ended);
+            tenured_by(rig, doubled, setup, run)
+        };
         (tenured, client.join().unwrap())
     });
     unhooked();
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
-    assert!(held.killed.get(), "the kill's request reached the owner");
+    assert!(
+        held.killed.get(),
+        "the kill's request did not reach the owner in flight: the tenure ended {tenured:?} and the client's \
+         fill {filled:?}"
+    );
     let shard = super::owner_tests::shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
@@ -300,7 +319,7 @@ pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event
     judge_behind(dir, None, open, (false, event))
 }
 
-fn judge_behind(
+pub(super) fn judge_behind(
     dir: &std::path::Path,
     call: Option<&mut dyn Call>,
     open: &Opening,
@@ -330,7 +349,8 @@ fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
+    judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
@@ -2339,6 +2359,7 @@ pub(super) mod custody {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
+                successor: None,
             }
         }
     }
@@ -2599,6 +2620,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 &*binder,
                 (&records, &crash),
                 super::hold::Armed::Nothing,
+                super::clock::Provider::Scripted,
             );
             assert_eq!(
                 (served, log.borrow().len()),
@@ -2986,8 +3008,16 @@ fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
         let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
         let crash = super::instants::Given::default();
         let armed = super::hold::Armed::Nothing;
-        let served =
-            || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
+        let served = || {
+            super::commands::served(
+                &exercise,
+                given,
+                &binder,
+                (&records, &crash),
+                armed,
+                super::clock::Provider::Scripted,
+            )
+        };
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
         let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
         std::thread::sleep(lingers);
@@ -4085,6 +4115,21 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
             true,
             true,
         ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": 1}),
+            true,
+            true,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": null}),
+            true,
+            false,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": -1}),
+            false,
+            false,
+        ),
         (serde_json::json!({}), false, false),
         (
             serde_json::json!({"cause": "another", "turn_us": 1}),
@@ -4323,7 +4368,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
@@ -4337,11 +4383,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         owner.contains("Given::read(&instant::crash_words(var))")
             && owner.contains("(records, &crash)")
     );
-    let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
+    let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
         "Given::read(&instant::crash_words(var))",
-        "Cased(binder, crash)",
+        "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
         "behind_launch(exit, exercise, &crash)",
@@ -4523,4 +4569,109 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
+}
+
+#[test]
+fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_the_limit() {
+    use super::hold::Armed;
+    use super::instant::Instant;
+    let default = 1_000_000;
+    for point in Instant::POINTS {
+        let slot = point.name().starts_with("checkpoint");
+        let ceiling = super::commands::ceiling(Armed::Pointed(point), 160);
+        let expected = if slot { 10_000_000_000 } else { default };
+        assert_eq!(ceiling, expected, "{}", point.name());
+        let later = super::commands::ceiling(Armed::Later(point, 1), 160);
+        assert_eq!(later, default, "{}: a later tenure", point.name());
+    }
+    let plain = super::commands::ceiling(Armed::First(Instant::SegmentWrite), 160);
+    assert_eq!(
+        (plain, super::commands::ceiling(Armed::Nothing, 160)),
+        (default, default)
+    );
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let passed = "ceiling_ns: ceiling(armed, base.limit_s),";
+    let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
+    assert_eq!(
+        counts,
+        [1, 1, 0],
+        "the start's tenure hands the owner its arming's ceiling"
+    );
+}
+
+#[test]
+fn the_gated_owner_s_road_keeps_the_cause_of_its_tenure_s_end_for_the_end_record() {
+    use super::commands::{Owned, Road};
+    use super::owner::Recorded;
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    for ended in [Some("Exit::Rerun(ControllerEvent)"), None] {
+        let tenured = Tenured {
+            open: Opened::Warm,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record: Recorded::Written,
+            start_unsettled: false,
+        };
+        let mut road = Owned::default();
+        assert_eq!(road.0, None, "ahead of the tenure's end");
+        road.caused(ended.map(|_| lost.to_owned()));
+        let served = road.served(&tenured, (true, true), Some(&Ok(Vec::new())));
+        assert_eq!(served, ended.is_none(), "{ended:?}");
+        assert_eq!(road.0.as_deref(), ended.map(|_| lost), "{ended:?}");
+    }
+}
+
+#[test]
+fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_the_stop_request() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let handed = concat!(
+        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let stop_requested = requested.load(Ordering::Acquire);\n",
+        "    road.caused(cause(\n",
+        "        tenured.ended.as_deref(),\n",
+        "        halted_event().filter(|_| !latched),\n",
+        "        stop_requested,\n",
+        "    ));\n",
+    );
+    assert_eq!(body.matches(handed).count(), 1, "{body}");
+    assert_eq!(body.matches("requested.store(true, ").count(), 1, "{body}");
+    let device = include_str!("../cell/device.rs");
+    let halt = concat!(
+        "    fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {\n",
+        "        #[cfg(test)]\n",
+        "        held(&disk);\n",
+        "        let halted = self.halted(disk);\n",
+    );
+    assert_eq!(
+        device.matches(halt).count(),
+        1,
+        "the event is kept ahead of the quiesce"
+    );
+    let stopped = concat!(
+        "    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {\n",
+        "        self.halt(disk.into_inner())\n",
+        "    }\n",
+    );
+    assert_eq!(
+        device.matches(stopped).count(),
+        1,
+        "the gated tenure's stop reaches the halt that keeps the event"
+    );
+    assert_eq!(device.matches("self.halt(disk.into_inner())").count(), 1);
+    assert_eq!(device.matches("disk.quiesce()").count(), 1);
+    let quiesce = device.find("disk.quiesce()").unwrap();
+    let halted = device
+        .find("\n    fn halted(&mut self, mut disk: SpdkDisk<'l>)")
+        .unwrap();
+    assert!(
+        halted < quiesce,
+        "the quiesce stands in the step behind the kept event"
+    );
 }

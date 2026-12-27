@@ -700,12 +700,17 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
+        ("commands_tests/replaced.rs".to_owned(), 1),
+        ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
+        ("holds_tests/gone.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
+        ("replace_tests/act.rs".to_owned(), 1),
+        ("returned_tests/act.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
@@ -1098,7 +1103,7 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
-/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns the guard with the poisoned flag. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
+/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns an `Unsettled`. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
 #[test]
 fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_alone() {
     let carrier = concat!("laid", "_out");
@@ -1110,7 +1115,7 @@ fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_
     for sample in [
         format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
         format!("let capture = storage.pool().{}().ok()?;", tries[0]),
-        format!("let (capture, poisoned) = pool.{}()?;", tries[1]),
+        format!("let capture = pool.{}()?.settle();", tries[1]),
     ] {
         assert!(names(&sample), "{sample}");
     }
@@ -1447,6 +1452,7 @@ const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
 const RETURNED: &str = "returned";
+const QUIET: &str = "quiet";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1572,8 +1578,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 64] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
+const REPLACEMENTS: [(&str, &str, &str); 66] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1613,6 +1619,21 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "    std::process::exit(super::subcommands::LISTED)\n",
             "}\n",
             "\n",
+        ),
+    ),
+    (
+        QUIET,
+        concat!(
+            "pub(crate) mod proof;\n",
+            "pub(crate) use proof::quiet;\n",
+            "#[cfg(test)]\n",
+            "mod quiet_tests;\n",
+        ),
+        concat!(
+            "/// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.\n",
+            "pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {\n",
+            "    marked(state, boot)\n",
+            "}\n",
         ),
     ),
     (
@@ -1953,12 +1974,36 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    mappings_serial(state, exercised)\n",
             "}\n",
+            "\n",
+            "pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {\n",
+            "    let mut volume = None;\n",
+            "    let read = mappings_serial(state, |mappings| {\n",
+            "        let serial = exercised(mappings)?;\n",
+            "        let nvme = volume_alone(mappings)?;\n",
+            "        let reach = bind::identity_reach(nvme.kind, nvme.pci);\n",
+            "        let attached = reach == crate::failover::records::Reach::Attached;\n",
+            "        volume = attached.then(|| nvme.volume.clone());\n",
+            "        Ok(serial)\n",
+            "    })?;\n",
+            "    read.ok_or(\"the mappings record: none stands\")?;\n",
+            "    Ok(volume)\n",
+            "}\n",
         ),
         concat!(
             "\n",
             "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    recorded_serial(state)\n",
+            "}\n",
+            "\n",
+            "/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.\n",
+            "pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {\n",
+            "    recorded_serial(state)?.ok_or(\"the mappings record: none stands\")?;\n",
+            "    Ok(None)\n",
             "}\n",
         ),
     ),
@@ -2093,7 +2138,12 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "soak::RecordsRefused>()\n",
             "}\n",
             "\n",
-            "pub(crate) fn unstaged(_target: &Path) {}\n",
+            "/// `written` writes `bytes` to `path` through the record writer and returns the written file beside the writer's\n",
+            "/// answer behind its rename, so the file is handed back also where that answer is an error. An outer error\n",
+            "/// precedes a completed rename and hands no file back.\n",
+            "pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {\n",
+            "    Mappings::write_kept_answered(path, bytes)\n",
+            "}\n",
             "\n",
             "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
             "    lock.0.directory().anchored()\n",
@@ -2165,10 +2215,90 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "    false\n",
             "}\n",
             "\n",
-            "pub(crate) fn unstaged(target: &Path) {\n",
-            "    let mut staged = target.to_owned().into_os_string();\n",
-            "    staged.push(\".tmp\");\n",
-            "    let _ = fs::remove_file(staged);\n",
+            "/// `stepped` runs `call` as the step `at` of [`written`]. A test build first reads the record writer's script of\n",
+            "/// the calling thread, as the start commit's writer does at each of its own steps: the script's observer runs,\n",
+            "/// the step is recorded as reached with the outcome scripted for this occurrence, and a scripted errno fails\n",
+            "/// the step ahead of `call`. A short outcome panics at every step.\n",
+            "fn stepped<T>(\n",
+            "    _at: bind::record_step::RecordStep,\n",
+            "    call: impl FnOnce() -> io::Result<T>,\n",
+            ") -> io::Result<T> {\n",
+            "    #[cfg(test)]\n",
+            "    {\n",
+            "        let scripted = SCRIPT.with(|script| {\n",
+            "            let mut script = script.borrow_mut();\n",
+            "            let script = script.as_mut()?;\n",
+            "            (script.observe)(_at);\n",
+            "            let next = script.outcomes.iter().position(|(step, _)| *step == _at);\n",
+            "            let outcome = next.map(|next| script.outcomes.remove(next).1);\n",
+            "            script.reached.push((_at, outcome));\n",
+            "            outcome\n",
+            "        });\n",
+            "        match scripted {\n",
+            "            Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),\n",
+            "            Some(Scripted::Short(_)) => panic!(\"a short outcome is scripted at {_at:?}\"),\n",
+            "            Some(Scripted::Pass) | None => {}\n",
+            "        }\n",
+            "    }\n",
+            "    call()\n",
+            "}\n",
+            "\n",
+            "/// `Staged` passes each write of the staging file through the step `Write`, so a write of no byte reaches no\n",
+            "/// step, as under the start commit's writer.\n",
+            "struct Staged<'f>(&'f File);\n",
+            "\n",
+            "impl io::Write for Staged<'_> {\n",
+            "    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {\n",
+            "        let mut file = self.0;\n",
+            "        stepped(bind::record_step::RecordStep::Write, || {\n",
+            "            io::Write::write(&mut file, bytes)\n",
+            "        })\n",
+            "    }\n",
+            "\n",
+            "    fn flush(&mut self) -> io::Result<()> {\n",
+            "        Ok(())\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// `written` writes `bytes` to `path` through the harness's own writer and returns the written file beside the\n",
+            "/// result of the directory's open and sync behind the rename, so the file is handed back also where that\n",
+            "/// result is an error. An outer error precedes a completed rename and hands no file back.\n",
+            "///\n",
+            "/// The writer takes the steps of the start commit's `Mappings::write_kept` in that writer's order and with its\n",
+            "/// mode, but for its unlink and its cleanup. It reaches that writer's first step, `TemporaryUnlink`, for the\n",
+            "/// script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that\n",
+            "/// stands at the staging name ahead of the write is not removed. It creates the staging file at `path` with\n",
+            "/// `.tmp` behind it exclusively: an entry that stands at the staging name refuses the write with\n",
+            "/// `AlreadyExists` and stays, a file that an ended write left there included. It writes the bytes, syncs the\n",
+            "/// file, renames it over `path`, and opens and syncs the directory. Behind a failed write, file sync or rename\n",
+            "/// it unlinks the staging name where one look, with no link followed, reads the device and inode of the file\n",
+            "/// this call created; the look and the unlink are two calls, and an entry that takes the staging name between\n",
+            "/// them is unlinked. Behind the rename it unlinks nothing and takes no look at `path`.\n",
+            "pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {\n",
+            "    use bind::record_step::RecordStep;\n",
+            "    let mut staging = path.as_os_str().to_owned();\n",
+            "    staging.push(\".tmp\");\n",
+            "    let staging = PathBuf::from(staging);\n",
+            "    let _ = stepped(RecordStep::TemporaryUnlink, || Ok(()));\n",
+            "    let file = stepped(RecordStep::Create, || {\n",
+            "        OpenOptions::new()\n",
+            "            .write(true)\n",
+            "            .create_new(true)\n",
+            "            .mode(0o600)\n",
+            "            .custom_flags(libc::O_NOFOLLOW)\n",
+            "            .open(&staging)\n",
+            "    })?;\n",
+            "    let renamed = io::Write::write_all(&mut Staged(&file), bytes)\n",
+            "        .and_then(|()| stepped(RecordStep::FileSync, || file.sync_all()))\n",
+            "        .and_then(|()| stepped(RecordStep::Rename, || fs::rename(&staging, path)));\n",
+            "    if let Err(error) = renamed {\n",
+            "        let own = fs::symlink_metadata(&staging).and_then(|entry| Ok((entry, file.metadata()?)));\n",
+            "        if own.is_ok_and(|(entry, own)| (entry.dev(), entry.ino()) == (own.dev(), own.ino())) {\n",
+            "            let _ = fs::remove_file(&staging);\n",
+            "        }\n",
+            "        return Err(error);\n",
+            "    }\n",
+            "    Ok((file, Mappings::sync_directory_of(path)))\n",
             "}\n",
             "\n",
             "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
@@ -2400,6 +2530,15 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
         concat!(
             "        let mut other = self.0.clone();\n",
             "        other.nvme.as_mut()?.kind = DeviceKind::Nvme;\n",
+            "        Some(Self(other))\n",
+        ),
+        "        None\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let mut other = self.0.clone();\n",
+            "        other.nvme.as_mut()?.kind = DeviceKind::Hdd;\n",
             "        Some(Self(other))\n",
         ),
         "        None\n",
@@ -11136,14 +11275,18 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let path = mappings_path(&state);
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
+    let unread = match before.0.starts_with(b"format=3\n") {
+        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
+        false => "the mappings file: Version",
+    };
     let read = held(&lock, pair).unwrap_err();
-    assert_eq!(read, "the mappings file: Version");
+    assert_eq!(read, unread);
     let admitted = admitted_volume(&lock, pair, SERIAL, None);
     assert_eq!(admitted, Err(Refused::new("mappings")));
     let inputs = inputs(&state);
     let host = made_host(scratch.path(), pair.0, pair.1);
     let probe = probed(&inputs.base(), &host, &lock).unwrap_err();
-    assert_eq!(probe, "the mappings file: Version");
+    assert_eq!(probe, unread);
     drop(lock);
     let binder = Binder::new(host, state.clone());
     let released = freed(|| release(SERIAL, None, &binder, || u64::MAX));
@@ -11248,7 +11391,18 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     assert!(unstopped.contains("reboot the host"), "{unstopped}");
     assert_eq!(std::fs::read(&mark).unwrap(), b"");
     assert_eq!(std::fs::read(&path).unwrap(), before.0);
-    drop(lock);
+    std::fs::write(&mark, &device.boot).unwrap();
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let under = bind(&device, &manifest, &binder, lock, limit, &inputs.base());
+    let unproven =
+        "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    let refused = Err((unproven.to_owned(), Standing::Unrestored));
+    assert_eq!(
+        under, refused,
+        "the standing bind step under a mark of this boot"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before.0);
     std::fs::remove_file(&mark).unwrap();
 
     let release = host.proc().join("sys/kernel/osrelease");

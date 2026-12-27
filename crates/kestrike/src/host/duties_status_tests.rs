@@ -208,6 +208,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
         let last = Cell::new(None);
+        let mut changed = 0;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 let rolled = last
@@ -220,6 +221,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                super::capture_tests::change_behind(&duties, owner, &mut changed);
                 if let Some(status) = link.status.take() {
                     last.set(Some(status));
                 }
@@ -1296,11 +1298,20 @@ fn churned(
     unnamed: bool,
     limit: usize,
 ) -> Churned {
+    churned_each(false, policy, (rolling, unnamed), limit)
+}
+
+fn churned_each(
+    periodic: bool,
+    policy: Option<crate::storage::CapturePolicy>,
+    (rolling, unnamed): (bool, bool),
+    limit: usize,
+) -> Churned {
     let volume = warm_volume_certified(1);
     if unnamed {
         crate::failover::takeover::tests::designate(&volume.0, None);
     }
-    churned_over(volume, policy, rolling, limit)
+    churned_over_each(volume, policy, rolling, (limit, periodic))
 }
 
 /// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
@@ -1315,12 +1326,22 @@ fn churned_over(
     rolling: bool,
     limit: usize,
 ) -> Churned {
+    churned_over_each(volume, policy, rolling, (limit, false))
+}
+
+fn churned_over_each(
+    volume: (Shared, crate::storage::device::sim::Media),
+    policy: Option<crate::storage::CapturePolicy>,
+    rolling: bool,
+    (limit, periodic): (usize, bool),
+) -> Churned {
     use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
+        duties.period_only = periodic;
         if rolling {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
         let mut duties = duties.linked(linked(link));
         let storage = stage.storage;
@@ -1384,7 +1405,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: stuck,
         raised_by,
         ..
-    } = churned(policy(), true, true, 2 * window + 4);
+    } = churned_each(true, policy(), (true, true), 2 * window + 4);
     assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
     assert!(
         raised_by.is_some_and(|due| due.handoff),
@@ -1404,7 +1425,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: rolled,
         raised_by,
         ..
-    } = churned(policy(), true, false, 2 * window + 4);
+    } = churned_each(true, policy(), (true, false), 2 * window + 4);
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),
@@ -1570,7 +1591,7 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
 
 /// Why a tenure's suffix reservation refuses `Chain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refused {
+pub(super) enum Refused {
     /// The record's chain holds `MAX_CHAIN` suffixes.
     Cap,
     /// The record's required history fills the delta region, with the chain below its cap.
@@ -1581,7 +1602,7 @@ enum Refused {
 /// written suffix the record names, for [`Refused::Cap`], a one-block reservation of each of three later tenures, and
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
 /// tenures wrote no block.
-fn refusing_volume(refused: Refused) -> (Shared, Media) {
+pub(super) fn refusing_volume(refused: Refused) -> (Shared, Media) {
     let (store, media) = warm_volume_certified(0);
     let record = shard_record(&store);
     let first = record.ancestry.as_slice()[0];

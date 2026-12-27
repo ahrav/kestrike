@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 49] = [
+const MODELS: [(&str, &[&str]); 51] = [
     (
         "allowance.qnt",
         &[
@@ -113,7 +113,26 @@ const MODELS: [(&str, &[&str]); 49] = [
             "safety",
         ],
     ),
-    ("endbind.qnt", &[]),
+    (
+        "endbind.qnt",
+        &[
+            "BindsInTheEndingWrite",
+            "BoundTakesNoSecond",
+            "EndBinds",
+            "EndBindsAFreeInstance",
+            "EndReturnsBehindItsWriteBack",
+            "EndedTakesNone",
+            "GoneNamesItsInstance",
+            "KindMovesForward",
+            "NoLiveAttachTakesNone",
+            "NoRowRefuses",
+            "OneEntryBindsAnInstance",
+            "RefusedWritesNothing",
+            "TakenRefuses",
+            "WitnessHolds",
+            "safety",
+        ],
+    ),
     (
         "episode.qnt",
         &[
@@ -298,7 +317,15 @@ const MODELS: [(&str, &[&str]); 49] = [
     ),
     (
         "overlap.qnt",
-        &["endBounded", "lockExcludes", "noH1", "noH2", "withinBound"],
+        &[
+            "endBounded",
+            "lockExcludes",
+            "noH1",
+            "noH2",
+            "noH3",
+            "noH4",
+            "withinBound",
+        ],
     ),
     (
         "parked.qnt",
@@ -455,6 +482,7 @@ const MODELS: [(&str, &[&str]); 49] = [
             "takenInOrder",
         ],
     ),
+    ("succession.qnt", &[]),
     (
         "suffix.qnt",
         &[
@@ -478,6 +506,7 @@ const MODELS: [(&str, &[&str]); 49] = [
         ],
     ),
     ("tenure.qnt", &[]),
+    ("unfenced.qnt", &[]),
     (
         "visit.qnt",
         &[

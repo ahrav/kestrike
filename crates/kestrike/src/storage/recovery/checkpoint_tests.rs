@@ -178,6 +178,10 @@ pub(crate) fn routing(destinations: usize) -> (KeyHasher, usize) {
     (KeyHasher::with_key_pair(0x1445, 0x1438), destinations)
 }
 
+fn window(decode: &mut SlotDecode, first: u32, count: u32, bytes: Vec<u8>) -> Work {
+    (decode.window(first, count, bytes)).expect("the window holds unit 0 or follows its settlement")
+}
+
 /// Runs `job` and every destination job the decode then offers, inline.
 pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
     let mut jobs: Vec<Work> = job.into_iter().collect();
@@ -190,6 +194,7 @@ pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
     blocks: Vec<u8>,
+    parked: Vec<(u32, Vec<u8>)>,
 }
 
 impl Fed {
@@ -269,6 +274,7 @@ impl Fed {
             decode,
             fed: vec![false; units],
             blocks: Vec::new(),
+            parked: Vec::new(),
         }
     }
 
@@ -310,15 +316,14 @@ impl Fed {
             decode,
             fed: vec![false; units],
             blocks,
+            parked: Vec::new(),
         }
     }
 
     fn confirm(&mut self, bytes: &[u8]) {
         while let Some(reread) = self.decode.take_reread(|_, _| true) {
             let job = match reread {
-                Reread::Units { first, count } => {
-                    Some(self.decode.window(first, count, bytes.to_vec()))
-                }
+                Reread::Units { first, count } => self.decode.window(first, count, bytes.to_vec()),
                 Reread::Blocks { lsn, count } => {
                     let at = lsn as usize * UNIT_LEN;
                     let again = self.blocks[at..at + count as usize * UNIT_LEN].to_vec();
@@ -330,12 +335,31 @@ impl Fed {
         }
     }
 
+    /// Settles the job of a window of `bytes` from unit `first` and confirms its rereads from `bytes`. A window the
+    /// decode stores until unit 0 settles the routing waits in `parked` with its bytes, and each stored window the
+    /// decode resumes is settled and confirmed from its own bytes.
+    fn feed(&mut self, first: u32, count: u32, bytes: &[u8]) {
+        match self.decode.window(first, count, bytes.to_vec()) {
+            Some(job) => {
+                settle(&mut self.decode, Some(job));
+                self.confirm(bytes);
+            }
+            None => self.parked.push((first, bytes.to_vec())),
+        }
+        while let Some(job) = self.decode.resume() {
+            let lowest = (0..self.parked.len()).min_by_key(|&at| self.parked[at].0);
+            let (_, bytes) = self
+                .parked
+                .remove(lowest.expect("the decode resumed a stored window"));
+            settle(&mut self.decode, Some(job));
+            self.confirm(&bytes);
+        }
+    }
+
     /// Lands unit `unit` from `bytes`, unread when `bytes` is empty.
     pub(crate) fn land(&mut self, unit: usize, bytes: &[u8]) {
         self.fed[unit] = true;
-        let job = self.decode.window(unit as u32, 1, bytes.to_vec());
-        settle(&mut self.decode, Some(job));
-        self.confirm(bytes);
+        self.feed(unit as u32, 1, bytes);
     }
 
     /// Lands `units` as one window from unit `first`.
@@ -347,11 +371,7 @@ impl Fed {
     pub(crate) fn land_short(&mut self, first: usize, count: usize, units: &[Box<[u8; UNIT_LEN]>]) {
         self.fed[first..first + count].fill(true);
         let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.iter().copied()).collect();
-        let job = self
-            .decode
-            .window(first as u32, count as u32, bytes.clone());
-        settle(&mut self.decode, Some(job));
-        self.confirm(&bytes);
+        self.feed(first as u32, count as u32, &bytes);
     }
 
     /// `land_unapplied` stops after landing the window of `units` that begins at unit `first`; the destination jobs
@@ -360,7 +380,9 @@ impl Fed {
         self.fed[first..first + units.len()].fill(true);
         let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
         let job = self.decode.window(first as u32, units.len() as u32, bytes);
-        self.decode.landed(run(job));
+        if let Some(job) = job {
+            self.decode.landed(run(job));
+        }
     }
 
     /// The load once every unit not fed landed unread, as the reader reports a unit it could not read.
@@ -393,7 +415,7 @@ fn a_sealing_job_hands_its_spent_buffers_to_its_runner() {
     let (mut handed, mut seals) = (0, 0);
     for (at, unit) in units.iter().enumerate() {
         fed.fed[at] = true;
-        let mut jobs = vec![fed.decode.window(at as u32, 1, unit.to_vec())];
+        let mut jobs = vec![window(&mut fed.decode, at as u32, 1, unit.to_vec())];
         while let Some(job) = jobs.pop().or_else(|| fed.decode.work()) {
             let mut done = run(job);
             let spent: usize = done.spent().iter().map(Vec::capacity).sum();
@@ -779,9 +801,6 @@ fn both(entries: &[CaptureEntry]) -> (super::GuardedLoad, super::GuardedLoad) {
     both_over(entries, 4)
 }
 
-/// Data units that arrive last to first each wait as a decoded one-unit window until unit 0 stitches, and the verdict
-/// then sorts the keys. For a full slot of single-extent entries the heap the decode requests at that peak stays
-/// within the bytes [`SlotDecode::bytes`] charges for every unit held as a window over four destinations.
 #[test]
 fn a_full_slot_decoded_in_reverse_peaks_within_its_charged_bytes() {
     let rows = crate::failover::records::UNIT_ENTRIES as usize;
@@ -797,7 +816,8 @@ fn a_full_slot_decoded_in_reverse_peaks_within_its_charged_bytes() {
                 .unwrap();
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
-        let load = decode(&units, (0..units.len()).rev()).finish();
+        let order = std::iter::once(0).chain((1..units.len()).rev());
+        let load = decode(&units, order).finish();
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
         assert_eq!(
             whole(load),
@@ -1037,6 +1057,96 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
     assert_eq!(load, super::GuardedLoad::Cold { entries, refusal });
 }
 
+/// The entries fill `data_units` data units. A two-extent entry spans each boundary between two data units, and
+/// every other entry has one extent.
+fn crossed_at_every_unit(data_units: usize) -> Vec<CaptureEntry> {
+    let rows = crate::failover::records::UNIT_ENTRIES as usize;
+    let total = rows * data_units;
+    let (mut entries, mut row) = (Vec::new(), 0);
+    while row < total {
+        let count = if row % rows == rows - 1 && row + 1 < total {
+            2
+        } else {
+            1
+        };
+        let mut entry = entry(entries.len(), 2, row as u64);
+        entry.extents = (row..row + count)
+            .map(|at| ExtentLocator::new(at as u64, 1).unwrap().bits())
+            .collect();
+        entries.push(entry);
+        row += count;
+    }
+    entries
+}
+
+/// For a full slot with one destination, [`SlotDecode::bytes`] bounds peak heap use when the decoder reads one unit
+/// per read and a two-extent entry spans each boundary between reads. Each spanning entry reaches the destination
+/// as a separate chunk beside the window's chunk.
+#[test]
+fn a_full_slot_with_an_entry_across_every_read_boundary_peaks_within_its_estimate() {
+    let unit_rows = crate::failover::records::UNIT_ENTRIES as usize;
+    for (data_units, withheld) in [1025, 4097, 16385]
+        .into_iter()
+        .flat_map(|data_units| [(data_units, false), (data_units, true)])
+    {
+        let case = format!("{data_units} data units, withheld {withheld}");
+        let mut entries = crossed_at_every_unit(data_units);
+        if withheld {
+            let mut row = 0;
+            for entry in &mut entries {
+                if entry.extents.len() == 2 || row % unit_rows == 1 {
+                    entry.session = 2;
+                }
+                row += entry.extents.len();
+            }
+        }
+        let rows = unit_rows * data_units;
+        let limits = super::LoadLimits {
+            payload_end: rows as u64 + 1,
+            slot_count: entries.len() + 1,
+            n_max: entries.len() + 1,
+            ..limits()
+        };
+        let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+        assert_eq!(
+            units.len(),
+            data_units + 1,
+            "{case}: every data unit is full"
+        );
+        let named = units.len() as u32;
+        let estimate = SlotDecode::bytes((named, named), &limits, 1, (1, UNIT_LEN)).unwrap();
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut fed = Fed::under(units.len(), limits, 1);
+        let replay = withheld.then(|| fed.decode.work().unwrap());
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        if let Some(replay) = replay {
+            assert!(matches!(replay, Work::Replay(_)), "{case}");
+            fed.decode.landed(run(replay));
+            settle(&mut fed.decode, None);
+        }
+        let slot = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        assert_eq!(
+            slot.shards[0].len(),
+            2 * data_units - 1,
+            "{case}: each boundary's entry stands in a chunk of its own"
+        );
+        entries.retain(|entry| entry.session == SESSION);
+        assert_eq!(
+            whole(slot),
+            super::GuardedLoad::Warm(canonical(entries)),
+            "{case}"
+        );
+        assert!(
+            peak <= estimate,
+            "{case}: {peak} heap bytes at the peak beside {estimate} charged"
+        );
+    }
+}
+
 /// The bytes every routing of the rows of a full slot of `units` units keeps the guards of `destinations`
 /// destinations within: per destination its slot and unit bitmaps and the four key words of a vector's least
 /// capacity, and per row three words, its key fingerprint word, that word's doubling slack and its sort scratch.
@@ -1098,7 +1208,7 @@ fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() 
         .unwrap();
         let (mut held, mut seals) = (0, 0);
         for (at, unit) in units.iter().enumerate() {
-            let mut jobs = vec![decode.window(at as u32, 1, unit.to_vec())];
+            let mut jobs = vec![window(&mut decode, at as u32, 1, unit.to_vec())];
             while let Some(job) = jobs.pop().or_else(|| decode.work()) {
                 let mut done = run(job);
                 let spent = done.spent();
@@ -1290,7 +1400,7 @@ fn a_decode_publishes_no_load_before_every_destination_applied_its_windows() {
     let units = encode(Crc32c::detect(), checkpoint(5), &overlapping, u32::MAX).unwrap();
     let windows = |fed: &mut Fed| {
         for (at, unit) in units.iter().enumerate() {
-            let job = fed.decode.window(at as u32, 1, unit.to_vec());
+            let job = window(&mut fed.decode, at as u32, 1, unit.to_vec());
             fed.decode.landed(run(job));
         }
     };
@@ -1332,7 +1442,7 @@ fn a_finished_destination_job_run_again_applies_no_window_twice() {
         .unwrap();
         let mut fed = Fed::new(units.len(), 4);
         for (at, unit) in units.iter().enumerate() {
-            let job = fed.decode.window(at as u32, 1, unit.to_vec());
+            let job = window(&mut fed.decode, at as u32, 1, unit.to_vec());
             fed.decode.landed(run(job));
         }
         let replay = fed.decode.work().expect("the replay of an empty ancestry");
@@ -1375,7 +1485,7 @@ fn an_empty_slot_decode_holds_within_the_charge_of_its_one_window() {
         .unwrap();
         let built = crate::instrument::live_bytes().wrapping_sub(live);
         assert!(built <= charge, "{shards}: built {built} within {charge}");
-        let job = decode.window(0, 1, units[0].to_vec());
+        let job = window(&mut decode, 0, 1, units[0].to_vec());
         settle(&mut decode, Some(job));
         crate::instrument::reset_peak();
         let slot = decode.finish().expect("no helper failed");
@@ -1392,7 +1502,7 @@ fn a_destination_job_landed_unrun_applies_no_window() {
     let units = encode(Crc32c::detect(), checkpoint(5), &overlapping, u32::MAX).unwrap();
     let mut fed = Fed::new(units.len(), 4);
     for (at, unit) in units.iter().enumerate() {
-        let job = fed.decode.window(at as u32, 1, unit.to_vec());
+        let job = window(&mut fed.decode, at as u32, 1, unit.to_vec());
         fed.decode.landed(run(job));
     }
     let replay = fed.decode.work().expect("the replay of an empty ancestry");
@@ -1429,7 +1539,7 @@ fn a_decode_refuses_the_terminals_of_another_decode() {
     let mut other = Fed::new(theirs.len(), 4);
     let mut stray = Vec::new();
     for (at, unit) in theirs.iter().enumerate() {
-        stray.push(run(other.decode.window(at as u32, 1, unit.to_vec())));
+        stray.push(run(window(&mut other.decode, at as u32, 1, unit.to_vec())));
     }
     let mut fed = Fed::new(ours.len(), 4);
     for done in stray {
@@ -1440,12 +1550,12 @@ fn a_decode_refuses_the_terminals_of_another_decode() {
         "another decode's windows stitch nothing here"
     );
     for (at, unit) in ours.iter().enumerate() {
-        let job = fed.decode.window(at as u32, 1, unit.to_vec());
+        let job = window(&mut fed.decode, at as u32, 1, unit.to_vec());
         fed.decode.landed(run(job));
     }
     let mut late = Fed::new(theirs.len(), 4);
     for (at, unit) in theirs.iter().enumerate() {
-        let job = late.decode.window(at as u32, 1, unit.to_vec());
+        let job = window(&mut late.decode, at as u32, 1, unit.to_vec());
         late.decode.landed(run(job));
     }
     while let Some(job) = late.decode.work() {
@@ -1969,8 +2079,9 @@ fn a_window_opening_an_oversized_entry_reserves_at_most_the_extent_limit() {
         .collect();
     let units = encode(Crc32c::detect(), checkpoint(5), &[long], u32::MAX).unwrap();
     let mut fed = Fed::new(units.len(), 1);
+    fed.land(0, &units[0][..]);
     let live = crate::instrument::live_bytes();
-    let done = run(fed.decode.window(1, 1, units[1].to_vec()));
+    let done = run(window(&mut fed.decode, 1, 1, units[1].to_vec()));
     let held = crate::instrument::live_bytes().wrapping_sub(live);
     assert!(held < 128 * 1024, "the window holds {held} bytes");
     drop(done);
@@ -1982,11 +2093,11 @@ fn the_destination_furthest_behind_runs_first() {
     let mut fed = Fed::new(units.len(), 2);
     let replay = fed.decode.work().expect("the replay of an empty ancestry");
     fed.decode.landed(run(replay));
-    let job = fed.decode.window(0, 1, units[0].to_vec());
+    let job = window(&mut fed.decode, 0, 1, units[0].to_vec());
     fed.decode.landed(run(job));
     let ahead = fed.decode.work().expect("a destination job");
     fed.decode.landed(run(ahead));
-    let job = fed.decode.window(1, 1, units[1].to_vec());
+    let job = window(&mut fed.decode, 1, 1, units[1].to_vec());
     fed.decode.landed(run(job));
     let next = fed.decode.work().expect("a destination job");
     fed.decode.landed(run(next));
@@ -2001,10 +2112,11 @@ fn the_destination_furthest_behind_runs_first() {
 fn a_window_job_keeps_no_spare_capacity_of_its_buffer() {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
     let mut fed = Fed::new(units.len(), 4);
+    fed.land(0, &units[0][..]);
     let live = crate::instrument::live_bytes();
     let mut bytes = Vec::with_capacity(1 << 20);
     bytes.extend_from_slice(&units[1][..]);
-    let job = fed.decode.window(1, 1, bytes);
+    let job = window(&mut fed.decode, 1, 1, bytes);
     let held = crate::instrument::live_bytes().wrapping_sub(live);
     assert!(held < 2 * UNIT_LEN, "the job holds {held} bytes");
     drop(job);
@@ -2415,7 +2527,7 @@ fn a_refused_destination_job_run_again_keeps_its_refusal() {
     for room in [true, false] {
         let mut fed = Fed::new(units.len(), 4);
         for (at, unit) in units.iter().enumerate() {
-            let job = fed.decode.window(at as u32, 1, unit.to_vec());
+            let job = window(&mut fed.decode, at as u32, 1, unit.to_vec());
             fed.decode.landed(run(job));
         }
         let replay = fed.decode.work().expect("the replay of an empty ancestry");
@@ -2449,7 +2561,7 @@ fn a_window_after_the_last_seal_offers_no_job() {
         fed.land(at, &unit[..]);
     }
     assert!(fed.decode.done());
-    let late = fed.decode.window(units.len() as u32, 0, Vec::new());
+    let late = window(&mut fed.decode, units.len() as u32, 0, Vec::new());
     fed.decode.landed(run(late));
     assert!(
         fed.decode.work().is_none(),

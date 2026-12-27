@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use super::capture::Pass;
 use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::read_fault_tests::ENTRY_ROWS;
 use super::roll_tests::Trigger;
 use super::step_tests::{
     Choices, Held, KEYS, NEVER, STEP_US, fill, tick_fills, warm_objects, wide,
@@ -34,6 +35,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
@@ -107,6 +109,7 @@ struct Plan {
     meeting: Option<Meeting>,
     label: Option<Ended>,
     rebase: bool,
+    periodic: bool,
 }
 
 impl Plan {
@@ -123,6 +126,7 @@ impl Plan {
             meeting: None,
             label: None,
             rebase: false,
+            periodic: false,
         }
     }
 
@@ -253,11 +257,12 @@ fn duties_of<'w>(
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
     if plan.rolling {
-        duties = duties.rolling(super::roll_tests::deadline());
+        duties = duties.rolling(super::roll_tests::deadline(), 0);
     }
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
     }
+    duties.period_only = plan.periodic;
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -730,37 +735,6 @@ fn tenure(
     })
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
-
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     use crate::failover::report::alarm_tests::fired_on_entries;
     if entries.is_empty() {
@@ -771,8 +745,8 @@ fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
             let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
+                Ok(count) => Some((id.as_str(), count)),
+                Err(_) => Some((id.as_str(), usize::MAX)),
             }
         })
         .collect()
@@ -1353,6 +1327,7 @@ fn a_withdrawal_that_waits_beside_the_ended_metadata_keeps_the_tenure_polling_wi
 fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoint() {
     let capturing = Plan {
         cover: true,
+        periodic: true,
         ..Plan::of(1_000, true, 3_000)
     };
     let mut passes = BTreeMap::<&str, u64>::new();
@@ -1362,7 +1337,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     let behind = World::seeded(1).run(Identity::owner(), behind);
     assert_eq!(
         (behind.failed, behind.exit),
-        (0, Exit::Rerun(Rerun::Planned)),
+        (0, Exit::Stopped),
         "premise: the tenure submits its last journal write at turn {LAST}"
     );
     for from in 1..=LAST {
@@ -1376,7 +1351,12 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         *passes.entry(pass).or_default() += 1;
         let (named, published) = ran.named_at_end.expect("the record at the end");
         assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
-        assert_eq!(ran.publications, published, "{from}: {pass}");
+        let adopted = u64::from(pass == "publishing");
+        assert_eq!(
+            ran.publications,
+            published + adopted,
+            "{from}: {pass}: the Publish in flight at the end is counted once adopted"
+        );
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
         let (again, [durable, prefix, applied]) = restarted.unwrap();
         assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
@@ -1389,7 +1369,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         "{passes:?}"
     );
     assert!(
-        passes.get("finishing").is_some_and(|runs| *runs >= 1),
+        passes.get("publishing").is_some_and(|runs| *runs >= 1),
         "{passes:?}"
     );
     assert!(
@@ -1495,29 +1475,38 @@ fn a_warm_bring_up_behind_failing_journal_writes_reaches_live_with_no_write() {
 }
 
 #[test]
-fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
+fn a_cold_bring_up_whose_clear_or_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
     let registry = own_holds();
     let volume = cold_volume(&registry);
     let start = shard_record(&volume.0);
     let opens = rise(
         &(copied_store(&volume.0), copied_media(&volume.1)),
         &registry,
-        Class::Journal,
+        Class::Payload,
     );
     assert_eq!(opens.short, None);
-    assert_eq!(opens.writes, BTreeMap::from([(Class::Root, 2)]));
-    for incarnation in 1..=2_u32 {
-        let risen = rise(&volume, &registry, Class::Root);
+    assert_eq!(region(), 22, "the layout's delta region");
+    let cold = BTreeMap::from([(Class::Root, 2), (Class::Journal, 22)]);
+    assert_eq!(
+        opens.writes, cold,
+        "one clear command a unit, then both roots"
+    );
+    for (incarnation, (failing, classes)) in [(1_u32, (Class::Journal, 1)), (2, (Class::Root, 2))] {
+        let risen = rise(&volume, &registry, failing);
         assert_eq!(risen.after.attempts, start.attempts + incarnation);
         let held = Exit::Held {
             recovery: Target::of(&risen.after),
         };
         let short = Some((held, Some(MetadataOutcome::MetadataFailed)));
-        assert_eq!(risen.short, short, "{incarnation}");
-        assert_eq!((risen.failed, risen.writes.len()), (3, 1), "{incarnation}");
+        assert_eq!(risen.short, short, "{failing:?}");
+        assert_eq!(
+            (risen.failed, risen.writes.len()),
+            (3, classes),
+            "{failing:?}"
+        );
         let rerun = Some(Exit::Rerun(Rerun::Metadata));
         let seen = Some((State::Recovering, rerun, Fallback::Kept));
-        assert_eq!(risen.held, seen, "{incarnation}");
+        assert_eq!(risen.held, seen, "{failing:?}");
     }
 }
 
@@ -1531,7 +1520,7 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let mut world = World::seeded(1);
     let always = ROLLS.failing(Class::Journal, 1, Span::Burst { turns: 1 << 40 });
@@ -1550,8 +1539,11 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{restart}");
         for status in &ran.statuses {
             assert_eq!(status.ended, label, "{restart}");
-            let phase = status.phase;
-            let _ = core.step(Supervised::Status { incarnation, phase });
+            let served = status.served();
+            let _ = core.step(Supervised::Status {
+                incarnation,
+                served,
+            });
         }
         now += S / 2;
         label = Some(Ended::from(&ran.exit));
@@ -1571,8 +1563,10 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         let Some(Output::Start { incarnation, .. }) = started else {
             panic!("the tick at the backoff's end answered {started:?}");
         };
-        let phase = Phase::Starting;
-        let _ = core.step(Supervised::Status { incarnation, phase });
+        let _ = core.step(Supervised::Status {
+            incarnation,
+            served: false,
+        });
         now += S / 2;
         let wake = Some(Output::Wake {
             at_us: now + backoff,

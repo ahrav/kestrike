@@ -19,7 +19,7 @@ use crate::restart::{bounded, executable};
 
 /// The Quint stand-in that ends each command at once with an empty log, after it writes its arguments to
 /// `argv` beside itself, each followed by a NUL byte.
-pub(crate) const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
+pub(super) const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
 /// The Quint stand-in whose every command fails.
 const FAILS: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nexit 1\n";
 /// The Git stand-in that answers the two reads of the tool's heading, the head's revision and the changed
@@ -29,7 +29,7 @@ const GIT: &str =
 
 /// What one run of `case` over the stand-in `quint` left, and the arguments the stand-in's last command
 /// took, if it wrote them, each as [`stated`] gives it.
-pub(crate) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
+pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
     executable(&dir.0.join("bin/git"), GIT);
     let mut command = tool(&tree());
@@ -68,7 +68,7 @@ fn stated(word: &str, place: &str) -> String {
 /// recorded one: the case's module and endpoint, the TLC backend with the configuration of the case's
 /// directory, `invariant`, and `step`, which is `--step recipe` for a case with a recipe and empty for any
 /// other.
-pub(crate) fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+pub(super) fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
     let config = format!("{{dir}}/out/{case}/tlc.json");
     let family = case.split_once('-').map_or(case, |(family, _)| family);
     let main = format!("{family}Case");
@@ -91,7 +91,7 @@ pub(crate) fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> 
 }
 
 /// The step of a case that follows a recipe.
-pub(crate) const RECIPE: [&str; 2] = ["--step", "recipe"];
+pub(super) const RECIPE: [&str; 2] = ["--step", "recipe"];
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/starting.qnt")).expect("the model reads")
@@ -345,7 +345,7 @@ const CASES: [(&str, &str); 34] = [
     ),
 ];
 
-pub(crate) fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
+pub(super) fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
     let mut command = tool(&tree());
     command.arg("cases").args(operands).stdin(Stdio::null());
     let ended = bounded(command, Duration::from_secs(300));
@@ -353,7 +353,7 @@ pub(crate) fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
     (ended.status.code(), text(ended.stdout), text(ended.stderr))
 }
 
-pub(crate) fn declared(case: &Object) -> String {
+pub(super) fn declared(case: &Object) -> String {
     let word = |key: &str| match member(case, key) {
         Value::String(text) => text.to_string(),
         other => panic!("{key} is a text: {other:?}"),
@@ -376,7 +376,7 @@ fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_re
 
 /// `listed_as` compares the built tool's listing of `family` and the registry with `cases`, each a case's
 /// name and outcome in slice order.
-pub(crate) fn listed_as(family: &str, cases: &[(&str, &str)]) {
+pub(super) fn listed_as(family: &str, cases: &[(&str, &str)]) {
     let pairs: Vec<&str> = (cases.iter())
         .flat_map(|(name, _)| ["--case", *name])
         .collect();

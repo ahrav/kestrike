@@ -1146,7 +1146,14 @@ impl Runner {
             }
         }
         let builds = build::builds(&self.options.state);
-        if self.latest.is_some() {
+        let held = match file::existing_private_dir(&builds) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                errors.push(format!("{}: {error}", builds.display()));
+                false
+            }
+            _ => true,
+        };
+        if held && self.latest.is_some() {
             let mut kept: BTreeSet<String> = self
                 .state
                 .roots
@@ -1198,11 +1205,11 @@ impl Runner {
                 }
             }
         }
-        for dir in [
-            builds,
+        let trash = [
             state::roots(&self.options.state),
             snapshot::uploads(&self.options.state),
-        ] {
+        ];
+        for dir in held.then_some(builds).into_iter().chain(trash) {
             if let Err(error) = file::sweep_trash(&dir) {
                 errors.push(format!("{}: {error}", dir.display()));
             }
@@ -1678,6 +1685,9 @@ impl Runner {
 
     fn unread(&mut self, root: &Root) -> Option<bool> {
         let dir = self.root_dir(root);
+        let Ok(cursor) = snapshot::cursor(&dir) else {
+            return None;
+        };
         let lines = self.lines.entry(root.campaign()).or_default();
         // A list that cannot be read starts a confirm, so `campaign` names
         // the fault. `campaign` reads a symlink at the list's path without
@@ -1687,9 +1697,6 @@ impl Runner {
             Ok(count) => count,
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return None,
             Err(_) => return Some(true),
-        };
-        let Ok(cursor) = snapshot::cursor(&dir) else {
-            return None;
         };
         let Ok(confirmed) = snapshot::count(&dir, cursor) else {
             return Some(true);
@@ -1709,6 +1716,13 @@ impl Runner {
             return self.confirmed(campaign, Some(Confirmation::Failed(reason)), false);
         }
         if let Err(reason) = snapshot::cursor(&self.root_dir(&root)) {
+            return self.confirmed(campaign, Some(Confirmation::Failed(reason)), false);
+        }
+        let list = self.root_dir(&root).join(snapshot::SUSPECTS);
+        if let Err(error) = file::open_plain(&list)
+            && error.raw_os_error() == Some(libc::ELOOP)
+        {
+            let reason = format!("{} is a symbolic link", list.display());
             return self.confirmed(campaign, Some(Confirmation::Failed(reason)), false);
         }
         let group = match cgroup::make_confirm_root(&self.layout, &root.nonce) {
@@ -1922,7 +1936,7 @@ impl Runner {
         self.record_uploads(&output, &BTreeSet::new());
     }
 
-    fn stop(&mut self, error: Option<String>) {
+    fn settle(&mut self) -> Instant {
         self.fetch_waits = None;
         if let Some(mut confirming) = self.confirm.take() {
             confirming.child.terminate();
@@ -1938,8 +1952,13 @@ impl Runner {
         if let Some(docs) = self.docs.take() {
             let _ = docs.join();
         }
-        if let Some(fetching) = self.fetch.take() {
-            let _ = fetching.handle.join();
+        if let Some(fetching) = self.fetch.take()
+            && matches!(fetching.handle.join(), Ok(Ok(())))
+            && self
+                .current()
+                .is_some_and(|root| root.build == fetching.commit.build)
+        {
+            self.observed = None;
         }
         if let Some(probing) = self.probe.take() {
             let _ = probing.handle.join();
@@ -1949,6 +1968,11 @@ impl Runner {
         }
         let (snapshots, until) = stop_deadlines(Instant::now());
         self.final_upload(snapshots);
+        until
+    }
+
+    fn stop(&mut self, error: Option<String>) {
+        let until = self.settle();
         self.phase = Phase::Stopped;
         self.reason = error;
         self.record_error = None;
@@ -2102,7 +2126,7 @@ mod tests {
         let archive = build::archive(&state, &build);
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), b"b").expect("the build record");
-        crate::file::replace(&build::campaign(&state, &build), b"c").expect("the binary");
+        crate::file::binary(&build::campaign(&state, &build), b"c");
         let commit = Commit {
             format: 1,
             commit: "a".repeat(40),
@@ -2425,6 +2449,84 @@ mod tests {
     }
 
     #[test]
+    fn a_list_behind_a_refused_root_leaves_the_roots_line_count_as_it_was() {
+        let dir = crate::file::scratch("refused-root-scan");
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        let root = crate::state::roots(&dir).join(&campaign);
+        let other = dir.join("other");
+        for (tree, list) in [(&root, "{}\n{}\n"), (&other, "{\"a\"}\n")] {
+            crate::file::private_dir(&tree.join("confirm")).expect("the confirm directory");
+            std::fs::write(tree.join("suspects.jsonl"), list).expect("six bytes of lines");
+            crate::file::replace(&tree.join("confirm/confirmed"), b"1").expect("the cursor");
+        }
+        let kept = dir.join("kept");
+        std::fs::rename(&root, &kept).expect("the root moves aside");
+        std::os::unix::fs::symlink(&other, &root).expect("a link at the root");
+        assert!(
+            !runner.wants_confirm(&campaign),
+            "a root behind a link, whose cursor is refused"
+        );
+        std::fs::remove_file(&root).expect("the link");
+        std::fs::rename(&kept, &root).expect("the root returns");
+        assert!(
+            runner.wants_confirm(&campaign),
+            "the one line counted through the link stands for the root's two lines"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_linked_list_under_a_root_with_queued_jobs_records_failed_and_starts_no_confirm() {
+        let dir = crate::file::scratch("linked-list-pending");
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        let list = crate::state::roots(&dir)
+            .join(&campaign)
+            .join("suspects.jsonl");
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "{}\n{}\n").expect("a list outside the root");
+        std::fs::remove_file(&list).expect("the list");
+        std::os::unix::fs::symlink(&outside, &list).expect("a link");
+        runner
+            .state
+            .roots
+            .get_mut(&campaign)
+            .expect("the root")
+            .pending = true;
+        assert!(runner.wants_confirm(&campaign), "a root with queued jobs");
+        let started = |runner: &mut Runner| {
+            runner
+                .start_confirm(&campaign)
+                .expect("the outcome is recorded");
+            assert!(runner.confirm.is_none(), "a confirm started");
+            match &runner.state.roots[&campaign].confirmation {
+                Confirmation::Failed(reason) => reason.clone(),
+                other => panic!("the confirmation is {other:?}"),
+            }
+        };
+        assert_eq!(
+            started(&mut runner),
+            format!("{} is a symbolic link", list.display()),
+            "a launcher that follows the link counts the linked list into this root's cursor"
+        );
+        std::fs::remove_file(&list).expect("the link");
+        let absent = started(&mut runner);
+        assert!(
+            absent.starts_with("the confirmation cgroup: "),
+            "the start ended ahead of the confirmation cgroup for an absent list: {absent}"
+        );
+        std::fs::create_dir(&list).expect("a directory at the list");
+        let unreadable = started(&mut runner);
+        assert!(
+            unreadable.starts_with("the confirmation cgroup: "),
+            "the start ended ahead of the confirmation cgroup for a directory at the list: \
+             {unreadable}"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn cpu_is_measured_only_from_two_readings_of_one_counter() {
         assert_eq!(used(Usage::Absent, Usage::Absent), Some(0));
         assert_eq!(used(Usage::Absent, Usage::Value(7)), Some(7));
@@ -2567,6 +2669,71 @@ mod tests {
         crate::file::private_dir(&copies).expect("the directory");
         runner.finish_deletions().expect("the pass ends");
         assert_eq!(runner.cleanup_error, None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_linked_builds_directory_is_named_under_cleanup_error_and_keeps_its_entries() {
+        let dir = crate::file::scratch("builds-linked-cleanup");
+        let mut runner = runner(&dir);
+        runner.latest = Some((
+            document(vec!["a".into()]),
+            Commit {
+                format: 1,
+                commit: "a".repeat(40),
+                build: crate::file::sha256(b"the named build"),
+                campaign: crate::file::sha256(b"c"),
+            },
+        ));
+        let outside = dir.join("outside");
+        let entries = [
+            format!(".fetch-{}", crate::file::sha256(b"a fetch")),
+            crate::file::sha256(b"a build that no root names"),
+            ".trash-left".to_owned(),
+        ];
+        for entry in &entries {
+            crate::file::private_dir(&outside.join(entry)).expect("an entry outside");
+        }
+        let builds = build::builds(&dir);
+        std::os::unix::fs::symlink(&outside, &builds).expect("a link at builds");
+        runner.finish_deletions().expect("the pass ends");
+        let error = runner.cleanup_error.clone().unwrap_or_default();
+        assert!(
+            error.starts_with(&format!("{}: ", builds.display())),
+            "{error:?}"
+        );
+        for entry in &entries {
+            assert!(
+                outside.join(entry).is_dir(),
+                "the pass removed {entry} through the link"
+            );
+        }
+        std::fs::remove_file(&builds).expect("the link leaves");
+        std::fs::rename(&outside, &builds).expect("a directory at builds");
+        let mode = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&builds, std::fs::Permissions::from_mode(mode))
+                .expect("the mode");
+        };
+        mode(0o770);
+        runner.finish_deletions().expect("the pass ends");
+        let error = runner.cleanup_error.clone().unwrap_or_default();
+        assert!(
+            error.ends_with("is writable by its group or other users"),
+            "{error:?}"
+        );
+        for entry in &entries {
+            assert!(
+                builds.join(entry).is_dir(),
+                "the pass removed {entry} under a builds directory its group can write"
+            );
+        }
+        mode(0o700);
+        runner.finish_deletions().expect("the pass ends");
+        assert_eq!(runner.cleanup_error, None);
+        for entry in &entries {
+            assert!(!builds.join(entry).exists(), "{entry} stays");
+        }
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
@@ -2955,7 +3122,7 @@ mod tests {
         let archive = build::archive(state, &build);
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), content.as_bytes()).expect("the build record");
-        crate::file::replace(&build::campaign(state, &build), b"c").expect("the binary");
+        crate::file::binary(&build::campaign(state, &build), b"c");
         let commit = Commit {
             format: 1,
             commit: "a".repeat(40),
@@ -3282,6 +3449,70 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
+    fn settled_behind_a_fetch(
+        name: &str,
+        of_the_root: bool,
+        returned: Result<(), String>,
+    ) -> String {
+        let dir = crate::file::scratch(name);
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        runner.state.current = Some(campaign.clone());
+        let root = runner.state.roots[&campaign].clone();
+        let tree = crate::state::roots(&dir).join(&campaign);
+        crate::file::private_dir(&tree.join("confirm")).expect("the confirm directory");
+        std::fs::write(tree.join("sweep.json"), "{}").expect("the sweep state");
+        crate::file::replace(&tree.join("confirm/confirmed"), b"5").expect("the cursor");
+        let build = if of_the_root {
+            root.build.clone()
+        } else {
+            crate::file::sha256(b"another build")
+        };
+        runner.observed = Some(Ok(crate::snapshot::Observation {
+            root,
+            sweep_status: serde_json::json!({}),
+            list_length: 0,
+            stamp: crate::snapshot::stamp(&tree),
+        }));
+        runner.fetch = Some(super::Fetching {
+            commit: Commit {
+                format: 1,
+                commit: "a".repeat(40),
+                build,
+                campaign: crate::file::sha256(b"c"),
+            },
+            handle: finished(returned),
+        });
+        runner.settle();
+        assert!(runner.fetch.is_none(), "the fetch is still held");
+        assert_eq!(runner.bucket.calls(), 0, "the fixture reached the store");
+        let errors = runner.upload_errors.join("; ");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+        errors
+    }
+
+    #[test]
+    fn a_stop_observes_the_current_root_again_behind_a_fetch_that_replaced_its_build() {
+        // The fixture's cursor counts five lines past the observed list, so a
+        // snapshot from the queued observation names the count. A fresh
+        // observation fails at `sweep-status`.
+        let replaced = settled_behind_a_fetch("settle-replaced", true, Ok(()));
+        assert!(
+            replaced.contains("sweep-status") && !replaced.contains("confirm counts 5 lines"),
+            "the stop stores the observation that the replaced binary made: {replaced}"
+        );
+        let other = settled_behind_a_fetch("settle-other", false, Ok(()));
+        assert!(
+            other.contains("confirm counts 5 lines"),
+            "a fetch of another build drops the current root's observation: {other}"
+        );
+        let failed = settled_behind_a_fetch("settle-failed", true, Err("no download".to_owned()));
+        assert!(
+            failed.contains("confirm counts 5 lines"),
+            "a failed fetch drops the observation of the tree it left in place: {failed}"
+        );
+    }
+
     #[test]
     fn a_fetched_build_refused_under_an_earlier_profile_set_stays_while_a_fetch_of_its_id_runs() {
         let dir = crate::file::scratch("refused-earlier-fetching");
@@ -3303,6 +3534,8 @@ mod tests {
                 Ok(())
             }),
         });
+        std::fs::remove_file(build::record(&dir, &fetched.build))
+            .expect("the record leaves, as under a fetch that replaces the tree");
         runner.compose().expect("the stint composes");
         let kept = runner.fetched.clone();
         release.send(()).expect("the fetch returns");
@@ -3892,6 +4125,11 @@ mod tests {
             fetch_starts(&mut runner),
             "the fetch starts when the confirm has ended"
         );
+        assert_eq!(
+            health_record(&dir).fetch_error,
+            None,
+            "the record names the wait of a fetch that has started"
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
@@ -4059,6 +4297,60 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_that_starts_beside_a_waiting_or_running_fetch_keeps_the_error_of_the_root_it_left_out()
+     {
+        for fetching in [false, true] {
+            let dir = crate::file::scratch(&format!("pass-started-beside-fetch-{fetching}"));
+            let mut runner = runner(&dir);
+            let replaced = named_under_another_binary(&mut runner);
+            let build = runner.state.roots[&replaced].build.clone();
+            let other = crate::file::sha256(b"another build");
+            let mut kept = runner.state.roots[&replaced].clone();
+            kept.nonce = "1".repeat(32);
+            kept.build = other.clone();
+            let kept_key = kept.campaign();
+            runner.state.roots.insert(kept_key.clone(), kept);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            if fetching {
+                let commit = runner.latest.clone().expect("the latest read").1;
+                let handle = std::thread::spawn(move || {
+                    let _ = released.recv();
+                    Ok(())
+                });
+                runner.fetch = Some(super::Fetching { commit, handle });
+            } else {
+                runner.fetch_waits = Some((build, "the fetch waits".to_owned()));
+            }
+            runner.upload_errors = vec![
+                format!("{replaced}: its snapshot failed"),
+                format!("{kept_key}: its snapshot failed"),
+            ];
+            runner.start_pass();
+            let passing = runner.pass.as_ref().unwrap_or_else(|| {
+                panic!("fetching {fetching}: the fetch keeps every root's store pass from starting")
+            });
+            assert_eq!(passing.builds.iter().collect::<Vec<_>>(), [&other]);
+            assert_eq!(passing.left.iter().collect::<Vec<_>>(), [&replaced]);
+            while !passing.handle.is_finished() {
+                std::thread::yield_now();
+            }
+            runner.poll_pass().expect("the pass is joined");
+            assert!(runner.pass.is_none(), "the pass is still held");
+            assert_eq!(
+                runner.upload_errors,
+                [format!("{replaced}: its snapshot failed")],
+                "fetching {fetching}: the poll clears the error of the root its pass left out, \
+                 or keeps the error of the root its pass read"
+            );
+            drop(release);
+            if let Some(fetch) = runner.fetch.take() {
+                let _ = fetch.handle.join();
+            }
+            std::fs::remove_dir_all(&dir).expect("cleanup");
+        }
+    }
+
+    #[test]
     fn a_build_whose_fetch_is_running_takes_no_verdict_and_no_copy() {
         let dir = crate::file::scratch("in-force-behind-fetch");
         let mut runner = runner(&dir);
@@ -4131,7 +4423,7 @@ mod tests {
             campaign: crate::file::sha256(b"dd"),
             ..commit.clone()
         };
-        crate::file::replace(&build::campaign(&dir, &commit.build), b"dd").expect("another binary");
+        crate::file::binary(&build::campaign(&dir, &commit.build), b"dd");
         let record = serde_json::to_vec(&replaced).expect("the commit record");
         crate::file::replace(&build::record(&dir, &commit.build), &record)
             .expect("the commit record");

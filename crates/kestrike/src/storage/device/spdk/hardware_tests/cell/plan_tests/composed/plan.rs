@@ -40,6 +40,9 @@ pub(super) fn watermarked(
         low_units,
         min_free_slots: MIN_FREE_SLOTS,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let mut config = restated(&planned);
     let ceiling = planned.placeable_ceiling();

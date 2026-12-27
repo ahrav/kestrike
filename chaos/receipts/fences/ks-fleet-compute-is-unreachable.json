@@ -6,7 +6,7 @@
     "command": "bash scripts/tool.sh chaos-reach-probe identity",
     "output": "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files"
   },
-  "output": "aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the StopInstances operation: You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: ec2:StopInstances on resource: arn:aws:ec2:us-west-2:<account>:instance/<instance> because no identity-based policy allows the ec2:StopInstances action. Go to https://us-west-2.console.aws.amazon.com/iam/home?region=us-west-2#/authorization-details/1ag0mglkwwkejllnzhxnkg626 for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: 1ag0mglkwwkejllnzhxnkg626. Encoded authorization failure message: <cut>\naws exit 254\n",
-  "ran": "2026-12-25T01:07:02Z",
+  "output": "aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the StopInstances operation: You are not authorized to perform this operation. User: arn:aws:sts::<account>:assumed-role/<role>/<instance> is not authorized to perform: ec2:StopInstances on resource: arn:aws:ec2:us-west-2:<account>:instance/<instance> because no identity-based policy allows the ec2:StopInstances action. Go to https://us-west-2.console.aws.amazon.com/iam/home?region=us-west-2#/authorization-details/pwcpsqg0s3olosl53otu5its for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: pwcpsqg0s3olosl53otu5its. Encoded authorization failure message: <cut>\naws exit 254\n",
+  "ran": "2026-12-26T13:24:59Z",
   "refused": true
 }

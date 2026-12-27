@@ -24,13 +24,15 @@ of the kind is held to the first build's listing of the executable's packages. T
 both files beside the kind's directory, and every later run holds the two files to it, as the section "The
 kind's receipt" states.
 
-Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
-binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
-`cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+Three files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
+binding file's head form, `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
+`cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from, and
+`cell/binding/proof.rs`, the read of the stop mark ahead of an environment, which the line `pub(crate) mod proof;`
+declares and which takes the lock of a controller's address through the binding file's own import. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
 controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
-bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
-compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
-where `cell/binding_start.rs` stands in the place of `cell/binding.rs`, leaves the other kinds' file as text.
+bind module of the start commit and holds no `mod kinds;` line and no `mod proof;` line. No `mod` line names it, so the tree of this commit
+compiles `cell/binding.rs` with the other kinds' file and the proof's file and leaves `cell/binding_start.rs` as text, and the start tree,
+where `cell/binding_start.rs` stands in the place of `cell/binding.rs`, leaves the other kinds' file and the proof's file as text.
 
 The binding file is also the one file of the executor that names an item of the soak module which the start
 commit lacks, and the rigs' other files call each of them through it. The two forms differ in these rows:
@@ -43,13 +45,14 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
 | `kinds_subcommand` | the dispatch of the binary's `kinds-*` subcommands to the other kinds' commands | a stub that prints the subcommand list and exits 2; the start tree builds no binary, so no start-form run calls it |
+| `quiet` | the read of the stop mark ahead of an environment, from `cell/binding/proof.rs`: it lifts a mark of this boot behind the proof that the volume's controller is quiet while it cannot write memory, and is the standing read for every other mark | the standing read, `marked`: the start commit's crate holds no such proof, so a mark of this boot refuses the start |
 | `planned_record`, `session_at` | the shard record literal the cell plans with, and the session its bump activates over the simulated store | the start commit's `store_tests::record` and `recovery::session_at` |
 | `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |
-| `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
-| `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
+| `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start form's writer carries no typed cause |
+| `written` | the record writer's entry point that returns the written file beside the writer's answer behind its rename, so a publication of the cell hands its file back also behind an error that follows the rename | the harness's own writer, which takes the steps of the start commit's `write_kept` in that writer's order and with its mode and returns the written file beside the result of the directory's open and sync behind its rename, so the start form hands its file back behind such an error as well. It creates its staging file exclusively: an entry at the staging name refuses the write as a staging conflict and stays, so a file that an ended write left there refuses each later write of that name until it is removed, as under the head form. It reaches the step `TemporaryUnlink` for the script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that stands at the staging name ahead of the write is not removed. Behind a failure ahead of its rename it unlinks the staging name only while one look reads the file it created there, and behind its rename it unlinks nothing |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
 | `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
@@ -63,7 +66,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
-| `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns the guard beside the poisoned flag |
+| `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns an `Unsettled`, which yields the guard through `settle` alone |
 | `joined` | the volume's checkpoint-unit write join, set to the shape's `write_join` | a `write_join` of 0 alone: the plan refuses any other, since the start commit's volume joins no checkpoint units |
 | `joins` | `true`: the merge admits every `write_join` its other bounds admit | whether `write_join` is 0, so the merge of the start form refuses a record with a join its plan refuses |
 | `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
@@ -82,7 +85,7 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in ten files: the simulated rig's statement of
+`head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
@@ -124,10 +127,11 @@ states the start form's verdict on the gated owner's codes, a failure of rule 5,
 start form's order for a gated record, none. Each sets the head form's answer inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, two in
-`cell/rules_tests.rs`, five in
-`cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
-`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
+`cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in
+`cell/phases_tests.rs`, two in `cell/rules_tests.rs`, six in `cell/owner_tests.rs`, one in each of
+`cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of `cell/holds_tests/gone.rs`,
+`cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, one in `cell/returned_tests/act.rs`,
+and none in any other `.rs` file of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.
@@ -265,6 +269,13 @@ makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of
 `nvme` or `hdd`: the serial of the recorded volume ID for `ebs` and `hdd`, and the stated serial for `nvme`. In
 `cell/binding_start.rs`, whose record holds no kind, it is `recorded_serial`. The `ebs` owner's preflight reads
 through `recorded_serial` in both forms.
+
+Beside it stands the function `attached_volume`, the read of the mappings record that `cell/boundary.rs` makes
+ahead of a check of a refused successor. In `cell/binding.rs` it returns the recorded volume ID where the
+record's kind and PCI pair map to attached reach, as the kind `hdd` on the EBS controller does, and none for
+every other record it reads, a format 3 record among them. In `cell/binding_start.rs`, whose record holds no
+kind, it returns none for each record that `recorded_serial` reads, so a check in the start tree refuses the
+record of a refused successor with exit 2. Both forms refuse a state directory that holds no mappings record.
 
 ## The install tick
 

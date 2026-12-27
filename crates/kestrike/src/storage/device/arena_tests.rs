@@ -604,8 +604,10 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
             libc::ENOMEM,
             &[0][..],
             format!(
-                "the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
-                 beyond the native environment's draw from the same pool, and run again",
+                "the Map of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+                 there or this process's hugetlb control group is at its reservation limit \
+                 (hugetlb.2MB.rsvd.max); reserve 2 free 2 MiB pages on node 0 beyond the native environment's \
+                 draw from the same pool, or raise that limit, and run again",
                 words(libc::ENOMEM)
             ),
         ),
@@ -697,8 +699,10 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
     assert_eq!(
         short.refusal(&one_gib),
         format!(
-            "the Map of 1 hugepage of 1 GiB on node 0 failed: {}; reserve 1 free 1 GiB page on node 0 \
-             beyond the native environment's draw from the same pool, and run again",
+            "the Map of 1 hugepage of 1 GiB on node 0 failed: {}, as it does where the pages run short there or \
+             this process's hugetlb control group is at its reservation limit (hugetlb.1GB.rsvd.max); reserve \
+             1 free 1 GiB page on node 0 beyond the native environment's draw from the same pool, or raise \
+             that limit, and run again",
             words(libc::ENOMEM)
         )
     );

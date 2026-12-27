@@ -91,6 +91,7 @@ use crate::failover::report::{Ended, Phase};
 use crate::host::Exit;
 use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::supervise::{Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished};
+use crate::host::time_namespace::Source;
 
 use super::super::ROUND_US;
 use super::super::cycles::Verdict;
@@ -256,7 +257,7 @@ pub(super) struct Supervisor {
 impl Supervisor {
     fn idle() -> Self {
         Self {
-            core: Core::new(policy(), None),
+            core: Core::new(policy(), None, &Source::INITIAL).unwrap(),
             keeper: Unpublished::new(),
             child: None,
             wire: Rc::default(),
@@ -328,7 +329,7 @@ impl Fleet<'_> {
     /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
     /// status: the fleet runs a named standby's periods through the standby branch of `begin`
-    /// (`host::incarnation::standby`) and an unenrolled attached host's through `host::stand_by`. The
+    /// (`host::incarnation::standby`). The
     /// Starting-order oracle holds such a
     /// start to a greater incarnation than every start of its supervisor ahead of it and to no open hand-over;
     /// its clauses on a `Starting` status and on the role read behind it read the incarnations that run their

@@ -222,7 +222,8 @@ impl<'l, N: Native> Pending<'l, N> {
     ) -> Connected<SpdkDisk<'l, N>> {
         let (host, lock, entry) = (self.host.clone(), self.lock, self.entry.clone());
         self.install(registration, || {
-            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true)
+            let rule = super::disk::Rule::Serving;
+            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)
         })
     }
 

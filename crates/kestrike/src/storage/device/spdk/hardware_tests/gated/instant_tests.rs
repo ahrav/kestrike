@@ -259,7 +259,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
     assert_eq!(named(&seen), Ok(None), "the same value: no state");
     assert_eq!(reads.get(), 1, "the variable is read once");
     let source = include_str!("commands.rs");
-    for command in ["pub(crate) fn owner_under(", "pub(crate) fn start_under<"] {
+    for command in ["pub(crate) fn owner_under(", "pub(crate) fn start_kinded<"] {
         let (_, body) = source.split_once(command).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         let steps = [
@@ -506,7 +506,8 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
                    no command or owner still uses the state directory and the device of an earlier cycle is \
                    confirmed handed back, by a stop of the cell that ended with 0 or by a directory that \
                    holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
-                   cell answers it with a reboot";
+                   cell answers it with a reboot or with a start whose owner makes the proof of a quiet \
+                   controller";
     let refusals = [
         (
             words(None, Some("header-landed")),
@@ -753,17 +754,22 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
 #[test]
 fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_latch() {
     let source = include_str!("commands.rs");
-    let command = &source[source.find("\nfn start_command(").unwrap()..];
+    let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    assert_eq!(command.matches("start_under(").count(), 1, "{command}");
+    assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
-    let worded_start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
+    let worded_start = &source[source.find("\nfn networked(").unwrap()..];
     let worded_start = &worded_start[..worded_start.find("\n}\n").unwrap()];
-    let kind = "|binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash))";
+    let kind = "worded(var, Cased(binder, crash))";
     assert_eq!(worded_start.matches(kind).count(), 1, "{worded_start}");
     assert_eq!(worded_start.matches("Cased(").count(), 1, "{worded_start}");
+    for start in ["\nfn start_command(", "\npub(crate) fn start_under<"] {
+        let start = &source[source.find(start).unwrap()..];
+        let start = &start[..start.find("\n}\n").unwrap()];
+        assert_eq!(start.matches("&networked").count(), 1, "{start}");
+    }
     let mut cycle = Cycle::new();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
@@ -938,7 +944,7 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
 /// cycle. The unit unsets each name that a reader of the start reads: the crash reader's three, the endings
-/// record's, then the arm's.
+/// record's, the arm's and the clock's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -951,6 +957,7 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));
     names.push(Reader::name(ARM));
+    names.push(Reader::name(super::clock::CLOCK));
     let rows = [
         (None, None, Some(None)),
         (Some("event"), None, Some(None)),
@@ -1020,6 +1027,7 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
             ),
             armed,
             None,
+            super::clock::Provider::Scripted,
         );
         let mut units = lingering();
         let now = Cell::new(0_u64);
@@ -1171,4 +1179,92 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
             );
         },
     );
+}
+
+/// The six words of the fixture owner's fill holds are words of neither gated reader. The crash's reader,
+/// which a gated start and a gated owner call first under either arm, refuses each, and the writes record's
+/// reader refuses each under the event arm.
+#[test]
+fn the_gated_readers_refuse_the_fixture_owner_s_six_words() {
+    let six = [
+        "data-begun",
+        "data-sent",
+        "data-written",
+        "published",
+        "ack-begun",
+        "acked",
+    ];
+    for word in six {
+        for arm in [None, Some("event"), Some("control")] {
+            let var = words(arm, Some(word));
+            let crash = Given::read(&crash_words(&var)).unwrap_err();
+            assert!(
+                crash.starts_with("KESTRIKE_CELL_INSTANT: "),
+                "{word}: {crash}"
+            );
+        }
+        let refused = named(&words(None, Some(word))).unwrap_err();
+        assert!(refused.ends_with(WORDS), "{word}: {refused}");
+    }
+}
+
+fn pointing<'w>(
+    point: &'w str,
+    instant: Option<&'w str>,
+) -> impl Fn(&str) -> Option<OsString> + 'w {
+    move |name: &str| match name {
+        "KESTRIKE_CELL_POINT" => Some(OsString::from(point)),
+        "KESTRIKE_CELL_INSTANT" => instant.map(OsString::from),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_no_state() {
+    use super::super::cell::commands::Owner;
+    let cycle = Cycle::new();
+    let dir = cycle.state.as_path();
+    let (own, held) = (("made-run-1", 4), Instant::SuffixLanded);
+    let point = pointing("suffix-landed", None);
+    assert_eq!(arms(&point, dir, own), Ok(Armed::Pointed(held)));
+    let both = arms(&pointing("suffix-landed", Some("segment-write")), dir, own);
+    let both = both.unwrap_err();
+    assert!(
+        both.starts_with("KESTRIKE_CELL_POINT: it admits no word beside a state"),
+        "{both}"
+    );
+    for word in ["root-slot-write", "root-slot-landed", "activation-write"] {
+        let refused = arms(&pointing(word, None), dir, own).unwrap_err();
+        assert!(
+            refused.starts_with("KESTRIKE_CELL_POINT: it admits one of segment-write, "),
+            "{word}: {refused}"
+        );
+    }
+    let given = Given::read(&point).unwrap();
+    let binder = || Binder::new(cycle.host.clone(), cycle.state.clone());
+    let plain = super::commands::ebs(binder(), None).unwrap().passed();
+    let scripted = super::clock::Provider::Scripted;
+    let handed = Worded(Cased(binder(), given), Armed::Pointed(held), None, scripted).passed();
+    let own: Vec<_> = (handed.iter())
+        .filter(|pair| !plain.contains(pair))
+        .collect();
+    let word = ("KESTRIKE_CELL_POINT".to_owned(), "suffix-landed".to_owned());
+    assert_eq!(own, [&word], "the unit is handed the point alone");
+    drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
+    assert_eq!(arms(&point, dir, own_cycle()), Ok(Armed::Later(held, 1)));
+    let later = Worded(
+        Cased(binder(), given),
+        Armed::Later(held, 1),
+        None,
+        scripted,
+    )
+    .passed();
+    let own: Vec<_> = (later.iter())
+        .filter(|pair| !plain.contains(pair))
+        .collect();
+    assert_eq!(own, [&word], "a later start hands the point alone too");
+}
+
+fn own_cycle() -> (&'static str, u64) {
+    ("made-run-1", 4)
 }

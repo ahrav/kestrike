@@ -7,10 +7,8 @@
 //!
 //! - CORE-DECIDES: every start, every backoff and the exit are outputs of `host::supervise::Core`, which this
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
-//!   the policy. It gives the core no status event: a child publishes its statuses to the host agent and
-//!   none to its parent, so the core reads no incarnation as having served and counts every end. The
-//!   backoff is therefore the policy's first value behind a supervision's first end and doubles behind each
-//!   later end up to the cap, where it stays for that supervision's life, however long an incarnation ran.
+//!   the policy. The shell marks the end as planned when the caller's table classifies the child's exit code
+//!   as [`Exited::planned`], and the core then restarts behind its first backoff.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -61,6 +59,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::{Refused, Source};
 use crate::storage::{BootClock, ServingClock};
 
 /// The bound the shell's policy states for `Terms::run_behind_us`, the time an incarnation runs behind the
@@ -74,8 +73,6 @@ pub const START_US: u64 = 10_000_000;
 /// The shell's restart policy: the core's backoff, cap and publish tries with the two bounds above. The
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
-/// The shell gives the core no status event (CORE-DECIDES), so under this policy a supervision's backoff
-/// doubles to the cap and stays there.
 pub const POLICY: Policy = {
     let terms = Terms {
         backoff_us: BACKOFF_US,
@@ -114,6 +111,8 @@ const SAID: &str = "kestrike-owner: supervise: ";
 pub struct Exited {
     /// The exit label the code names, and `None` for a code that names none.
     pub label: Option<Ended>,
+    /// Whether the code names the planned end of a serving tenure.
+    pub planned: bool,
     /// Whether the shell starts no child behind this end (LAST-END).
     pub last: bool,
 }
@@ -136,11 +135,14 @@ pub struct Supervision<'s> {
     pub volume: VolumeId,
     pub program: Program<'s>,
     pub policy: Policy,
+    /// `Core::new` checks this time namespace source before `Record::open`.
+    pub time: &'s Source<'s>,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
-    /// The stream that takes the shell's own lines. A line it refuses is dropped. A write that blocks holds
-    /// the loop from its stop flag and from its child for as long, so the caller hands a stream that does
-    /// not.
+    /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
+    /// it, so a writer that takes a line whole or refuses it serves. A line it refuses is dropped. A write
+    /// that blocks holds the loop from its stop flag and from its child for as long, so the caller hands a
+    /// stream that does not.
     pub err: &'s mut dyn Write,
 }
 
@@ -158,6 +160,8 @@ pub enum Stopped {
 /// Why a supervision ended short (FAILURE-ENDS-THE-SHELL).
 #[derive(Debug)]
 pub enum Failed {
+    /// `time_namespace::check` refused the supervisor's process before `Record::open`.
+    TimeNamespace(Refused),
     /// Another process holds the lock of the state directory: a supervisor of the same state directory.
     Supervised,
     /// The supervisor's record did not open.
@@ -173,6 +177,7 @@ pub enum Failed {
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TimeNamespace(refused) => write!(f, "refused: {refused}"),
             Self::Supervised => {
                 f.write_str("refused: another supervisor holds this state directory")
             }
@@ -198,6 +203,8 @@ pub(super) enum Plant {
     StartsUnreaped,
     /// Exits on the core's forwarded stop, ahead of the child's end.
     ExitsAheadOfTheEnd,
+    /// Launches a child whose hook leaves out the request for a signal at its starter's end.
+    AsksNoSignal,
 }
 
 #[cfg(test)]
@@ -221,9 +228,9 @@ thread_local! {
 ///
 /// # Errors
 ///
-/// [`Failed`], with what the shell could not do. Behind [`Failed::Supervised`] and [`Failed::Record`] no
-/// child was started. Behind every other error a child may still run: the shell signals nothing on that
-/// way out, and the return closes the child's descriptor, where the shell holds one, and releases the lock
+/// The shell returns [`Failed::TimeNamespace`], [`Failed::Supervised`] and [`Failed::Record`] before starting a
+/// child. On any other error, the shell leaves any running child to continue.
+/// The return closes the child's descriptor, where the shell holds one, and releases the lock
 /// of the state directory. The caller then ends its process, at which the kernel sends that child its
 /// `SIGTERM`, and calls `supervise` no more: a further call of the same process would start a child beside
 /// the one that stands.
@@ -233,16 +240,18 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         volume,
         program,
         policy,
+        time,
         stop,
         err,
     } = supervision;
+    let core = Core::new(policy, None, time).map_err(Failed::TimeNamespace)?;
     let record = match Record::open(state, volume) {
         Ok(Some(record)) => record,
         Ok(None) => return Err(Failed::Supervised),
         Err(error) => return Err(Failed::Record(error)),
     };
     let shell = Shell {
-        core: Core::new(policy, None),
+        core,
         keeper: Unpublished::new(),
         record,
         program,
@@ -344,9 +353,9 @@ impl Shell<'_> {
         self.read_us
     }
 
-    /// Prints `line` on the shell's error stream.
+    /// Hands `line` to the shell's error stream whole, its line feed with it, in one call.
     fn say(&mut self, line: impl fmt::Display) {
-        let _ = writeln!(self.err, "{SAID}{line}");
+        let _ = self.err.write_all(format!("{SAID}{line}\n").as_bytes());
     }
 
     /// Reports a line of the record that the record refused or did not take whole.
@@ -364,10 +373,14 @@ impl Shell<'_> {
         &mut self,
         incarnation: Incarnation,
         now_us: u64,
-        label: Option<Ended>,
+        (label, planned): (Option<Ended>, bool),
     ) -> Option<Output> {
-        self.keeper
-            .end(&mut self.core, incarnation, now_us, label, None)
+        let (core, keeper) = (&mut self.core, &mut self.keeper);
+        if planned {
+            keeper.planned_end(core, incarnation, now_us, label, None)
+        } else {
+            keeper.end(core, incarnation, now_us, label, None)
+        }
     }
 
     /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
@@ -401,7 +414,7 @@ impl Shell<'_> {
                     incarnation.get()
                 ));
                 let now_us = self.now_us();
-                Ok(self.end(incarnation, now_us, ended))
+                Ok(self.end(incarnation, now_us, (ended, false)))
             }
             Launch::Partial { pid, error } => Err(Failed::Partial { pid, error }),
         }
@@ -462,7 +475,7 @@ impl Shell<'_> {
         if ended && PLANT.get() == Some(Plant::StartsUnreaped) {
             let now_us = self.now_us();
             LEFT.with_borrow_mut(|kept| kept.push(child.descriptor));
-            return Ok(self.end(child.incarnation, now_us, None));
+            return Ok(self.end(child.incarnation, now_us, (None, false)));
         }
         let status = match ended {
             true => match descriptor::wait(&child.descriptor, false) {
@@ -520,19 +533,24 @@ impl Shell<'_> {
     /// the record's `end` line and gives the core the end. An exit code names the label the caller's table
     /// gives it, and a death by signal names none.
     fn ended(&mut self, child: &Child, status: ExitStatus, now_us: u64) -> Option<Output> {
-        let (waited, label) = match status.code() {
+        let (waited, ended) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
                 if exited.last {
                     self.last = Some(code);
                 }
-                (Waited::Exit(code), exited.label)
+                (Waited::Exit(code), (exited.label, exited.planned))
             }
-            None => (Waited::Signal(status.signal().unwrap_or_default()), None),
+            None => {
+                let signal = status.signal().unwrap_or_default();
+                (Waited::Signal(signal), (None, false))
+            }
         };
-        let written = self.record.ended(child.incarnation, now_us, waited, label);
+        let written = self
+            .record
+            .ended(child.incarnation, now_us, waited, ended.0);
         self.noted(written, "end");
         self.forward = false;
-        self.end(child.incarnation, now_us, label)
+        self.end(child.incarnation, now_us, ended)
     }
 }

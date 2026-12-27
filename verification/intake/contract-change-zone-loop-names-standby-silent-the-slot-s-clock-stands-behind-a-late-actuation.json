@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-standby-silent-the-slot-s-clock-stands-behind-a-late-actuation",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry changes, on the surveys a census slot's clock stands still behind, and the record gains one test. The old words: \"or with Settling while the host's pair is not enrolled, and behind a survey whose plan left the slot waiting for a unit (Slots::unit_waits),\". The new words: \"or with Settling while the host's pair is not enrolled, behind a survey whose actuation the loop discarded as late (Discard::Overrun, Slots::overran), which the clock of every slot stands still behind, a survey that a newer one replaced standing none, and behind a survey whose plan left the slot waiting for a unit (Slots::unit_waits),\". The clock stood behind a step that the tick's end refused and ran behind a whole actuation that came late: the loop discards such an actuation ahead of every step, so no step's verdict reached the clock, and a host whose attach the loop never sent failed at the stuck bound.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "The invariant states the rule beside the one on a step that answered Wait with Overrun. The record's tests list and the failover_unit entry of scripts/test-inventory.json name the case stalled_call::a_survey_whose_actuation_is_discarded_late_past_the_stuck_bound_charges_the_slot_s_host_nothing: a zone of six hosts whose plan holds the Attach of a census slot's host, then twenty surveys, 200 s against a stuck bound of 120 s, on two rows. Where each survey's actuation enters one tick late and is discarded Overrun, the plan names the slot's first host on every survey and no attach call is sent; where each survey is replaced by a newer one and its actuation is discarded Superseded, the plan names another host within the twenty. A clock that runs behind the late actuations fails the first row, and one that stands behind every discard fails the second."
+  }
+}

@@ -48,6 +48,7 @@ use super::super::cell::pattern::{Fate, Pattern};
 use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
+use super::instant::Instant as State;
 use super::ops::Counts;
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
@@ -57,6 +58,7 @@ use crate::storage::{AllocationId, Storage, VolumeReport};
 
 /// The short names of the gated cases' own variables: the instant, and the stream's rounds and pace.
 pub(crate) const INSTANT: &str = "INSTANT";
+pub(crate) const POINT: &str = "POINT";
 pub(crate) const ROUNDS: &str = "STREAM_ROUNDS";
 pub(crate) const PACE: &str = "STREAM_PACE_MS";
 /// The short name of the variable that arms the record of the owner's endings, and the one word it admits.
@@ -89,6 +91,7 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    Point(State),
 }
 
 impl Instant {
@@ -103,11 +106,19 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::Point(state) => state.name(),
         }
     }
 
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
+    }
+
+    pub(crate) fn point(self) -> Option<State> {
+        match self {
+            Self::Point(state) => Some(state),
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => None,
+        }
     }
 }
 
@@ -115,7 +126,9 @@ impl TryFrom<String> for Instant {
     type Error = String;
 
     fn try_from(word: String) -> Result<Self, String> {
-        Self::parse(&word).ok_or_else(|| format!("{word:?} names no instant"))
+        let point = || State::parse(&word).filter(|state| State::POINTS.contains(state));
+        (Self::parse(&word).or_else(|| point().map(Self::Point)))
+            .ok_or_else(|| format!("{word:?} names no instant"))
     }
 }
 
@@ -168,6 +181,33 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// `pointed` returns `Ok(None)` when `POINT` is unset or empty.
+///
+/// # Errors
+///
+/// For an unrecognized nonempty word, the error names `POINT` and lists the words from `State::POINTS`.
+pub(crate) fn pointed(var: Var<'_>) -> Result<Option<State>, String> {
+    let Some(word) = Reader(var).set(POINT)?.filter(|word| !word.is_empty()) else {
+        return Ok(None);
+    };
+    let point = State::parse(&word).filter(|state| State::POINTS.contains(state));
+    point.map(Some).ok_or_else(|| {
+        let words = State::POINTS.map(State::name).join(", ");
+        admits(POINT, &format!("one of {words}"))
+    })
+}
+
+pub(crate) fn pointing<'v>(
+    var: Var<'v>,
+    given: &Given,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'v {
+    let point = given.instant.and_then(Instant::point);
+    move |asked| match asked == Reader::name(POINT) {
+        true => point.map(|point| point.name().into()),
+        false => var(asked),
+    }
+}
+
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
@@ -188,6 +228,13 @@ impl Given {
                 let words = Instant::ALL.map(Instant::word).join(", ");
                 admits(INSTANT, &format!("one of {words}"))
             })?),
+        };
+        let instant = match (instant, pointed(var)?) {
+            (Some(_), Some(_)) => {
+                let beside = format!("no word beside a word of {}", Reader::name(INSTANT));
+                return Err(admits(POINT, &beside));
+            }
+            (instant, point) => instant.or(point.map(Instant::Point)),
         };
         if instant != Some(Instant::Streaming) {
             return Ok(Self {
@@ -230,17 +277,23 @@ impl Given {
         Ok(Self { endings, ..self })
     }
 
-    /// `passed` is what `start` hands its owner's unit: the instant's word, and beside `streaming` the stream's
-    /// rounds, which size the tenure, and its pace; and the endings record's word where the start's words arm
-    /// that record.
+    /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
+    /// the start's words arm that record.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
-        if let Some(instant) = self.instant {
-            passed.push((Reader::name(INSTANT), instant.word().to_owned()));
-            if instant == Instant::Streaming {
-                passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
-                passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+        match self.instant {
+            Some(instant) if instant.point().is_some() => {
+                passed.push((Reader::name(POINT), instant.word().to_owned()));
             }
+            Some(instant) => {
+                passed.push((Reader::name(INSTANT), instant.word().to_owned()));
+                if instant == Instant::Streaming {
+                    passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
+                    passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+                }
+            }
+            None => {}
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
@@ -248,9 +301,9 @@ impl Given {
         passed
     }
 
-    /// The full names of the crash's three variables, which a unit unsets where `start` passes none.
+    /// The full names of the crash's four variables, which a unit unsets where `start` passes none.
     pub(crate) fn names() -> Vec<String> {
-        [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
+        [INSTANT, ROUNDS, PACE, POINT].map(Reader::name).to_vec()
     }
 
     /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
@@ -632,7 +685,7 @@ impl Outstanding {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming => None,
+            Instant::Streaming | Instant::Point(_) => None,
         }
     }
 }
@@ -958,7 +1011,7 @@ impl Watch {
             base: base.clone(),
             ordinal,
             keys,
-            instant,
+            instant: instant.filter(|instant| instant.point().is_none()),
             earlier,
             park,
             taken: 0,

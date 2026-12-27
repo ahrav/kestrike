@@ -333,7 +333,7 @@ struct Read {
     read_defects: Option<u64>,
     load_refused: bool,
     /// The entry's retention account as `(installed, omitted)`.
-    retained: Option<(u64, u64)>,
+    retained: Option<(Option<u64>, Option<u64>)>,
     grade: Grade,
     state: State,
     reason: Option<Reason>,
@@ -391,6 +391,7 @@ fn world_of(sealed: &Sealed, digest: [u8; 32]) -> World {
             fresh: true,
             reported: true,
             recovery: crate::failover::report::Gauge::known(0, 1),
+            schema: crate::failover::report::SCHEMA,
         };
         world.hosts.insert(number, hosted);
     }
@@ -908,6 +909,36 @@ fn a_transfer_onto_a_target_under_the_first_tenure_s_storage_reads_the_saved_set
     assert_eq!(last.grade, Grade::Healthy { full: true });
 }
 
+/// `handed` ticks the fixture's gate past its progress bound.
+const PAST_THE_BOUND: usize = 520;
+
+#[test]
+fn a_transfer_onto_a_target_that_no_client_asks_stays_unreleased_and_halts_past_the_progress_bound()
+{
+    let asked = restarted(same, 0, 0);
+    let plan = Plan {
+        saved: &[],
+        ..asked.plan
+    };
+    let spec = Spec {
+        plan,
+        linger: PAST_THE_BOUND,
+        ..asked
+    };
+    let waved = handed(first(), spec);
+    assert_eq!(waved.second.installed, 10);
+    assert_eq!(waved.second.gets.len(), 0);
+    let first_report = waved.reads.first().expect("a report of the target");
+    assert_eq!(first_report.state, State::Verifying);
+    for read in &waved.reads {
+        let counted = (read.served, read.grade, read.unreleased);
+        assert_eq!(counted, (Some(0), Grade::Inconclusive, true), "{read:?}");
+    }
+    assert_eq!(waved.next, []);
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    assert_eq!(waved.last, halted);
+}
+
 #[test]
 fn a_transfer_onto_a_target_under_another_chunk_length_halts_the_gate_and_stays_unreleased() {
     for make in [chunk_4096, chunk_16384] {
@@ -991,7 +1022,10 @@ fn a_restart_under_a_refused_clock_halts_the_wave_on_its_omitted_entries_whateve
         assert_eq!(saved_reads(&waved, &FILLED), (0, 0, 6));
         assert_eq!(fresh_reads(&waved, &FILLED), (1, 1));
         for read in &waved.reads {
-            assert_eq!((read.load_refused, read.retained), (false, Some((0, 6))));
+            assert_eq!(
+                (read.load_refused, read.retained),
+                (false, Some((Some(0), Some(6))))
+            );
             assert_eq!(read.grade, Grade::Unhealthy(Reason::LoadDamage));
         }
         assert_eq!(release_failures(&waved), Vec::<&str>::new());

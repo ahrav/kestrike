@@ -6256,3 +6256,38 @@ fn a_peer_retired_by_epoch_exhaustion_stays_retired_through_a_rekey() {
     );
     assert_eq!(owner.active(PeerId(0)), None);
 }
+
+/// `admit` returns `Retired` for a retired peer before checking the active session, so `report().mismatched` stays unchanged.
+#[test]
+fn a_session_frame_of_a_retired_peer_is_refused_retired_and_counts_no_mismatch() {
+    let pair = rings();
+    let (owner_ring, client_ring) = &pair;
+    let mut owner = sessions(Role::Owner, OWNER_NONCE, 2);
+    let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+    let epoch = handshake(&mut owner, &mut client, &pair);
+    let error = |sequence| Header {
+        kind: Kind::Error,
+        status: 1,
+        metadata_len: 0,
+        body_len: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get(epoch, sequence, CLIENT_NONCE)
+    };
+    let admit = |client: &mut Sessions, header: &Header| {
+        let bytes = sealed(owner_ring, PeerId(0), header, &[], Direction::OwnerToClient);
+        let frame = parsed(&bytes);
+        let frame = authenticate(client_ring, &frame, PeerId(0), Direction::OwnerToClient).unwrap();
+        client.admit(&frame).map(|_| ())
+    };
+    assert_eq!(admit(&mut client, &error(1)), Ok(()), "the control");
+    client.set_counters(PeerId(0), 0, u64::MAX);
+    assert_eq!(
+        client.hello(PeerId(0)).err(),
+        Some(SessionReject::Exhausted)
+    );
+    assert_eq!(client.report().retired_peers, 1);
+    let mismatched = client.report().mismatched;
+    assert_eq!(admit(&mut client, &error(2)), Err(SessionReject::Retired));
+    assert_eq!(client.report().mismatched, mismatched);
+}

@@ -512,7 +512,7 @@ mod tests {
             env: &|_| None,
             run: &|_| panic!("a read of the sources starts no command"),
         };
-        let summary = Summary::new(&host, &Text::new(), PathBuf::new(), &Text::new());
+        let summary = Summary::new(&host, &Text::new(), PathBuf::new(), &Text::new(), None);
         let found = sources(&summary, &scratch.0, "word_model").expect("the tree reads");
         assert_eq!(found, ["plain", block]);
     }

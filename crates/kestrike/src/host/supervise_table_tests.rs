@@ -11,7 +11,8 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::{Incarnation, Status};
 use crate::host::supervise_rules::{self as rules, Judge, LABELS, PHASES};
-use crate::net::ownership::Shard;
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 /// One second.
 pub(super) const S: u64 = 1_000_000;
@@ -139,6 +140,7 @@ impl Subject {
                 Event::End {
                     now_us,
                     label,
+                    planned,
                     unpublished,
                     ..
                 },
@@ -146,6 +148,7 @@ impl Subject {
                 incarnation,
                 now_us,
                 label,
+                planned,
                 unpublished,
             }),
             (Some(Plant::WorkingTerms), ..) => {
@@ -174,7 +177,7 @@ impl Run {
 
     /// A run from an idle core of `policy` built behind `last`, under the judge of that policy.
     pub(super) fn under(policy: Policy, plant: Option<Plant>, last: Option<Incarnation>) -> Self {
-        let core = Core::new(policy, last);
+        let core = Core::new(policy, last, &Source::INITIAL).unwrap();
         Self {
             subject: Subject { core, plant },
             judge: Judge::new(&policy, last),
@@ -272,7 +275,18 @@ pub(super) fn end(of: u64, now_us: u64, label: Option<Ended>, unpublished: Optio
         incarnation: inc(of),
         now_us,
         label,
+        planned: false,
         unpublished: unpublished.map(inc),
+    }
+}
+
+pub(super) fn planned_end(of: u64, now_us: u64) -> Event {
+    Event::End {
+        incarnation: inc(of),
+        now_us,
+        label: Some(Ended::Rerun),
+        planned: true,
+        unpublished: None,
     }
 }
 
@@ -286,7 +300,7 @@ pub(super) fn published(of: u64, accepted: bool) -> Event {
 fn serving(of: u64) -> Event {
     Event::Status {
         incarnation: inc(of),
-        phase: Phase::Serving,
+        served: true,
     }
 }
 
@@ -417,28 +431,22 @@ fn early_rows() -> Vec<Row> {
             None,
         ),
     ];
-    let quiet = || PHASES.into_iter().filter(|phase| *phase != Phase::Serving);
-    rows.extend(quiet().map(|phase| {
-        let incarnation = inc(7);
-        stay(
-            "a status of the running incarnation in a phase other than Serving changes nothing",
-            (CELL, Arm::Note),
-            (runs(), Event::Status { incarnation, phase }),
-            None,
-        )
-    }));
-    rows.extend(quiet().map(|phase| {
-        let incarnation = inc(7);
-        stay(
-            "a status in another phase behind a Serving one leaves the incarnation served",
-            (CELL, Arm::Note),
-            (
-                core(running(true), 7, 0, None),
-                Event::Status { incarnation, phase },
-            ),
-            None,
-        )
-    }));
+    let quiet = Event::Status {
+        incarnation: inc(7),
+        served: false,
+    };
+    rows.push(stay(
+        "a status of the running incarnation that shows no served tenure changes nothing",
+        (CELL, Arm::Note),
+        (runs(), quiet),
+        None,
+    ));
+    rows.push(stay(
+        "a status that shows no served tenure behind one that shows it leaves the incarnation served",
+        (CELL, Arm::Note),
+        (core(running(true), 7, 0, None), quiet),
+        None,
+    ));
     // The streak before the end, whether the incarnation served, the streak behind the end and its backoff in
     // seconds.
     let waits = [
@@ -464,6 +472,19 @@ fn early_rows() -> Vec<Row> {
                 core(backoff(Some(until_us)), 7, after, fault),
                 wake(until_us),
             ),
+        )
+    }));
+    let planned = [(0, false), (3, false), (u32::MAX, false), (5, true)];
+    rows.extend(planned.map(|(streak_before, served)| {
+        let rerun = Some(Ended::Rerun);
+        row(
+            "a planned end resets the streak and backs off the first value",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(served), 7, streak_before, held),
+                planned_end(7, 100 * S),
+            ),
+            (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
     rows.extend(LABELS.map(|label| {
@@ -1082,7 +1103,7 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
     assert_eq!(refused(&[begun, tried, (taken, wake(6 * S))]), Ok(()));
     let successor = Event::Status {
         incarnation: inc(6 * S),
-        phase: Phase::Starting,
+        served: false,
     };
     // An end that returned no status opens no hand-over, so the wake answers it.
     let quiet = (end(3 * S, 5 * S, held, None), wake(6 * S));
@@ -1245,7 +1266,7 @@ fn a_hand_over_of_one_try_is_abandoned_at_its_first_refusal() {
         ..policy().terms()
     };
     let policy = Policy::new(terms, None).unwrap();
-    let mut core = Core::new(policy, None);
+    let mut core = Core::new(policy, None, &Source::INITIAL).unwrap();
     let mut judge = Judge::new(&policy, None);
     let held = Some(Ended::Held);
     let publish = Some(Output::Publish {
@@ -1396,14 +1417,96 @@ fn control_a_core_that_reads_the_working_terms_fails_under_another_policy() {
     assert_eq!(by_its_terms(None, two), Ok(()));
 }
 
-/// The event a caller builds from a status its child published carries what the core reads of it: the
-/// status's incarnation and its phase, for every phase.
+/// The caller converts its child's published `Status` into an `Event::Status` for the core.
 #[test]
-fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
-    for phase in PHASES {
+fn the_event_built_from_a_status_carries_its_incarnation_and_whether_it_shows_a_served_tenure() {
+    let tenure = (
+        ShardGeneration::new(3).unwrap(),
+        ActivatedEpoch::new(4).unwrap(),
+    );
+    for (phase, tenure) in PHASES
+        .into_iter()
+        .flat_map(|p| [(p, None), (p, Some(tenure))])
+    {
         let volume = VolumeId::new("vol-1").unwrap();
-        let status = Status::idle(Shard::new(1).unwrap(), volume, (1, inc(7)), phase);
-        let incarnation = inc(7);
-        assert_eq!(Event::status(&status), Event::Status { incarnation, phase });
+        let status = Status {
+            tenure,
+            ..Status::idle(Shard::new(1).unwrap(), volume, (1, inc(7)), phase)
+        };
+        let (incarnation, served) = (inc(7), phase == Phase::Serving && tenure.is_some());
+        let event = Event::Status {
+            incarnation,
+            served,
+        };
+        assert_eq!(Event::status(&status), event, "{phase:?} {tenure:?}");
     }
+}
+
+#[test]
+fn an_incarnation_whose_serving_status_names_no_tenure_counts_in_the_streak() {
+    let volume = VolumeId::new("vol-1").unwrap();
+    let waits = |tenure| {
+        let core = Core::new(policy(), None, &Source::INITIAL).unwrap();
+        let (mut core, mut now, mut waits) = (core, S, Vec::new());
+        for _ in 0..3 {
+            let Some(Output::Start { incarnation, .. }) = core.step(tick(now)) else {
+                panic!("a tick with no child running starts one");
+            };
+            let shard = Shard::new(1).unwrap();
+            let status = Status {
+                tenure,
+                ..Status::idle(shard, volume, (1, incarnation), Phase::Serving)
+            };
+            assert_eq!(core.step(Event::status(&status)), None);
+            let ended = Event::End {
+                incarnation,
+                now_us: now,
+                label: Some(Ended::Fault),
+                planned: false,
+                unpublished: None,
+            };
+            let Some(Output::Wake { at_us }) = core.step(ended) else {
+                panic!("an end of the running child starts a backoff");
+            };
+            waits.push(at_us - now);
+            now = at_us;
+        }
+        waits
+    };
+    assert_eq!(
+        waits(None),
+        [BACKOFF_US, 2 * BACKOFF_US, 4 * BACKOFF_US],
+        "the backoff doubles behind each incarnation whose Serving status names no tenure"
+    );
+    let tenure = (
+        ShardGeneration::new(3).unwrap(),
+        ActivatedEpoch::new(4).unwrap(),
+    );
+    assert_eq!(
+        waits(Some(tenure)),
+        [BACKOFF_US; 3],
+        "a served tenure sets the streak back"
+    );
+}
+
+#[test]
+fn a_core_in_the_initial_time_namespace_numbers_its_first_start_from_its_tick() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let mut core = Core::new(policy(), None, &time).unwrap();
+        assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
+    }
+}
+
+#[test]
+fn a_core_in_another_time_namespace_is_refused_with_the_inode_it_read() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let built = Core::new(policy(), Some(inc(S)), &Source::reading(other));
+    assert_eq!(built, Err(Refused::Other { inode: other }));
+}
+
+#[test]
+fn a_core_whose_time_namespace_is_unread_is_refused_with_the_error_s_kind() {
+    let kind = std::io::ErrorKind::PermissionDenied;
+    let built = Core::new(policy(), None, &Source::unreadable(kind));
+    assert_eq!(built, Err(Refused::Unverified { kind }));
 }

@@ -47,8 +47,9 @@ mod first_reading;
 mod flat;
 mod late;
 mod matched;
+mod near_cap;
 mod owner_states;
-mod rises;
+pub(crate) mod rises;
 mod status_rows;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
@@ -1660,7 +1661,7 @@ fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, 
 
 /// Each shipped report row that fires over `entry` sealed by host 1 in one report more than the longest report
 /// window, with its count of firings, and those reports.
-fn report_rows_firing(
+pub(crate) fn report_rows_firing(
     entry: crate::failover::report::VolumeEntry,
 ) -> (Vec<(String, usize)>, Vec<controls::Step>) {
     let catalog = catalog();
@@ -1918,7 +1919,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 81);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 87);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2098,6 +2099,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "release",
             "retention",
             "unfenced",
+            "window",
         ],
     ),
     ("report", "entries.recovery.store", &[]),
@@ -2119,6 +2121,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
         "zones.gate.state",
         &["absent", "idle", "admitting", "verifying", "held", "done"],
     ),
+    ("status", "zones.gate.hold_alarm", &["clear"]),
     (
         "report",
         "entries.ended",
@@ -2134,7 +2137,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
         "entries.metadata",
         &[
             "bootstrapping",
-            "unformatted",
             "open",
             "slot-unreadable",
             "format-mismatch",
@@ -2270,6 +2272,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-stalled", "entries.phase", "recovering".into()),
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
+        ("first-format-held", "entries.phase", "held".into()),
     ]
 }
 
@@ -2508,7 +2511,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 9.into()
+            c["contracts"]["report"]["schema"] = 10.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -4186,6 +4189,41 @@ fn a_known_retention_account_fires_once_per_tenure() {
     assert_eq!(times, [at(&inputs[0]), at(&inputs[1])]);
 }
 
+/// The final entry of a bring-up held on a `collided` or `metadata-failed` load carries the load's account and no
+/// refusal. Sealed in three successive reports, such an entry whose account names a first damage fires
+/// `retention-damage` once, an entry whose account names none fires it on no report, and neither fires
+/// `load-refused` or `load-refused-clock`, which read the refusal and its cause.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_fires_retention_damage_on_a_first_damage_and_no_refusal_row()
+{
+    use crate::failover::report::Metadata;
+    use crate::host::agent::tests::{OWN, held_load_final, record};
+    let unloadable = held_load_final(&record(1, OWN, None), crate::host::link::tests::run(7))
+        .entry
+        .expect("the held load's entry");
+    let accounts = controls::retention_damage();
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        for (retention, fires) in [(accounts.fault, 1), (accounts.clean, 0)] {
+            let entry = VolumeEntry {
+                metadata: Some(ending),
+                load_refusal: None,
+                load_cause: None,
+                retention,
+                ..unloadable
+            };
+            assert!(entry.held_unrefused_load(), "{ending:?}");
+            assert_eq!(
+                fired_on_entries("retention-damage", &[entry; 3]),
+                fires,
+                "{ending:?}: {retention:?}"
+            );
+            for id in ["load-refused", "load-refused-clock"] {
+                assert_eq!(fired_on_entries(id, &[entry; 3]), 0, "{ending:?}: {id}");
+            }
+        }
+    }
+}
+
 /// A row keeps one series per entry and per zone part: two entries of one host and tenure on different shards whose
 /// constant unknown counts, 0 and 3, differ by the row's threshold leave `store-unknown-rate` silent, and two zones
 /// blocked in each of three statuses fire `shard-blocked` once each, on the third status.
@@ -4309,13 +4347,15 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
     let families = record_fed();
     assert!(families.len() >= 10, "{families:?}");
     let unread = ["zones.classes.silent", "zones.blockers.store-unavailable"];
+    let carried = ["zones.volumes.lost", "zones.stale_serving"];
+    let unguarded = [unread, carried].concat();
     let catalog = catalog();
     let mut covered = Vec::new();
     for row in catalog["rows"].as_array().unwrap() {
         let signal = row["signal"].as_str().unwrap();
         let fed = (families.iter())
             .any(|family| signal == family || signal.starts_with(&format!("{family}.")));
-        if row["source"] != "status" || !fed || unread.contains(&signal) {
+        if row["source"] != "status" || !fed || unguarded.contains(&signal) {
             continue;
         }
         let complete = |steps: &mut Vec<controls::Step>| {
@@ -4376,8 +4416,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 22, "{covered:?}");
-    for signal in unread {
+    assert_eq!(covered.len(), 20, "{covered:?}");
+    for signal in unguarded {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
         let guards = filters(&row["guard"]).iter();
@@ -4571,27 +4611,29 @@ fn an_ended_registrant_fires_at_its_window_and_a_withdrawn_entry_ends_the_run() 
 /// watermark read `regression` fires `store-regression`, so the rows read the entry.
 #[test]
 fn a_healthy_waiting_standby_fires_no_report_row() {
-    use crate::failover::report::{RecordedRole, Watermark};
+    use crate::failover::report::{RecordedRole, RecoveryCheck as Check, Watermark};
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
     let catalog = catalog();
     let record = shard_record();
-    let status = crate::host::recover::standing(
-        (
-            &holder_of(c_host()),
-            record.shard,
-            crate::host::link::tests::run(7),
-        ),
-        (&with_c(), &record),
-        None,
-    );
-    let entry = VolumeEntry {
-        phase: Some(status.phase),
-        ended: status.ended,
-        ..status.entry.unwrap()
+    let sealed = |refused: bool| {
+        let run = crate::host::link::tests::run(7);
+        let key = (&holder_of(c_host()), record.shard, run);
+        let status = crate::host::recover::standing(key, (&with_c(), &record), None, refused);
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..status.entry.unwrap()
+        }
     };
+    let entry = sealed(false);
     assert_eq!(
         (entry.role, entry.named),
         (Some(RecordedRole::Standby), Some(true))
+    );
+    let refusing = sealed(true);
+    assert_eq!(
+        (refusing.role, refusing.recovery.check),
+        (Some(RecordedRole::Unrecorded), Some(Check::Local))
     );
     let rows = catalog["rows"].as_array().unwrap();
     let report_rows: Vec<_> = rows
@@ -4608,6 +4650,7 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
     };
     for row in report_rows {
         assert_eq!(fired(row, &reports(entry)), [], "{}", row["id"]);
+        assert_eq!(fired(row, &reports(refusing)), [], "{}", row["id"]);
     }
     let regressed = VolumeEntry {
         watermark: Watermark::Regression,

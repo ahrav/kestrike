@@ -36,7 +36,8 @@ pub enum OpenReason {
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
     /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
-    Clocked(LoadRefusal, ClockReason),
+    Clocked(LoadRefusal, ClockReason, Option<Unread>),
+    Unfit,
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
     /// of [`Unread`].
     Unread(LoadRefusal, Option<LoadCause>, Unread),
@@ -165,7 +166,7 @@ pub(crate) trait Listed {
 coded!(IdentityError:
     VolumeId, SerialGrammar, NotFound, Duplicate, KindModel { kind, read }, KindPci { kind, read },
     SerialStated { kind }, SerialMissing { kind }, Namespaces(count), Attribute(attribute), InUse(holder),
-    Unverifiable(source), Substituted(namespace), OpenFile(namespace)
+    Unverifiable(source), InotifyInstance(errno), Substituted(namespace), OpenFile(namespace)
 );
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
@@ -241,7 +242,7 @@ coded!(MetadataOutcome:
     wraps Unfenced, Unloadable
 );
 coded!(SingleReachCheck:
-    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Fresh, Restart, Volume(trigger), AttachPending,
+    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Window(window_us), Fresh, Restart, Volume(trigger), AttachPending,
     Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
     Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
@@ -284,10 +285,25 @@ impl OpenReason {
         cause: Option<LoadCause>,
         reason: Option<ClockReason>,
     ) -> Self {
-        match (cause, reason) {
-            (Some(LoadCause::Clock), Some(reason)) => Self::Clocked(refusal, reason),
-            (Some(cause), _) => Self::Caused(refusal, cause),
-            (None, _) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
+        Self::refused(refusal, cause, reason, None)
+    }
+
+    /// `refused` returns `Clocked` for a clock cause with a reason, `Unread` for any other load with an unread
+    /// account, `Unfit` for a `Memory` refusal of cause `Limit`, and otherwise `Caused` for `Some(cause)` or `Metadata(MetadataOutcome::Unloadable(refusal))` for `None`.
+    pub(super) fn refused(
+        refusal: LoadRefusal,
+        cause: Option<LoadCause>,
+        reason: Option<ClockReason>,
+        unread: Option<Unread>,
+    ) -> Self {
+        match (cause, reason, unread) {
+            (Some(LoadCause::Clock), Some(reason), unread) => {
+                Self::Clocked(refusal, reason, unread)
+            }
+            (cause, _, Some(unread)) => Self::Unread(refusal, cause, unread),
+            (Some(LoadCause::Limit), _, None) if refusal == LoadRefusal::Memory => Self::Unfit,
+            (Some(cause), _, None) => Self::Caused(refusal, cause),
+            (None, _, None) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
         }
     }
 }
@@ -313,10 +329,14 @@ impl fmt::Display for OpenReason {
                 refusal.write_code(f)?;
                 write!(f, " cause={cause:?}")
             }
-            Self::Clocked(refusal, reason) => {
+            Self::Clocked(refusal, reason, unread) => {
                 refusal.write_code(f)?;
-                write!(f, " cause={:?} {reason}", LoadCause::Clock)
+                write!(f, " cause={:?} {reason}", LoadCause::Clock)?;
+                unread.map_or(Ok(()), |unread| write!(f, " {unread}"))
             }
+            Self::Unfit => f.write_str(
+                "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
+            ),
             Self::Unread(refusal, cause, unread) => {
                 refusal.write_code(f)?;
                 if let Some(cause) = cause {
