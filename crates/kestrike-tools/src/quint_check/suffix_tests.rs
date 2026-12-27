@@ -68,6 +68,28 @@ static OTHER: LazyLock<Option<String>> = LazyLock::new(|| {
     Some(found)
 });
 
+/// The cases whose rows the recording took again over the model that the `again` of its head names: each run with
+/// its twin, and each mutant.
+const AGAIN: [&str; 12] = [
+    "run-removeLostInsertRefused",
+    "run-sameLevelDamage",
+    "run-crossLevelDamage",
+    "run-splitTombFirstDamaged",
+    "run-splitTombLastDamaged",
+    "run-coldAgain",
+    "run-fallBackUnnames",
+    "run-handoffCutDamageRefused",
+    "mutant-fallback-keeps-chain",
+    "mutant-fallback-leaves-suffix",
+    "mutant-cold-open-reloads-durable",
+    "mutant-handoff-damage-unreported",
+];
+
+fn taken_again(name: &str) -> bool {
+    let name = name.strip_prefix("suffix-").unwrap();
+    AGAIN.contains(&name.strip_suffix("-reached").unwrap_or(name))
+}
+
 /// The file names of a recorded input row, the first with the row's model digest and the second
 /// with the digest of the row's `case.qnt` text.
 fn recorded_pairs(recorded: &Object) -> Result<Vec<(String, String)>, String> {
@@ -240,9 +262,28 @@ fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_par
     }
 }
 
+/// A row's digest of the model is compared where the tree holds the model that the row was taken over: the first
+/// record's, or the one of the head's `again` for the rows it names.
 #[test]
 fn each_case_s_input_texts_are_the_recorded_texts() {
-    assert_eq!(case_texts_hold(&source(), OTHER.is_none()), Ok(()));
+    let document = crate::json::parse(RECORDED).unwrap();
+    let blobs = member(member(member(&document, "recorded"), "again"), "blobs");
+    let model = text(member(blobs, MODEL));
+    let same = other_blob(&source().join("suffix.qnt"), model).is_none();
+    let (again, first): (Vec<_>, Vec<_>) = paired()
+        .into_iter()
+        .partition(|(case, _)| taken_again(&case.fields().name));
+    assert_eq!(again.len(), 20);
+    assert_eq!(rows_hold(&first, &source(), OTHER.is_none()), Ok(()));
+    assert_eq!(rows_hold(&again, &source(), same), Ok(()));
+    for (case, row) in &again {
+        let mut inputs = object(row.get("inputs").unwrap()).clone();
+        inputs.insert("model", Value::String(hexdigest(b"another model").into()));
+        let mut planted = (*row).clone();
+        planted.insert("inputs", Value::Object(inputs));
+        let held = rows_hold(&[(case.clone(), &planted)], &source(), same);
+        assert_eq!(held.is_err(), same, "{}", case.fields().name);
+    }
 }
 
 #[test]
