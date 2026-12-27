@@ -430,6 +430,7 @@ fn unnamed_until_the_bound() -> Vec<String> {
         let served = Cell::new(0_usize);
         let (named_at, started) = (Cell::new(None::<u64>), Cell::new(None::<u64>));
         let (mut turn, mut raised, mut at_bound) = (0_u64, false, None);
+        let mut viewed = 0_u64;
         let (ended, _) = stage.serve_until(
             |rounds, _, _| {
                 let reads = reads.borrow();
@@ -503,11 +504,12 @@ fn unnamed_until_the_bound() -> Vec<String> {
                         let removal = owner.invalidate(&object_key(1), 4, &mut budget);
                         let refused = churn.refused.last().copied();
                         at_bound = Some((storage.probe_append(nanos(now)), removal.err(), refused));
+                        viewed = duties.views;
                         let warm = (1, Some(super::capture_tests::replaced(1)));
                         let key = churn.refused_key.expect("a refused FILL");
                         reads.replace(vec![warm, (key, None)]);
                     }
-                } else if served.get() == reads.borrow().len() {
+                } else if served.get() == reads.borrow().len() && duties.views >= viewed + 2 {
                     designate(&store, standby);
                     named_at.set(Some(turn));
                 }
@@ -2320,8 +2322,8 @@ const PINNED: [&str; 3] = [
     "rolling: seed 7 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
      placement 1; early 0; fills 16; removals 17; checks 36; identity 4593002f91fa6782",
     "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 1; \
-     placement 0; early 0; fills 28; removals 29; checks 36; identity f049f58204dd9e76",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 2; placement 1; early 0; fills 44; removals 46; checks 72",
+     placement 0; early 0; fills 32; removals 29; checks 36; identity 64bc3a7d1f3ddad0",
+    "rolling: 2 seeds of 2 rolls; handoff 1; slot 2; placement 1; early 0; fills 48; removals 46; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required

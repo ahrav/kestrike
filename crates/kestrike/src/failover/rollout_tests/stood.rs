@@ -98,7 +98,7 @@ fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
         );
     }
     let ends = match cause {
-        Withheld::Halt => vec![Command::Resume],
+        Withheld::Halt => vec![resumption()],
         _ => Vec::new(),
     };
     world.inputs = World::new().inputs;
@@ -350,7 +350,7 @@ fn a_length_past_the_bound_stays_past_it_whatever_halt_the_earlier_gate_held() {
     for held in halts {
         let (mut gate, mut world) = handed_past_the_bound(held);
         world.later(9);
-        let inside = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let inside = tick(&mut gate, &mut world, vec![resumption()]);
         assert_eq!(
             (read(&inside), inside.decisions),
             ((State::Verifying, None), vec![Decision::Accepted]),

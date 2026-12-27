@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 84 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
 | Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4); each client process of the shard has a holder for step C1, or a second client process of the same service stands ready toward the standby (step C1); that holder has read each of step C1's five needs for that standby ahead of step 2, since the transfer write cannot be taken back and a client line that the standby's files lack takes a restart of that process: ahead of step 2 it is a waiting standby, and behind the transfer it is the shard's one owner. |
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
@@ -140,6 +140,11 @@
   gate refuses a handoff of the shard `no-standby` until then: wait, and read the record again. A record that names a
   spare whose receipt awaits its flip, and an active volume with a recorded modification, refuse the transfer write
   as well (`admits_transfer` in `host/lane.rs`): stop, and take the shard by its row.
+  A target whose report reads `schema` 10 while the process that waits for the shard on it, or that process's
+  supervisor, runs a build with the eight end labels of link version 10: stop here and release `{directory_lock}`
+  with no edit made under it; the handoff would stay unverified (step 4, condition 6). Such a host is a target
+  once both run a build that writes link version 11. The gate reads the build of neither (`Gate::handoff` in
+  `failover/rollout/gate.rs`), and the read of the two builds is `TBD - BLOCKS EXECUTION`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -214,9 +219,11 @@
   The read that would end such a hold reads `TBD - BLOCKS EXECUTION` (Deviation).
 - **Deviation:** the command's decision reads `Refused` with a reason (the decision, not the published `gate`): read
   it and stop. A refusal other than `unknown` shows that the gate admitted no action under this id. `unknown`
-  shows the opposite: the gate already holds an action under this id, or the first retry of one, and it is not this handoff of this shard at this `(g, E)`. The gate looks the id up before any other check and keeps each handoff's row as its receipt for
-  its whole life, a released or abandoned one included (`Gate::command` in `failover/rollout/gate.rs`), so a
-  resend under that id refuses `unknown` again: send under a new id. A gate that takes its predecessor's handover holds the row of each unreleased or abandoned handoff (`Gate::handover`, `Gate::parted`): a copy under that id reads `Admitted` with a receipt's detail and admits nothing, so send no copy under it; it takes no receipt of a handoff its predecessor verified, so a copy of that one is decided as new: `moved`, unless a refusal below returns first. Rebuilt with no handover it holds each logged handoff as a row. A copy that waits in the loop's queue at a reopen over a gate with no halt is the case of [RB-wave](RB-wave.md) step 3's precondition on such a reopen: no `Handoff` waits in the queue at that reopen. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, the receipt of an unreleased handoff that the log of its first successful rebuild leaves out included ([RB-wave](RB-wave.md) step 3). A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
+  shows the opposite: the gate already holds an action under this id, or the first retry of one, and it is not this handoff of this shard at this `(g, E)`. The gate looks the id up before any other check and keeps each handoff's row as its receipt, a released one for its whole life and an abandoned one until the
+  tick that drops its row ([RB-wave](RB-wave.md), HANDED; `Gate::command` and `Gate::shed` in
+  `failover/rollout/gate.rs`), so a resend under that id refuses `unknown` again while the gate holds the row:
+  send under a new id. An id names one handoff for good, a dropped row's id included: the gate holds nothing
+  of a dropped row, and would decide a `Handoff` under its id as a new command. A gate that takes its predecessor's handover holds the row of each unreleased or abandoned handoff (`Gate::handover`, `Gate::parted`): a copy under that id reads `Admitted` with a receipt's detail and admits nothing, so send no copy under it; it takes no receipt of a handoff its predecessor verified, so a copy of that one is decided as new: `moved`, unless a refusal below returns first. Rebuilt with no handover it holds each logged handoff as a row. A copy that waits in the loop's queue at a reopen over a gate with no halt is the case of [RB-wave](RB-wave.md) step 3's precondition on such a reopen: no `Handoff` waits in the queue at that reopen. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, the receipt of an unreleased handoff that the log of its first successful rebuild leaves out included ([RB-wave](RB-wave.md) step 3). A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
   action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and
   the action carries its stored admission time and target;
   an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs
@@ -229,10 +236,10 @@
   record, and `moved` says the record names another tenure (`Gate::handoff` in the same file). An owner's roll or a
   takeover can write one between step 1's read and the command. So read the shard record again after every refusal
   and record it; where it names another owner or another `(g, E)` than step 1's, a resend names a tenure the
-  record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts` has two causes. For good: the
-  gate holds `MAX_HOSTS` (4096) handoff receipts, a retry with the handoff it replaced counting as one,
-  which it keeps for its life (RECEIPTS in
-  `failover/rollout/gate.rs`). A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. For a time: its abandoned and unreleased actions together number `MAX_HOSTS` (`Gate::check_in_place`), and one of the unreleased can still verify. The decision names neither, and no step here frees a row: record the
+  record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts` has two causes. One is the bound of the handoff receipts: the gate holds `MAX_HOSTS` (4096) handoff receipts, a retry with the handoff it replaced counting
+  as one (RECEIPTS in `failover/rollout/gate.rs`). It keeps the receipt of a verified handoff for its life, and a gate that takes its handover takes none of those (`Gate::parted`); the receipt of an abandoned handoff leaves on the tick that drops its row. A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. The other is the budget of rows: the gate's abandoned and unreleased actions together number `MAX_HOSTS` (`Gate::check_in_place`). An unreleased action leaves that count when it verifies, and an abandoned one on
+  the tick that drops its row ([RB-wave](RB-wave.md), HANDED; step 4 of RB-wave names what moves a row while
+  the gate stands at the bound). `status.json` tells the two apart in the first document of a tick above the one whose deploy phase decided the command: where `gate.unreleased` and `gate.abandoned_rows` together read `gate.rows_max`, the second cause stands and the first is not ruled out, and where they read below it, the first stands. The decision names neither, and no step here frees a row: record the
   decision, leave the shard where the read after the refusal shows it, escalate to `{escalation_owner}` with the
   decision, that read and the zone, and stop until the escalation decides. `Refused` with `busy` has five
   causes (`Gate::check` in `failover/rollout/gate.rs`): the owner host stands under the controller's move
@@ -272,7 +279,7 @@
   that is not engaged (`Gate::engaged`), as under a finished release with every action released, latches no
   halt for a build: the published `gate` keeps reading `Done`, and each handoff reads the input's reason
   (`failover::rollout::tests::rules::a_finished_release_refuses_a_handoff_while_a_host_reports_a_build_outside_its_sets`).
-  A `Resume` that the same batch carries ahead of the handoff clears the halt: the handoff then reads the
+  A `Resume` under a new order that the same batch carries ahead of the handoff clears the halt, where a copy of a `Resume` that the gate already decided reads its first answer and clears nothing ([RB-wave](RB-wave.md), ORDERED): the handoff then reads the
   reason of the first halt input that still stands, and the tick latches that input again behind its commands.
   Record the decision and the `build.digest` of each listed host's fresh report (`{report_viewer}`), and leave
   the shard on its owner. A resend is refused the same way while such a report stands fresh, and no step of
@@ -420,23 +427,34 @@
 - **Effect:** READ-ONLY
 - **Precondition:** step 2.
 - **Target proof:** the owner's entry for the shard whose `entries.exit.operation` reads the id of step 2's
-  `Admitted` action.
+  `Admitted` action at `entries.tenure` `(g, 2E)`; or, in a report of schema 10, an entry for the shard on the
+  owner's host whose `entries.ended_exit.operation` reads that id and whose `entries.ended_exit.tenure` reads
+  `(g, 2E)`. Read the status and the withdrawal cause from the same one of the two, and never take the entry's
+  own `entries.tenure` for an ended exit's. `entries.exit` alone serves a report of schema 9, a process that
+  still runs and the `resumed-*` statuses, which no ended exit holds.
 - **Action:** read `entries.exit.operation` with `entries.exit.status` on each report
   ([reading a host report](README.md#reading-a-host-report)). Under the id of step 2's action the status reads
   `received`, `draining`, then `withdrawn`, `waiting` and `exited`, or `resumed-<reason>`, or
-  `restarting-<reason>`. The entry holds the last request its owner accepted, with that request's status, until the
+  `restarting-<reason>`, or `overtaken`. The entry holds the last request its owner accepted, with that request's status, until the
   owner accepts another (`ExitTracker::received`). So a status under another operation id is another request's,
   an earlier or a later one, and says nothing of this handoff. The gate reads the same way: it matches every status on the action's id (`handled` and `resumed` in
   `failover/rollout/gate.rs`).
   A status counts for this handoff only from the owner's entry for the shard whose `entries.tenure` stands at
   the action's tenure, `(g, 2E)` for step 2's `(g, E)`, under the id this step watches, that of step 2's action
   or of its retry (Deviation): the same id on another shard's entry, at another tenure or with the tenure not
-  read supplies no status of this handoff. The gate's `handled` reads the same entry: it matches `withdrawn`, `waiting` or `exited`
-  under the id on an entry for the shard at the action's tenure whose `entries.withdrawal` reads `planned`, in the owner's fresh report (`admitted_entries` in `failover/rollout/grade.rs`).
+  read supplies no status of this handoff. In schema 10 a status at or past the withdrawal counts as well from
+  `entries.ended_exit` of an entry for the shard on the owner's host, where that field's own operation reads
+  the id and its own tenure reads `(g, 2E)`, whatever `entries.tenure` the entry itself reads: once the owner's
+  process has ended, the exit stands there alone. The gate's `handled` reads the same entry: it reads `entries.exit`
+  on an entry for the shard at the action's tenure, in the owner's fresh report (`admitted_entries` in
+  `failover/rollout/grade.rs`; [step 4](#step-4-verify-the-target-serves)'s condition 2).
 - **Expected invariant:** `resumed-*` leaves the owner serving at its tenure. `withdrawn` means the owner's authority
   withdrew while the request was received or draining. Only a withdrawal for the plan (`entries.withdrawal`
-  `planned`) submits the transfer write, in the same turn. Even after a refused or unknown transfer write,
-  a later tenure of this shard can yield `exited` (`host/duties_roll.rs`). For any
+  `planned`) submits the transfer write, in the same turn. Even after a transfer write of unknown outcome,
+  a later tenure of this shard can yield `exited` (`host/duties_roll.rs`); after a refused one it yields
+  `overtaken`, and `exited` from a build that writes link version 10. The owner reports `overtaken` where
+  it read a later tenure of the shard that is another writer's: behind a first answer to its transfer write
+  that was a refusal, or in a view it sent ahead of that write and adopted while the write had no answer. For any
   other withdrawal cause this owner submitted no transfer write. That says nothing of where the shard record
   stands: `flipped`, `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard
   (`Cause::shows_successor`), and a retirement cause (`report`, `force-detach`, `attachment`, `modification`,
@@ -454,9 +472,8 @@
   `restarting-transfer-refused`: the owner restarts once on its own tenure; the shard stays. The gate still holds
   the handoff's action: an owner that restarted on its own tenure holds `E + 1` itself, so the target completes no
   lineage recovery at `E + 2`, and the action never reads verified (`recovered` in `failover/rollout/grade.rs`),
-  whether the shard stays or the target later takes it over (step 4's Deviation). It keeps its handoff slot, the gate
-  refuses a `Start` or `Rollback` `busy` while it stands, and once `{wave_progress_us}` passes the gate halts
-  `progress-unverified` ([RB-wave](RB-wave.md) step 5). Only an approved `Abandon` releases it
+  whether the shard stays or the target later takes it over (step 4's Deviation). It keeps its handoff slot as
+  step 4 states. Only an approved `Abandon` releases it
   ([RB-wave](RB-wave.md) step 7); for a live host whose action will not verify, the target proof of that abandon
   reads `TBD - BLOCKS EXECUTION`. The `Abandon` releases the action and leaves the halt latched (`Command::Abandon`
   in `failover/rollout/gate.rs`): once the gate reads `Halted` with `progress-unverified` it refuses every handoff
@@ -482,12 +499,20 @@
   kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
   releases nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved
   `Abandon`.
-  `restarting-planned` is never this handoff's status. A transfer's withdrawal leads to `exited`,
+  `overtaken`: the owner read a later tenure of the shard, which another writer recorded, behind a first answer
+  to its transfer write that was a refusal or in a view it sent ahead of that write and adopted while the write
+  had no answer (Expected invariant). The label shows neither which of the two it was nor the write's own
+  outcome: record the exit as `overtaken` and the later tenure as another writer's. The label reads in
+  `entries.exit` or, in schema 10, in `entries.ended_exit`, each under its own operation and tenure. The gate
+  halts `takeover` once for the action and keeps its slot, whatever the target's entry reports; under a halt
+  that already stands it halts `takeover` behind the `Resume` that ends that halt. The action never verifies
+  behind this label, so this step does not go on to step 4: read the shard record, follow
+  [RB-wave](RB-wave.md) step 5 for the halt and escalate to `{escalation_owner}`.
+  `restarting-planned` is never this handoff's status. A transfer's withdrawal leads to `exited`, `overtaken`,
   `restarting-transfer-refused` or `restarting-transfer-unknown` and to no other restart; the machine restarts
   `planned` only for a requested same-host restart or a roll (`Planned::withdrawn` in
   `failover/planned/machine.rs`). The entry's `entries.exit.operation` then names another request than step 2's: a
-  same-host restart, which the deploy gate sends for a wave's action. A reader sent here by `exit-restarting` with
-  this label records that restart with its operation id; [RB-wave](RB-wave.md) step 3 watches a wave's restarts.
+  same-host restart, which the deploy gate sends for a wave's action.
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
@@ -575,10 +600,11 @@
   hold and for a retry under a `resumed-twice` halt, each read first from the owner's report of the operation;
   while the gate reads `Held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
   Step 2's decision reads `Admitted`, and no report of the owner shows an entry whose `entries.exit.operation`
-  reads that action's id and whose shard and tenure match the action: this step's record reads "admission, no matching owner receipt observed".
+  reads that action's id and whose shard and tenure match the action, nor one whose `entries.ended_exit` reads that id at the action's tenure: this step's record reads "admission, no matching owner receipt observed".
   Here and in the wait on the retry above, a report shows the id of step 2's action, or of its retry, for this
   action only in the owner's entry for the shard whose `entries.tenure` stands at the action's tenure,
-  `(g, 2E)` for step 2's `(g, E)`: the same id on another shard's entry or at another
+  `(g, 2E)` for step 2's `(g, E)`, or in the `entries.ended_exit` of an entry for the shard on the owner's
+  host at that field's own tenure `(g, 2E)`: the same id on another shard's entry or at another
   tenure is no receipt of it. `Admitted` alone does not show that this decision admitted the action: a
   `Handoff` under an id the gate holds for a transfer of the same shard at the same `(g, E)` reads
   `Admitted` with the held action, a released or an abandoned one included, and admits nothing new (`Decision`
@@ -660,7 +686,7 @@
   showed step 2's action id for its shard at its admitted tenure, "admission, no matching owner receipt observed",
   with the last report read, if any, and the shard-record read.
   A report counts for this record as the Deviation counts it, by the owner's entry for the shard at the
-  action's tenure. Where the Deviation records the gate's receipt or possible receipt in place of a new admission,
+  action's tenure or by an ended exit at that tenure, and the record says which of the two fields gave each status. Where the Deviation records the gate's receipt or possible receipt in place of a new admission,
   this record reads so. Where the wait after `Admitted` with no matching owner receipt ended, the record names its end: the
   report that named the action's id or its retry's, or the shard-record read at the later tenure. Behind the escalation past the progress bound it holds the
   `gate` pair as read, or that it was not read.
@@ -743,16 +769,20 @@
 ### Step 4: Verify the target serves
 
 - **Effect:** READ-ONLY
-- **Precondition:** step 3 read the owner's matching exit as `exited` (a later tenure, not proof of the
+- **Precondition:** step 3 read the owner's matching exit, in `entries.exit` or in `entries.ended_exit`, as `exited` (a later tenure, not proof of the
   transfer write); or its reports stopped before one read `exited`, and the shard
   record names the target owner. In the second case the record names the target and does not show which write
   named it: where no read showed the transfer write's own outcome, the write is not attributable
-  (Expected invariant). This step verifies the target, with the missing exit recorded as missing. A handoff with
-  no fault can leave no report of the former owner showing the exit `withdrawn`, `waiting` or `exited` for this
-  shard under this handoff's operation id beside `entries.withdrawal` `planned`; a missing exit is by itself
-  no sign of a fault, but the action never verifies unless the gate reads that pair (condition 2), and it keeps its
-  handoff slot until an approved `Abandon` ([RB-wave](RB-wave.md) step 7). Step C1 was taken for the shard's
-  clients, or a second client process stood ready for each.
+  (Expected invariant). This step verifies the target, with the missing exit recorded as missing. A report of
+  schema 9 shows the exit only where a seal read the exiting process's last status, so a handoff with no fault
+  can leave none: the action then never verifies (condition 2) until an approved `Abandon`
+  ([RB-wave](RB-wave.md) step 7), which the paragraph below condition 6 reads as blocked while the former
+  owner's host is live. That gap stands for a former owner whose agent seals schema 9. An agent that seals
+  schema 10 closes it, since it seals the exit as `entries.ended_exit` in each entry of a later process of the
+  volume (condition 2), except where the gate's reading
+  of the target (condition 6) came from a report of schema 9: beside that reading the gate counts
+  `entries.exit` alone. Step C1 was taken for the shard's clients, or a second client process stood ready for
+  each.
 - **Target proof:** the shard record names the target owner.
 - **Action:** read the target's entry: `entries.recovery.outcome` `completed`, `entries.serving` `serving`,
   `entries.served` above 0, the record at `E + 2` or above and the entry's `entries.tenure` `(g, a)` at the record's
@@ -765,17 +795,23 @@
   reading at `E + 2`, the transfer's and a takeover write of the withdrawn owner's tenure that ran no further
   (`recovered` in `failover/rollout/grade.rs`). `restart` at `E + 2` says the target's own
   pair already held the device at `E + 1`, which a transfer's write does not leave it. Above `E + 2` the entry
-  reports the target's later recovery, `restart` after a completed transfer, or `lineage` where the target's
-  lineage arm held after its bump and its rerun took the arm again (the paragraph below condition 6).
-  Read the shard row in `status.json` on later ticks for a new standby, and that standby's entry for the shard
-  (role standby, `entries.named` true).
+  reports the target's later recovery, `restart` after a completed transfer, `lineage` where the target's
+  lineage arm held at its preempt and its rerun took the arm again, or `restart` at `E + 3` as its first
+  completed recovery, behind a hold at the arm's Report #2 (the paragraph below condition 6).
 - **Expected invariant:** the generation and the active volume are unchanged. The gate releases the handoff's
   action on the first tick on which all of these hold and the target's entry shows none of the four readings below
   the list (`grade` in `failover/rollout/grade.rs` and `Gate::grade_all` in `failover/rollout/gate.rs`):
   1. `{wave_window_us}` has passed since the admission;
   2. on that tick or an earlier one, a report of the former owner showed the exit `withdrawn`, `waiting` or
      `exited` under this handoff's operation id, in an entry for the shard whose `entries.withdrawal` read
-     `planned` (`handled` in `failover/rollout/gate.rs` must read that report while fresh). The gate checks the
+     `planned` (`handled` in `failover/rollout/gate.rs` must read that report while fresh). An
+     `entries.ended_exit` of schema 10 gives the same reading at its own tenure and cause. The former owner's
+     agent seals it in each entry of a later process of the volume until a later process of the volume reports
+     an exit request of its own, at `received` too, until a record names that host owner more than one attempt
+     above the exit's tenure, or until that agent restarts (`Agent::leave` and `Agent::passed` in
+     `host/agent.rs`). The two forms pair with condition 6 by its reading: a matching `entries.exit` counts
+     beside a reading of either schema, and a matching `entries.ended_exit` only beside a reading made in a
+     report of schema 10 and labeled `role-changed` (`Latched::releases` in `failover/rollout/gate.rs`). The gate checks the
      withdrawal cause of the entry with the matching exit, not that the former owner submitted
      its transfer write or that the write moved the record: the same exit beside another cause, or beside none,
      does not give this condition;
@@ -794,12 +830,29 @@
      `E + 2`, naming the target owner, with a fresh report of the target that held its entry for the shard and its
      active volume at that tenure with `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`
      (`recovered` in `failover/rollout/grade.rs`); an entry that matches the held-load form in the Target proof
-     of [RB-hold-device](RB-hold-device.md) step D1 gives no such reading, whatever its recovery kind. The gate
+     of [RB-hold-device](RB-hold-device.md) step D1 gives no such reading, whatever its recovery kind. In a target's report of schema 10 that entry must also read
+     `entries.ended` `role-changed`: beside `takeover` the gate halts (Deviation), and beside another label or
+     none it gives no reading. The label reads `role-changed` only where the target's wait began settled or
+     read two different records of the shard under one `(g, owner, E)` ahead of the transfer, and only from a
+     process and a supervisor whose build holds the label. So a good
+     handoff waits for an approved `Abandon` ([RB-wave](RB-wave.md) step 7, blocked as the paragraph below
+     this list states) when any of these holds: the target's wait began unsettled and read no such pair, as
+     behind its supervisor's start; its earlier run ended with no label; or its owner process or supervisor
+     still runs a build with the eight end labels of link version 10 under an agent that seals schema 10. A host
+     whose agent seals schema 10 is a handoff target once each owner process and supervisor on it that can take
+     the shard runs a build that writes link version 11 (step 1). A target whose supervisor kept `takeover`
+     from an earlier attempt halts the gate although the transfer committed. In
+     a target's report of schema 9 the kind alone gives the reading, so a target on a former build can verify
+     behind its own takeover. The
+     gate
      keeps this reading and the one of condition 2 once a
-     tick made them (`Latched` in `failover/rollout/gate.rs`), so the release may come on a later tick, where the
-     record stands above `E + 2` and the entry reports the target's later restart.
+     tick made them, in either order (`Latched` in `failover/rollout/gate.rs`), so the release may come on a later tick, where the
+     record stands above `E + 2` and the entry reports the target's later restart, and under a later report of
+     another schema: a reading made in a report of schema 9 stays one after the target's agent seals schema 10.
+     The `schema` of the report that gave the reading at `E + 2` shows which rule graded it; where that report
+     was not observed, record the rule as unknown.
 
-  Condition 6 fails closed. No reading but that one tells a completed transfer from a takeover by the target after
+  Condition 6 fails closed. In schema 9 no reading but that one tells a completed transfer from a takeover by the target after
   the owner restarted on its own tenure (step 3's Deviation): both leave the record naming the target at `E + 2`
   or above. So a target's entry that reports no `entries.recovery.kind`, one that reads `restart` at `E + 2`, and
   a record the gate first read above `E + 2`, as after ticks that formed no observation or read no record of the
@@ -808,7 +861,7 @@
   acknowledged bump consumed one `E` and the rerun takes the arm again at the next `E`, and a bump of unknown
   outcome may commit after its attempt held (DEVICE-FAILURE-HOLD in `failover/restart.rs`), so the target's first
   completed lineage recovery stands at `E + 3` or above and the record passed `E + 2` with no reading of
-  condition 6 to make. While the hold lasts it is the procedure of its own signal. A Register, a preempt or a
+  condition 6 to make; behind a hold at Report #2 the rerun takes the plain arm and reads `restart` there. While the hold lasts it is the procedure of its own signal. A Register, a preempt or a
   Report #2 of the arm that did not complete pages `hold-recorded-holder`
   ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)). A bump of unknown outcome pages
   `unknown-recovery-write` under check `bump` ([RB-unknown-write](RB-unknown-write.md)). A Report #2 that refused
@@ -827,7 +880,7 @@
   action, whose verification requires that reading (condition 6): two writes give it at `E + 2` (Action). For this record an
   exit that read `exited` under this handoff's operation id is by itself no evidence of the transfer write's
   own outcome: the owner reports that status behind an acknowledged transfer write, behind a transfer write
-  that was refused or whose outcome was unknown, once it read a record of the shard at a later `(g, E)`,
+  whose outcome was unknown and, from a build that writes link version 10, behind one that was refused, once it read a record of the shard at a later `(g, E)`,
   whatever host that record names (`Planned::withdrawn`, `Planned::status` and `ExitTracker::observe_handoff`),
   and behind no transfer write at all, where its authority withdrew for another cause than the plan while the
   request was received or draining and, with the request still tracked and unended, it read the shard at a
@@ -838,7 +891,10 @@
   record names the takeover's write there, as in the Deviation below (`took_over` in `failover/rollout/grade.rs`).
   A takeover read above `E + 1` names the write of the tenure it is read at and no earlier one: which write
   first moved the record out of step 2's `(g, E)` then stays "write not attributable" unless another read
-  shows it.
+  shows it. An exit that read `overtaken` under the operation id shows that the later tenure the owner read is
+  another writer's, behind a refused first answer to the transfer write or in a view adopted ahead of every
+  answer (step 3's Expected invariant): this step's record reads that the transfer write did not write that
+  tenure, and it names no writer of the later tenure on that label.
 
   Four readings of the target's entry end the grade before these conditions are read, and halt the gate while the
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
@@ -854,32 +910,27 @@
   `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
   the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
   an `entries.read_defects` above 0, an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or
-  `omitted` above 0, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a target
+  `omitted` above 0 or null, an unknown count, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a target
   whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts `load-damage`.
   `omitted` counts the entries the target's load skipped at its conversion, an entry whose deadline had finally
-  passed at the load among them, so one ended member halts as damage does. So a target that reads `serving` with a
-  served count and one of these is not released, and neither is a target whose warm load ended refused, which holds
-  and serves nothing: read those eight fields with condition 4, and follow [RB-wave](RB-wave.md) step 5 for the
-  halt. The gate releases the transfer only on an entry that holds `entries.retention`, the account the target's
-  warm load records, and that states `entries.read_defects` 0. An entry that reads `entries.metadata` `collided` or
+  passed at the load among them, so one ended member halts as damage does. Read those eight fields with condition 4,
+  and follow [RB-wave](RB-wave.md) step 5 for the halt.
+  The gate releases the transfer only on an entry that holds `entries.retention`, the account the target's warm
+  load records, and that states `entries.read_defects` 0. An entry that reads `entries.metadata` `collided` or
   `metadata-failed` with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
   [RB-hold-device](RB-hold-device.md) step D1 ends the grade inconclusive ahead of the four readings, so none of
   them halts the gate on it (`graded` in `failover/rollout/grade.rs`).
-
-  A target that completes no read at its tenure keeps `entries.served` at 0: the action then stays unreleased
-  whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
+  Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
   further `Handoff` of the same host `busy`, and past `{wave_progress_us}` it halts `progress-unverified`
-  ([RB-wave](RB-wave.md) step 5). On this tree the enrollment is behind `StandbyGate`. An operator's zone hold
+  ([RB-wave](RB-wave.md) step 5).
+  An operator's zone hold
   set behind the request takes nothing back: under `holds.operator` a moved shard whose next standby needs a new
   attach, as behind a `draining` former owner where no other eligible host holds a live attach of the active
   volume that a whole listing of the volume's attachments shows, waits for that standby as [RB-zone-hold](RB-zone-hold.md) step 2 reads its row: the hold withholds
   that attach, and the action stays unreleased while no new standby is enrolled.
 - **Timeout:** `{wave_progress_us}` for the handoff's action or retry ([RB-wave](RB-wave.md) step 3), for the target's
   service and the new standby together: past it the gate halts `progress-unverified` (`Gate::action_halt` in
-  `failover/rollout/gate.rs`). The request's deadline `{handoff_deadline}` bounds the drain alone: it ended at the
-  withdrawal and bounds nothing in this step (`PlannedRequest::deadline_us` in `failover/planned/request.rs`). The
-  shard row reads `overdue` once its exposure is past `standby_target_us`, 600 s unless `{config}` sets it; that
-  bound is no bound of the gate.
+  `failover/rollout/gate.rs`).
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
   The shard record names the target owner and the target's entry does not read `serving`, with or without that
   refusal: read the shard record and the record of its active volume, and where the volume's record names
@@ -894,15 +945,18 @@
   a transfer write that did not commit (step 3), and was then lost: its named standby, the target, took the shard
   over. Where the gate read that owner's `restarting-transfer-refused` for the operation or its record at
   `E + 1`, the owner change itself halts `takeover` as step 3's Deviation states, whatever the target's entry
-  reports. Where step 3's condition for an explained owner change holds, the handoff explains that change and the tick halts for no owner change of the shard, whatever its other halt inputs read (`Gate::explains`); a later tick that first reads the owner's `restarting-transfer-refused` at the admitted tenure, or its resume in place, reads a takeover of the shard and halts `takeover`, as step 3's Deviation states. Above `E + 1` the kind is the grade's only reading of a takeover (`took_over` in
-  `failover/rollout/grade.rs`): by the grade, a target that took the shard over there and reports no `entries.recovery.kind`, or
-  that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone. In a
-  report of schema 10 the gate also halts `takeover` once for the action, and keeps its slot, where the target's
-  `lineage` entry reads `entries.ended` `takeover` or the outgoing owner's exit for the operation reads
-  `overtaken`. A further change read under a standing `takeover` halt gives no second halt and stays silent for a
-  shard with no kept baseline, and one `Resume` clears the halt however many such shards changed. The tick that
-  reads the owner change a displaced handoff covers takes the owner it reads as that shard's baseline, so a later
-  owner there, a third host, halts `takeover` again unless a tick under the standing halt read it. That restart reads `lineage` if it completed by
+  reports. Where step 3's condition for an explained owner change holds, the handoff explains that change and the tick halts for no owner change of the shard, whatever its other halt inputs read (`Gate::explains`); a later tick that first reads the owner's `restarting-transfer-refused` at the admitted tenure, or its resume in place, reads a takeover of the shard and halts `takeover`, as step 3's Deviation states. Above `E + 1` the grade reads a takeover from the kind, and in schema 10 also from a `lineage` entry
+  whose `entries.ended` reads `takeover` and from the owner's exit `overtaken` for the operation, each of which
+  halts `takeover` once for the action and keeps its slot (`took_over` in `failover/rollout/grade.rs`): a target
+  that took the shard over there and reports no `entries.recovery.kind`, or
+  that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone.
+  Under a halt of another reason that already stands, each of the three readings halts `takeover` behind the
+  `Resume` that ends that halt. A
+  target's supervisor starts each run behind the takeover's end under the label `takeover` until a run serves
+  or ends `role-changed`, and starts the run behind a held end under `held`. The gate halts and releases
+  nothing on a report whose `entries.ended` reads `held`, and the run behind that run's end, where it is no
+  hold, reads `takeover` again. A
+  further change read under a standing `takeover` halt stays silent for a shard with no kept baseline; a kept baseline is compared behind the `Resume` and can halt the gate `takeover` again where the record then still names another owner ([RB-wave](RB-wave.md) step 6). That restart reads `lineage` if it completed by
   preempting the former owner's recorded holder, or `restart` if it completed with the target's own pair holding
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
@@ -1076,7 +1130,15 @@ once its receipt of that `Starting` status is older than `RESTART_GRACE_US` (whe
 of the volume, the same grace counts from the first sync in the role's current run of mentions), and the bit
 turns false (HOST-HEALTH in `host/agent.rs`). The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
-standby-capacity routes read the two rows.
+standby-capacity routes read the two rows. Behind a gated handoff `need-fresh` stays silent where the loop
+designates a taker within two statuses (the row counts three). Where the gate reads the taker's takeover inside
+`{wave_progress_us}` of the admission and under no other halt, it halts `takeover`. Past that bound it halts
+`progress-unverified` first, notes the takeover and halts `takeover` behind the `Resume` that ends that halt.
+`wave-halted` pages for the first halt and not for a change of reason: read `gate.reason` and the shard
+record's owner. The action keeps its slot until an approved `Abandon`, which leaves the halt latched and which
+an approved `Resume`, decided no earlier than the `Abandon`, follows ([RB-wave](RB-wave.md) steps 5, 7 and 6).
+While the former owner's host is live, no proof of RB-wave step 7 holds for this action and the target proof
+of that `Abandon` reads `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}`.
 
 ### An active volume whose record names another shard
 

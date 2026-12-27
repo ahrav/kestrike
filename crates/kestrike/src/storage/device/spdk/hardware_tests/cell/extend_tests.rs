@@ -246,14 +246,14 @@ impl Watched for Reaping<'_> {
         self.child.kill()
     }
 
-    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+    fn wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         let began = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait()? {
-                return Ok(status);
+                return Ok(Some(status));
             }
             if began.elapsed() >= self.limit {
-                return Err(std::io::ErrorKind::TimedOut.into());
+                return Ok(None);
             }
             self.child.pause(TICK);
         }
@@ -268,7 +268,8 @@ fn ended_over(child: &mut dyn Watched, close: impl FnOnce(), limit: Duration) ->
         return String::new();
     }
     match reaping.wait() {
-        Ok(_) => format!("{left}; it exited once its input closed"),
+        Ok(Some(_)) => format!("{left}; it exited once its input closed"),
+        Ok(None) => format!("{left}; unreaped behind its closed input"),
         Err(error) => format!(
             "{left}; unreaped behind its closed input: {:?}",
             error.kind()
@@ -853,7 +854,7 @@ fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
 }
 
 #[test]
-fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_a_failed_wait() {
+fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_a_live_child() {
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
     type Reading = std::io::Result<Option<ExitStatus>>;
@@ -861,7 +862,7 @@ fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_
     let running = || -> Reading { Ok(None) };
     let exited = || -> Reading { Ok(Some(ExitStatus::from_raw(0))) };
     let unreached = "the owner's end; no kill reached it (PermissionDenied): it still runs";
-    let unwaited = "the owner's end; its wait behind the kill: TimedOut";
+    let unwaited = "the owner's end; it still runs behind its kill";
     let twice: &[&str] = &["kill", "try_wait", "close", "try_wait"];
     let rows: [Row; 5] = [
         (
@@ -880,7 +881,7 @@ fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_
             None,
             vec![running(), running()],
             twice,
-            format!("{unwaited}; unreaped behind its closed input: TimedOut"),
+            format!("{unwaited}; unreaped behind its closed input"),
         ),
         (
             Some(libc::EPERM),
@@ -892,7 +893,7 @@ fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_
             Some(libc::EPERM),
             vec![running(), running()],
             twice,
-            format!("{unreached}; unreaped behind its closed input: TimedOut"),
+            format!("{unreached}; unreaped behind its closed input"),
         ),
     ];
     for (refused, readings, calls, left) in rows {
@@ -914,7 +915,7 @@ fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_
         || trace.borrow_mut().push("close"),
         Duration::ZERO,
     );
-    let unreaped = "the owner's reader: PermissionDenied; the owner's end; its wait behind the kill: TimedOut; unreaped behind its closed input: TimedOut";
+    let unreaped = "the owner's reader: PermissionDenied; the owner's end; it still runs behind its kill; unreaped behind its closed input";
     assert_eq!(
         refusal(&denied, &left),
         unreaped,

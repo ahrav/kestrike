@@ -18,11 +18,13 @@ fn rollback(color: Color, release: Release) -> Command {
     let Command::Start {
         release,
         authorization,
+        ..
     } = start(color, release)
     else {
         unreachable!("`start` builds a `Start`");
     };
     Command::Rollback {
+        order: mint(),
         release,
         authorization,
     }
@@ -130,7 +132,7 @@ fn a_successor_follows_a_restored_member_ahead_of_its_color_s_install() {
     assert_eq!(owing(&gate, 5), Some((host(2), false)));
     world.omitted = vec![shard(5)];
     world.later(20);
-    let commands = vec![Command::Resume, renewal(A, release(1, NEW), 1)];
+    let commands = vec![resumption(), renewal(A, release(1, NEW), 1)];
     let installed = tick(&mut gate, &mut world, commands);
     assert_eq!(installed.decisions, [Decision::Accepted; 2]);
     let (reads, _) = run(&mut gate, &mut world, installed.admitted, 14);
@@ -156,7 +158,7 @@ fn a_successor_takes_a_complete_member_and_owes_it_again_once_another_host_takes
     assert_eq!(over, [TAKEOVER]);
     world.omitted = vec![shard(5)];
     world.later(20);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     let (reads, _) = run(&mut gate, &mut world, pending, 6);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");

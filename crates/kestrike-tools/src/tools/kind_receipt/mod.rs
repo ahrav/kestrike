@@ -1,3 +1,13 @@
+//! `kind-receipt` holds a device kind's `start-form.lock` and `closure.txt` to the receipt that the
+//! kind's seeding wrote.
+//!
+//! `check` compares the two files with the receipt. `lock` and `listing` make the same comparison and
+//! then write one of the two files to standard output. `seed` writes the receipt.
+//!
+//! A run exits 0 where its word succeeds and 1, with one line on standard error, where the kind or its
+//! receipt is refused. It exits 2 for arguments that the usage line does not admit, where `SIGXFSZ`
+//! cannot be caught and on a system other than Linux, and 120 where its output cannot be written.
+
 pub const NAME: &str = "kind-receipt";
 
 #[cfg(target_os = "linux")]

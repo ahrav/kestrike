@@ -37,9 +37,10 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted, escaped_path};
+use super::canonical_number;
 use super::held_directory::{HeldDirectory, Misplaced, reopened};
 use super::lock::{OwnerLock, owner_record};
-use super::mappings::{Mappings, canonical_number, staged_record, staging_name, staging_names};
+use super::mappings::{Mappings, staged_record, staging_name, staging_names};
 use super::record_step::{RecordStep, step};
 use super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
 use crate::native::hosted::state_record;

@@ -176,6 +176,7 @@ fn paced(
         link,
         run: run(7),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -859,7 +860,7 @@ fn control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_v
 }
 
 /// C's holder on the warm volume, for an incarnation of the named standby through the driver.
-fn c_holder() -> Holder {
+pub(super) fn c_holder() -> Holder {
     Holder {
         host: c_host(),
         instance: instance_of(c_host()),
@@ -1424,6 +1425,7 @@ fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once()
         let Some(Output::Start {
             incarnation: numbered,
             ended,
+            unsettled: _,
         }) = started
         else {
             panic!("the tick at the backoff's end answered {started:?}");
@@ -1802,8 +1804,8 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_ends_its_tenure_at_the_c
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(
             (calls.get(), drops.get()),
-            (0, 1),
-            "{bursts}: no call, and one drop"
+            (2, 1),
+            "{bursts}: a call behind the wait, a call in the takeover, and one drop"
         );
         assert_eq!(
             shard_now(&world.store).owner,
@@ -1873,8 +1875,8 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
             let ending = ran.ending.expect("an incarnation that ended");
             assert_eq!(
                 (calls.get(), drops.get()),
-                (0, 1),
-                "{refused} {bursts}: no call, and one drop"
+                (if refused { 2 } else { 0 }, 1),
+                "{refused} {bursts}: two calls where a takeover ran, none in a stopped wait, and one drop"
             );
             assert_eq!(ran.opened, Some(ending.open.clone()), "{refused} {bursts}");
             assert!(ending.client.is_some(), "{refused} {bursts}");
@@ -2050,7 +2052,7 @@ fn a_tenure_whose_parts_unwind_as_they_drop_behind_an_unwound_vetting_step_still
     let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
     let ran = std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
     let ending = ran.ending.expect("an incarnation that ended");
-    assert_eq!((calls.get(), drops.get()), (0, 1));
+    assert_eq!((calls.get(), drops.get()), (2, 1));
     assert_eq!(
         shard_now(&world.store).owner,
         c_host(),
