@@ -1326,10 +1326,12 @@
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
     `store table "<table>" at <endpoint>: opened, TableId <id>` of the stopped run and of each run that the
-    journal holds ahead of it (`journalctl -u kestrike-reconciler | grep 'opened, TableId'`), and record them.
-    A run prints the line once, behind its line of the times in force, and it is the one read of the table that
-    run opened ([the reconciler guide](../../agents/reconciler.md#configuration-file)); a run whose line of the
-    times in force has no such line behind it is the run of a build that prints none, and its table is unread.
+    journal holds ahead of it, with each run's line of the times in force
+    (`journalctl -u kestrike-reconciler --no-pager | grep -E 'times in force|opened, TableId'`), and record
+    them. A run prints the line once, directly behind its line of the times in force, and it is the one read
+    of the table that run opened ([the reconciler guide](../../agents/reconciler.md#configuration-file)); a
+    line of the times in force with no such line behind it is the run of a build that prints none, and its
+    table is unread.
     Where one of those lines names another `<table>` or `<endpoint>` than the others, the `table` or the
     `region` word of `{config}` changed between two runs, and the run under the other words read another
     table: it raised the watermark to each record of that table that passed the watermark's checks, also where
@@ -1341,8 +1343,8 @@
     service's own, raised by a run over another table, and neither this runbook nor step W1 of
     [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), which restores a lost file
     or one the service did not last write, holds an act for it. Where the lines name one `<table>` and
-    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs. In that case and
-    wherever the lines name one table and one `<id>`, follow
+    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs. In that case,
+    wherever the lines name one table and one `<id>`, and where the journal holds no such line, follow
     [RB-store-degraded](RB-store-degraded.md#store-restore).
     `Log`: first read the line `the watermark did not record: <error>` among the same lines. A run prints it
     once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
