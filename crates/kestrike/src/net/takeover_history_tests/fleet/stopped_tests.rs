@@ -316,10 +316,11 @@ fn control_a_deposed_owner_with_no_bound_and_no_fence_breaks_the_history_by_each
     }
 }
 
-fn beside_a_crash(
-    (crashed, paused): (usize, usize),
-    (at, rounds): (u64, u64),
+fn behind_a_crash(
+    (crashed, hit): (usize, usize),
+    (at, action, heal): (u64, Action, Option<u64>),
 ) -> (Report, (usize, usize)) {
+    let row = format!("H{hit} is hit in round {at} for {heal:?}");
     let episode = |at, member, action, heal| Episode {
         trigger: Trigger::AtTime(at),
         scope: vec![member],
@@ -328,13 +329,17 @@ fn beside_a_crash(
     };
     let script = vec![
         episode(31, crashed, Action::Crash, None),
-        episode(at, paused, Action::Pause, Some(rounds)),
+        episode(at, hit, action, heal),
     ];
     let (report, _, left_out) = played(&Config::impaired_reread(1), script, None);
     let failed = report.failures().next();
-    assert_eq!(failed, None, "pause {at}+{rounds}: {}", report.summary());
-    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+    assert_eq!(failed, None, "{row}: {}", report.summary());
+    assert_eq!(report.verdicts.untouched, Verdict::Pass, "{row}");
     (report, left_out)
+}
+
+fn beside_a_crash(hosts: (usize, usize), (at, rounds): (u64, u64)) -> (Report, (usize, usize)) {
+    behind_a_crash(hosts, (at, Action::Pause, Some(rounds)))
 }
 
 #[test]
@@ -375,9 +380,14 @@ fn a_recovery_s_sweep_passes_a_get_another_shard_s_stopped_owner_holds() {
 
 #[test]
 fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() {
-    let (report, _) = beside_a_crash((3, 0), (57, 150));
-    let volumes = report.evidence.volumes;
-    assert_eq!((volumes.flip_requests, volumes.void_requests), (0, 1));
+    for (hosts, hit) in [
+        ((3, 0), (57, Action::Pause, Some(150))),
+        ((0, 5), (48, Action::Partition, None)),
+        ((0, 5), (88, Action::Partition, None)),
+    ] {
+        let volumes = behind_a_crash(hosts, hit).0.evidence.volumes;
+        assert_eq!((volumes.flip_requests, volumes.void_requests), (0, 1));
+    }
 
     let config = Config::owner_pause(1);
     let (mut fleet, _) = hosted_unstarted(&config);
