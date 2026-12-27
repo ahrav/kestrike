@@ -4742,7 +4742,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let limit = crate::storage::RegisterError::ReaderLimit;
             return Err(StartRefusal::Register(limit));
         }
-        let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
+        let pending = self.invalidations.len();
+        let coverage =
+            (self.coverage.as_ref()).and_then(|fencing| fencing.successor_bytes(pending));
         (self.volume).admit_restart(next, record, coverage)
     }
 
