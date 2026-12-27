@@ -1152,6 +1152,9 @@ fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volum
     volume.format_from(fixture_format).unwrap();
     let (a, b) = (Slot::A.block() * 4096, Slot::B.block() * 4096);
     let at = a as usize;
+    let format = volume
+        .format_id()
+        .expect("the formatted volume holds its format ID");
     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
     let pending = submitted(&control, Operation::Write);
     assert_eq!(
@@ -1231,9 +1234,18 @@ fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volum
         "slot B's write goes out only behind the retry's success"
     );
     assert_eq!(&store.borrow()[at..at + 4096], &root[..]);
-    let [x, y] = roots(&store).map(|root| root.map(|(_, root)| root));
-    assert_eq!(x.as_ref().map(|root| root.generation), Some(volume.session));
-    assert_eq!(x, y);
+    // Each slot is compared whole, its format ID with it: a slot B of another format ID fails here, as it would
+    // fail the next cold attach.
+    let reset = Root::reset(
+        volume.session(),
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    assert_eq!(
+        roots(&store),
+        [Some((format, reset.clone())), Some((format, reset))],
+        "both slots hold the tenure's RESET root under the volume's format ID"
+    );
 }
 
 /// A table or device queue that refuses a metadata submit as full leaves the command staged without spending a retry, a tick with no read and no terminal still submits it, and the bootstrap completes with one retry configured.
