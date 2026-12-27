@@ -652,7 +652,18 @@ the run writes the state directory alone, whose files a `SIGKILL` leaves as
 The run writes its lines to standard output and standard error in the
 loop's thread. A reader that stops draining either stream stalls the loop
 until the stream drains or systemd ends the process at `TimeoutStopSec`;
-under the unit the streams go to the journal.
+under the unit the streams go to the journal. A stream that refuses a line
+stalls nothing: the run drops the line and goes on
+([Commands](#commands)). Under the unit both streams are one stream to the
+journal service, and a stop of `systemd-journald.service` ends that stream
+until the unit's next start, where a restart of the journal service keeps
+it (`systemd-journald.service(8)`). From the stream's end the journal
+holds no line of the run, a status line, a failed read's line and an
+`admitted` line alike, while each tick still publishes its `status.json`
+and `status.sealed`, and no alarm row reads the journal. The sign is a `tick`
+of `status.json` that rises under one `InvocationID` while the journal's
+last line of the unit stays the same line. A restart of the unit gives the
+next run a new stream.
 
 ### A tick that runs over
 
@@ -4911,6 +4922,34 @@ unit down, check each of the three installed paths for a link of procfs, a
 component at a time and through each link's target, as `namei -- <path>`
 prints them, and correct a path that passes one first. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
+
+The unit sets `LimitCORE=1`. A dump of the run holds the report key and
+the planned-request key of every host the directory lists, the key that
+seals its status and the instance role's credentials, as the run's memory
+holds them. The value is 1 byte, soft and hard, since zero bounds a core
+file alone: where the host's core pattern pipes to a collector, the kernel
+ignores a limit of zero (core(5)), starts the collector at each death by a
+signal whose act is a dump and hands it the run's memory, of which the
+collector keeps what its own rule says, while under 1 byte the kernel
+aborts the dump ahead of the collector's start. Under zero
+`systemd-coredump` of systemd 252 keeps no core file and records the run's
+environment, command line and mappings in the journal. The unit gives that
+environment no key and no credential: the unit file names no
+`Environment=` and no `EnvironmentFile=`, the service's sources read one
+variable, `INVOCATION_ID`, which the journal holds for each line of the
+run, the keys reach the run through its input files and the credentials
+over the network ([Credential read](#credential-read)). On one aarch64
+host (kernel 6.12, systemd 252, the core pattern piped to
+`systemd-coredump`), a unit's process that `SIGQUIT`, `SIGABRT` or
+`SIGSEGV` ended under `LimitCORE=1` left no entry of the collector in 9
+deaths of 9, and the journal's line of its end read `code=killed`; under
+`LimitCORE=0` each of 9 left an entry with no core file, and the line read
+`code=dumped`. The process was a `sleep` under a user's service manager,
+and a host of another kernel or collector is read on that host. For a
+diagnosis an operator raises the limit by a drop-in of the unit on an
+isolated host whose directory file, status key and credentials are
+disposable and are thrown away afterward. A dump that a host holds of this
+service stays on that host and is sent to nobody.
 
 The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
 adds one keeps it above what a run takes:
