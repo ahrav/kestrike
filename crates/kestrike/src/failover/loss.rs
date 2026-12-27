@@ -86,7 +86,9 @@ use crate::failover::records::{
     ATTEMPTS_MAX, CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach,
     Reader, Record, ShardRecord, SuccessorRule, VOLUME, VolumeId, head,
 };
-use crate::failover::report::{Ended, Metadata, Phase as OwnerPhase, RecordedRole, held_tenure};
+use crate::failover::report::{
+    Ended, Metadata, Phase as OwnerPhase, RecordedRole, VolumeEntry, held_tenure,
+};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ShardRecords;
@@ -307,7 +309,8 @@ pub(crate) fn refused(records: &ShardRecords) -> bool {
         return false;
     };
     let committed = JudgedTenure::of(record).committed;
-    records.entries.iter().any(|(host, entry)| {
+    let entries: &[(Host, VolumeEntry)] = &records.entries;
+    entries.iter().any(|(host, entry)| {
         *host == record.owner
             && (entry.shard, entry.volume) == (record.shard, record.active)
             && entry.role == Some(RecordedRole::Owner)

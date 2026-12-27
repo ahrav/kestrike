@@ -969,6 +969,14 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.kernel.solicit(netdev, hop)
     }

@@ -8956,6 +8956,12 @@ shard to the next generation on an empty listed disk. The steps stand in
 `record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
 `retire_created` A1 and A2, and `abandon` A3.
 
+The map has no row for the operator's hold. The code can open a receipt held
+or latch one, `create_replacement`, `record_attach_bound`, `supersede` and
+`retire_created` refuse over it, and `release_hold` clears it. R of the model
+holds no such flag, so no history here has a held receipt, a latch or a
+release.
+
 Three store records carry the change:
 
 - S, the shard record: the generation, the active volume, the attempt `E`
@@ -11503,7 +11509,10 @@ step is one act of F, of N, of the store or of the shared tick counter:
 
 - `advance`: one tick, also while F stalls and while its reads fail.
 - `fSend`: the view of F's host duties (`host::duties`) sends one read of the
-  shard record a period, sampling `sent_at`, while F's machine serves.
+  shard record a period, sampling `sent_at`, while F's machine serves. A view
+  of the code that finds its volume record at a new version reads the shard
+  record a second time under the same `sent_at` and returns that read alone
+  (`Client::read_view`); the step stands for the read a view returns.
 - `answer`: the store replies with the record as it stood at one point between
   the send and this step, or with no value. A running F steps its machine at
   the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply

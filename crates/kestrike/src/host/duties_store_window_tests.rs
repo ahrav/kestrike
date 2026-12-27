@@ -265,7 +265,11 @@ fn a_row_fires_while_an_owner_refuses_mutations_behind_refused_store_writes() {
     let ran = through(Answers::Denied, WINDOW);
     serves_through_the_window(&ran);
     let refused = refuses_mutations(&ran);
-    assert_eq!(store_gains(&ran), [0, 0, WINDOW as u64]);
+    assert_eq!(
+        store_gains(&ran),
+        [0, 0, WINDOW as u64 + 1],
+        "one step a period, and one at once behind the first refusal"
+    );
     assert_eq!(
         rows_fired(&ran.entries),
         [("store-refused-rate".to_owned(), 1)],
@@ -278,7 +282,11 @@ fn control_a_row_fires_while_an_owner_refuses_mutations_behind_unknown_store_wri
     let ran = through(Answers::Unknown, WINDOW);
     serves_through_the_window(&ran);
     let refused = refuses_mutations(&ran);
-    assert_eq!(store_gains(&ran), [WINDOW as u64, 0, 0]);
+    assert_eq!(
+        store_gains(&ran),
+        [WINDOW as u64 + 1, 0, 0],
+        "one step a period, and one at once behind the first unknown outcome"
+    );
     assert_eq!(
         rows_fired(&ran.entries),
         [("store-unknown-rate".to_owned(), 1)],

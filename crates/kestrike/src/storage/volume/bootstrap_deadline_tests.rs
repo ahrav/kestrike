@@ -3633,6 +3633,8 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     let (other_disk, other_control) = device_with(8, BUFFER);
     let mut driver = reserving_as(disk, &shared, own(), 10);
     let mut other = reserving_as(other_disk, &shared, c_pair(), 11);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    other.admit_medium(&crate::storage::Fenced::assumed_for(c_pair()));
     shared.borrow_mut().unrung = true;
     let tokens = [1, 2, 3, 4].map(CommandToken::from_raw);
     let posted = |control: &SimControl| {

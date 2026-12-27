@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 83 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -383,7 +383,13 @@ later record that closed either. With no such record, or where one of the reads 
       ended with none can be an Acquire with no completion by the step's deadline (`Failed` in
       `failover/restart.rs`), which the card can still take after the refusal: the own pair then holds. The entry
       carries the check and no device status, so it does not say which `acquire` it was. `report` and `not-sole`
-      follow a completed Acquire.
+      follow a completed Acquire. The refused start takes none of this back: the own pair stays registered once
+      its Register completed with success, and can be registered where the Register ended with no completion; it
+      holds the type-2 reservation once its Acquire completed with success. Both stand on the volume this
+      request asks to retire, since the fresh sequence sends no command that releases a reservation or ends a
+      registration; when the device ends that registration is the device's behavior (REGISTRATION-END in
+      `docs/storage-assumptions.md`), and no operator act changes a device's reservation or its registrants
+      (step 4's Action).
     - From the activation write on, each a retained refusal, whose marker the run writes as it refuses: `write`
       (no completion, or a status that does not end the tenure),
       `confirm` (a store error of a confirming write, or of the shard reread between the two, other than an
@@ -1098,9 +1104,9 @@ later record that closed either. With no such record, or where one of the reads 
   `{stray_state_dir}` or of an `{other_state_dir}` is no proof of either: escalate. The escalation takes
   these conditions as evidence, each confirmed on the instance and recorded:
   - The instance. The shell runs on the instance whose ID the Target proof's attachment listing showed and the
-    detach was approved for. The release takes no instance and no volume and acts on the host it runs on, so
-    the ID is held against that listing and not against a value read on the host alone, and the read below
-    and the release run in that one shell.
+    detach was approved for. The release takes no instance and acts on the host it runs on, and the command
+    as written above names no volume, so the ID is held against that listing and not against a value read on
+    the host alone, and the read below and the release run in that one shell.
   - The record. `{stray_state_dir}` is the state directory the bind of that volume was made with, by the
     evidence of that bind or by the operator file, and every other owner's state directory of the instance is
     given as `--other-state-dir`: the release refuses on another owner's record only for a directory the

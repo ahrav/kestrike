@@ -2,6 +2,8 @@
 //! Acquire. The shard record then names this host owner of this volume at `E > 0` while the reservation is unheld,
 //! and the restart sequence refuses `Unheld` (NO-HOLDER-HOLD in `failover::restart`).
 //!
+//! `host::recover` calls [`Fresh::resume`] after an `Unheld` restart refusal when `resumes()` returns `true`.
+//!
 //! Invariants:
 //!
 //! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes, in

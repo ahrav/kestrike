@@ -366,7 +366,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
-use crate::failover::zone_loop::silent::{Named, Returns, Taking, UNHEALTHY_REPORTS};
+use crate::failover::zone_loop::silent::{Named, Owed, Returns, Taking, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -601,6 +601,8 @@ pub struct Context<'a> {
     /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
     pub orphaned: &'a BTreeSet<Shard>,
+    /// `ZoneLoop::silent` supplies the shards whose standby's nomination is due.
+    pub due: &'a BTreeSet<Shard>,
     pub slots: &'a Slots,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
@@ -974,6 +976,21 @@ pub(super) fn takes_over(
     (waits && records.active.ended(owner)) || nominated(bounds, view, records, owner, 0)
 }
 
+pub(super) fn gone(owner: &HostView, fresh_us: u64) -> bool {
+    match owner.verdict {
+        HostEvidence::Live => false,
+        HostEvidence::Lost => true,
+        HostEvidence::Conflict => owner.answered,
+        HostEvidence::Unknown => owner.answered && owner.held_us > fresh_us,
+    }
+}
+
+pub(super) fn suspects_itself(view: &HostView) -> bool {
+    let report = view.report.as_ref();
+    let left = report.and_then(|report| report.host.detector.self_suspect_us);
+    left.is_some_and(|left| left > 0)
+}
+
 fn refusals<'a>(
     view: &'a HostView,
     record: &'a ShardRecord,
@@ -1212,6 +1229,7 @@ pub(super) struct Zone<'a> {
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
     orphaned: &'a BTreeSet<Shard>,
+    due: &'a BTreeSet<Shard>,
     slots: &'a Slots,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeMap<Shard, Host>,
@@ -1306,6 +1324,7 @@ impl<'a> Zone<'a> {
             overdue: context.overdue,
             silent: context.silent,
             orphaned: context.orphaned,
+            due: context.due,
             slots: context.slots,
             units: context.units,
             withheld: context.withheld,
@@ -1844,13 +1863,8 @@ impl<'a> Zone<'a> {
 
     fn quorum_unreachable(&self, record: &ShardRecord) -> bool {
         let fresh_us = self.bounds.fresh_us();
-        let gone = |owner: &&HostView| match owner.verdict {
-            HostEvidence::Live => false,
-            HostEvidence::Lost => true,
-            HostEvidence::Conflict => owner.answered,
-            HostEvidence::Unknown => owner.answered && owner.held_us > fresh_us,
-        };
-        let gone = self.hosts.get(&record.owner).is_some_and(gone);
+        let owner = self.hosts.get(&record.owner);
+        let gone = owner.is_some_and(|owner| gone(owner, fresh_us));
         gone && (record.standby).is_some_and(|standby| self.probers_short(record.owner, standby))
     }
 
@@ -1903,6 +1917,9 @@ impl<'a> Zone<'a> {
 
     fn orphaned(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
+        if self.due.contains(&record.shard) {
+            return true;
+        }
         if self.verdict(record.owner) != HostEvidence::Lost {
             return false;
         }
@@ -2930,6 +2947,8 @@ impl<'a> Zone<'a> {
             .collect()
     }
 
+    /// `newly_serves` is `true` while the owner's entry reads serving and the last advance of the standby's report
+    /// lies at or before [`Exposure::served_us`](super::status::Exposure::served_us).
     fn newly_serves(&self, records: &ShardRecords, standby: Host) -> bool {
         let record = &records.record;
         let (shard, target) = (record.shard, Target::of(record));
@@ -4875,7 +4894,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Memory {
     started_us: Option<u64>,
-    last_us: Option<u64>,
+    pub(super) last_us: Option<u64>,
     tick: u64,
     /// The identity the loop issued its last survey under, until [`Memory::revoke`] withdraws it.
     issued: Option<Arc<()>>,
@@ -4891,6 +4910,7 @@ pub(crate) struct Memory {
     pub(super) taking: Taking,
     /// RETURN-ONCE: the return of an owner that last started each shard's run anew.
     pub(super) returned: Returns,
+    pub(super) owed: Owed,
     pub(super) slots: Slots,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
@@ -5104,7 +5124,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let (silent, orphaned) = self.silent(&observation, now_us);
+        let (silent, orphaned, due) = self.silent(&observation, now_us);
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
@@ -5170,6 +5190,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             overdue: &overdue,
             silent: &silent,
             orphaned: &orphaned,
+            due: &due,
             slots: &memory.slots,
             units: &memory.units,
             withheld: &withheld,
@@ -5183,6 +5204,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fenced: &fenced,
         };
         let mut plan = plan(&observation, &context);
+        let unreachable = |row: &&ShardPlan| row.blocker == Some(Blocker::QuorumUnreachable);
+        for row in plan.shards.iter().filter(unreachable) {
+            memory.owed.remove(&row.shard);
+        }
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
         let held_back = |row: &ShardPlan| match row.state {
             ShardState::Enrolling {
