@@ -28,6 +28,23 @@ the text. A word behind either, other than `--version` or `-V`, is a
 refused command line: `--help --version` prints the version, since the
 version word is answered ahead of the parse.
 
+`init`, `verdict`, `check` and `install` each print a report on standard
+output. Where standard output refuses the report, as `/dev/full`, a pipe
+whose reader has gone and a file at the process's file size limit do, the
+command prints one line on standard error,
+`kestrike-reconciler: standard output: <error>`, and exits 1 where its work
+alone gives 0; a `verdict` whose read was incomplete prints the line and
+keeps its 5. The command's work stands as it stands at exit 0. The line of
+`init` ends `; recorded the empty watermark in <state>`, and the line of
+`install` ends `; candidate <path>: installed as directory file ...`, the
+text of its second report line, with the kept copy and both digests. `run`
+prints a status line each tick and no report: a status line that standard
+output refuses is dropped, and the run goes on. Every command ignores
+`SIGXFSZ` from its start, ahead of its first line, so a standard error at
+the process's file size limit takes no line, the exit status stays what
+the command's work gives, as the 2 of a refused command line or
+configuration, and no command ends by that signal.
+
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),
   syncs the directory's parent, takes the directory's lock and records the
@@ -202,7 +219,9 @@ version word is answered ahead of the parse.
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
   `configuration file: format N, expected 2` behind the configuration's
-  path, and `format N, expected 2 or 3` for a directory file, behind
+  path, with the words on `replacement` behind it for format 1
+  ([Configuration file](#configuration-file)), and
+  `format N, expected 2 or 3` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
@@ -1263,8 +1282,8 @@ owners' rate costs starts, the planned restarts among them.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. |
-| 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. For `init`, `verdict`, `check` and `install`, standard output took the report. |
+| 1 | `--version` of a build that recorded no revision, a version text or a help text that standard output refused, or a report of `init`, `check`, `install` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, and `entity not found` where the name holds another file than the one the run wrote. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
@@ -1324,9 +1343,22 @@ such a run's end. A stop that outlasts `TimeoutStopSec` leaves
 ## Configuration file
 
 One JSON object, `"format": 2`. An unknown field is refused by name, and
-so is a `null` in place of any field's value. A file of format 1, which
-states `replacement`, is refused by its format, and a file of format 2 that
-still states `replacement` is refused as an unknown field, by that name.
+so is a `null` in place of any field's value. Two fields separate a file
+of format 1 from a file of format 2: `format`, and `replacement`, the one
+layout that a build of format 1 gave every replacement of the zone. A file
+of format 2 states no `replacement`, since a replacement of a lost volume
+takes the `layout` of its shard in the directory file
+([Directory file](#directory-file)). A file of format 1 is refused by its
+format, with
+`` configuration file: format 1, expected 2, which states no `replacement` ``
+behind the file's path, whether it states the field or not, and a file of
+format 2 that still states `replacement` is refused as an unknown field, by
+that name. A file of any other format reads
+`configuration file: format N, expected 2` and no more. A build that reads
+format 1 refuses a file of format 2 by its format as well, with
+`configuration file: format 2, expected 1`, so neither build starts
+on the other's file, and the file changes with the executable, in the order
+that [Deployment](#deployment) states for an upgrade and for a way back.
 
 | Field | Meaning |
 | --- | --- |
@@ -3300,8 +3332,10 @@ run's own read met. A listing that returned its rows and that the loop's
 volume read then refused, for a volume the rows name in two forms, prints
 no such line. Step 2
 of `docs/runbooks/failover/RB-control-plane.md` holds the reads that stand
-beside it. The exit status is the read's also where standard output refuses
-a line; `listed=<n>` tells a reader of the output whether it holds every
+beside it. Where standard output refuses the run's lines, the run prints
+`kestrike-reconciler: standard output: <error>` on standard error, a
+complete read exits 1 and an incomplete one keeps its 5; `listed=<n>` tells
+a reader of the output whether it holds every
 volume line.
 
 The command has two limits:
@@ -3657,7 +3691,23 @@ that host's `watermark`, as its
 last run left it, into the new host's state directory, owned by the
 service's user with mode 0600 in a directory of mode 0700, and run no
 `init`: `init` records an empty watermark, and a run over an empty watermark
-accepts a store that has gone back to any version. A `run` over a state
+accepts a store that has gone back to any version. Make the file there as
+a file of its own, from a copy that stands outside the state directory:
+`install -o kestrike-reconciler -g kestrike-reconciler -m 0600 <copy> /var/lib/kestrike-reconciler/watermark`.
+A copy written there through a pipe or by `dd` takes its mode from the
+shell's umask, a copy that root wrote belongs to root, and `ln` and `ln -s`
+make no file of its own. A start refuses each with exit 4, on the line that
+[Exit codes](#exit-codes) gives a `watermark` of another owner or mode or
+with a second name, or on
+``the file `watermark`: `` with an error of the operating system behind it,
+and it refuses a directory of another mode than 0700 on the directory's
+line. Each such file holds the former host's bytes, so its digest reads as
+a sound copy's does. Read the file and its directory back, and make the
+file again where either reads otherwise:
+`LC_ALL=C stat -c '%U %G %a %h %F' -- /var/lib/kestrike-reconciler/watermark` prints
+`kestrike-reconciler kestrike-reconciler 600 1 regular file`, and
+`LC_ALL=C stat -c '%U %G %a %F' -- /var/lib/kestrike-reconciler` prints
+`kestrike-reconciler kestrike-reconciler 700 directory`. A `run` over a state
 directory that holds no watermark exits 4, and its line says the same:
 ``no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring the recorded watermark into a directory whose zone has run before, on this host or another``.
 An executable of an earlier build prints
@@ -3751,7 +3801,10 @@ and start, beside the new host's own lock. Under those locks:
    `sync -- /var/lib/kestrike-reconciler/watermark && sync -- /var/lib/kestrike-reconciler && sha256sum -- /var/lib/kestrike-reconciler/watermark`
    exits 0 and prints the digest that
    `sha256sum -- /var/lib/kestrike-reconciler/watermark` prints on the
-   former host.
+   former host. The digest reads the bytes alone, so the two `stat` reads
+   of the copy's paragraph above are made once more here and print the
+   same two lines: the owner, the mode, the link count and the type that
+   the start holds the file and its directory to.
 
 A restore's hold in part 1 or part 3 is waited out. Every other part that
 does not read so stops the takeover, which escalates as stated above for
@@ -3802,7 +3855,14 @@ it that has a second name at a name the service writes there, and a link
 in it where the path that the configuration writes passes a link on its
 way to that directory. Run the new executable's `verdict` as well, from
 the path it is staged at, which no unit starts, as the paragraph on the
-unit's restarts below states: its exit 2 holds the install too. Place the
+unit's restarts below states: every exit of it but 0 and 5 holds the
+install too. `verdict`
+reads the file that `--config` names by its absolute path, so it reads a
+file that no unit names as it reads the installed one. Where the two builds
+read one format of the configuration file, that run takes the installed
+file and the order goes on here. Where they read different formats, the
+file changes with the executable, and the next paragraph states the order
+from this run to the start. Place the
 new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
@@ -3823,11 +3883,196 @@ at that time, prints the digest of its running-file record, which covers
 it under the status reader entry. It goes back by the same acts, also
 where the unit is stopped: `install -m 0755` from the kept path, the kept
 unit file, the reload, the restart and the running-file record of the
-run behind it. On a stopped unit that restart is a start of that step,
+run behind it. Where the two builds read different formats of the
+configuration file, the former build's file goes back with the kept
+executable, in the order of the next paragraph: the kept executable alone
+ends its start at exit 2 on the new build's file. On a stopped unit that
+restart is a start of that step,
 behind its read of the hold of step R1 of
 `docs/runbooks/failover/RB-store-degraded.md`. An `inside` line of the
 read does not hold the return of a file that started with that input
 where it stands.
+
+The configuration file changes with the executable where the two builds
+read different formats of it. `--version` prints the format a build reads
+on its line `family=configuration` and reads no file, so run it from the
+kept copy of the file that runs and from the new file where it is staged:
+
+```sh
+<the kept copy> --version | grep '^family=configuration '
+<the new file> --version | grep '^family=configuration '
+```
+
+The line reads `family=configuration reads=1-1` from a build that reads
+format 1 and `family=configuration reads=2-2` from a build that reads
+format 2. Where the two lines are equal, the file stays as it is and the
+order above is whole. Where they differ, neither build starts on the
+other's file: the start ends at exit 2 with
+`configuration file: format N, expected M`, and the unit does not start
+again behind exit 2. The order is then the one below, in which each
+build's file is kept and the unit is stopped while the two files change
+places:
+
+1. Keep a copy of the configuration file as the running build reads it,
+   beside the kept executable, in a directory that is no parent directory
+   of the file's path.
+2. Write the new build's file beside the old one, under a name of its own
+   that no unit names, with the owner and the mode of the old one. From
+   format 1 to format 2 it is the old file with `"format": 2` and with no
+   `replacement`, the two fields that
+   [Configuration file](#configuration-file) names. Ahead of it, read each
+   shard's `layout` in the directory file against the `replacement` of the
+   old file: the new build replaces a lost volume in the `layout` of its
+   shard, so a shard whose `layout` differs from that `replacement` takes
+   a replacement of another layout than the former build gave it.
+3. Run the staged executable's `verdict` on the new file at that name, as
+   the service's user. Go on only where it exits 0 or 5: the build then
+   loaded the file, and 5 is a volume listing that came back incomplete.
+   Every other exit holds the install: 2 is the loader's refusal, 126 the
+   CPU check's, and 1 a boot clock that failed to read or a `sudo` that
+   started no run.
+4. Leave the file at the unit's path as the running build reads it until
+   the unit is stopped. The unit starts the former executable again 75 s
+   behind each exit other than 2, 3, 4 and 126, and such a start over the
+   new file ends at exit 2, behind which the unit starts no more.
+5. Take the unit's lock and read its holds, by the rule of
+   [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
+   Under that lock, stop the unit, rename the new file over the unit's
+   path, install the executable, bring the unit file and reload the
+   service manager as above, and start the unit. Where a hold stands or
+   the lock is not taken, stop nothing and rename nothing.
+
+The commands stand in two blocks. In each, a line runs only behind the
+success of the line ahead of it, so a block ends at the first command that
+fails and makes no change behind it. The first block makes points 1 to 3
+and changes no file that a unit names. Its first test goes on only over a
+file of format 1, so that an entry behind the rename writes nothing over
+the kept copy:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+[ "$(jq -r .format -- "$config")" = 1 ] &&
+  cp -p -- "$config" <the kept copy of the configuration file> &&
+  cp -p -- "$config" "$config.new" &&
+  jq 'del(.replacement) | .format = 2' -- "$config" > "$config.new" &&
+  { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"; echo "verdict $?"; }
+```
+
+Go on only behind a line `verdict 0` or `verdict 5`. A run that prints no
+`verdict` line ended at an earlier command, whose own line says why.
+
+The second block makes point 5, in one shell of root. It opens with the
+lock line of step R1 and that step's read of the holds, and asks whether
+a hold stands. Answer `yes` only behind `locked` and `whole` and only
+where no hold stands by that step's rule; every other answer ends the
+block with nothing stopped:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+hold=<the unit's hold file>
+exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
+  cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
+  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
+  cmp -s -- "$config" <the kept copy of the configuration file> &&
+  sync -- "$config.new" &&
+  systemctl stop kestrike-reconciler &&
+  mv -T -- "$config.new" "$config" &&
+  install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler &&
+  install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
+  systemctl daemon-reload &&
+  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  systemctl start kestrike-reconciler
+```
+
+`cmp` ends the block where the file at the unit's path is no longer the
+one that the first block kept, as behind an edit of RB-census step 3
+between the two blocks: enter the first block again. The `sync` writes the
+new file out ahead of its rename. The unit file's line places the new
+build's unit file with the site's own settings carried over, also where it
+equals the installed one. `sleep 3` keeps the rename two whole seconds
+below the new run's start, which the comparison of
+[step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+asks of a change that it counts as ahead of the start. The test behind it
+ends the block with the unit stopped where the clock does not read so, as
+behind a step of the wall clock: start nothing, and take the unit to the
+escalation owner of step 3 of that runbook. Behind the start the order
+above goes on, from the read of the new run. The shell holds the lock
+until `exec 8<&-` or its end, also behind a block that ended early.
+
+Behind a cut, a block that ended ahead of its last line or a shell that
+was lost, read where the order stands ahead of any further command:
+`jq -r .format -- "$config"` prints the format of the file at the unit's
+path. Where it prints 1, nothing was renamed and the former pair stands:
+a unit that the block stopped starts on it, under the lock, and the order
+is taken again from its first block. Where it prints 2, the rename was
+made: enter neither block from its top, and go on from the first `install`
+line of the second block, in the shell that holds the lock or, in a new
+shell of root, behind that block's lines up to the answer. From a file of
+format 2 under the former executable the way back below leads back as
+well.
+
+The way back puts both files back, in two blocks of the same form. The
+first keeps the file that it replaces, the new build's, under a name of
+its own beside the kept executable, and writes the former build's file
+beside the unit's path as `config.json.kept`: the file at the unit's path
+with `"format": 1` and with the `replacement` of the kept copy, so that a
+change made since the upgrade, as a `population_cap` that RB-census step 3
+raised, goes back with it. It prints the names of the fields in which
+that file differs from the kept copy, `[]` where none does, and runs the
+kept executable's `verdict` on it. Its first test goes on only over a file
+of format 2, so that an entry behind the rename writes nothing over the
+copy it keeps:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+kept=<the kept copy of the configuration file>
+[ "$(jq -r .format -- "$config")" = 2 ] &&
+  cp -p -- "$config" <the kept copy of the new build's configuration file> &&
+  cp -p -- "$config" "$config.kept" &&
+  jq --slurpfile former "$kept" '.format = 1 | .replacement = $former[0].replacement' -- "$config" > "$config.kept" &&
+  jq -n -c --slurpfile a "$kept" --slurpfile b "$config.kept" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]' &&
+  { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept"; echo "verdict $?"; }
+```
+
+Read each printed name against the record of its change. Where the former
+build is to run with another value of a field, write that value into
+`config.json.kept` and enter the block's last line again. Go on only
+behind `verdict 0` or `verdict 5`. The second block is the upgrade's with
+the kept files in the new ones' places, under the same lock and behind
+the same answer:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+hold=<the unit's hold file>
+exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
+  cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
+  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
+  cmp -s -- "$config" <the kept copy of the new build's configuration file> &&
+  sync -- "$config.kept" &&
+  systemctl stop kestrike-reconciler &&
+  mv -T -- "$config.kept" "$config" &&
+  install -m 0755 <the kept copy> /usr/local/bin/kestrike-reconciler &&
+  install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
+  systemctl daemon-reload &&
+  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  systemctl start kestrike-reconciler
+```
+
+A cut of the way back leads back. Where `jq -r .format -- "$config"`
+prints 2, nothing was renamed and the new pair stands. Where it prints 1,
+go on from the first `install` line of this block, as stated above for
+the upgrade. Take neither the upgrade's blocks nor a kept copy of the new
+build's file there: each puts the zone back on the build that is being
+taken back.
+
+The directory file takes another order, since a running loop rereads it
+at each tick: the build that reads a new format of it runs on every loop
+of the zone ahead of the first edit that writes that format, and on a way
+back the file goes back first
+([The zone's local disks](#the-zones-local-disks)). `--version` prints its
+formats on the line `family=directory`: where the range of each of the two
+builds holds the `format` of the directory file as it stands, that file
+stays through the upgrade and the way back.
 
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
@@ -3852,8 +4097,10 @@ withdrawn store client to diagnose, or an executable built for another CPU
 than the host's, which needs another host or another build. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
 ([Status output](#status-output)). Ahead of the first restart of the unit
-on a new executable, run that executable's `verdict` over the installed
-configuration as the service's user, its standard error captured as
+on a new executable, run that executable's `verdict` over the
+configuration file that its start reads, the installed one or, in an
+upgrade that changes the file, the new one at its own name, as the
+service's user, its standard error captured as
 [Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
 unit at that restart, so correct the value first; exit 126 with the CPU

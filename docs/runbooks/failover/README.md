@@ -1389,8 +1389,10 @@ a host gives parts 4 and 5 `--retire <host>`. A start applies one check more tha
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
 `$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
 line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
-ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as
-`{reconciler_user}`, against the digest of part 4, recorded outside the shell, ahead of any removal or second run.
+ends with no line, as behind a lost session, or with exit 1, take the lock again where it was lost and hold
+`sha256sum` of `{directory_file}`, read as `{reconciler_user}`, against the digest of part 4, recorded outside the
+shell, ahead of any removal or second run. An exit 1 of part 5 can stand behind an install that was done, as
+[the lines of a refusal](#the-lines-of-a-refusal) state.
 
 ### The end of an edit
 
@@ -1456,7 +1458,13 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   misspelled or out of its order, or a digest that is not 64 lowercase hexadecimal digits. Record and remove as above.
   Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
   does not take: escalate.
-- All three 0: leave `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
+- `standard output` 1, by a fourth count that an exit 1 of part 5 asks for,
+  `grep -c '^kestrike-reconciler: standard output: ' -- "$refusal"`: `install` put the file in place, and standard
+  output refused its report. The line copies no text of a key: read it. It names the installed file, the kept copy
+  and both digests, and stands for the `installed` line and exit 0. Record that copy as `$kept` with its digest,
+  remove `$refusal` and take the edit to its end.
+- All three 0 behind another exit than 0, apart from an exit 1 of part 5 whose fourth count reads 1: leave
+  `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
   `unknown variant`. Where the word written for `{config}` names another file, that text can be key material. Record
   the exit status and the fixed label `diagnostic withheld`, and send the file whole to `{escalation_security}` alone,
