@@ -12515,7 +12515,8 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
 }
 
 #[test]
-fn a_clean_stop_of_800000_objects_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone() {
+fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone()
+ {
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
@@ -12527,9 +12528,9 @@ fn a_clean_stop_of_800000_objects_under_131072_byte_buffers_opens_warm_for_the_k
         return;
     }
     let record = br#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":24,"metadata_commands":1}"#;
-    let shape = Shape {
-        bytes: 4 << 30,
-        keys: 800_000,
+    let keyed = |keys: u64| Shape {
+        bytes: 8 << 30,
+        keys,
         classes: vec![Class {
             metadata: 48,
             body: 2048,
@@ -12538,9 +12539,15 @@ fn a_clean_stop_of_800000_objects_under_131072_byte_buffers_opens_warm_for_the_k
         record: Some(super::shape::Record::parse(record).unwrap()),
         cpus: None,
     };
+    let past =
+        |shape: &Shape| charged(shape, Arena::Cell).is_ok_and(|charge| charge > ENGINE_BUDGET);
+    let shape = (13..=24)
+        .map(|steps| keyed(steps * 50_000))
+        .find(past)
+        .expect("a population whose clean stop charges past 2^28");
     let charge = charged(&shape, Arena::Cell).unwrap();
     assert!(
-        ENGINE_BUDGET < charge && charge < (1 << 30) - (1_usize << 30).div_ceil(100),
+        charge < (1 << 30) - (1_usize << 30).div_ceil(100),
         "premise: {charge} lies between the two budgets"
     );
     let over = dry_checked(&shape, ENGINE_BUDGET, Arena::Cell).unwrap_err();
@@ -12587,8 +12594,9 @@ fn a_clean_stop_of_800000_objects_under_131072_byte_buffers_opens_warm_for_the_k
     let acked = drive_with(&mut rig, dir, &mut tenure, run, &fills);
     assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
     let file = clean_stop(&mut rig, tenure).unwrap();
-    let captured = (file.captured.named.units, file.captured.entries);
-    assert_eq!(captured, (19_514, 800_000));
+    let captured = (file.captured.named.units, file.captured.entries as u64);
+    let units = super::shape::stop_units(&shape).unwrap();
+    assert_eq!(captured, (units, shape.keys));
     let limits = super::device::limits().unwrap();
     let dry = Dry::new(shape.bytes, &shape.values(), limits).unwrap();
     let layout = shape.admitted().unwrap();

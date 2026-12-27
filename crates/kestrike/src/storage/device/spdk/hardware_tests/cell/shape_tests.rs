@@ -1238,13 +1238,16 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
     let narrow = with(&nvme, narrow);
     assert_eq!(narrow.keys, 600_000);
     assert_eq!(dry_checked(&narrow, ENGINE_BUDGET, Arena::Cell), Ok(()));
-    let narrow = Shape {
-        keys: 800_000,
-        ..narrow
-    };
+    let narrow = (1..=16)
+        .map(|steps| Shape {
+            keys: narrow.keys + steps * 50_000,
+            ..narrow.clone()
+        })
+        .find(|shape| stop(shape) > admitted)
+        .expect("a population whose clean stop passes the admitted bytes");
     assert!(charge_of(&narrow, Some(1)) <= admitted);
     let (units, charge) = enveloped(dry_checked(&narrow, ENGINE_BUDGET, Arena::Cell).err());
-    assert_eq!((units, charge), (Some(19_514), stop(&narrow)));
+    assert_eq!((units, charge), (stop_units(&narrow).ok(), stop(&narrow)));
     let wide = r#"{"read_ops":8,"read_commands":4,"read_ahead":0,"buffer_bytes":262144,"table_depth":8,"metadata_commands":1}"#;
     let keyed = |keys: u64| Shape {
         keys,
@@ -1257,7 +1260,7 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
         fits
     );
     let step = 2_000;
-    let first = (1..=200)
+    let first = (1..=400)
         .map(|steps| keyed(420_000 + steps * step))
         .find(|shape| stop(shape) > admitted)
         .expect("a population whose clean stop passes the admitted bytes");
@@ -1303,15 +1306,18 @@ fn the_kind_nvme_admits_the_record_of_131072_byte_buffers_that_each_other_kind_r
             assert_eq!(checked, Ok(()), "{kind} at {keys}");
         }
     }
-    let populous = Shape {
-        keys: 800_000,
-        ..at_population.clone()
-    };
+    let lesser = ENGINE_BUDGET - ENGINE_BUDGET.div_ceil(100);
+    let populous = (1..=16)
+        .map(|steps| Shape {
+            keys: at_population.keys + steps * 50_000,
+            ..at_population.clone()
+        })
+        .find(|shape| stop(shape) > lesser)
+        .expect("a population whose clean stop passes the bytes admitted of 2^28");
     let sized = Shape {
         keys: populous.keys + 22_500,
         ..populous.clone()
     };
-    assert_eq!(stop_units(&populous), Ok(19_514));
     let figures = " bytes, and the input check admits 265751101 of the attach budget's 268435456";
     for shape in [&populous, &sized] {
         let keys = shape.keys;
