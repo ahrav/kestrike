@@ -599,11 +599,14 @@ fn questions_of(purges: u32) -> ([u64; 2], usize, usize, u64) {
     read.expect("the scene ran")
 }
 
-#[test]
-fn eight_and_4_096_purges_that_wait_draw_one_question_each_interval() {
+fn the_questions_of_8_and_of_4_096_purges() {
     let asked = 1 + (10_000 - ask_after() - 2) / ask_every();
     assert_eq!(asked, 42, "one question each 24 ms from 9 ms on");
-    assert_eq!(questions_of(8), ([asked, 41], 8, 8, 1));
+    assert_eq!(
+        questions_of(8),
+        ([asked, 41], 8, 8, 1),
+        "8 purges that wait draw one question an interval"
+    );
     assert_eq!(
         questions_of(4_096),
         ([asked - 2, 41], 4_096, 4_096, 1),
@@ -612,7 +615,18 @@ fn eight_and_4_096_purges_that_wait_draw_one_question_each_interval() {
 }
 
 #[test]
-fn the_owner_s_holder_leaves_beside_a_full_reply_ring_of_invalidated() {
+fn eight_and_4_096_purges_that_wait_draw_one_question_each_interval() {
+    the_questions_of_8_and_of_4_096_purges();
+}
+
+#[test]
+#[should_panic(expected = "8 purges that wait draw one question an interval")]
+fn negative_control_a_question_for_each_purge_that_waits_grows_with_the_purges() {
+    let _planted = plant(Plant::QuestionEachPurge);
+    the_questions_of_8_and_of_4_096_purges();
+}
+
+fn a_question_that_meets_a_full_reply_ring() {
     assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
     let sizes = Sizes {
         entries: 9,
@@ -662,4 +676,17 @@ fn the_owner_s_holder_leaves_beside_a_full_reply_ring_of_invalidated() {
         );
         scene.drain();
     });
+}
+
+#[test]
+fn the_owner_s_holder_leaves_beside_a_full_reply_ring_of_invalidated() {
+    a_question_that_meets_a_full_reply_ring();
+}
+
+#[test]
+#[should_panic(expected = "carries its HOLDER beside seven of the ring's eight INVALIDATEDs")]
+fn negative_control_a_holder_that_needs_room_in_the_reply_ring_leaves_no_holder_beside_a_full_ring()
+{
+    let _planted = plant(Plant::HolderInTheRing);
+    a_question_that_meets_a_full_reply_ring();
 }

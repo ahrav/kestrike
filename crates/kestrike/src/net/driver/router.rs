@@ -172,6 +172,14 @@ impl Router {
         self.peers[endpoint].asking.waits(admitted_us);
     }
 
+    #[cfg(test)]
+    pub(super) fn asks_alone(&self, endpoint: usize, admitted_us: u64, now_us: u64) -> bool {
+        let peer = &self.peers[endpoint];
+        planted(Plant::QuestionEachPurge)
+            && peer.record.up()
+            && peer.asking.alone(admitted_us, now_us)
+    }
+
     /// `asks` returns `true` when `endpoint`'s record is up and its question is due at `now_us`. A `true` result starts the endpoint's next cooldown.
     pub(super) fn asks(&mut self, endpoint: usize, now_us: u64) -> bool {
         #[cfg(test)]

@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "b-client-purge-asks-and-ends-where-the-route-left",
-    "reason": "The record holds the two rules with their cases and a control for each wrong form: no question, a purge kept pending at a withheld session, the ending shown as silence, the ending written Acknowledged, the ending placed in the turn's step, a purge ended at any HOLDER, and a purge the driver sends again. LIMITS: every case runs in virtual time over the simulated link and the simulated store; a purge whose admission stands ahead of a datagram that the client accepted asks nothing, which one case holds as a limit; and no case holds a live owner that drops the client's session at one tenure."
+    "reason": "The record holds the two rules with their cases and a control for each wrong form: no question, a purge kept pending at a withheld session, the ending shown as silence, the ending written Acknowledged, the ending placed in the turn's step, a purge ended at any HOLDER, a purge the driver sends again, a question for each purge that waits, and an owner whose HOLDER needs room in its reply ring. LIMITS: every case runs in virtual time over the simulated link and the simulated store; a purge whose admission stands ahead of a datagram that the client accepted asks nothing, which one case holds as a limit; and no case holds a live owner that drops the client's session at one tenure."
   }
 }

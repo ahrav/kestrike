@@ -453,6 +453,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 self.router.waits(endpoint, admitted_us);
                 #[cfg(test)]
                 operation.repeat(&mut self.clients[endpoint]);
+                #[cfg(test)]
+                if self.router.asks_alone(endpoint, admitted_us, now_us) {
+                    self.questions += u64::from(self.clients[endpoint].who_holds());
+                }
             }
             // A put whose next fragment waits for a source slot arms the interval of its endpoint's client.
             if operation.starved() {

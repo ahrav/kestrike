@@ -164,6 +164,8 @@ pub(super) enum Plant {
     RouteEndInTheStep,
     /// The driver resends an INVALIDATE while the original is pending and unheard.
     PurgeSentAgain,
+    QuestionEachPurge,
+    HolderInTheRing,
 }
 
 thread_local! {
