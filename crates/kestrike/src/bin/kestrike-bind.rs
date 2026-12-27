@@ -5905,6 +5905,9 @@ mod tests {
         let runbook = std::fs::read_to_string(runbook).expect("premise: the bind runbook");
         let step = runbook.split_once("\n### Step 3: Bind\n");
         let step = step.expect("premise: the bind runbook's step 3").1;
+        let step = step
+            .split_once("\n### Step ")
+            .map_or(step, |(step, _)| step);
         (words(HELP), words(step))
     }
 

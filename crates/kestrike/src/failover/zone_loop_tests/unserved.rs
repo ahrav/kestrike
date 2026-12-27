@@ -329,16 +329,61 @@ fn the_control_that_reads_a_running_retired_prober_as_silent_reads_quorum_unreac
     );
 }
 
-/// When H2 is lost, H6 still counts as a possible prober while its verdict is unknown. The blocker requires a lost
-/// verdict for the owner H2, even when H6 is lost.
+/// When H2 is lost, H6 still counts as a possible prober while its verdict is unknown.
 #[test]
-fn a_host_read_unknown_counts_as_a_possible_prober_and_an_unknown_owner_as_no_loss() {
+fn a_host_read_unknown_counts_as_a_possible_prober() {
     let prober = stop(&[2], &[6], &[]);
     assert_eq!(prober.tick.part.hosts.verdicts, [4, 1, 0, 1]);
     assert_eq!(row(&prober), (ShardState::Protected, None));
-    let owner = stop(&[6], &[2], &[]);
-    assert_eq!(owner.tick.part.hosts.verdicts, [4, 1, 0, 1]);
-    assert_eq!(row(&owner), (ShardState::Protected, None));
+}
+
+/// The survey reads the silent owner H2 as unknown. With H6 lost, the possible probers of the standby H3 stand in
+/// partition 1 alone; with H6 live they span partitions 0 and 1.
+#[test]
+fn a_silent_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreachable() {
+    let fault = stop(&[6], &[2], &[]);
+    assert_eq!(fault.tick.part.hosts.verdicts, [4, 1, 0, 1]);
+    let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
+    assert_eq!(row(&fault), unreachable);
+    assert_eq!(fault.tick.survey.plan().steps, []);
+    assert!(!fault.wrote, "the blocker writes no store key");
+    let clean = stop(&[], &[2], &[]);
+    assert_eq!(clean.tick.part.hosts.verdicts, [5, 0, 0, 1]);
+    assert_eq!(row(&clean), (ShardState::Protected, None));
+}
+
+/// A silent H2 beside a lost H6 and an answering report source pages `quorum-unreachable` once.
+/// When all report reads fail, the survey classifies standby H3 as unknown, so the `QuorumUnreachable` count stays at zero.
+#[test]
+fn quorum_unreachable_pages_for_a_silent_owner_and_for_no_outage_of_the_report_source() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let at = Blocker::QuorumUnreachable.position();
+    let parts = |mut zone: Stopped| -> Vec<_> { (0..=30).map(|_| zone.tick().part).collect() };
+    let fired = |parts: &[_]| fired_on_parts("quorum-unreachable", parts);
+    let silent = parts(Stopped::new(&[6], &[2], &[], |_| {}));
+    assert!(silent.iter().all(|part| part.flags.reports));
+    assert_eq!((silent[30].blockers[at], fired(&silent)), (1, 1));
+    let dark = parts(Stopped::new(&[6], &[], &[], |fixture| {
+        (fixture.world.faults.reports).extend((1..=6).map(host));
+    }));
+    assert!(dark.iter().all(|part| !part.flags.reports));
+    assert_eq!(dark[30].hosts.verdicts, [0, 0, 0, 6]);
+    assert!(dark.iter().all(|part| part.blockers[at] == 0));
+    assert_eq!(fired(&dark), 0);
+    let unread = parts(Stopped::new(&[6], &[], &[], |fixture| {
+        let mut listing = listing(fixture.hosts, fixture.shards);
+        listing.version += 1;
+        listing.hosts[5].state = DirectoryState::Retired;
+        fixture.listing = Some(listing);
+        fixture.world.faults.reports.insert(host(2));
+    }));
+    assert_eq!(unread[30].hosts.verdicts, [4, 1, 0, 1]);
+    assert!(
+        unread
+            .iter()
+            .all(|part| !part.flags.reports && part.blockers[at] == 0)
+    );
+    assert_eq!(fired(&unread), 0);
 }
 
 #[test]

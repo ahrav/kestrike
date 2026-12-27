@@ -1326,6 +1326,10 @@ pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::look::first as first_look;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use recovery::look::{HeldBack, Unwritten};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixBacklog;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixRefusal;
@@ -1339,7 +1343,7 @@ pub use recovery::{
     load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::{HeldBack, LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
+pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,
