@@ -1642,7 +1642,7 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);
-    let expected: [(Family, (u32, u32)); Family::COUNT - 1] = [
+    let expected: [(Family, (u32, u32)); Family::COUNT - 3] = [
         (
             Family::ShardRecord,
             (
@@ -1743,7 +1743,8 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
 #[test]
 fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions() {
     let current = FormatSet::current();
-    let versioned = (Family::ALL.into_iter()).filter(|family| *family != Family::AttachmentEra);
+    let open = |family: &Family| *family == Family::AttachmentEra || family.loop_rule();
+    let versioned = (Family::ALL.into_iter()).filter(|family| !open(family));
     for family in versioned {
         let mut rows = Family::ALL.map(|at| current.versions(at));
         let row = &mut rows[family.position()];
@@ -1941,7 +1942,7 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
 fn a_target_whose_attachment_era_floor_lies_above_a_present_build_s_era_is_incompatible() {
     use crate::failover::records::{ERA, MIN_ERA};
     let current = FormatSet::current();
-    assert_eq!(Family::ALL[Family::COUNT - 1], Family::AttachmentEra);
+    assert_eq!(Family::ALL[Family::COUNT - 3], Family::AttachmentEra);
     let era = current.versions(Family::AttachmentEra);
     assert_eq!((era.reads, era.writes), ((MIN_ERA, u32::MAX), (ERA, ERA)));
     let with_era = |floor: u32, era: u32| {
