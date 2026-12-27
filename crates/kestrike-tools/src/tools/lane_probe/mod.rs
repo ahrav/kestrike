@@ -22,8 +22,10 @@
 //! the cause and is not the usage. Where its copy of the command's standard error ends inside a
 //! line, it writes one line feed ahead of its own line, so that line holds no byte of the
 //! command's; a run that passes writes no byte of the tool's. The tool sets no limit: the caller
-//! runs it under one, and the tool reads the command's standard error to its end, so a process
-//! that holds that stream open behind the command's exit holds the tool until the limit.
+//! runs it under one. The tool reads the command's standard error until its last writer has closed
+//! it, or a read fails, and then waits for the command's exit, so a process that holds that stream
+//! open behind the command's exit holds the tool for as long, as does a command that closes the
+//! stream and runs on, and the caller's limit is the bound where neither ends.
 //!
 //! `first.rs` reads the line, and `command.rs` starts the command and states the verdict.
 

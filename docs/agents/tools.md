@@ -4222,13 +4222,15 @@ that line cannot be written.
 
 The tool starts `COMMAND` with its own environment, unchanged, through the standard library's own start,
 so a `COMMAND` named without a `/` is searched along the tool's `PATH`; `MAKERS` of
-`crates/kestrike-tools/tests/git_starts.rs` lists that start among those of its kind. It sets no limit:
-its caller runs it under one, and a process that holds the command's standard error open behind the
-command's exit holds the tool until that limit. The `workspace` lane starts it for the four probes of
-the lab guard's lane case, the steps `lab-line`, `lab-refused-flags`, `lab-refused-encoded` and
-`lab-refused-empty` of `scripts/rust-lane.sh`, each under a deadline of one minute; the row of
-`crates/kestrike-tools/src/tools/lane_probe/` under [Rules held twice](#rules-held-twice) states the
-call.
+`crates/kestrike-tools/tests/git_starts.rs` lists that start among those of its kind. It sets no limit of
+its own. It reads the command's standard error until the last writer of that stream has closed it, or a
+read fails, and then waits for the command's exit: a process that holds the stream open behind the
+command's exit holds the tool for as long, and so does a command that closes the stream and runs on. The
+caller runs the tool under a limit, which is the bound where neither ends. The `workspace` lane starts it
+for the four probes of the lab guard's lane case, the steps `lab-line`, `lab-refused-flags`,
+`lab-refused-encoded` and `lab-refused-empty` of `scripts/rust-lane.sh`, each under a deadline of one
+minute; the row of `crates/kestrike-tools/src/tools/lane_probe/` under
+[Rules held twice](#rules-held-twice) states the call.
 
 The cases of `crates/kestrike-tools/tests/lane_probe.rs` start the built tool over commands of `bash`,
 and the unit cases under `tools::lane_probe::` hold the reader of the first line, the reading of a
