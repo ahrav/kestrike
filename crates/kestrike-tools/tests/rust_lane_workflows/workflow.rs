@@ -104,6 +104,7 @@ pub const ADDED_STEPS: [(&str, &[AddedStep]); 1] = [(
             "tsan",
             &[
                 "TSAN_BUILD_MINUTES",
+                "TSAN_BUILD_CELL_MINUTES",
                 "TSAN_RUN_MINUTES",
                 "TSAN_CONTROL_MINUTES",
             ],

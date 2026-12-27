@@ -1187,6 +1187,37 @@ fn capture_triggers() {
     assert!(!p.due(0, true, false));
     assert!(p.due(0, true, true));
 }
+
+#[test]
+fn unchanged_restarts_the_ceiling_and_clears_the_bytes_of_an_idle_policy() {
+    let cfg = config();
+    let mut p = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    assert!(p.due(0, false, false));
+    p.unchanged(700);
+    assert!(!p.due(700, false, false), "the byte count is cleared");
+    assert!(!p.due(700 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(700 + cfg.time_ceiling_ns, false, false),
+        "the ceiling counts from the call"
+    );
+    p.started(2_000).unwrap();
+    p.unchanged(5_000);
+    p.finished();
+    assert!(!p.due(2_000 + cfg.time_ceiling_ns - 1, false, false));
+    assert!(
+        p.due(2_000 + cfg.time_ceiling_ns, false, false),
+        "a call during a pass keeps the ceiling at the pass's start"
+    );
+    p.started(4_000).unwrap();
+    p.changed_bytes(cfg.byte_trigger);
+    p.unchanged(4_500);
+    p.finished();
+    assert!(
+        p.due(4_000, false, false),
+        "a call during a pass keeps the bytes fed during it"
+    );
+}
 #[test]
 fn load_guard_refuses() {
     let a = entry(0, 1, 0);
@@ -1954,7 +1985,13 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     };
     assert_eq!(
         (floor.check_floor(), floor.check_created()),
-        (Ok(()), Err(LayoutRefusal::NoDeltaBlock { units: 16 })),
+        (
+            Ok(()),
+            Err(LayoutRefusal::TooFewDeltaBlocks {
+                units: 16,
+                least: 22
+            })
+        ),
         "premise: the layout stands at its floor"
     );
     let few = Layout { slots: 2, ..floor };
@@ -1971,7 +2008,7 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     ];
     for (name, bound, proves) in rows {
         assert_eq!(
-            bound.check_created().is_ok(),
+            bound.check_floor().is_ok() && delta_blocks(&bound) > 0,
             proves,
             "{name}: premise: {bound:?}"
         );

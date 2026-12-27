@@ -2,18 +2,23 @@
 //! stand-in `bin/java` for the command's encoding rule.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use super::manifest_version;
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+use crate::install_digest::install_digest;
 use crate::json::{self, Value};
 use crate::judge_tlc::command::command;
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::text::Text;
 
 /// `crc32` initializes the register to all ones, applies the reflected polynomial `0xEDB88320`, and
@@ -190,4 +195,73 @@ fn a_java_path_that_utf8_cannot_encode_writes_the_record_and_refuses_the_pins() 
     let ended = identity_through(&scratch, b"j-link");
     assert_eq!((ended.code, ended.err.as_str()), (0, ""));
     assert!(ended.evidence.join("pins.txt").exists());
+}
+
+#[test]
+fn installed_refuses_a_jdk_directory_it_cannot_list_and_a_jar_that_is_no_regular_file() {
+    let scratch = Scratch::new("judge-tlc-installed");
+    let at = |name: &str| scratch.0.join(name);
+    for name in ["verification", "verification/tlc", "jdk"] {
+        directory(&at(name));
+    }
+    fs::write(at("jdk/release"), "21\n").expect("the tree's file is written");
+    fs::write(at("tla.jar"), "a jar\n").expect("the jar is written");
+    symlink("tla.jar", at("linked.jar")).expect("the link is made");
+    let fifo = Command::new("mkfifo").arg(at("fifo.jar")).status();
+    assert!(fifo.expect("mkfifo starts").success(), "the fifo is made");
+    let digest = |tree: &Path| install_digest(tree).expect("the tree digests");
+    let declared = format!(
+        r#"{{"java": {{"install": "{}"}}, "jar": {{"sha256": "{}"}}}}"#,
+        digest(&at("jdk")).sha256(),
+        hexdigest(b"a jar\n")
+    );
+    fs::write(at("verification/tlc/expected.json"), &declared).expect("the registry is written");
+    let ran = |words: &[&str], jar: &str| {
+        let (top, jar) = (scratch.0.clone(), at(jar));
+        let words: Vec<OsString> = words.iter().map(|word| at_or(word, &top)).collect();
+        let (sent, received) = mpsc::channel();
+        thread::spawn(move || {
+            let words = [words, vec!["--jar".into(), jar.into()]].concat();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let limit = Duration::from_secs(60);
+            let code = command(&top, &words, &Environ::new(), limit, &mut out, &mut err);
+            let _ = sent.send((code, String::from_utf8(err).expect("the refusal is UTF-8")));
+        });
+        received
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the command ends inside its bound")
+    };
+    let installed = ["installed", "--jdk", "/jdk"];
+    let identity = ["identity", "--java", "/java", "--evidence", "/evidence"];
+    let passed = (0, String::new());
+    assert_eq!(ran(&installed, "tla.jar"), passed);
+    assert_eq!(ran(&installed, "linked.jar"), passed);
+    let fifo = at("fifo.jar");
+    let refused = (
+        2,
+        format!("judge-tlc: {} is no regular file\n", fifo.display()),
+    );
+    assert_eq!(ran(&installed, "fifo.jar"), refused);
+    assert_eq!(ran(&identity, "fifo.jar"), refused);
+    let closed = at("jdk/closed");
+    directory(&closed);
+    fs::write(closed.join("added"), "unread\n").expect("the added file is written");
+    fs::set_permissions(&closed, Permissions::from_mode(0o311)).expect("the mode is set");
+    let unseen = digest(&at("jdk"));
+    let (code, said) = ran(&installed, "tla.jar");
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).expect("the mode is set");
+    assert!(
+        declared.contains(unseen.sha256()),
+        "the digest alone passes"
+    );
+    assert_eq!(code, 2, "{said}");
+    assert!(said.contains("Permission denied"), "{said}");
+    assert!(said.contains("jdk/closed"), "{said}");
+}
+
+fn at_or(word: &str, top: &Path) -> OsString {
+    match word.strip_prefix('/') {
+        Some(below) => top.join(below).into(),
+        None => word.into(),
+    }
 }

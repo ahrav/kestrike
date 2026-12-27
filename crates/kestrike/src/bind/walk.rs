@@ -2574,10 +2574,20 @@ impl Directory {
     /// The status the kernel reports for `path` relative to this directory,
     /// or the error when it cannot be read.
     pub(super) fn stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
+        self.stat_with(path, 0)
+    }
+
+    /// Like [`stat_of`](Self::stat_of), except that a symbolic link at
+    /// `path` reports its own status.
+    pub(super) fn entry_stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
+        self.stat_with(path, libc::AT_SYMLINK_NOFOLLOW)
+    }
+
+    fn stat_with(&self, path: &CStr, flags: c_int) -> io::Result<libc::stat> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `path` is NUL-terminated and `stat` is writable for one `stat` record.
         let result =
-            unsafe { libc::fstatat(self.as_raw_fd(), path.as_ptr(), stat.as_mut_ptr(), 0) };
+            unsafe { libc::fstatat(self.as_raw_fd(), path.as_ptr(), stat.as_mut_ptr(), flags) };
         if result != 0 {
             return Err(io::Error::last_os_error());
         }

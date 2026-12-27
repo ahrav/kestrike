@@ -37,9 +37,11 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// The route read and the route commands of a replay of an ENI's network
 /// state, in a release and in a failed bind's rollback, run under the
 /// host's route-step lock (`RouteStepLock` in `lock.rs`), which the replay
-/// holds to its return. An implementation starts and waits for no other
-/// replay of that host from the runs it is asked for: that replay would
-/// wait for the lock its caller holds.
+/// holds to its return, and so do the runs of a bind's last capture of an
+/// ENI and the driver writes of that ENI's move. An implementation starts
+/// and waits for no other replay of that host, and for no other bind of
+/// an ENI on it, from the runs and the writes it is asked for: that
+/// replay or bind would wait for the lock its caller holds.
 pub trait Kernel {
     /// # Errors
     ///
@@ -92,12 +94,21 @@ pub trait Kernel {
     /// descriptor closes first. The route commands of a replay run through
     /// this method with the file of the host's route-step lock, so no other
     /// replay of the host makes its route read while one of them still
-    /// writes. An implementation that starts no process runs the program as
-    /// `run` does.
+    /// writes.
+    ///
+    /// An implementation says in a body of its own what its run does with
+    /// `held`. One that starts a process starts the program holding `held`,
+    /// as [`SysfsKernel`] does. One that starts its programs through
+    /// another kernel hands the call to that kernel's `run_holding`, with
+    /// `held`. One that starts no process calls its own `run`. The provided
+    /// body is what an implementation that says nothing gets: it starts no
+    /// program and refuses the call, so an implementation that says nothing
+    /// starts no program without `held`.
     ///
     /// # Errors
     ///
-    /// As [`run`](Self::run).
+    /// As [`run`](Self::run); from the provided body `Unsupported`, in a
+    /// line that names this method.
     fn run_holding(
         &self,
         program: &str,
@@ -105,8 +116,11 @@ pub trait Kernel {
         input: &str,
         held: BorrowedFd<'_>,
     ) -> io::Result<String> {
-        let _ = held;
-        self.run(program, args, input)
+        let _ = (program, args, input, held);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Kernel::run_holding: this implementation does not say how a started program holds the file",
+        ))
     }
 
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
@@ -128,7 +142,8 @@ pub trait Kernel {
     /// a run of `ip` whose standard output the caller judges as a listing
     /// of the kernel's state. Where the implementation captures a run's
     /// standard error, a listing run that ends with status 0 fails where
-    /// `ip` wrote there that the kernel flagged the listing as interrupted.
+    /// `ip` wrote anything there, as it does for a listing the kernel
+    /// flagged as interrupted.
     /// A listing run of `SysfsKernel` also fails where its standard output
     /// is no valid UTF-8, since its caller compares the listing's words.
     /// A run of `ip` that writes is no listing run. `stdout` is the most
@@ -140,7 +155,14 @@ pub trait Kernel {
     /// This is the one listing primitive: [`list`](Self::list),
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
-    /// answers one itself, does so here and in none of the three. The
+    /// answers one itself, does so here and in none of the three. An
+    /// implementation that starts a process for a listing, or wraps one
+    /// that does, overrides or forwards this method as well: with no bound,
+    /// the provided
+    /// primitive starts the program as `start` does, which for the system
+    /// kernel is a run that is no listing run, with neither that run's
+    /// judgment nor the bound on its drop (`Running::listing` in
+    /// `tool.rs`). The
     /// provided primitive serves an implementation that captures no
     /// standard error: with no bound it starts the program as `start`
     /// does, and with one it runs the program through `run_within` once it
@@ -168,7 +190,7 @@ pub trait Kernel {
     /// # Errors
     ///
     /// As [`run`](Self::run), and the implementation's refusal of a
-    /// listing `ip` flagged.
+    /// listing beside which `ip` wrote to its standard error.
     fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         self.start_listing(program, args, None)?
             .feed(input)
@@ -356,7 +378,8 @@ pub trait Fed {
     /// `Other` for a nonzero exit, the error of a write that left the
     /// input short, the implementation's refusal of a run past its
     /// bounds, after which the program's effect on the host is unknown,
-    /// or its refusal of a listing `ip` flagged, for a program started as
+    /// or its refusal of a listing beside which `ip` wrote to its standard
+    /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
@@ -439,9 +462,9 @@ impl Fed for Running {
     /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error,
     /// or the error of a failed read of the tool's output; or, for a
     /// listing run that ends with status 0, `InvalidData` where its
-    /// standard error holds the sentence `ip` prints for a listing the
-    /// kernel flagged as interrupted, and where its standard output is no
-    /// valid UTF-8, and the error of a failed read of
+    /// standard error holds any byte, as the sentence `ip` prints for a
+    /// listing the kernel flagged as interrupted, and where its standard
+    /// output is no valid UTF-8, and the error of a failed read of
     /// its standard error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
@@ -689,6 +712,8 @@ pub struct Host {
     /// namespace's sysfs `dev`.
     #[cfg(test)]
     pub(crate) file_nodes: bool,
+    #[cfg(test)]
+    pub(crate) unwatched: bool,
 }
 
 impl Host {
@@ -703,6 +728,8 @@ impl Host {
             controller: ControllerIdentity::EBS,
             #[cfg(test)]
             file_nodes: false,
+            #[cfg(test)]
+            unwatched: false,
         }
     }
 
@@ -869,7 +896,8 @@ impl Host {
     /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
     /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
+        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES).ok_or(()))
+            .ok()
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
@@ -879,17 +907,65 @@ impl Host {
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
     /// cannot be read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| self.shown_text(entry, ID_BYTES))
+        self.read_instance_and_boot().ok()
     }
 
-    fn instance_and_boot_by(
+    pub(crate) fn read_instance_and_boot(&self) -> Result<(String, String), String> {
+        self.instance_and_boot_by(|entry| {
+            (self.shown_text(entry, ID_BYTES))
+                .map_err(|error| format!("{}: {error}", entry.display()))
+        })
+    }
+
+    pub fn shown_instance(&self) -> Option<String> {
+        let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
+        self.shown_text(&entry, ID_BYTES).ok()
+    }
+
+    fn instance_and_boot_by<E>(
         &self,
-        read: impl Fn(&Path) -> Option<String>,
-    ) -> Option<(String, String)> {
-        Some((
+        read: impl Fn(&Path) -> Result<String, E>,
+    ) -> Result<(String, String), E> {
+        Ok((
             read(&self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
             read(&self.proc.join("sys/kernel/random/boot_id"))?,
         ))
+    }
+
+    /// `meminfo_bytes` returns the value of the `name` field of a procfs `meminfo` text, in bytes. The kernel
+    /// writes a field as `<name>:`, spaces, a decimal count of kibibytes and ` kB`. `meminfo_bytes` returns
+    /// `None` when zero or several lines carry the name, when the line has another form, and when the bytes
+    /// exceed `u64`.
+    pub(crate) fn meminfo_bytes(meminfo: &str, name: &str) -> Option<u64> {
+        let mut values = meminfo
+            .lines()
+            .filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let (value, None) = (values.next()?, values.next()) else {
+            return None;
+        };
+        let count = value.strip_suffix(" kB")?.trim_start_matches(' ');
+        if count.is_empty() || !count.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        count.parse::<u64>().ok()?.checked_mul(1024)
+    }
+
+    /// `available_memory` returns `MemAvailable` in bytes from a procfs `meminfo` entry of at most
+    /// [`STATUS_BYTES`] bytes. Each call reports an estimate at the time of the read; available memory can
+    /// change before allocation.
+    ///
+    /// # Errors
+    ///
+    /// `available_memory` propagates open and read errors. `available_memory` returns `InvalidData` when the
+    /// text exceeds the bound or causes [`meminfo_bytes`](Self::meminfo_bytes) to return `None` for
+    /// `MemAvailable`.
+    pub fn available_memory(&self) -> io::Result<u64> {
+        let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
+            .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
+        Self::meminfo_bytes(&text, "MemAvailable").ok_or_else(|| {
+            unread("meminfo holds no single well-formed MemAvailable line".to_owned())
+        })
     }
 
     /// The host path of `absolute` under [`root`](Self::root).

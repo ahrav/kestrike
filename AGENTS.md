@@ -85,7 +85,7 @@ Beside the section, three rules hold:
   then only the tests for the changed code and `/doc-rigor`, the documentation
   step: a session with no skill of that name reads the change against
   `docs/agents/comments.md` and `docs/agents/writing.md`. Select tests by
-  the crate and module touched, for example
+  the crate and the top directory touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
@@ -97,7 +97,9 @@ Beside the section, three rules hold:
   so read [Cases that read the host sources](docs/agents/ci.md#cases-that-read-the-host-sources) before an edit under `host/`;
   and a change under the trees `batch`, `cell` or `gated` of
   `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
-  callers the change reaches. Run `cargo test --workspace` only when a change
+  callers the change reaches. Read the count of each run: a file's cases often
+  stand under another name, and a filter that matches none ends `ok` with
+  `0 passed`. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
@@ -282,12 +284,14 @@ Beside the section, three rules hold:
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
-  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`,
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan:: reach_paths::`,
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
-  The pre-push hook runs those cases on Linux for the cell's directory, the
-  cases' and the spawner alone. Where it skips them, run the command on the
-  same tree on Linux before pushing.
+  The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the
+  cases' and the spawner. Where it skips them, run the command on the
+  same tree on Linux before pushing. On a host without `/proc`, macOS among
+  them, the hook refuses the push, so run the command, and push, on a Linux
+  host.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
@@ -301,8 +305,8 @@ Beside the section, three rules hold:
   Its cases hold the tool `activation-records` to a table of fixture records,
   to a record an agent signed and to a record with a step ahead absent, and
   read the checkout's own runbook, which must mark one step by its Effect
-  item and hold none of the constructs the reader takes no runbook with
-  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  item and stand in the reader's one strict form
+  (`bash scripts/tool.sh activation-records -h` states it as a table). After a change
   to `runbook.rs` of that directory, also run
   `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
   the readiness word tables cut a step and a field through its `step_span`
@@ -317,8 +321,8 @@ Beside the section, three rules hold:
   states what each reading holds and how a record is brought to a changed
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
   the test target `tools` runs `pinned` on the checkout and is compiled on
-  Linux alone: on another host, `bash scripts/tool.sh record-places pinned`
-  is the check. The `workspace` job's suite holds the case once that job's
+  Linux alone: on another host, run both readings on a Linux host on the
+  same tree. The `workspace` job's suite holds the case once that job's
   workflow is enabled. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and

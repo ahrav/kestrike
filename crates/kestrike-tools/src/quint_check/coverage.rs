@@ -185,6 +185,30 @@ const MUTANTS: &[Planted] = &[
             ),
         )],
     ),
+    (
+        "repeat-from-coverage",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "val answers = blocked(p, pg).contains((k, v))",
+            "val answers = covered(cov.get(t), k, v)",
+        )],
+    ),
+    (
+        "repeat-on-committed-timeout",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "val wrote = succeeded.filter(i =>",
+            "val wrote = results.keys().filter(i =>",
+        )],
+    ),
+    (
+        "repeat-without-acknowledged-write",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,",
+            "live(t), fenced.get(t) == PAGES, answers, tick,",
+        )],
+    ),
 ];
 const MUTANT_SETTINGS: &[&str] = &["fence-unconditional", "invalidate-before-fenced"];
 
@@ -417,7 +441,7 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
         (
             "fencedBeforeFirstFill",
             [
-                first,
+                first.clone(),
                 invalidate(1, 1, 1, 3),
                 fence(2, 0, 4),
                 fence(2, 1, 5),
@@ -425,6 +449,43 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             ]
             .concat(),
             "fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and resident == Set((2, 2, 1))",
+        ),
+        (
+            "repeatRestsOnAcknowledgedWrite",
+            [
+                first.clone(),
+                invalidate(1, 1, 1, 3),
+                steps(&["repeat(1, 1, 1)"]),
+                invalidate(1, 3, 1, 4),
+                steps(&["repeat(1, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "acks == Set({ t: 1, k: 1, v: 1, id: 3 }, { t: 1, k: 3, v: 1, id: 4 }, ",
+                "{ t: 1, k: 1, v: 1, id: 4 }) and nextId == 5 and pages.get(0).sat"
+            ),
+        ),
+        (
+            "repeatBesideSuccessorsFences",
+            [
+                first,
+                steps(&[
+                    "invalidate(1, 3, 1)",
+                    "rejectId(3)",
+                    "replyId(3)",
+                    "saturateId(3)",
+                    "applyId(4)",
+                    "replyId(4)",
+                ]),
+                fence(2, 0, 5),
+                fence(2, 1, 6),
+                steps(&["repeat(1, 1, 1)", "fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "acks == Set({ t: 1, k: 3, v: 1, id: 4 }, { t: 1, k: 1, v: 1, id: 4 }) ",
+                "and fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and nextId == 7"
+            ),
         ),
     ]
 }

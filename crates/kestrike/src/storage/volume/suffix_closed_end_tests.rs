@@ -40,7 +40,7 @@ use crate::failover::takeover::tests::{
     fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, reserve_unbound,
 };
@@ -177,6 +177,8 @@ struct Shown {
     ends: Vec<(u64, u64)>,
     /// The read submissions that held the block at `END`.
     issues: usize,
+    /// The read submissions that held a block of the owner's suffix in `END..BLOCKS`.
+    above: usize,
     /// The device's write commands and the store's write requests behind the start's own tenure.
     wrote: (usize, u64),
     media_kept: bool,
@@ -303,8 +305,7 @@ impl Stage {
         let (read, mut possible) = tenured(&self.records);
         let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let end = (self.owner, END);
-        let certified = certify(&mut client, &mut possible, (&read, own), end);
+        let certified = certify(&mut client, &mut possible, (&read, own), END);
         certified.expect("premise: the owner certifies its suffix");
     }
 
@@ -528,8 +529,11 @@ impl Stage {
             outcome: volume.metadata_outcome(),
             warm: volume.recovery_report().warm,
             droppable: volume.recovery.warm_droppable(),
-            ends: volume.certified().unwrap_or_default(),
+            ends: volume
+                .certified()
+                .map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
             issues: reads_of(control, END),
+            above: (END..BLOCKS).map(|lsn| reads_of(control, lsn)).sum(),
             wrote: (
                 writes(control),
                 restart_tests::writes(&self.records) - requests,
@@ -563,7 +567,7 @@ impl Stage {
             margin: 1,
         };
         let mut client = client(&self.records);
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut client,
             &mut possible,
             (read, own),
@@ -695,6 +699,9 @@ impl Arm {
             State::Unwritten => &unwritten[..],
             _ => rest,
         };
+        if self.behind == Cold {
+            stage.land(START, below);
+        }
         stage.land(END, rest);
         let shown = stage.start(true, (self.at, self.state), self.buffer, Then::Answers);
         let ancestry = shown.manifests[0].4;
@@ -719,7 +726,8 @@ impl Arm {
 
     /// Whether the judged start opened warm without a record of the blocks at or above the end, with `tails` tails
     /// and `closed` closed suffixes in its report. With no suffix behind the owner's, the tail stands on a second
-    /// read of the block at `END`.
+    /// read of the block at `END`. Closing the owner's suffix requires zero read submissions for its blocks in
+    /// `END..BLOCKS`.
     fn opens_without_them(self, (tails, closed): (u32, u32)) -> Result<(), String> {
         let (stage, shown, displaced) = self.judged();
         let publishes = matches!(self.behind, Behind::Warm | Behind::Cold);
@@ -747,6 +755,7 @@ impl Arm {
             && shown.manifests[0] == shown.manifests[1]
             && shown.media_kept
             && (self.behind != Behind::Nothing || shown.issues == 2)
+            && (closed == 0 || shown.above == 0)
             && shown.answers == answers;
         let told = || format!("{self:?}, displaced {displaced:?}: {shown:?}");
         passes.then_some(()).ok_or_else(told)

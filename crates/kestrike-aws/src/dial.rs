@@ -13,6 +13,7 @@ use std::error;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,6 +24,7 @@ use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
+    time,
 };
 
 use crate::wire::Step;
@@ -44,6 +46,7 @@ pub(crate) const RENEW: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 struct Kept {
     answer: Option<Answer>,
+    began: Option<Instant>,
     renewing: bool,
     started: Option<Instant>,
 }
@@ -61,11 +64,16 @@ fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
 
 /// An answer's age starts at `at`. An empty
 /// answer leaves the kept one in place.
-fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], at: Instant) {
+fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], began: Instant, at: Instant) {
     if found.is_empty() {
         return;
     }
-    lock(kept).answer = Some(Answer {
+    let mut kept = lock(kept);
+    if kept.began.is_some_and(|last| began < last) {
+        return;
+    }
+    kept.began = Some(began);
+    kept.answer = Some(Answer {
         target: target.to_owned(),
         at,
         found: found.to_vec(),
@@ -135,27 +143,75 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
 }
 
 #[derive(Debug)]
-struct Drained<T>(T);
+struct Drained<T> {
+    transport: T,
+    probing: Arc<AtomicBool>,
+}
 
 impl<T: Transport> Transport for Drained<T> {
     fn buffers(&mut self) -> &mut dyn Buffers {
-        self.0.buffers()
+        self.transport.buffers()
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
-        self.0.transmit_output(amount, timeout)
+        self.transport.transmit_output(amount, timeout)
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        self.0.await_input(timeout)
+        if self.probing.swap(false, Ordering::Relaxed) {
+            return Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()));
+        }
+        self.transport.await_input(timeout)
     }
 
     fn is_open(&mut self) -> bool {
-        self.0.buffers().input().is_empty() && self.0.is_open()
+        self.transport.buffers().input().is_empty() && self.transport.is_open()
     }
 
     fn is_tls(&self) -> bool {
-        self.0.is_tls()
+        self.transport.is_tls()
+    }
+}
+
+/// `PROBE` bounds a write that the TLS layer still owes when `Whole` asks
+/// it for input.
+const PROBE: Duration = Duration::from_millis(100);
+
+#[derive(Debug)]
+struct Whole<T> {
+    transport: T,
+    probing: Arc<AtomicBool>,
+}
+
+impl<T: Transport> Transport for Whole<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.transport.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.transport.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.transport.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        if !self.transport.is_open() {
+            return false;
+        }
+        let probe = NextTimeout {
+            after: time::Duration::Exact(PROBE),
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+        self.probing.store(true, Ordering::Relaxed);
+        let _ = self.transport.await_input(probe);
+        !self.probing.swap(false, Ordering::Relaxed)
+    }
+
+    fn is_tls(&self) -> bool {
+        self.transport.is_tls()
     }
 }
 
@@ -180,16 +236,23 @@ impl Connector<()> for Dial {
         if details.timeout.after.is_zero() {
             return Err(unsent(Step::Connect, io::ErrorKind::TimedOut));
         }
+        let probing = Arc::new(AtomicBool::new(false));
         let tcp = self
             .tcp
             .connect(details, chained)
             .map_err(|error| mark(Step::Connect, error))?
-            .map(Drained);
+            .map(|transport| Drained {
+                transport,
+                probing: Arc::clone(&probing),
+            });
         let tls = self
             .tls
             .connect(details, tcp)
             .map_err(|error| mark(Step::Handshake, error))?;
-        Ok(tls.map(|transport| Box::new(transport) as Self::Out))
+        Ok(tls.map(|transport| {
+            let whole = Whole { transport, probing };
+            Box::new(whole) as Self::Out
+        }))
     }
 }
 
@@ -244,15 +307,7 @@ impl Resolver for Lookup {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let target = uri
-            .scheme()
-            .zip(uri.authority())
-            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
-            .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
-        let found = match target.parse::<SocketAddr>() {
-            Ok(address) => vec![address],
-            Err(_) => self.found(target, timeout)?,
-        };
+        let found = self.addresses(uri, timeout)?;
         let mut addresses = self.empty();
         for address in config.ip_family().keep_wanted(found.into_iter()) {
             if addresses.try_push(address).is_err() {
@@ -267,7 +322,45 @@ impl Resolver for Lookup {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Shared(pub(crate) Arc<Lookup>);
+
+impl Resolver for Shared {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout)
+    }
+}
+
 impl Lookup {
+    pub(crate) fn kept_for(&self, uri: &Uri, left: Duration) -> Result<(), ureq::Error> {
+        let timeout = NextTimeout {
+            after: time::Duration::Exact(left),
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+        match self.addresses(uri, timeout)?.is_empty() {
+            true => Err(ureq::Error::HostNotFound),
+            false => Ok(()),
+        }
+    }
+
+    fn addresses(&self, uri: &Uri, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
+        let target = uri
+            .scheme()
+            .zip(uri.authority())
+            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
+            .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
+        match target.parse::<SocketAddr>() {
+            Ok(address) => Ok(vec![address]),
+            Err(_) => self.found(target, timeout),
+        }
+    }
+
     fn found(&self, target: String, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
         let taken = {
             let mut kept = lock(&self.kept);
@@ -291,7 +384,6 @@ impl Lookup {
             let renews = matches!(fresh, Some((true, _))) && !kept.renewing && spaced;
             if renews {
                 kept.renewing = true;
-                kept.started = Some(now);
             }
             fresh.map(|(_, found)| (renews, found))
         };
@@ -314,8 +406,14 @@ impl Lookup {
         let (resolve, now) = (self.resolve, self.now);
         let _ = self.helpers.run(move || {
             let renewing = renewing;
+            let began = {
+                let mut kept = lock(&renewing.0);
+                let began = now();
+                kept.started = Some(began);
+                began
+            };
             if let Ok(found) = resolve(&target) {
-                keep(&renewing.0, &target, &found, now());
+                keep(&renewing.0, &target, &found, began, now());
             }
         });
     }
@@ -331,9 +429,10 @@ impl Lookup {
         let lost = |kind| unsent(Step::Lookup, kind);
         self.helpers
             .run(move || {
+                let began = now();
                 let answer = resolve(&target);
                 if let Ok(found) = &answer {
-                    keep(&kept, &target, found, now());
+                    keep(&kept, &target, found, began, now());
                 }
                 let _ = sender.send(answer);
             })

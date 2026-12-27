@@ -155,6 +155,7 @@ pub(crate) fn catalog() -> Vec<Entry> {
         Entry::new("slot-moved", Config::slot_moved(1)),
         Entry::new("standby-loss", Config::standby_loss(1)),
         Entry::new("standby-silent", Config::standby_silent(1)),
+        Entry::new("held-ring", Config::held_ring(1)),
         Entry::new("double-loss", Config::double_loss(1)),
         Entry::new("partition-repair", Config::partition_repair(1)),
         Entry::new(

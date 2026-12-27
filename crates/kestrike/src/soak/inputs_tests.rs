@@ -7,6 +7,8 @@ use super::{
 
 const OFF: Given<bool> = default(false);
 
+const REVISION: &str = "0123456789abcdef0123456789abcdef01234567-dirty";
+
 const fn default<T: Copy>(value: T) -> Given<T> {
     Given {
         value,
@@ -233,7 +235,11 @@ fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values(
         "KESTRIKE_N_RETRY the `N_retry` count of the serving bounds, from 1 to 4,294,967,295.",
         "KESTRIKE_REPORT_PERIOD_US the period between Report submissions, 1 or more microseconds.",
         "KESTRIKE_CLOCK_ERROR_US the serving clock's error bound, 0 or more microseconds.",
-        "KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission, in microseconds above the period plus `T_REPORT` plus the clock error.",
+        "KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission, in microseconds above the larger of the period and `T_REPORT`, plus `T_REPORT` plus the clock error.",
+        "One Report is pending at a time, so a Report that takes longer than the period delays the next submission until it completes.",
+        "The bound assumes each Report reaches certification within `T_REPORT`, the next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the clock error stays within `KESTRIKE_CLOCK_ERROR_US`.",
+        "A scheduling stall of arbitrary length delays a submission past that point, and the window can then close between two Reports that each meet their deadline.",
+        "The bound leaves no room for the run's own turn between a Report's completion and the next submission, for a full device queue, or for a refused submit, which waits one more period: choose a window above the bound by more than those.",
         "under which no run on a device has measured a soak pass, from the gated owner case",
         "`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.",
     ] {
@@ -299,10 +305,11 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
         };
         Some(value.to_owned())
     };
-    let taken = InForce::soak(default(60), stated(9), OFF, given);
+    let taken = InForce::soak(Some(REVISION), default(60), stated(9), OFF, given);
     assert_eq!(
         taken.receipt_line(),
         "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"revision\": \"0123456789abcdef0123456789abcdef01234567-dirty\", \
          \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
          \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
          \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": false, \"given\": false}, \
@@ -315,7 +322,7 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
          \"KESTRIKE_REPORT_PERIOD_US\": {\"value\": 100, \"given\": true}, \
          \"KESTRIKE_CLOCK_ERROR_US\": {\"value\": 0, \"given\": true}}}\n"
     );
-    let taken = InForce::soak(stated(7), default(1), stated(true), |_| None);
+    let taken = InForce::soak(None, stated(7), default(1), stated(true), |_| None);
     assert_eq!(
         taken.to_string(),
         "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=on (given)"
@@ -341,5 +348,86 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
             ),
             "{value:?}"
         );
+    }
+}
+
+#[test]
+fn the_receipt_s_inputs_line_names_the_build_by_the_word_that_version_prints_for_it() {
+    for (revision, word) in [(Some(REVISION), REVISION), (None, "unrecorded")] {
+        assert_eq!(
+            crate::version::text("kestrike-soak", revision, &[]),
+            format!("kestrike-soak {word}\n"),
+            "premise: the answer to --version of a build whose command gave {revision:?}"
+        );
+        let line = InForce::soak(revision, default(60), default(1), OFF, |_| None).receipt_line();
+        assert!(
+            line.starts_with(&format!(
+                "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"soak\", \
+                 \"revision\": \"{word}\", \"KESTRIKE_SOAK_SECONDS\": "
+            )),
+            "the line of a build whose command gave {revision:?}: {line}"
+        );
+    }
+    let quoted = InForce::soak(
+        Some("a\", \"mode\": \"b"),
+        default(60),
+        default(1),
+        OFF,
+        |_| None,
+    );
+    let line = quoted.receipt_line();
+    assert!(
+        line.contains("\"revision\": \"a\\\", \\\"mode\\\": \\\"b\", \"KESTRIKE_SOAK_SECONDS\": "),
+        "a text outside the revision's form stands as one JSON string: {line}"
+    );
+    assert_eq!(line.matches("\"mode\": ").count(), 1, "{line}");
+}
+
+#[test]
+fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_lifecycle_line() {
+    use super::super::{SMOKE, SMOKE_BOUND, Witnesses};
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (mebibytes, body) = (SMOKE_BOUND.raw_bytes >> 20, SMOKE.body_cap);
+    assert_eq!(
+        (mebibytes << 20, body % 1000),
+        (SMOKE_BOUND.raw_bytes, 0),
+        "premise: the span is whole mebibytes and the body cap whole thousands"
+    );
+    const AT_THE_CLOSE: &str =
+        "a_report_basis_close_ends_an_aged_fill_whose_queued_successes_it_collects_with_no_failure";
+    assert_eq!(
+        include_str!("reach_tests.rs")
+            .matches(&format!("fn {AT_THE_CLOSE}() {{"))
+            .count(),
+        1,
+        "premise: `reach_tests.rs` holds the case of a close that ends a fill older than its patience with no failure"
+    );
+    assert!(
+        !whole.contains("each fill ended"),
+        "a pass holds a fill that the close ended unpublished at twice its patience (`{AT_THE_CLOSE}` of \
+         `reach_tests.rs`), so the help bounds the fills a run published and no other"
+    );
+    let seconds = SMOKE.patience.as_secs();
+    let span = format!(
+        "A run's storage spans the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 \
+         bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, \
+         inside that span or behind it, and of its speed only that each fill the run published took at most \
+         {seconds} seconds and that each read had ended by the first poll behind its {seconds} seconds.",
+        SMOKE.keys,
+        body / 1000,
+    );
+    assert_eq!(whole.matches(&span).count(), 1, "{span}");
+    let shown = format!("{:?}", Witnesses::default());
+    let fields = shown
+        .strip_prefix("Witnesses { ")
+        .and_then(|rest| rest.strip_suffix(" }"))
+        .unwrap_or_else(|| panic!("the witnesses print as a struct: {shown}"));
+    let names: Vec<&str> = fields
+        .split(", ")
+        .map(|field| field.strip_suffix(": false").unwrap_or(field))
+        .collect();
+    assert_eq!(names.len(), 5, "the help counts five marks: {names:?}");
+    for name in names {
+        assert_eq!(whole.matches(&format!("`{name}`: ")).count(), 1, "{name}");
     }
 }

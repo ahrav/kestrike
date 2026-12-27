@@ -94,6 +94,8 @@
 //!     unwind of the caller's code inside the wait.
 //!   - The admission closure of a single-reach fencer, called or not: at each release of the fencer by
 //!     `recover` and by `stand_by`, and behind an unwind of the caller's code inside the wait.
+//!     When `unserved` returns `Some(fault)`, `incarnate` drops the uncalled admission closure from
+//!     [`incarnation::Single`] through `unsequenced`. `begin` and `standby` also discard it through `unsequenced`.
 //!     [`fencer::Fencer::release`] contains nothing itself: a fencer that another caller releases or drops
 //!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
 //!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
@@ -144,6 +146,7 @@ pub mod supervise;
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
+pub mod time_namespace;
 
 pub use agent::Agent;
 pub use duties::Duties;
@@ -151,12 +154,12 @@ pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 #[cfg(kestrike_lab)]
 pub use gate::LabQualification;
-pub use incarnation::{Incarnated, incarnate};
+pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over,
+    Acquired, Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, hand_over,
     held_load_status, held_status, recover, role, stand_by, survey,
 };
 pub use renewal::Renewal;
@@ -168,6 +171,10 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
+mod agent_hosts_tests;
+#[cfg(test)]
+mod agent_restart_tests;
+#[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
@@ -178,7 +185,7 @@ mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
-mod recover_reach_tests;
+pub(crate) mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

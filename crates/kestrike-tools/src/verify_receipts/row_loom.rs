@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
-use super::evidence::{named, opened, read_open};
+use super::evidence::recorded;
 use super::fault::Fault;
 use super::pointer_links::{Selection, record, texts};
 use super::row::{Arm, Run, Verdict};
@@ -18,6 +18,7 @@ use super::row_workspace::{
 };
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
+use crate::python::hexdigest;
 use crate::tools::cargo_config::{LIMIT, merged};
 use crate::tools::weaken_orderings::{TERM, loom_entries};
 
@@ -31,7 +32,6 @@ pub(super) const LOOM: &str = "loom";
 const LOOM_VARIABLE_PREFIX: &str = "LOOM_";
 const LANE_ENVIRONMENT_RECORD: &str = "loom-env.txt";
 const LOOM_PIN_LINE: &str = "- loom v";
-const RECORD_LIMIT: u64 = 1 << 16;
 const BEHIND_THE_LANE: &str = "no verdict on the lane's run, whose Cargo configuration differs behind its steps from the one read ahead of them";
 const HOSTED_STEPS: [&str; 2] = [
     "exec timeout --kill-after=60s 90m bash scripts/rust-lane.sh loom \"$1\"",
@@ -97,13 +97,6 @@ pub(super) fn library<'a>(
             "{} packages of {INVENTORY} list the target {target} of the Loom module {module}, not one",
             packages.len()
         )),
-    }
-}
-
-fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &named(evidence, name), RECORD_LIMIT).map(Some),
-        None => Ok(None),
     }
 }
 
@@ -214,16 +207,28 @@ impl Arm for Loom {
             return Err(unstated(why));
         };
         let kept = recorded(evidence, LANE_ENVIRONMENT_RECORD)?;
-        match kept.map(|kept| kept.is_empty()) {
-            Some(true) => {}
-            Some(false) => {
-                let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
-                return Err(unstated(why));
-            }
-            None => {
+        let bound =
+            held(receipt, "inputs").and_then(|inputs| held(inputs, LANE_ENVIRONMENT_RECORD));
+        let kept = match (kept, bound) {
+            (None, _) => {
                 let why = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
                 return Err(unstated(why));
             }
+            (Some(_), None) => {
+                let why = "the lane's receipt binds no digest of loom-env.txt, so the record that the evidence holds is none that the receipt's run is held to";
+                return Err(unstated(why));
+            }
+            (Some(kept), Some(bound)) => match bound {
+                Value::String(digest) if *digest == hexdigest(&kept).as_str() => kept,
+                _ => {
+                    let why = "loom-env.txt is not the file whose digest the lane's receipt binds: the record changed behind the receipt";
+                    return Err(unstated(why));
+                }
+            },
+        };
+        if !kept.is_empty() {
+            let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
+            return Err(unstated(why));
         }
         let cargo = match clean_tree {
             true => ", and none in Cargo's env table ahead of and behind the lane's steps",

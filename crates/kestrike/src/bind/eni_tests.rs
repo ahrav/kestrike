@@ -3,6 +3,7 @@
 use std::fs;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
@@ -1511,6 +1512,37 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     assert_eq!(
         *kernel.events.borrow(),
         ["feed -4", "feed -6", "finish -4", "finish -6"]
+    );
+}
+
+/// A kernel that does not say how a program it starts holds a file runs
+/// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
+/// the fake kernel and keeps the trait's body for that method: asked for a
+/// route batch with an open file, it answers `Unsupported` in a line that
+/// names the method, starts, feeds and finishes no program, and the fake
+/// kernel runs no command line.
+#[test]
+fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_and_runs_nothing() {
+    let fixture = Fixture::new(512);
+    let fake = FakeKernel::new(&fixture.host);
+    let kernel = Ordered {
+        kernel: &fake,
+        events: std::cell::RefCell::default(),
+    };
+    let held = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
+    let batch = "route replace 10.0.2.0/24 dev if6\n";
+    let told = |error: std::io::Error| {
+        let named = error.to_string().contains("Kernel::run_holding");
+        (error.kind(), named)
+    };
+    let answer = (kernel.run_holding("ip", &["-batch", "-"], batch, held.as_fd())).map_err(told);
+    let (started, ran) = (fake.starts.borrow().len(), fake.runs.borrow().len());
+    let noted = kernel.events.borrow().len();
+    assert_eq!(
+        (answer, started, ran, noted),
+        (Err((std::io::ErrorKind::Unsupported, true)), 0, 0, 0),
+        "(the answer, as its kind and whether its line names the method; the programs the fake kernel \
+         started; the command lines it ran; the feeds and finishes noted)"
     );
 }
 

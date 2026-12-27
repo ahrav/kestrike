@@ -154,9 +154,8 @@ impl VolumeSpec {
 
     /// Whether a volume of this spec holds `layout`:
     /// `Layout::check_created_on` admits it for the spec's units, so the
-    /// layout meets the rule the zone configuration holds its replacement
-    /// layout to and leaves the volume two payload units or more, the
-    /// fewest a validated volume holds.
+    /// layout meets LAYOUT-CREATED and leaves the volume two payload units
+    /// or more, the fewest a validated volume holds.
     fn holds(&self, layout: &Layout) -> bool {
         self.check(layout).is_ok()
     }
@@ -199,9 +198,8 @@ pub struct VolumeActions<W, C = SystemClock> {
 impl<W: Wire, C: Clock> VolumeActions<W, C> {
     /// The adapter of the zone `bounds` configures, creating volumes of
     /// `spec`. `None` when `client` signs for another service or a region
-    /// outside the zone's name, when `spec` falls outside the `io2` ranges
-    /// its fields state, or when a volume of `spec` does not hold the zone's
-    /// replacement layout as `holds` states. Construction checks these
+    /// outside the zone's name, or when `spec` falls outside the `io2` ranges
+    /// its fields state. Construction checks these
     /// offline; EC2 checks the account's zone and the key's permissions
     /// when it answers a create.
     ///
@@ -220,7 +218,7 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
                 suffix.len() == 1 && suffix.bytes().all(|byte| byte.is_ascii_lowercase())
             });
         let admitted = serves(&client, &config.name) && standard;
-        (admitted && spec.valid() && spec.holds(&config.replacement)).then(|| Self {
+        (admitted && spec.valid()).then(|| Self {
             client,
             zone: config.name.clone(),
             spec,
@@ -376,7 +374,8 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// `read_volume` also returns `Unlisted` when `capacity` rejects the
     /// row's `size` or `stated_layout` rejects the row's `tagSet`.
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
-        one_volume(&mut self.client, &volume, listed_layout)
+        let deadline = self.client.deadline_from_now();
+        one_volume(&mut self.client, &volume, deadline, listed_layout)
     }
 }
 

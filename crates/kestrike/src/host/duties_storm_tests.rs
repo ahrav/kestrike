@@ -853,7 +853,7 @@ struct Told {
 
 #[test]
 fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command() {
-    let unit = crate::storage::warm_sim::PREFIX + 20;
+    let unit = crate::storage::warm_sim::prefix() + 20;
     let under = |write_join: u32| {
         let _staged = staged(4, write_join);
         crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));

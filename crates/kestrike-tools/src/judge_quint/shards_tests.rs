@@ -3,11 +3,11 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::cases::Reads;
-use super::derive_tests::{Built, Made, built, cases, row};
+use super::derive_tests::{Built, GITHUB, Made, cases, joined, run_of};
 use super::models::{model_digests, model_files};
 use super::readers::read_json;
 use super::registry::{Pinned, shard_cases};
-use super::run::{Run, shard_run};
+use super::run::Run;
 use super::shards::{Selection, joined_by, judge_shards, shard_manifest, shard_pins};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
@@ -29,10 +29,10 @@ struct Join {
 
 impl Join {
     fn new() -> Self {
-        let built = built(row("a credited join of a github run"));
-        let run =
-            shard_run(Some(&Text::from("42")), Some(&Text::from("3")), None).expect("a GitHub run");
-        Self { built, run }
+        Self {
+            built: joined(GITHUB),
+            run: run_of(GITHUB),
+        }
     }
 
     fn evidence(&self) -> PathBuf {
