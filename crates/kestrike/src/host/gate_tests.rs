@@ -520,25 +520,9 @@ fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate
         },
         ..endpoint_on(&wire, &receive, owner_end)
     };
-    let mut budget = EngineBudget::new(1 << 26);
-    let link = crate::host::link::Link::default();
-    let owner = inline(|| {
-        bring_up(
-            (&gate, &Source::INITIAL),
-            tenure,
-            attachment(&storage, EBS.table_depth),
-            forty,
-            &mut budget,
-            None,
-            &round,
-            unread(&link),
-        )
-    })
-    .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit));
-    assert_eq!(
-        (owner.readiness(), residents(&storage)),
-        (Readiness::Live, 32)
-    );
+    let attached = attachment(&storage, EBS.table_depth);
+    let owner = brought_up(&gate, tenure, attached, forty, &round);
+    assert_eq!(residents(&storage), 32);
 
     client.borrow_mut().session(turn.get() * 100);
     let stop = AtomicBool::new(false);
@@ -614,12 +598,14 @@ fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate
 /// and `max_transfer` bytes, ends with `refusal` ahead of the volume's attach: the driver comes back, the device
 /// took no command past the fencer's sequence, and the budget and the storage stand as they were. The refusal
 /// took nothing of the storage: it then starts under `admitting` over a device whose queue and largest transfer
-/// are the composition's own depth and read buffer.
+/// are the composition's own depth and read buffer. A start-up the serving gate admits panics with
+/// `unexpected_success`, the caller's words for it.
 fn refused_before_the_attach(
     (storage, arena, depth): (&Storage<TestPlatform>, &BufferArena<TestPlatform>, u16),
     (queue_depth, max_transfer): (u32, u32),
     refusal: ShapeRefusal,
     admitting: &HostGate,
+    unexpected_success: &str,
 ) {
     let gate = HostGate::serving();
     let wire = Wire::new();
@@ -642,7 +628,7 @@ fn refused_before_the_attach(
         Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
-        panic!("the start-up passed the shape's admission");
+        panic!("{unexpected_success}");
     };
     assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
@@ -691,7 +677,13 @@ fn a_device_whose_queue_grants_fewer_commands_than_the_table_is_refused_before_t
         queue_depth: 39,
     });
     let composed = (&storage_of(EBS), &arena(262_144, 262_144), EBS.table_depth);
-    refused_before_the_attach(composed, (39, 262_144), refusal, &HostGate::serving());
+    refused_before_the_attach(
+        composed,
+        (39, 262_144),
+        refusal,
+        &HostGate::serving(),
+        "the start-up passed the shape's admission",
+    );
 }
 
 #[test]
@@ -707,7 +699,13 @@ fn a_device_whose_queue_grants_fewer_commands_than_the_selected_table_is_refused
         &arena(131_072, 131_072),
         shape.table_depth,
     );
-    refused_before_the_attach(composed, (20, 131_072), refusal, &HostGate::serving());
+    refused_before_the_attach(
+        composed,
+        (20, 131_072),
+        refusal,
+        &HostGate::serving(),
+        "the start-up passed the shape's admission",
+    );
 }
 
 #[test]
@@ -717,7 +715,13 @@ fn a_grant_whose_buffer_is_below_the_record_chunk_is_refused_before_the_attach()
         chunk: CHUNK,
     };
     let composed = (&storage_of(EBS), &arena(262_144, 262_144), EBS.table_depth);
-    refused_before_the_attach(composed, (40, 4096), refusal, &HostGate::serving());
+    refused_before_the_attach(
+        composed,
+        (40, 4096),
+        refusal,
+        &HostGate::serving(),
+        "the start-up passed the shape's admission",
+    );
 }
 
 #[test]
@@ -958,74 +962,20 @@ fn a_composition_of_eight_read_operations_is_refused_under_the_serving_gate_at_i
         table_depth: 16,
         ..EBS
     };
-    let gate = HostGate::serving();
-    let arena = arena(eight.buffer_bytes, eight.buffer_bytes);
     let storage = storage_of(eight);
-    let wire = Wire::new();
-    let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
-
-    let registry = shared_table(Vec::new());
-    let (disk, control) = device(&registry, u32::from(eight.table_depth), eight.buffer_bytes);
-    let clock = Driving::new(&control, []);
-    let tenure = acquired(&gate, disk, &arena, &clock);
-    let issued = |control: &SimControl| {
-        control.accepted(Operation::Read) + control.accepted(Operation::Write)
-    };
-    let (sequence, medium) = (commands(&registry), issued(&control));
-    let started = start_up(
-        &gate,
-        tenure,
-        attachment(&storage, eight.table_depth),
-        endpoint(&wire, &receive),
-        &mut budget,
-        None,
-    );
-    let Err(unbrought) = started else {
-        panic!("a composition of eight read operations started under the serving gate");
-    };
-    let departs = ShapeRefusal::Departs {
+    let arena = arena(eight.buffer_bytes, eight.buffer_bytes);
+    let refusal = ShapeRefusal::Departs {
         member: ShapeMember::ReadOps,
         held: 8,
         shape: 40,
     };
-    assert_eq!(
-        unbrought.exit,
-        Exit::Fault(format!("attach shape: {departs:?}"))
+    refused_before_the_attach(
+        (&storage, &arena, eight.table_depth),
+        (u32::from(eight.table_depth), eight.buffer_bytes),
+        refusal,
+        &HostGate::qualified(),
+        "a composition of eight read operations started under the serving gate",
     );
-    assert!(
-        matches!(unbrought.custody, Custody::Driver { .. }),
-        "the driver comes back"
-    );
-    assert_eq!(
-        (commands(&registry), issued(&control)),
-        (sequence, medium),
-        "no device command after the sequence's"
-    );
-    assert_eq!(budget.used(), 0);
-    assert!(!storage.is_issued(), "the storage's facade is not issued");
-    drop(release(unbrought.custody, &control));
-
-    let fixture = HostGate::qualified();
-    let registry = shared_table(Vec::new());
-    let (disk, control) = device(&registry, u32::from(eight.table_depth), eight.buffer_bytes);
-    let clock = Driving::new(&control, []);
-    let tenure = acquired(&fixture, disk, &arena, &clock);
-    let started = start_up(
-        &fixture,
-        tenure,
-        attachment(&storage, eight.table_depth),
-        endpoint(&wire, &receive),
-        &mut budget,
-        None,
-    );
-    let owner = started.unwrap_or_else(|unbrought| {
-        panic!(
-            "the refused storage ended {:?} under the fixture gate",
-            unbrought.exit
-        )
-    });
-    drop(release(Custody::Owner(Box::new(owner)), &control));
 }
 
 #[test]

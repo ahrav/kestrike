@@ -5081,8 +5081,8 @@ fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_40() {
 /// The rights of a key and the ledger's capacity are held to the read operations of the shape the run serves
 /// under. A ledger of 16 entries at a pressure of 4 holds the 13 entries of the shape a 131,072 grant selects
 /// and not the 45 of the `ebs` shape. The checks ahead of the first build hold the ledger to the 8 read operations
-/// of the shape that holds the fewest and pass it, so a first build under the `ebs` shape refuses no ledger of
-/// the shape the grant then selects.
+/// of the shape that holds the fewest and pass it, and the shipped build under the `ebs` shape builds its storage,
+/// so neither refuses a ledger of the shape the grant then selects.
 #[test]
 fn a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_072_grant_selects_and_refused_under_the_ebs_shape()
  {
@@ -5100,6 +5100,11 @@ fn a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_0
                 Ok(()),
                 "the checks ahead of the first build hold the ledger to no bound of the `ebs` shape"
             );
+            let mut shipped = storage(&config, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
+                .unwrap_or_else(|refused| {
+                    panic!("the shipped build under the `ebs` shape refused the ledger: {refused}")
+                });
+            assert_eq!(drain(&mut shipped), Ok(()));
             let grant = (QUEUE_ENTRIES, 131_072);
             let (storage, mut steps) =
                 first_steps("scripted:soak-ledger-smaller-shape", &[grant, grant]);
