@@ -238,8 +238,9 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Step, closed_by_takeover, complete_loss, created, exit_admits, flip_awaits, listed_layout,
-    names_other_spare, next_generation, pending, resumes, stated, unfenced_exit, unissuable,
+    Step, closed_by_takeover, complete_loss, created, exit_admits, flip_awaits, flips,
+    listed_layout, names_other_spare, next_generation, pending, resumes, stated, unfenced_exit,
+    unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
@@ -370,7 +371,7 @@ pub(crate) type Stages = BTreeMap<Shard, Stage>;
 /// `staged` identifies the loss stage by the request and attempt of a pending, unheld receipt that records its
 /// attempt's spare as created.
 fn staged(records: &ShardRecords) -> Option<(Request, u32)> {
-    let receipt = pending(records).filter(|receipt| !receipt.held)?;
+    let receipt = flips(records).filter(|receipt| !receipt.held)?;
     let staged = matches!(receipt.phase, Phase::Created(_)) || receipt.cause != Cause::Loss;
     staged.then_some((receipt.request, receipt.attempt))
 }
@@ -505,6 +506,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // NAME-UNDER-NAMED-SHARD
         if let Err(refused) = nameable(&records.active, shard) {
             return (self.failed(refused), None);
+        }
+        if record.reach != Reach::Shared {
+            return self.succeed(gate, tick, records, budget);
         }
         let judged = records.judgement;
         let others = judged.others;
@@ -1437,7 +1441,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut admitted = Vec::new();
         for held in &view.shards {
             let records = held.records.as_ref().ok().and_then(Option::as_ref);
-            let Some(receipt) = records.and_then(pending) else {
+            let Some(receipt) = records.and_then(flips) else {
                 continue;
             };
             if self.keep_refusal(held.shard, receipt, provider) {
@@ -1905,7 +1909,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Some(held) = records(tick.view, view.shard) else {
                 continue;
             };
-            let Some(receipt) = pending(held) else {
+            let Some(receipt) = flips(held) else {
                 continue;
             };
             let kept = (receipt.request, receipt.attempt);
@@ -2070,7 +2074,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.displaced.remove(&(shard, volume));
             }
             Err(error) => {
-                self.displaced.insert((shard, volume), Some(self.actuated));
+                match error {
+                    ReconcileError::ForeignVolume => self.displaced.remove(&(shard, volume)),
+                    _ => (self.displaced).insert((shard, volume), Some(self.actuated)),
+                };
                 self.failed(error);
             }
         }
