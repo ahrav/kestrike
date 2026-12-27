@@ -234,9 +234,10 @@ fn ending(control: bool, planted: bool, credit: Verdict) -> Option<Failure> {
         _ if control && !planted => unmet(End::Done, false),
         Verdict::Pass if control => unmet(End::Done, true),
         Verdict::Pass => None,
-        Verdict::Fail(rule, _) if rule == hosts::DISPLACED_WITNESS => {
-            Some(Failure::Violation(Obligation::Contain, DISPLACED_WITNESS))
-        }
+        Verdict::Fail(rule, _) if rule == hosts::DISPLACED_WITNESS => Some(Failure::Violation(
+            Obligation::Contain,
+            rule!(DISPLACED_WITNESS),
+        )),
         Verdict::Fail(rule, _) | Verdict::Inconclusive(rule) | Verdict::Unrun(rule) => {
             Some(Failure::Unsuccessful(rule))
         }

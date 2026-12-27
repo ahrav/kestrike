@@ -438,6 +438,7 @@
           "tests": [
             "failover::report::form_tests::a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them",
             "failover::report::form_tests::a_schema_9_entry_refuses_what_schema_10_adds",
+            "failover::report::form_tests::a_schema_9_entry_with_the_check_window_reads_whole_and_names_the_label",
             "failover::report::form_tests::an_ended_exit_decodes_in_one_form_alone",
             "failover::report::form_tests::a_held_restart_s_entry_keeps_its_kind_beside_an_ended_exit",
             "failover::report::form_tests::a_schema_10_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknown",
@@ -498,6 +499,7 @@
             "host::link::tests::the_link_s_label_tables_and_status_length_change_only_with_its_version",
             "failover::report::tests::the_label_tables_and_the_wire_table_change_only_with_the_schema",
             "failover::report::status::tests::the_status_s_label_tables_and_wire_table_change_only_with_its_schema",
+            "failover::report::tests::each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this_build_reads",
             "failover::rollout::tests::sweep::the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard",
             "failover::zone_loop::tests::deploy::a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_ended_exit_of_its_tenure",
             "failover::add_spare_tests::an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_with_no_shard_write",
@@ -1879,6 +1881,11 @@
             "failover::rollout::tests::own_build::a_target_that_writes_a_coverage_page_this_build_cannot_read_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::a_target_whose_attachment_era_lies_below_this_build_s_floor_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::control_a_row_taken_out_admits_the_target_that_this_row_alone_refuses",
+            "failover::rollout::tests::rule_rows::two_host_builds_of_which_one_s_wait_does_not_cover_the_other_s_window_are_refused_in_both_roles",
+            "failover::rollout::tests::rule_rows::the_window_ceiling_and_the_generation_wait_stand_beside_their_version",
+            "failover::rollout::tests::rule_rows::the_wave_grade_s_answers_stand_beside_its_version",
+            "failover::rollout::tests::landed::a_rule_number_that_moved_with_no_recorded_break_is_reported",
+            "failover::rollout::tests::rule_rows::control_the_generation_wait_s_row_taken_out_admits_each_pair_that_this_row_alone_refuses",
             "failover::rollout::tests::own_build::control_own_build_unread_fails_the_own_build_scenario",
             "failover::rollout::tests::rules::each_basic_evidence_clause_keeps_the_first_action_unreleased",
             "failover::rollout::tests::rules::each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_that_finds_it_cleared",
@@ -3667,6 +3674,7 @@
             "failover::zone_loop::tests::successor::an_owner_s_second_return_keeps_the_bound_of_the_standby_s_silence",
             "failover::zone_loop::tests::successor::a_lost_owner_s_live_standby_that_states_no_nomination_reads_stalled_past_the_bound",
             "failover::zone_loop::tests::successor::a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_wait_anew",
+            "failover::zone_loop::tests::successor::a_survey_that_leaves_the_shard_s_records_unread_ends_the_wait_by_its_hosts",
             "failover::zone_loop::tests::successor::an_ended_attach_of_the_owner_ends_the_wait",
             "failover::zone_loop::tests::successor::a_retired_owner_whose_host_still_reports_starts_no_wait",
             "failover::zone_loop::tests::successor::a_standby_slow_by_one_retry_states_its_nomination_inside_the_bound",
@@ -3994,6 +4002,9 @@
             "host::agent::tests::probe_requests_go_only_to_probers_outside_the_suspects_partition",
             "host::agent::tests::requests_spread_over_partitions_before_a_second_prober_of_one",
             "host::agent::tests::successive_requests_ask_every_partition_when_more_than_max_probers_are_placed",
+            "host::agent::tests::requests_beside_two_kept_probers_still_ask_every_other_host",
+            "host::agent::tests::a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_each_of_two_partitions",
+            "host::agent::tests::a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind",
             "host::agent::tests::the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case",
             "host::agent::tests::the_control_that_credits_an_early_end_s_entry_reads_its_owned_role_produced",
             "host::agent::tests::the_control_that_skips_revalidation_fails_the_self_suspicion_scenario",
@@ -4463,6 +4474,7 @@
             "host::first_end_tests::a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads",
             "host::first_end_tests::a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_exited",
             "host::first_end_tests::a_restart_s_first_write_meets_a_fault_of_every_write",
+            "host::first_end_tests::a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_parks_unheld_and_sends_no_register_or_acquire",
             "host::first_end_tests::resume::a_first_start_that_ended_between_its_bump_and_its_acquire_opens_and_serves_at_the_next_start",
             "host::first_end_tests::resume::a_first_start_that_ended_between_its_bump_and_its_acquire_opens_at_32_coverage_pages",
             "host::first_end_tests::resume::a_page_read_of_the_resume_that_fails_over_a_usable_client_parks_unheld_with_the_bare_restart_s_refusal_and_status",
@@ -8530,6 +8542,7 @@
             "storage::store_tests::a_batched_log_write_that_unwinds_withdraws_the_client",
             "storage::store_tests::a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_write_returns_none",
             "storage::store_tests::a_create_commits_only_a_format_at_or_below_the_create_ceiling",
+            "storage::store_tests::a_create_commits_only_a_shard_whose_page_cap_its_store_commits_under_each_page_key",
             "storage::store_tests::a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_loads",
             "storage::store_tests::a_designation_changes_only_the_standby_and_refuses_a_moved_record_before_any_request",
             "storage::store_tests::a_directory_s_instance_tells_its_device_and_its_inode_apart",
@@ -9602,6 +9615,7 @@
           "modules": [
             "client::tests",
             "credentials::tests",
+            "dynamo::tests",
             "ec2::actions::tests",
             "ec2::instances::tests",
             "ec2::volumes::tests",
@@ -9612,6 +9626,7 @@
             "client::tests::every_coded_reply_returns_without_a_pause_or_a_second_request",
             "client::tests::every_scripted_fault_through_the_client_writes_at_most_one_request",
             "credentials::tests::the_environment_is_no_credential_source",
+            "dynamo::tests::a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request",
             "ec2::actions::tests::a_wire_that_sends_again_fails_the_one_attempt_check",
             "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
             "ec2::volumes::tests::a_reply_whose_rows_name_another_zone_is_unlisted",
@@ -9739,6 +9754,7 @@
             "fixture_tests",
             "install::tests",
             "part::tests",
+            "sources::tests",
             "state::tests",
             "status::tests",
             "verdict::tests"
@@ -9748,6 +9764,7 @@
             "fixture_tests::a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry",
             "fixture_tests::a_drop_leaves_a_directory_that_replaced_the_acquired_one",
             "install::tests::another_writer_s_file_at_the_name_behind_the_placing_is_not_reported_as_installed",
+            "sources::tests::the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key",
             "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock",
             "verdict::tests::each_run_observes_on_a_memory_no_earlier_run_fed",
             "verdict::tests::a_run_creates_no_entry_at_the_configured_state_path"
@@ -9950,6 +9967,7 @@
     },
     "source-anchors": {
       "targets": [
+        "listing_streams",
         "source_anchors"
       ]
     },

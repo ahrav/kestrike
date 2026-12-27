@@ -1,7 +1,10 @@
 //! Where `Reach` is read: a non-test source under `crates/*/src` names `Reach::Shared`, `Reach::Instance`,
 //! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
-//! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
+//! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone. The scan reads each
+//! file that a binary takes from outside the `src` trees by a followed `path` attribute
+//! (`clients_closed_tests::reached`) as a source outside the five modules.
 
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::oracle::guard_tests::{
     sources_within, test_source, tokens, workspace, workspace_within,
 };
@@ -52,7 +55,16 @@ fn reach_tokens_appear_only_under_the_five_reader_modules() {
             .iter()
             .any(|(path, text)| path == "crates/kestrike/src/soak/store.rs" && reads_reach(text))
     );
-    assert_eq!(readers(sources), Vec::<String>::new());
+    // The readers among the workspace's sources and `outside`, the files that a binary takes from outside the
+    // `src` trees.
+    let scan = |outside: &[(String, String)]| [readers(sources), readers(outside)].concat();
+    assert_eq!(scan(reached()), Vec::<String>::new());
+    let taken = reaching("fn f(r: &ShardRecord) -> bool { r.reach == Reach::Instance }");
+    assert_eq!(
+        scan(&reached_outside(&taken)),
+        [REACHED],
+        "a file that a binary takes from outside `src`, which a scan of the `src` trees alone passes"
+    );
     let planted = "crates/kestrike/src/index/planted.rs";
     let plant = |text: &str| [(planted.to_owned(), text.to_owned())];
     for read in [

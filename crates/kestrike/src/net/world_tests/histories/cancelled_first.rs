@@ -267,7 +267,7 @@ fn judge_row(world: &mut Mixed<'_, '_, '_>, wire: RequestId, slot: &Slot) -> u64
         return 0;
     }
     if slot.active.is_some() {
-        return fail(world, Obligation::Resources, ADMITTED);
+        return fail(world, Obligation::Resources, rule!(ADMITTED));
     }
     mark(world, UNBOUND)
 }
