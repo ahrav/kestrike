@@ -96,9 +96,10 @@ the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
 standard error where standard error takes it.
 
 `format-set`, as the first argument alone, prints on standard output the
-format set this build declares, under the SHA-256 of this program's own
-executable and in the form `kestrike-inspect format-set` prints its own,
-and exits 0. Where the executable could not be read it prints no set and
+format set this build declares, under the SHA-256 of the file the kernel
+started, which is this program's own executable where the program is
+started by its path, and in the form `kestrike-inspect format-set` prints
+its own, and exits 0. Where the executable could not be read it prints no set and
 exits 2, and where the set could not be written it exits 2; one line on
 standard error, `kestrike-bind: format-set: ` and the cause, says which. The
 status stands whether or not that line went out, and the line is a best

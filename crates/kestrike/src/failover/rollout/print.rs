@@ -11,11 +11,12 @@
 //!
 //! [`word`] is that word for the binder, the hosted client, the soak program, the reconciler and a lab build
 //! of the owner's program. The inspector holds its own, `kestrike-inspect format-set`, and [`word`] prints
-//! what that one prints, under the digest of the program it runs in.
+//! what that one prints, under the digest of the file the kernel started.
 //!
 //! [`entries`] takes a file of such sets, none, one or several, for a comparison row by row. It reads no
 //! set through [`Declared::read`](crate::version::Declared::read), which takes one build's whole set of this
-//! build's families within 64 KiB: it knows no family and judges no set, so an entry may lack a family or
+//! build's families from a text that [`Declared::text`](crate::version::Declared::text) holds to 64 KiB:
+//! [`entries`] knows no family and judges no set, so an entry may lack a family or
 //! hold one beyond [`Family::ALL`](super::Family::ALL), and a file may hold as many entries as its reader's
 //! bound takes.
 //!
@@ -24,8 +25,10 @@
 //! other refuses. A row's name is one or more ASCII letters and digits, and a name in another case is another
 //! family. The last line's line feed may be absent.
 //!
-//! The digest of a set is the SHA-256 of the file the kernel names as the process's executable, the link
-//! `/proc/self/exe`: on a host whose `/proc` does not show the kernel's process files, the set states the
+//! The digest of a set is the SHA-256 of the file the kernel started, which it names as the process's
+//! executable at the link `/proc/self/exe`. That file is the program's own where the program is started by
+//! its path: a start through another program that loads it, the ELF loader by its name among them, states
+//! that program's digest. On a host whose `/proc` does not show the kernel's process files, the set states the
 //! digest of whatever file stands at that path, or the word prints no set.
 
 use std::fmt;
