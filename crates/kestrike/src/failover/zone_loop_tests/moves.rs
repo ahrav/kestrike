@@ -512,6 +512,52 @@ fn a_slot_at_the_bound_times_out_no_host_over_an_unread_shard_census_or_director
 }
 
 #[test]
+fn a_reserved_slot_below_the_bound_times_out_no_host_over_an_unread_shard_census_or_directory() {
+    for unread in [Some(Key::Shard(shard(1))), Some(Key::Standbys(ZONE)), None] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        cell.run_until(20, |cell| slot_host(cell, 1).is_some());
+        let free = slot_host(&cell, 1).unwrap();
+        assert!(cell.volume(1).live(free).is_none(), "{unread:?}");
+        let records = |survey: &Survey| {
+            let of = |step: &Step| matches!(*step, Step::RecordAttach { host, .. } if host == free);
+            survey.plan().steps.iter().any(of)
+        };
+        let survey = cell.survey();
+        assert!(records(&survey), "{unread:?}: the slot's first survey");
+        assert!(row(&survey).0 != BOUND, "{unread:?}");
+        cell.now_us += 10 * S;
+        cell.faults.borrow_mut().unread = unread;
+        let until = cell.now_us + cell.bounds.config().attach_stuck_us + 20 * S;
+        let mut surveys = 0;
+        while cell.now_us <= until {
+            let survey = match unread {
+                Some(_) => cell.tick().0,
+                None => {
+                    let world = &mut cell.fixture.world;
+                    let survey = (cell.zone).survey(Err(Unreachable), world, cell.now_us);
+                    cell.now_us += 10 * S;
+                    survey
+                }
+            };
+            let state = row(&survey).0.0;
+            assert!(matches!(state, ShardState::Unobserved(_)), "{unread:?}");
+            surveys += 1;
+        }
+        assert_eq!(surveys, 93, "{unread:?}");
+        cell.faults.borrow_mut().unread = None;
+        let survey = cell.survey();
+        let failed = survey.failed().contains(&(shard(1), free));
+        assert!(
+            !failed && records(&survey),
+            "{unread:?}: the first whole read behind 930 s of surveys that gave the slot no step"
+        );
+        cell.run_until(30, enrolled);
+        assert_eq!(cell.shard(1).standby, Some(free), "{unread:?}");
+    }
+}
+
+#[test]
 fn a_slot_host_s_recorded_attach_at_the_bound_is_not_ended_as_stuck() {
     let (mut cell, free, _) = slot_at_the_bound();
     cell.unenrolled.push(free.get());
@@ -823,6 +869,47 @@ fn a_successor_in_its_first_load_gets_its_standby_and_a_later_hold_reads_move_bo
         Some(named),
         "the named standby stays"
     );
+}
+
+#[test]
+fn a_named_standby_the_listing_omits_keeps_its_attach_request_under_the_move_bound() {
+    use super::world::AttachFault;
+    use crate::failover::retire::Target;
+    use crate::failover::zone_loop::status::EnrollPhase;
+    let (mut cell, _) = zone(1);
+    let second = hand_over(&mut cell);
+    cell.run_until(TICKS, enrolled);
+    let record = cell.shard(1);
+    let named = record.standby.expect("the standby of the first load");
+    let short = began(&record, Phase::Starting, Ended::Held);
+    let survey = round(&mut cell, second, &[short]);
+    let withheld = (ShardState::Protected, Some(Blocker::MoveBound));
+    assert_eq!(row(&survey).0, withheld);
+    let refusals = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refusals);
+    cell.fixture
+        .world
+        .detach(record.active, instance(named.get()));
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: named,
+        target: Target::of(&record),
+    };
+    let (need, phase) = (Need::Standby, EnrollPhase::Recorded);
+    let host = named;
+    let requesting = (ShardState::Enrolling { need, phase, host }, None);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut rows = Vec::new();
+    for tick in 0..bound + 12 {
+        let (survey, _) = cell.tick();
+        let attaches = |step: &&Step| matches!(step, Step::Attach { .. });
+        let requests: Vec<&Step> = survey.plan().steps.iter().filter(attaches).collect();
+        assert_eq!(requests, [&attach], "tick {tick}");
+        rows.push(row(&survey).0);
+    }
+    assert_eq!(rows[bound], requesting, "inside the stuck bound");
+    assert_eq!(rows[bound + 1..], [BOUND; 11], "past it");
+    assert_eq!(cell.shard(1).standby, Some(named));
 }
 
 #[test]

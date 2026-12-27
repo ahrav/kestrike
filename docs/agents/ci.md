@@ -5084,7 +5084,10 @@ model ran under: Loom takes them from the model's builder in the source
 at the judged commit wherever no `LOOM_` variable reaches the test. The
 recipe is the hosted `loom` job's two steps under the
 workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
-`RUST_TEST_THREADS`, and then the lane's receipt step. `--mutant` applies
+`RUST_TEST_THREADS`, and then the lane's receipt step. Both steps run
+under a home that the recipe makes beside the scratch copy's worktree,
+and an entry at its name that is no directory of the caller's alone ends
+the run at exit 2 ahead of the next step. `--mutant` applies
 the row's line and reruns each test of the selection through
 `reproduce-test --release` under `RUSTFLAGS="--cfg loom"`, with no
 `LOOM_` variable in the rerun's environment and a watchdog of 3,600
@@ -7637,9 +7640,10 @@ pull request that cites a mutation report, follow
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
   exports and which changes no code of a test binary (its other two exports,
-  `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, give the
-  codegen units that Cargo takes without them), and for its protocol
-  contract
+  `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, leave the
+  units built for the target from the workspace's own packages at the 256
+  codegen units that Cargo takes without them, and raise those of every other
+  package from 16), and for its protocol contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as

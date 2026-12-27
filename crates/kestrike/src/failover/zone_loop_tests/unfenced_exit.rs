@@ -1057,6 +1057,33 @@ fn a_failed_read_of_page_0_keeps_the_shard_s_records_and_another_shard_s_loss_co
 }
 
 #[test]
+fn page_0_lost_once_answers_at_its_second_send_and_the_tick_reads_the_store_whole() {
+    let _open = open();
+    let (mut cell, _) = unfenced_zone(released());
+    let mut read_page = 0;
+    for _ in 0..FLIP_TICKS {
+        cell.faults.borrow_mut().lost = Some(Key::Page(shard(1), 0));
+        let tick = super::unfenced::surveyed(&mut cell);
+        let sent = cell.faults.borrow_mut().lost.take().is_none();
+        let page = read(&tick, 1).page_zero;
+        assert_eq!(sent, page.is_some(), "the survey's read of page 0");
+        if sent {
+            assert_eq!(page, Some(Ok(PageZero::Unfenced)));
+            assert!(tick.survey.observation().complete.store);
+            assert_eq!(tick.resent, 1);
+            read_page += 1;
+        }
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        if pending(&cell, 1).is_some() {
+            break;
+        }
+    }
+    assert!(read_page > 0, "the survey asked for page 0");
+    assert!(pending(&cell, 1).is_some(), "the exit starts");
+}
+
+#[test]
 fn a_loop_restarted_behind_the_spare_s_retirement_ends_the_fenced_out_exit() {
     let _open = open();
     let (mut cell, named) = unfenced_zone(released());
