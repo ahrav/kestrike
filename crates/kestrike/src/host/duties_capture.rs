@@ -136,7 +136,7 @@ pub(super) struct Capture {
     units_from: Option<u64>,
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
-    paced: Option<(u64, u64)>,
+    pub(super) paced: Option<(u64, u64)>,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
@@ -668,7 +668,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None if short > 0 => short,
             None => u64::MAX,
         };
-        if capture.measured.is_some() && let_in > reach {
+        if capture.measured.is_some() && (let_in > reach || let_in > left) {
             return Ok(());
         }
         let behind = (self.own_cut(owner)).map(|cut| head.saturating_add(left).saturating_sub(cut));

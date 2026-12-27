@@ -219,9 +219,10 @@
   pool's slots, two device commands, one at a time, for one unit and one more for each 41 residents of the shard,
   `2 * (1 + ceil(residents / 41))` commands, 44,760 for a shard of 917,504 residents. A tenure whose capture
   pass lets in at most half the region at the pace of its changes publishes ahead of its journal's bound while
-  fills go on (`Duties::publish_ahead`), so behind its first publication such a shard stands in the first case; a
-  tenure that restarted warm stands in the second until that publication, and a tenure whose pass lets in more
-  stands in the second wherever its log has passed half the region above its checkpoint's cut. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
+  fills go on, where that pass can end ahead of the bound (`Duties::publish_ahead`), so behind its first
+  publication such a shard stands in the first case; a tenure that restarted warm stands in the second until that
+  publication, and a tenure whose pass lets in more stands in the second wherever its log has passed half the
+  region above its checkpoint's cut. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
   its checkpoint once it stands, and starts no second pass.
   The wait for the command's decision has an escalation bound of its own, counted from the submission's recorded
   time, for which the tree fixes no value: `TBD - BLOCKS EXECUTION` until the owner sets it. No count of ticks

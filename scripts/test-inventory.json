@@ -3928,6 +3928,7 @@
             "host::duties::status_tests::rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart",
             "host::duties::status_tests::the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled",
             "host::duties::status_tests::the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin",
+            "host::duties::step_tests::a_pass_that_cannot_end_ahead_of_the_capacity_starts_at_the_margin_and_not_ahead",
             "host::duties::step_tests::a_cycle_expecting_a_published_fill_dropped_fails_its_check",
             "host::duties::step_tests::a_cycle_expecting_other_bytes_of_a_published_fill_fails_its_check",
             "host::duties::step_tests::a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check",

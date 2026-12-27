@@ -109,7 +109,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   blocks under a plan of 4,096 keys or more: the roll takes that checkpoint, as a requested restart and a
   transfer do (`publication_stands` in `host/duties_roll.rs`). The tenure publishes such a checkpoint itself,
   ahead of its bound and while fills go on, where its capture pass lets in at most half the region at the pace of
-  its changes (`publish_ahead` in `host/duties_capture.rs`), so a roll that publishes nothing behind a checkpoint
+  its changes and can end ahead of the bound (`publish_ahead` in `host/duties_capture.rs`), so a roll that publishes nothing behind a checkpoint
   of its tenure is the ordinary roll, and a roll of a tenure whose pass lets in more publishes. A try of the roll that resumed at its
   cap after its capture pass started leaves such a
   checkpoint, and a checkpoint that the pass published after the recorded report reads later, as above. Either way

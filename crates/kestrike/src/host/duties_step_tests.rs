@@ -3938,3 +3938,62 @@ fn the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted() {
         "the report's counts change on the turn behind each held submission, by that job's lost try"
     );
 }
+
+#[test]
+fn a_pass_that_cannot_end_ahead_of_the_capacity_starts_at_the_margin_and_not_ahead() {
+    use crate::failover::takeover::tests::designate;
+    use crate::host::serve::tests::{inline, warm_volume_holding};
+    const UNDER: u64 = 6;
+    const LEFT: u64 = 6;
+    let margin = wide().margin;
+    assert!(margin < LEFT && 9 <= region() / 2, "the premise");
+    for (lets_in, expected) in [(3, LEFT), (9, margin)] {
+        let started = inline(|| {
+            let (store, media, _) =
+                warm_volume_holding((0, UNDER), false, |replace, _| vec![replace]);
+            designate(&store, None);
+            staged_over((store, media), |mut stage| {
+                let store = stage.store.clone();
+                let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US);
+                duties.margin_only = false;
+                let storage = stage.storage;
+                let (mut churn, mut turn, mut started) = (Churn::new(), 0_u32, None);
+                stage.serve_until(
+                    |_, _, _| {},
+                    |owner, now| {
+                        turn += 1;
+                        tick_fills(storage, now);
+                        let read = storage.with_suffix(|log| (log.head(), log.headroom()));
+                        let (head, room) = read.unwrap();
+                        let capture = duties.capture.as_mut().unwrap();
+                        let measure = capture.measured.get_or_insert((0, 0));
+                        if let (Some((LEFT, UNDER)), Some((from_us, from_head))) =
+                            (room, capture.paced)
+                        {
+                            let (blocks, spent) = (head - from_head, now - from_us);
+                            *measure = (0, lets_in * spent / blocks);
+                        }
+                        let exit = duties.turn(owner, now);
+                        let pass = &duties.capture.as_ref().unwrap().pass;
+                        if !matches!(pass, Pass::Idle) {
+                            started = room.map(|(left, _)| left);
+                        }
+                        if duties.open == Open::Opened {
+                            churn.step(owner, storage, now);
+                        }
+                        let ended = started.is_some() || turn > 3_000;
+                        exit.or(ended.then_some(Exit::Stopped))
+                    },
+                );
+                started
+            })
+        });
+        assert_eq!(
+            started,
+            Some(expected),
+            "the blocks left to the capacity where the pass starts: the case sets the tenure's measure by hand, \
+             to a pass of no time at first and, with {LEFT} blocks left, to one that lets in {lets_in} blocks \
+             at the pace of the tenure's blocks"
+        );
+    }
+}
