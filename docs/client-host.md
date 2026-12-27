@@ -95,6 +95,42 @@ pool keeps its size (`nr_hugepages`), holds and allows no surplus page
 of hugepages takes, returns or reserves a page between the start's first
 count and its `check`.
 
+A second hosted client on the host is such a user. A host runs one client
+for each owner its service reaches (`docs/agents/hosted-client.md`, under
+"One owner a process, and what one owner holds"), and each takes its
+arena's pages and its environment's share from the same pools. Where
+another client takes or returns its pages between a start's first count and
+its `check`, that `check` answers `check:unequal`, and the start ends at 1
+where those pages moved a count its rule reads:
+
+| The other client | The start's fact | The host's count at `check` |
+| --- | --- | --- |
+| comes up behind this start's ready and is up at its release | `the third count is lower than the first less the environment's share` | below the first while the other is up |
+| was up at this start's first count and exited ahead of its release | `the third count is above the first`, where the other's pages are more than this start's share | above the first |
+| maps its arena while this start maps its own | `the count behind the arena's stage is not the first less the arena's backing pages` | below the first while the other is up |
+
+Each row is the host's count and no page of this start's: a start in any of
+them can have come up, served and released every stage. So where a start
+ends at 1 or its `check` answers `check:unequal` on a host of several
+clients, read `held` in its `end` record and the other units' `READY` and
+`END` lines for the span from this start's first count to its `check`.
+With `held=none` and another client's start or exit inside that span, the
+counts do not show a page of this start's kept: they are the host's, and
+the other client moved them. The stop is then not unresolved for the count
+alone, and no unit is stopped or started again to change the count. An `end`
+record that names a held stage, and a start with no `end` record, are read
+as "The stop timeout" says, whatever the other client did.
+
+The counts are a start's own under one order of the host's client units.
+They start one behind another, each behind the `READY` of the one before.
+They stop in the reverse order. Each unit's `check` runs behind its exit
+and ahead of the next unit's stop. The client started last is then stopped
+and checked while every earlier one stands between its ready and its
+release, where the start's rule takes a client's pages to stand still. Two
+units stopped in the order of their starts each end at 1, by the first two
+rows, and two whose arena stages run together, as at a boot that starts
+them at one moment, can each end at 1 by the third.
+
 ## The stop timeout
 
 `TimeoutStopSec` is how long the service manager waits, from the stop's
@@ -243,7 +279,7 @@ ran.
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
-| `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
+| `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. On a host that runs another hosted client, read "Hugepages" for `check:unequal`. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. A `ready` record left alone is itself read as an unresolved stop. `check` judges the same record. |

@@ -423,6 +423,7 @@ fn pre_boundary_renewal(latched: bool) -> PreBoundary {
 #[derive(Debug, PartialEq, Eq)]
 struct Replayed {
     answer: Result<State, ReadinessError>,
+    asked: Vec<State>,
     readiness: State,
     latched: bool,
 }
@@ -506,14 +507,21 @@ fn format(volume: &mut TestVolume<'_, '_>, control: &SimControl) -> Formatted {
 }
 
 fn cold_replay(step: Step, latched: bool) -> Replayed {
-    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (arena, storage) = (plain_arena(), Rc::new(plain_storage(2)));
     let (mut volume, control) = replaying(&storage, &arena, step);
     if latched {
         control.set_gone();
     }
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (word, read) = (Rc::clone(&storage), Rc::clone(&asked));
+    control.at_loss_query(Some(Rc::new(move || {
+        read.borrow_mut().push(word.readiness.state());
+    })));
     let answer = replay(&mut volume, &storage, step);
+    control.at_loss_query(None);
     Replayed {
         answer,
+        asked: asked.take(),
         readiness: volume.readiness(),
         latched: volume.lost,
     }
@@ -745,14 +753,20 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
             ("3 begin_replay", Step::Begin),
             ("4 complete_replay", Step::Complete),
         ] {
+            let asked = match step {
+                Step::Begin => vec![State::Loaded],
+                Step::Complete => vec![State::Replaying],
+            };
             let expected = match latched {
                 false => Replayed {
                     answer: Ok(State::Live),
+                    asked,
                     readiness: State::Live,
                     latched,
                 },
                 true => Replayed {
                     answer: Err(ReadinessError::Ended(State::Withheld)),
+                    asked,
                     readiness: State::Withheld,
                     latched,
                 },

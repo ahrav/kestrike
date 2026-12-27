@@ -116,7 +116,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Attacher, Gated, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Gated, Inside, Restarting, Stored, Tenured};
 use super::reading::{Attached, Owed};
 use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
@@ -1485,6 +1485,7 @@ impl Hold {
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
     /// last. The header's take the first payload write that starts below the payload write before it. The
     /// suffix's take the first write of one unit inside the delta region behind a payload write.
+    /// A point's hold ([`Behind`]) requires `Behind::published` to be nonzero before it can take a write.
     fn takes(&self, range: (u64, u32)) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
@@ -2618,13 +2619,24 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -2650,8 +2662,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.unwrap(inner)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
-        self.inner.single(rig)
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Result<Option<crate::host::incarnation::Single<'s>>, String> {
+        self.inner.single(rig, local)
     }
 
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).

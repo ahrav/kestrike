@@ -182,6 +182,44 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// Writes to `/dev/full` fail with `ENOSPC`.
+fn full() -> fs::File {
+    fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap()
+}
+
+/// `closed_pipe` returns the writer only after a probe write fails with `EPIPE`. A child that another case
+/// forks while both ends are open holds a copy of the read end until its `execve`.
+fn closed_pipe() -> fs::File {
+    use std::io::Write;
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut writer = fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let until = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        match writer.write(b"x") {
+            Err(refusal) => break refusal,
+            Ok(_) => assert!(Instant::now() < until, "the pipe's read end stayed open"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(refusal.raw_os_error(), Some(libc::EPIPE));
+    writer
+}
+
+/// Each row pairs a named stream with its expected write-error text.
+fn refusing() -> [(&'static str, fs::File, String); 3] {
+    let text = |errno| std::io::Error::from_raw_os_error(errno).to_string();
+    let reader = fs::File::open("/dev/null").unwrap();
+    [
+        ("full", full(), text(libc::ENOSPC)),
+        ("pipe", closed_pipe(), text(libc::EPIPE)),
+        ("reader", reader, text(libc::EBADF)),
+    ]
+}
+
 /// Every call the child's fakes received, in order: `GetItem <key>` and `PutItem <key>` for the table, and the
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
@@ -601,6 +639,32 @@ mod init {
     }
 
     #[test]
+    fn init_exits_1_naming_standard_output_and_the_recorded_watermark_where_the_stream_refuses_its_report()
+     {
+        for (name, stream, error) in refusing() {
+            let scratch = Scratch::new(&format!("init-refused-{name}"));
+            let config = scratch.config(|_| {});
+            let state = scratch.path().join("state");
+            let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+                .args(["init".as_ref(), "--config".as_ref(), config.as_os_str()])
+                .stdout(stream)
+                .output()
+                .unwrap();
+            let line = format!(
+                "kestrike-reconciler: standard output: {error}; recorded the empty watermark in {}\n",
+                state.display()
+            );
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(1), line),
+                "{name}"
+            );
+            assert!(state.join("watermark").exists(), "{name}");
+            assert_eq!(command("init", &config).status.code(), Some(4), "{name}");
+        }
+    }
+
+    #[test]
     fn init_names_its_zone_and_its_writer_ahead_of_the_times_in_force() {
         for (zone, writer) in [(1, 900), (7, 4407), (4407, 7)] {
             let scratch = Scratch::new(&format!("init-names-{zone}-{writer}"));
@@ -864,6 +928,86 @@ mod init {
         }
     }
 
+    #[test]
+    fn a_file_of_format_1_ends_each_command_at_exit_2_on_a_line_that_names_replacement() {
+        let scratch = Scratch::new("former-format");
+        let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
+        for replacement in [Some(layout), None] {
+            let config = scratch.config(|config| {
+                config["format"] = json!(1);
+                if let Some(layout) = &replacement {
+                    config["replacement"] = layout.clone();
+                }
+            });
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: format 1, expected 2, which states no \
+                 `replacement`\n",
+                config.display()
+            );
+            let candidate = scratch.path().join("directory.json");
+            for name in ["init", "run", "verdict", "check"] {
+                let mut args = vec![name.as_ref(), "--config".as_ref(), config.as_os_str()];
+                if name == "check" {
+                    args.extend(["--candidate".as_ref(), candidate.as_os_str()]);
+                }
+                let output = binary(&args);
+                assert_eq!(output.status.code(), Some(2), "{name}");
+                assert!(output.stdout.is_empty(), "{name}: {output:?}");
+                assert_eq!(stderr(&output), line, "{name}");
+                let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+                assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_standard_error_at_the_file_size_limit_exits_2_and_by_no_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let scratch = Scratch::new("refusal-limit");
+        let config = scratch.config(|config| config["format"] = json!(1));
+        let candidate = scratch.path().join("directory.json");
+        let full = "x".repeat(LIMIT as usize);
+        let loaded = |name: &'static str| -> (&str, Vec<&std::ffi::OsStr>) {
+            (
+                name,
+                vec![name.as_ref(), "--config".as_ref(), config.as_os_str()],
+            )
+        };
+        let mut checked = loaded("check");
+        checked
+            .1
+            .extend(["--candidate".as_ref(), candidate.as_os_str()]);
+        let unworded = ("check with no candidate", loaded("check").1);
+        let rows = [
+            loaded("init"),
+            loaded("run"),
+            loaded("verdict"),
+            checked,
+            unworded,
+        ];
+        for (row, (name, args)) in rows.into_iter().enumerate() {
+            let plain = binary(&args);
+            assert_eq!(plain.status.code(), Some(2), "{name}");
+            assert!(
+                !plain.stderr.is_empty(),
+                "{name}: the run owes standard error a line"
+            );
+            let log = scratch.write(&format!("refusal-{row}"), &full);
+            let at_limit = fs::OpenOptions::new().append(true).open(&log).unwrap();
+            let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            limited.args(&args);
+            limit_child(&mut limited);
+            let limited = limited.stderr(at_limit).output().unwrap();
+            assert_eq!(
+                (limited.status.signal(), limited.status.code()),
+                (None, Some(2)),
+                "{name}"
+            );
+            assert!(limited.stdout.is_empty(), "{name}: {limited:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), full, "{name}");
+        }
+    }
+
     /// `/proc/self/root` names the process's root, so the path reaches the configuration file through links of
     /// procfs. `init` and `run` load by the walk, which refuses such a link by name, ahead of the state
     /// directory's creation. `verdict` loads as the kernel resolves the path, so it reads the file and refuses
@@ -1067,13 +1211,9 @@ mod init {
     #[test]
     fn help_exits_1_and_names_the_help_text_where_standard_output_refuses_it() {
         for word in ["--help", "-h"] {
-            let full = fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap();
             let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
                 .arg(word)
-                .stdout(full)
+                .stdout(full())
                 .output()
                 .unwrap();
             assert_eq!(
@@ -1287,6 +1427,60 @@ mod check {
                  format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3\n",
                 next.display()
             )
+        );
+    }
+
+    #[test]
+    fn check_exits_1_and_names_standard_output_where_the_stream_refuses_its_report() {
+        let scratch = Scratch::new("check-refused");
+        let config = scratch.config(|_| {});
+        let next = written(&scratch, "candidate.json", |directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let read = check(&config, &next, None);
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        assert_eq!(String::from_utf8_lossy(&read.stdout).lines().count(), 2);
+        let start = || {
+            let mut start = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            start.args(["check".as_ref(), "--config".as_ref(), config.as_os_str()]);
+            start.args(["--candidate".as_ref(), next.as_os_str()]);
+            start
+        };
+        let mut closed = start();
+        // SAFETY: the hook calls the async-signal-safe `close` between fork and exec.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            closed.pre_exec(|| match libc::close(1) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let closed = closed.output().unwrap();
+        assert_eq!(
+            (closed.status.code(), stderr(&closed).as_str()),
+            (Some(0), ""),
+            "the runtime opens a closed descriptor 1 on the null device, which takes the report"
+        );
+        let line = |error: &str| format!("kestrike-reconciler: standard output: {error}\n");
+        for (name, stream, error) in refusing() {
+            let refused = start().stdout(stream).output().unwrap();
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(1), line(&error)),
+                "{name}"
+            );
+        }
+        let report = scratch.write("report", &"x".repeat(LIMIT as usize));
+        let at_limit = fs::OpenOptions::new().append(true).open(report).unwrap();
+        let mut limited = start();
+        limit_child(&mut limited);
+        let limited = limited.stdout(at_limit).output().unwrap();
+        let too_large = std::io::Error::from_raw_os_error(libc::EFBIG).to_string();
+        assert_eq!(
+            (limited.status.code(), stderr(&limited)),
+            (Some(1), line(&too_large)),
+            "a file at the file size limit, with SIGXFSZ at its default action at the start"
         );
     }
 
@@ -1591,6 +1785,32 @@ mod install {
             "{}",
             out(&again)
         );
+    }
+
+    #[test]
+    fn install_exits_1_naming_standard_output_and_what_it_installed_where_the_stream_refuses_its_report()
+     {
+        for (name, stream, error) in refusing() {
+            let site = site(&format!("install-refused-{name}"));
+            let next = site.scratch.write(NEW, &text(&raised));
+            let former = fs::read(&site.configured).unwrap();
+            let (kept, was) = (site.kept(0), sha256sum(&site.configured));
+            let digest = sha256sum(&next);
+            let refused = (site.command(&next, &digest).stdout(stream).output()).unwrap();
+            let line = format!(
+                "kestrike-reconciler: standard output: {error}; candidate {}: installed as directory file {}, \
+                 SHA-256 of its bytes {digest}; the former file stands as {kept}, SHA-256 of its bytes {was}\n",
+                next.display(),
+                site.configured.display()
+            );
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(1), line),
+                "{name}"
+            );
+            assert_eq!(sha256sum(&site.configured), digest, "{name}");
+            assert_eq!(fs::read(&kept).unwrap(), former, "{name}");
+        }
     }
 
     #[test]
@@ -3422,6 +3642,89 @@ mod runs {
         assert_eq!(calls(&control).0, json!("Stopped"));
     }
 
+    /// The running loop continues to print consecutive tick numbers after the configuration replacement.
+    #[test]
+    fn a_file_of_another_format_put_under_a_running_loop_ends_its_next_start_at_exit_2() {
+        let rows = [
+            (libc::SIGTERM, "rewritten-stop", 3, ""),
+            (
+                libc::SIGKILL,
+                "rewritten-kill",
+                1,
+                ", which states no `replacement`",
+            ),
+        ];
+        for (signal, name, format, clause) in rows {
+            let scratch = Scratch::new(name);
+            let mut child = spawn(&scratch, "directory");
+            let config = scratch.path().join("config.json");
+            await_line(&scratch, 0, |_| true);
+            let mut other = read_json(&config);
+            other["format"] = json!(format);
+            scratch.write("config.json", &other.to_string());
+            let printed = status_lines(&scratch).len();
+            let until = Instant::now() + Duration::from_secs(60);
+            let lines = loop {
+                let lines = status_lines(&scratch);
+                if lines.len() > printed + 11 {
+                    break lines;
+                }
+                assert!(child.running(), "{name}: the loop ended behind the rename");
+                assert!(Instant::now() < until, "{name}: no twelve lines in 60 s");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            // The last line can stand half written; a line with a line behind it is whole.
+            for (at, line) in lines[..printed + 11].iter().enumerate() {
+                let opens = format!("tick={} zone=1 shards=2 ", at + 1);
+                assert!(
+                    line.starts_with(&opens) && line.ends_with(" client=Admitted"),
+                    "{name}: {line}"
+                );
+            }
+            child.signal(signal);
+            let code = exit_code(&mut child);
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert_eq!(
+                code,
+                (signal == libc::SIGTERM).then_some(0),
+                "{name}: {log}"
+            );
+            assert!(!log.contains("configuration"), "{name}: {log}");
+            let state = scratch.path().join("state");
+            let held = || {
+                let mut entries: Vec<_> = fs::read_dir(&state)
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        let meta = entry.metadata().unwrap();
+                        let bytes = fs::read(entry.path()).unwrap();
+                        (
+                            entry.file_name(),
+                            meta.ino(),
+                            meta.modified().unwrap(),
+                            bytes,
+                        )
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let before = held();
+            let output = command("run", &config);
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: format {format}, expected 2{clause}\n",
+                config.display()
+            );
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert!(
+                held() == before,
+                "{name}: the refused start changed the state directory"
+            );
+        }
+    }
+
     #[test]
     fn a_kept_staged_watermark_exits_4_before_the_table_opens_and_stays() {
         let scratch = Scratch::new("staged");
@@ -4033,6 +4336,8 @@ mod verdicts {
     /// The line the child writes on standard output ahead of the command's own output.
     const STARTED: &str = "verdicts::child runs the command";
 
+    const REFUSING: &str = "KESTRIKE_RECONCILER_REFUSING";
+
     /// The child process: loads the configuration in the scratch directory [`CHILD`] names, writes [`STARTED`],
     /// runs `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not
     /// call its source once, for the configured zone, fails this case, so the child then exits with libtest's
@@ -4047,6 +4352,13 @@ mod verdicts {
         let service = config::load(&scratch.join("config.json")).unwrap();
         let mut volumes = injected(&name);
         println!("{STARTED}");
+        if let Ok(named) = std::env::var(REFUSING) {
+            use std::os::fd::AsRawFd;
+            let streams = refusing().into_iter();
+            let (_, stream, _) = { streams }.find(|(name, ..)| *name == named).unwrap();
+            // SAFETY: `stream` and descriptor 1 are open descriptors of this process.
+            assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 1) }, 1);
+        }
         let code = process::verdict(service.bounds(), &mut volumes);
         assert_eq!(volumes.calls, [service.bounds().config().zone]);
         std::process::exit(i32::from(code));
@@ -4086,6 +4398,14 @@ mod verdicts {
     /// entries with their identity, mode, time and bytes, and the directory's own time, which an entry made and
     /// removed inside the run would move.
     fn run(scratch: &Scratch, name: &str) -> (String, String, Option<i32>) {
+        run_over(scratch, name, None)
+    }
+
+    fn run_over(
+        scratch: &Scratch,
+        name: &str,
+        refusing: Option<&str>,
+    ) -> (String, String, Option<i32>) {
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         for entry in fs::read_dir(scratch.path()).unwrap() {
             let file = fs::File::open(entry.unwrap().path()).unwrap();
@@ -4105,6 +4425,7 @@ mod verdicts {
             ])
             .env(CHILD, scratch.path())
             .env(LISTING, name)
+            .envs(refusing.map(|stream| (REFUSING, stream)))
             .output()
             .unwrap();
         assert!(
@@ -4150,6 +4471,21 @@ mod verdicts {
         assert_eq!(errors, "");
         assert_eq!(code, Some(0));
         assert_eq!(entries(&scratch), files);
+    }
+
+    #[test]
+    fn a_run_whose_lines_standard_output_refuses_exits_1_behind_a_complete_read_and_5_behind_an_incomplete_one()
+     {
+        let scratch = Scratch::new("verdict-child-refused");
+        scratch.config(|_| {});
+        for (name, _, error) in refusing() {
+            let named = format!("kestrike-reconciler: standard output: {error}\n");
+            let complete = run_over(&scratch, "complete", Some(name));
+            assert_eq!(complete, (String::new(), named.clone(), Some(1)), "{name}");
+            let failed = run_over(&scratch, "failed", Some(name));
+            let listing = format!("kestrike-reconciler: the volume listing: {REFUSED}\n");
+            assert_eq!(failed, (String::new(), named + &listing, Some(5)), "{name}");
+        }
     }
 
     /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
@@ -4214,17 +4550,12 @@ mod verdicts {
     }
 }
 
-/// A diagnostic or a status line that `/dev/full` refuses leaves the exit code the command chose.
+/// When `/dev/full` rejects a diagnostic, the command retains its chosen exit code. When `/dev/full` rejects
+/// the `init` report, `init` exits with code 1.
 #[test]
 fn exit_codes_stand_when_standard_output_and_error_refuse_writes() {
     let scratch = Scratch::new("full");
     let config = scratch.config(|_| {});
-    let full = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap()
-    };
     let run = |name: &str| {
         Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
             .args([name.as_ref(), "--config".as_ref(), config.as_os_str()])
@@ -4234,7 +4565,7 @@ fn exit_codes_stand_when_standard_output_and_error_refuse_writes() {
             .unwrap()
             .code()
     };
-    assert_eq!(run("init"), Some(0));
+    assert_eq!(run("init"), Some(1));
     assert!(scratch.path().join("state").join("watermark").exists());
     assert_eq!(run("init"), Some(4));
     assert_eq!(run("actuate"), Some(2));
