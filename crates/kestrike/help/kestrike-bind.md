@@ -112,7 +112,14 @@ serial, and the bind refuses its absence with `serial-missing`. With
 `--serial`, `--volume` needs `vol` or `vol-` followed by 1 to 17
 lowercase hexadecimal digits. The bind refuses a statement the
 controller's model, PCI pair or serial contradicts and prints the
-refusal's code with what it read.
+refusal's code with what it read. Kind `ebs` has one row: the model
+`Amazon Elastic Block Store` on the PCI pair `1d0f:8061`. Under `ebs`
+the bind refuses a controller of that model on any other pair with
+`kind-pci`, and no option binds it: where no row of any kind names the
+pair read, the remedy lists the rows of the stated kind alone and gives
+the escalation. A virtualized instance showed `1d0f:8061`; one
+bare-metal instance showed `1d0f:0065` on its data volume and
+`1d0f:0061` on its root volume.
 
 `--allow-no-iommu` is an option of a bind. On a host with no guest IOMMU,
 a bind needs both `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode`
