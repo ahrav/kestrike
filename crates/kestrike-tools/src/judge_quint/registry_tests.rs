@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 47] = [
+const CITED: [(&str, &str, &str); 49] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -680,6 +680,16 @@ const CITED: [(&str, &str, &str); 47] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
+        "violation InvalidationNotReinstated",
+    ),
+    (
+        "preserve-takeover-chain-model",
+        "preserve-mutant-total-eviction-behind-a-fenced-crash",
+        "violation LossIsFaultLocal",
     ),
     (
         "tenure-resume-unfenced-model",

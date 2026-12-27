@@ -1424,11 +1424,9 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 log.covered(floor);
             }
         }
-        let end = log.head().saturating_add(bounds.step).min(log.capacity());
-        let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
         Some(Ok(Sampled {
             suffix: log.recorded(),
-            extension: extend.then_some(end),
+            extension: log.extension(bounds.step, bounds.margin),
             durable: log.durable(),
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),

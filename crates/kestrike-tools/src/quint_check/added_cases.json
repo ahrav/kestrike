@@ -178,6 +178,8 @@
 {"family": "overlap", "name": "overlap-W-mutant-noHold-H3", "after": "overlap-U-mutant-unrenewed-H3"},
 {"family": "overlap", "name": "overlap-W-mutant-noHold-H4", "after": "overlap-W-mutant-noHold-H3"},
 {"family": "overlap", "name": "overlap-W-mutant-shortHold-H3", "after": "overlap-W-mutant-noHold-H4"},
-{"family": "overlap", "name": "overlap-W-mutant-failedReadReplaces-H3", "after": "overlap-W-mutant-shortHold-H3"}
+{"family": "overlap", "name": "overlap-W-mutant-failedReadReplaces-H3", "after": "overlap-W-mutant-shortHold-H3"},
+{"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence"},
+{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"}
 ]
 }
