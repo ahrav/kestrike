@@ -142,14 +142,6 @@ fn refused(why: &str) -> i32 {
 
 /// `stated_by` reads the state directory and the record the command lays, under the pair a gated open demands;
 /// `placed` classifies the state path's overlap with the cell's device directory.
-///
-/// # Errors
-///
-/// The variable's name for a word that is unset or not UTF-8, for a state path the reader refuses and for one
-/// whose `owner.sock` path fits no Unix socket address, which a gated start refuses in the same words; the name
-/// with its rule for an instance or a volume outside its ID form and for an attachment the record's encoding
-/// refuses; `device-directory view <kind>` where the overlap check cannot read the cell's device directory or
-/// that directory's parent, for a cause other than an absent entry.
 pub(crate) fn stated_by(
     var: Var<'_>,
     placed: Placed<'_>,
@@ -159,9 +151,7 @@ pub(crate) fn stated_by(
     if let Some(kind) = unread {
         return Err(format!("device-directory view {kind:?}"));
     }
-    if std::os::unix::net::SocketAddr::from_pathname(state.join(SOCKET)).is_err() {
-        return Err(Reader::name("STATE"));
-    }
+    Reader::socketed(&state)?;
     let binding = Binding {
         instance: reader.text(INSTANCE)?,
         volume: reader.text(VOLUME)?,
@@ -252,16 +242,6 @@ pub(crate) fn held_by(
 /// ahead of every such check, along the path as configured, through an open that can wait on a FIFO; this
 /// function therefore opens and checks by itself and syncs last. The sync follows the opened directory's own
 /// chain of names and no link of the path as configured.
-///
-/// # Errors
-///
-/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
-/// another owner than `owner` or another mode than 0700; for the opened directory, where its own path stands
-/// under `/run` or does not resolve, and where another user can write an ancestor of it; for the path as
-/// configured, where another user can write a directory on its route or retarget a link of it; and for a sync
-/// that fails, an entry that is no directory at a holder's name among them. The state variable's name alone
-/// where the opened directory's place overlaps the cell's device directory or cannot be read, and
-/// `device-directory view <kind>` as [`stated_by`] gives it.
 pub(crate) fn held_synced(
     state: &Path,
     owner: u32,
@@ -288,7 +268,8 @@ pub(crate) fn held_synced(
     match placed(&opened) {
         Overlap::Apart => {}
         Overlap::DeviceUnread(kind) => return Err(format!("device-directory view {kind:?}")),
-        Overlap::Overlapping | Overlap::StateUnread(_) => return Err(Reader::name("STATE")),
+        Overlap::Overlapping => return Err(Reader::misplaced(state, None)),
+        Overlap::StateUnread(kind) => return Err(Reader::misplaced(state, Some(kind))),
     }
     persisted_by(&own, sync).map_err(cause)?;
     Ok(held)

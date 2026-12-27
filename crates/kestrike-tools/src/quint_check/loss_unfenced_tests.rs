@@ -5,190 +5,225 @@ use super::super::super::DISPATCH;
 use super::*;
 use crate::python::hexdigest;
 
-const PINNED: [[&str; 3]; 37] = [
+const PINNED: [[&str; 3]; 44] = [
     [
         "loss-unfenced-typecheck",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "792ae7e537a2d6828ca146cf6612b44fd659712a73ff5bfa322833cfccf4b721",
     ],
     [
         "loss-unfenced-safety-fresh",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "c92a6a9eb71ae450d793eaef7e37d76171d9aa74e2afd2ce99c72c36957d63dd",
     ],
     [
         "loss-unfenced-safety-living",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "c60966173dc6ca558c882243f24ee673a8d15d51101108f0239743efa9ee6b61",
     ],
     [
         "loss-unfenced-safety-replaced",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "0d38c74ce81da33a1e79fd45e0b79398375cc4cf88a151fede7a3e8178e8112e",
     ],
     [
         "loss-unfenced-safety-fencing",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "d8c39848200654a693b896a039936185c648c13d1cfa72ddb25b8bc0d442e168",
     ],
     [
         "loss-unfenced-safety-raced",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "9e09c04287dcc3caa5d7ffa9b902313030ae748545cd7190e585e0801c561fc1",
     ],
     [
         "loss-unfenced-safety-served",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "473011b4719051c2cc24a4328bcbd3689173d483ef378b5cfd9d0da365345525",
     ],
     [
         "loss-unfenced-safety-sealed",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "9d8424b7eb97ff185dd41c05959250797b3bc2a4db1260680e4ed0a79b9f4a9c",
     ],
     [
         "loss-unfenced-safety-exited",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "10bb7094f21364b92bea4cfcb756e7464cb8c882f320d9e8a97c8114d96b6697",
     ],
     [
         "loss-unfenced-safety-dueling",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "7042b7e5ded0a482d4efa28e6606363e2fc5d2a8f49481085f017797f065d4a9",
     ],
     [
+        "loss-unfenced-safety-spared",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "4f73a7fa3da908e0c6ff88c68d07daedd587f3e6216b1e2a8c04b6ed3068d7cb",
+    ],
+    [
+        "loss-unfenced-safety-lossy",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "8ac78fa991076f7576c0b87c121aa576d8282924c8965bcc2c70eef0932aef88",
+    ],
+    [
         "loss-unfenced-reach-witnessNewShardWaits",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "940864e3489b39ccb6768eed38fd8fc146f384cdc59784a1cb6f256fccfd03ba",
     ],
     [
         "loss-unfenced-reach-witnessLivingRetained",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "f3fddcc566a6bd2f85077aed7b350acf8af9128ce239ec95cb3606f19b516dd4",
     ],
     [
         "loss-unfenced-reach-witnessSealed",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "a0cb0d7cd45ca161f671026744534a088d7098a208369a3876166d4bff270b1e",
     ],
     [
         "loss-unfenced-reach-witnessFenceBehindSeal",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "bad8ec048a656c4e4c57a416a2f98a6e9a31306d36c882910306a89a9f9c84da",
     ],
     [
         "loss-unfenced-reach-witnessSealWithdraws",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "fd2a1794270417bcddf54635e59ded4961c598ad78b8891e0c5ef7905a3eacee",
     ],
     [
         "loss-unfenced-reach-witnessSealBehindFence",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "2d318525cc49fc65df9cee370496206ae853e1a5f4e03d7945cb7f9cf86c6229",
     ],
     [
         "loss-unfenced-reach-witnessFencedRetained",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "ca4b59210d17fed7b48a711a37b955b86f7e3fa0033d82ebf7f8f19cf52ea85a",
     ],
     [
         "loss-unfenced-reach-witnessExitOverActivation",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "b3254d50dbf19c4c9139fe8723805377349d2318fb7d78ba3d5016170c26f261",
     ],
     [
         "loss-unfenced-reach-witnessSealFound",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "106b0933468dc326d3c88113c6fb965b92a1faea8acb34220e594b461364a9a2",
     ],
     [
         "loss-unfenced-reach-witnessExit",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "513519156b11af7b2572a1b61918ecb8fb8bfb33c15575143dc2b22415554dc1",
     ],
     [
         "loss-unfenced-reach-witnessFlipBehindBump",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "7a4fcf9a998197bd95262a92310c8274613d73fa7e4cf86889fc961cba2ba6b7",
     ],
     [
         "loss-unfenced-reach-witnessBumpBehindFlip",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "64ec7bcc7305d3cede2e9600f32f77e03a3ab28ace76667c1f3b9b5d2769c75e",
     ],
     [
         "loss-unfenced-reach-witnessReturnBehindDetach",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "76f401aa20ee4b4cdb1a490e3d1807d98dd415a8646f5765a1b201a9c54da339",
     ],
     [
         "loss-unfenced-reach-witnessSuccessorServes",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "99e5c4a11a229fc968e72e5f168241f11aba5a92879894f859d7944bc489a156",
     ],
     [
+        "loss-unfenced-reach-witnessSealedRespared",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "2ef25235e2fda8468dfa6cd87187f81e9bcd684d2e94cc207a053b2e0481dfe7",
+    ],
+    [
+        "loss-unfenced-reach-witnessOwnerReturnsUnderMove",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "d36c878c5ce97fb717cb8a739d6119a5252a06f0eb7681f5c987e8e0f087ff4b",
+    ],
+    [
         "loss-unfenced-run-whole",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "852f79d64de9d1a2d51f4fb4f01cf95b6afa8ef9841297bf6d3a19f024c151af",
     ],
     [
         "loss-unfenced-run-whole-reached",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "8342c8b25536f5eec20d89f906249b81a695a7d49f8203daab5c3809f2840d31",
     ],
     [
         "loss-unfenced-run-refused-flip-retried",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "a9b7c4123a2f6e1f7bc9e171572f68121bdd9609bba80f01bb66e4078e0ba29d",
     ],
     [
         "loss-unfenced-run-refused-flip-retried-reached",
-        "a25ba4d388c2c461e3d4a2ca8df78451c37cbf221b4ac3571adc13d42fe40435",
+        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
         "01a82f503165b191dad0b5e814fc70e331fa53a193169d2de02e124358410ef5",
     ],
     [
         "loss-unfenced-mutant-step-skips-seal",
-        "1b71ae99e1eb66b75af89516bfab01cdd313e8672d0c17624a8632ec30c3150f",
+        "229eb27f1c8201d2ec36b37cdb87cb3264eea682110f5e7779e9afa913791149",
         "085df30d697e77e10b48047db1dbb2a8ca8358878f81cf2877823d7aa22a5358",
     ],
     [
         "loss-unfenced-mutant-seal-below-next-generation",
-        "d4328ddef38cde4f1c78f224afb33a120a6dee8c2b2a4dc6788eb7a4de57fea4",
+        "ab33f83537cde330379903687babb2d231ddd25582fceea88f972a50d3ecd06c",
         "1e726ab28fef40e379febaac5317505690824f1c5476d6ee4ba71e41bc6a79d7",
     ],
     [
         "loss-unfenced-mutant-seal-ignores-version",
-        "3d4e60c0613f9f6238fcaaca0f6d07e9e3447aa63ef261c0186f26c9501b01c8",
+        "7c5105c75b559444bc6fd9dfef932e0c15419f6e1f111b86a1a89d8993da5290",
         "b9d2cfd561ace1bc862ccb9093eb970c1b6773da48d16617619b287f5154a8e2",
     ],
     [
         "loss-unfenced-mutant-seal-drops-entries",
-        "7d6f92dffba63a2d9870e478079f487494d2db74e9a94bda86070bc0f20b6bb5",
+        "3ec75eb81d8c4e6aca32f166681b66926b0392a703471c7c8f5f63b610b87adb",
         "b9d2cfd561ace1bc862ccb9093eb970c1b6773da48d16617619b287f5154a8e2",
     ],
     [
         "loss-unfenced-mutant-step-ignores-fence",
-        "81f21e5a2d9fc721f289a13e09b98a0f7f1f01776a0d96bc0639b0f7e75f9c3e",
+        "3c79a6ff593972fc69299ddaa88ef0a9bf98547a6fe3b3aaea404888daa4c805",
         "cbb5efcb19d1a759964973a34053c4f7e0b781f375c095961936f8bd7b2576b7",
     ],
     [
         "loss-unfenced-mutant-step-admits-first-generation",
-        "f70031682ecb04b09356f3ffd4ba67e2fd67ffa224e3d5c94d664a853ff93fb1",
+        "19b6a34a26b804057020e0964a2b0dd8d49ab0398ae268a495a000a608f7f231",
         "a728bd82a8588facb4c5b6fd0afb79d9ef62a61dd6d861928f1b433203bdce0c",
     ],
     [
         "loss-unfenced-mutant-step-ignores-living-owner",
-        "6bde46ee5608515e39634fcd14a20ac4d57a45678e49cb08206db27c4d888484",
+        "30c1e0c09d970cb2e7af5769e6dfe33b22c57d518513e3d4d37d2a4022a22d36",
         "8da49837ca0c44ece7a4f9908d94b1ec542a8150a7f7c3f3e588e224d8c27620",
     ],
     [
         "loss-unfenced-mutant-flip-ignores-version",
-        "649a811ed295fba1690b57c38be3e52878d68515e7421a059a5bfb63c99a62d4",
+        "75a2668c6d3180eabd1ae80d3cd3020b3aecaee3c9ab2a85e51bcb887cdd4eda",
         "2df21bbd2e8a91a77eb70359f781e42c74198cf1ec6523c15c753162f3e94716",
     ],
     [
+        "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume",
+        "4ee5272aacb13e96753fdf6d80fc0a5270a821c135baed8f6ccb433047a8bb34",
+        "39124d01de46155f9f5d91db3b02e4a992693c39adb1909b2844d308d20f178c",
+    ],
+    [
+        "loss-unfenced-mutant-withdrawal-keeps-page-version",
+        "e2178a19c1b81839d8c317e04f43916d77f65f033de635f0e422a73010021d29",
+        "893814913cd139496a4451429b1a9ebd19736129c533a2bb425a56323a74009c",
+    ],
+    [
+        "loss-unfenced-mutant-seal-ignores-move",
+        "6240d413621c803de43921e773febec604c862514ea9d7ead6f79cd300794db3",
+        "893814913cd139496a4451429b1a9ebd19736129c533a2bb425a56323a74009c",
+    ],
+    [
         "loss-unfenced-mutant-step-skips-seal-replaces-fenced",
-        "1b71ae99e1eb66b75af89516bfab01cdd313e8672d0c17624a8632ec30c3150f",
+        "229eb27f1c8201d2ec36b37cdb87cb3264eea682110f5e7779e9afa913791149",
         "611ef4f2db5353140e55cb58e00cf3eda9acbdf0b626e600e55e8c2054cb065b",
     ],
 ];
@@ -313,6 +348,7 @@ fn a_rooted_wrapper_pins_its_prefix_bounds_its_free_turns_and_gates_the_first_on
         name: "made",
         prefix: vec!["a".into(), "b(1)".into()],
         free: 3,
+        moves: "step",
         stand: "held",
     };
     assert_eq!(
@@ -354,7 +390,8 @@ fn each_search_declares_its_bound_and_a_mutation_search_starts_from_its_root_s_s
         );
         let checked = format!("(turn == {len} implies ({}))", root.stand);
         assert!(f.extra.contains(&checked), "{}", root.name);
-        let free = format!("    all {{ turn >= {len}, turn < {limit}, step }},\n");
+        let moves = root.moves;
+        let free = format!("    all {{ turn >= {len}, turn < {limit}, {moves} }},\n");
         assert!(f.extra.contains(&free), "{}", root.name);
     }
     for &(name, statement, root, _) in MUTANTS {
@@ -362,12 +399,17 @@ fn each_search_declares_its_bound_and_a_mutation_search_starts_from_its_root_s_s
         let len = root.prefix.len();
         let case = named(&format!("loss-unfenced-mutant-{name}"));
         let f = case.fields();
-        let gate = format!("    all {{ turn == {len}, {}, step }},\n", root.stand);
+        let (stand, moves) = (root.stand, root.moves);
+        let gate = format!("    all {{ turn == {len}, {stand}, {moves} }},\n");
         assert!(f.extra.contains(&gate), "{name}");
         assert_eq!(f.invariant.as_deref(), Some(statement), "{name}");
         assert_eq!(f.after, Some((len + 1).into()), "{name}");
         assert_eq!(f.mutations.len(), 1, "{name}");
     }
+    let spared: Vec<&str> = (roots.iter().filter(|root| root.moves != "step"))
+        .map(|root| root.name)
+        .collect();
+    assert_eq!(spared, ["spared"]);
     for &(witness, root) in WITNESSES {
         let root = find(&roots, root).unwrap();
         let case = named(&format!("loss-unfenced-reach-{witness}"));

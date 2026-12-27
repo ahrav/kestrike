@@ -99,6 +99,9 @@ fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_ebs_shape_
         assert_eq!(at(131_072), Err(refusal), "{kind:?}");
         assert_eq!(at(262_144), Ok(EBS), "{kind:?}");
     }
+    let nvme = device(Some(DeviceKind::Nvme), 262_144);
+    let at = |chunk| AttachShape::granted(&nvme, chunk).map(|shape| shape.buffer_bytes);
+    assert_eq!((at(131_072), at(131_073)), (Ok(131_072), Ok(262_144)));
 }
 
 #[test]

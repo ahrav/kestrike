@@ -263,7 +263,7 @@ impl FormatSet {
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_JUDGED_VERSION),
+                    version(loss::RECEIPT_CAUSE_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
@@ -296,7 +296,14 @@ impl FormatSet {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
             Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
-            Family::Link => Versions::one(version(crate::host::link::VERSION)),
+            Family::Link => {
+                let (low, high) = crate::host::link::READS;
+                let written = version(crate::host::link::VERSION);
+                Versions {
+                    reads: (version(low), version(high)),
+                    writes: (written, written),
+                }
+            }
             Family::Report => {
                 let (low, high) = report::READS;
                 let written = version(report::SCHEMA);
@@ -324,25 +331,27 @@ impl FormatSet {
     }
 }
 
-/// Whether the builds of `present` and `target` each read every version in the other's declared write range. For
-/// [`Family::Link`] the check passes when one of the two builds reads every version the other writes.
+/// For [`Family::Link`], `target` must read every version `present` writes when `rollback` is false; `present`
+/// must read every version `target` writes when `rollback` is true. For all other families, each build must read
+/// every version the other writes.
 ///
 /// # Errors
 ///
 /// [`compatible`] reports the first incompatible family in [`Family::ALL`] order. The refusal identifies which
-/// build cannot read a version the other writes. A refusal that names [`Family::Link`] states that neither build
-/// reads the other's link version. When link compatibility holds in only one direction, the wave relies on restart
-/// order on each host: the agent restarts before the first owner process during rollout and after the last owner
-/// process during rollback.
-pub fn compatible(present: &FormatSet, target: &FormatSet) -> Result<(), FormatRefusal> {
+/// build cannot read a version the other writes.
+pub fn compatible(
+    present: &FormatSet,
+    target: &FormatSet,
+    rollback: bool,
+) -> Result<(), FormatRefusal> {
     for family in Family::ALL {
         let (old, new) = (present.versions(family), target.versions(family));
         let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
-        let newest = family == Family::Link && (reads || read);
-        if !reads && !newest {
+        let ordered = family == Family::Link && if rollback { reads } else { read };
+        if !reads && !ordered {
             return Err(FormatRefusal::PresentReads(family));
         }
-        if !read && !newest {
+        if !read && !ordered {
             return Err(FormatRefusal::TargetReads(family));
         }
     }

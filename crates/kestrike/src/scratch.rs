@@ -122,12 +122,17 @@ pub(crate) fn distinct_owner(owner: u32, overflow: Option<&str>) -> Result<(), S
     }
 }
 
+/// Linux assigns no process ID above 2^22, which has seven decimal digits, so
+/// the name for one `prefix` has the same length in every process, and a path
+/// limit admits or refuses a scratch path whatever process made it.
 pub(crate) fn named(prefix: &str, pid: u32, random: u64) -> String {
     format!("{prefix}-{pid:07}-{random:016x}")
 }
 
 /// Creates a directory of this caller's own under `base`, with `mode` before
-/// the umask, and returns its path, `<prefix>-<pid>-<random>`.
+/// the umask, and returns its path. The directory's name is `prefix`, the
+/// process ID zero-padded to seven decimal digits and the random part in 16
+/// hexadecimal digits, joined by `-`.
 ///
 /// The directory is made with one exclusive `mkdir`, so its path belongs to
 /// this call alone, whichever PID namespace another process sharing `base`

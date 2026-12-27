@@ -53,7 +53,7 @@ use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
 };
-use crate::failover::loss::{self, Receipt};
+use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
@@ -773,6 +773,9 @@ impl Tracked for Receipt {
         if fence || judged {
             return Err(CodecError::Version);
         }
+        if self.cause != Cause::Loss {
+            return Err(CodecError::Field);
+        }
         self.encoded(key)
     }
 
@@ -781,7 +784,12 @@ impl Tracked for Receipt {
         let tenure = |receipt: &Self| (receipt.request, receipt.judged);
         let fence = self.fence.is_some() && attempt(prior) != attempt(self);
         let judged = self.judged.is_some() && tenure(prior) != tenure(self);
-        match (fence && !loss::marks_written()) || (judged && !loss::judged_written()) {
+        let caused =
+            self.cause != Cause::Loss && (prior.request, prior.cause) != (self.request, self.cause);
+        let unwritten = (fence && !loss::marks_written())
+            || (judged && !loss::judged_written())
+            || (caused && !loss::causes_written());
+        match unwritten {
             true => Err(SuccessorRule::State),
             false => Ok(()),
         }
@@ -943,6 +951,30 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             (read, raised)
         });
         self.settle_one(read)
+    }
+
+    /// Reads `key` as [`Client::read`] does and calls `admits` on the record after the watermark check and
+    /// before the log write. The client withdraws with [`Alarm::Log`] while `admits` runs because any mark
+    /// the read raised exists in memory alone (WATERMARK). If `admits` returns `Err(e)`, the client remains
+    /// withdrawn with that alarm, and the call returns `Ok(Err(e))`.
+    ///
+    /// # Errors
+    ///
+    /// `read_one` can return a `StoreError` before `admits` runs. After `admits` succeeds, `settle_one` can
+    /// return a `StoreError` while recording a raised watermark.
+    pub(crate) fn read_where<R: Tracked, E>(
+        &mut self,
+        key: Key,
+        admits: impl FnOnce(&R) -> Result<(), E>,
+    ) -> Result<Result<Read<R>, E>, StoreError> {
+        let (read, raised) = self.read_one(key)?;
+        let alarm = self.alarm;
+        self.withdraw(Alarm::Log);
+        if let Err(refused) = admits(read.value()) {
+            return Ok(Err(refused));
+        }
+        self.alarm = alarm;
+        self.settle_one(Ok((read, raised))).map(Ok)
     }
 
     /// # Errors

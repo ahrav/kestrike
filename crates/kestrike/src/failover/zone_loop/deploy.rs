@@ -123,12 +123,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
+use crate::failover::loss::Cause;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{PageZero, StandbyGate};
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
-    admitted_entries, ended_exit, in_progress, target, transfer_entries,
+    admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
 };
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, GateReading, Handover, HostFact, Inputs, MoveId,
@@ -138,13 +139,13 @@ use crate::failover::rollout::{
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, records};
-use crate::failover::zone_loop::config::Controller;
+use crate::failover::zone_loop::config::{Controller, ZoneBounds};
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, displaced, inert, need_of, next_generation,
-    owner_hold, pending,
+    Moves, Plan, Step, Survey, complete_loss, created, displaced, exit_admits, inert, need_of,
+    next_generation, owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -176,7 +177,8 @@ pub enum OpenRefusal {
     Unserved,
     /// `started_s` is at or below the open phase's.
     Stale,
-    /// One tick plus the resend interval, rounded up to the loop's tick, reaches the gate's progress bound.
+    /// The resend interval, rounded up to the loop's tick, plus two ticks less one microsecond exceeds the gate's
+    /// progress bound.
     RetryWindow,
     /// The loop requires `bounds.authorization_us()` to exceed `config.tick_us`.
     Life,
@@ -305,7 +307,12 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     };
     let record = |shard| records(view, shard).map(|records| &records.record);
     let exits = |entry: &VolumeEntry| {
-        in_progress(entry, action.host, record).is_some_and(|exit| exit.operation == action.id)
+        let present = in_progress(entry, action.host, record);
+        let exits = [present, ended_in_progress(entry, action)];
+        exits
+            .iter()
+            .flatten()
+            .any(|exit| exit.operation == action.id)
     };
     let mut entries = transfer_entries(report, action, Some(active)).peekable();
     entries.peek().is_some() && !entries.any(exits)
@@ -337,8 +344,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// [`Controller::Absent`], ahead of every other refusal: such a loop holds no phase, and it reads every host as
     /// under a move from that refusal on (SERVED).
     /// [`OpenRefusal::Stale`] when `started_s` is at or below the open phase's `started_s`, and
-    /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
-    /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound.
+    /// [`OpenRefusal::RetryWindow`] when the resend interval (the larger of `deadline_us` and one report
+    /// period plus one tick), rounded up to the loop's tick, plus two ticks less one microsecond exceeds the gate's
+    /// progress bound.
     /// Each copy waits for [`Gate::deliverable`].
     /// [`OpenRefusal::Life`] when `bounds.authorization_us()` is at most the loop's tick.
     /// [`OpenRefusal::Unfit`] when the open phase's gate
@@ -364,10 +372,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let config = self.bounds.config();
         let period_us = config.report_period_us.saturating_add(config.tick_us);
         let resend_us = u64::from(deadline_us.get()).max(period_us);
-        let resent = resend_us
+        let two_ticks_us = config.tick_us.saturating_mul(2);
+        let entry_us = resend_us
             .checked_next_multiple_of(config.tick_us.max(1))
-            .and_then(|first_us| first_us.checked_add(config.tick_us));
-        if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
+            .and_then(|interval_us| interval_us.checked_add(two_ticks_us))
+            .map(|past_us| past_us.saturating_sub(1));
+        if entry_us.is_none_or(|entry_us| entry_us > bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
         if bounds.authorization_us() <= config.tick_us {
@@ -540,7 +550,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// DESIGNATING for `survey`, under the loss run `ZoneLoop::replace` reads.
     pub(crate) fn designates(&self, survey: &Survey) -> bool {
-        designating(survey, loss_run(self.bounds.config().loss_ticks))
+        designating(survey, &self.bounds)
     }
 
     pub(super) fn deploy(
@@ -557,6 +567,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return;
         }
         let observation = self.gate_view(survey, view, now_us, self.designates(survey));
+        let tick_us = self.bounds.config().tick_us;
         let Some(deploy) = &mut self.deploy else {
             return;
         };
@@ -568,13 +579,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .copied()
             .collect();
         waiting.retain(|action| deploy.gate.deliverable(action.id, &observation).is_ok());
+        let next_us = budget.next_entry_us(tick_us);
+        let resent = |action: &Action| deploy.sent.contains_key(&action.id.bytes());
+        let last = |action: &Action| deploy.gate.overdue_at(action.id, next_us);
+        waiting.sort_by_key(|action| resent(action) && !last(action));
         for action in &waiting {
             let Ok(ahead_us) = budget.in_tick() else {
                 break;
             };
             if (deploy.send(action, deploy.deadline_us, view, sink)).is_some() {
-                let sent_us = budget.behind(ahead_us);
-                deploy.sent.insert(action.id.bytes(), sent_us);
+                let sent = budget.behind(ahead_us);
+                deploy.sent.insert(action.id.bytes(), sent.at_us);
             }
         }
         let mut heads: BTreeMap<(Host, Shard, u64, u32), Action> = BTreeMap::new();
@@ -595,8 +610,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 break;
             };
             if deploy.send(request, NonZeroU32::MIN, view, sink).is_some() {
-                let sent_us = budget.behind(ahead_us);
-                deploy.sent.insert(request.id.bytes(), sent_us);
+                let sent = budget.behind(ahead_us);
+                deploy.sent.insert(request.id.bytes(), sent.at_us);
             }
         }
         let cancelling = (deploy.gate.abandoned()).map(|action| cancel_identity(action.id));
@@ -844,7 +859,8 @@ pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
 /// `designating` skips a `Replace` that the survey's records of its shard stop, as DESIGNATING lists them, with
 /// `needed` the loss run of `complete_loss`.
-fn designating(survey: &Survey, needed: u32) -> bool {
+fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
+    let needed = loss_run(bounds.config().loss_ticks);
     let view = survey.observation().zone.as_ref().ok();
     let stopped = |shard: Shard, host: Host| {
         let Some(view) = view else {
@@ -854,9 +870,11 @@ fn designating(survey: &Survey, needed: u32) -> bool {
             return false;
         };
         let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
+        let caused = pending(records).is_some_and(|receipt| receipt.cause != Cause::Loss);
+        let exit = caused && exit_admits(bounds, view, records);
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(complete_loss(&records.judgement, needed) || kept)
+                || !(complete_loss(&records.judgement, needed) || kept || exit)
                 || admits(view, &records.record, host).is_some()
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
@@ -864,7 +882,8 @@ fn designating(survey: &Survey, needed: u32) -> bool {
             let attacher = created(records, made).and_then(debtor);
             let named = records.record.spare == Some((made, host)) && attacher == Some(host);
             let displaced = view.listing(records.record.active);
-            named && displaced.is_none_or(|ids| !ids.is_empty())
+            let unsealed = caused && records.page() != Some(PageZero::Sealed);
+            named && (unsealed || displaced.is_none_or(|ids| !ids.is_empty()))
         });
         inert(records, host) || waits || fenced
     };
