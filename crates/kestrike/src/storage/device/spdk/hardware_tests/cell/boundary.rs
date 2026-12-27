@@ -698,6 +698,7 @@ fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
     Ok(false)
 }
 
+#[cfg(test)]
 pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
