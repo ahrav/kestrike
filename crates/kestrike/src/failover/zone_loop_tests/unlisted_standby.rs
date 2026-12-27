@@ -584,3 +584,33 @@ fn a_standby_past_the_stuck_bound_keeps_its_attach_request_where_the_start_windo
     config.attach_window_us = 3_600 * S;
     stopped_start(config, Limit::AttachStartsPerWindow);
 }
+
+#[test]
+fn a_standby_that_enrolls_on_its_own_slot_under_an_unread_listing_counts_from_the_first_omission() {
+    let (mut cell, standby) = protected(6);
+    super::reclaim::release_named(&mut cell, 1, standby);
+    cell.run_until(40, |cell| cell.volume(1).enrolled(standby).is_some());
+    cell.fixture.world.faults.volumes = true;
+    cell.tick();
+    cell.fixture.world.faults.volumes = false;
+    let refusals = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refusals);
+    unlist(&mut cell, standby);
+    let record = cell.shard(1);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut reserved = None;
+    for tick in 0..bound + 12 {
+        let (survey, _) = cell.tick();
+        if let [Step::Reserve { host, .. }] = survey.plan().steps[..] {
+            reserved.get_or_insert((tick, host));
+        }
+    }
+    let (at, host) = reserved.expect("a reservation behind the stuck bound");
+    assert_eq!(
+        at,
+        bound + 1,
+        "the ninety-first survey that reads the listing's omission"
+    );
+    assert!(host != standby && host != record.owner, "{host:?}");
+    assert_eq!(cell.shard(1).standby, Some(standby));
+}

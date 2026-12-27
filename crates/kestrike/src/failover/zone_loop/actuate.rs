@@ -1747,7 +1747,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let alarms = |shard: Shard, host: Host| {
             let read = records(view, shard).zip(view.directory.host(host));
             let refused = read.and_then(|(held, entry)| {
-                let named = held.record.standby == Some(host);
+                let named = held.record.standby.is_some();
                 requestable(&held.active, shard, host, entry.instance, named).err()
             });
             refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))

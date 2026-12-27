@@ -2084,6 +2084,7 @@ fn a_successor_whose_agent_stops_behind_one_wait_entry_yields_its_slot_past_the_
             .iter()
             .find(|step| step.0 == "reserve" && step.1 != first);
         if let Some(&(_, host)) = other {
+            assert!(survey.failed().contains(&(shard(1), first)));
             second = Some((at, host));
             break;
         }
@@ -2150,12 +2151,10 @@ fn stopped_successor_fails(refuses: bool, sick_owner: bool) -> Option<usize> {
     let (owner, standby) = (record.owner, record.standby.unwrap());
     match refuses {
         true => assert!(cell.fixture.refusing.insert((standby.get(), 1))),
-        false => assert!(
-            cell.fixture
-                .health
-                .insert(standby.get(), UNHEALTHY)
-                .is_none()
-        ),
+        false => {
+            let unhealthy = cell.fixture.health.insert(standby.get(), UNHEALTHY);
+            assert!(unhealthy.is_none() && cell.fixture.stopped.insert((standby.get(), 1)));
+        }
     }
     if sick_owner {
         cell.fixture.health.insert(owner.get(), UNHEALTHY);
@@ -2234,6 +2233,85 @@ fn a_stopped_successor_yields_beside_an_unhealthy_owner_once_the_standby_s_host_
         Some(read_lost + 9),
         "ten ticks behind the last survey on which the clock stood, the one ahead of the first that read the \
          standby lost"
+    );
+}
+
+#[test]
+fn a_stopped_successor_yields_beside_an_unhealthy_owner_once_the_standby_s_attach_has_ended() {
+    use crate::failover::records::EventKind;
+    let (mut cell, silent, successor) = succeeding(9);
+    let owner = cell.shard(1).owner;
+    cell.fixture.stopped.insert((successor.get(), 1));
+    cell.fixture.health.insert(owner.get(), UNHEALTHY);
+    for at in 0..20 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert!(!survey.failed().contains(&(shard(1), successor)), "{at}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    super::actuate::plant_volume(&cell, 1, |held| {
+        let seq = held.live(silent).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    let mut failed = None;
+    for at in 0..40 {
+        let (survey, named, _) = tick(&mut cell);
+        assert_eq!(verdict_of(&survey, silent), HostEvidence::Live, "{at}");
+        assert_eq!(named, Some(silent), "tick {at}");
+        if survey.failed().contains(&(shard(1), successor)) {
+            failed = Some(at);
+            break;
+        }
+    }
+    assert!(cell.volume(1).live(silent).is_none());
+    assert_eq!(
+        failed,
+        Some(9),
+        "ten ticks behind the last survey on which the clock stood, the one ahead of the first that read the \
+         standby's attach ended"
+    );
+}
+
+#[test]
+fn a_successor_whose_first_wait_entry_an_unjudged_survey_reads_fails_at_the_bound_from_its_enrollment()
+ {
+    let (mut cell, silent, first) = succeeding(9);
+    cell.fixture.stopped.insert((first.get(), 1));
+    cell.run_until(8, |cell| cell.volume(1).enrolled(first).is_some());
+    let stuck = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize;
+    let mut failed = None;
+    for at in 0..stuck + 20 {
+        match at {
+            2 => {
+                cell.fixture.stopped.remove(&(first.get(), 1));
+                cell.fixture.world.faults.instances = true;
+            }
+            3 => cell.silent.push(first.get()),
+            6 => cell.fixture.world.faults.instances = false,
+            _ => {}
+        }
+        let (survey, named, slot) = tick(&mut cell);
+        let verdict = verdict_of(&survey, first);
+        assert_eq!(
+            verdict == HostEvidence::Live,
+            at < 2,
+            "tick {at}: {verdict:?}"
+        );
+        if at == 2 {
+            let sealed = cell.fixture.waits(first.get());
+            assert_eq!(sealed.len(), 1, "the successor's process waits");
+        }
+        if survey.failed().contains(&(shard(1), first)) {
+            failed = Some(at);
+            break;
+        }
+        assert_eq!((named, slot), (Some(silent), Some(first)), "tick {at}");
+    }
+    assert_eq!(
+        failed,
+        Some(stuck + 1),
+        "the ninety-first survey behind the one that first read the successor enrolled"
     );
 }
 

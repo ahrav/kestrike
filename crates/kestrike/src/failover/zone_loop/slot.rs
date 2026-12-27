@@ -477,7 +477,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 // active volume omits its instance, and keeps it through a survey that holds no listing.
                 let unlisted = match shown(volume, host) {
                     Some(shown) => !shown,
-                    None => clocks.contains_key(&record.shard),
+                    None => (clocks.get(&record.shard))
+                        .is_some_and(|clock| clock.reached >= Reached::Enrolled),
                 };
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
                 let stands = !(passed.get(&(record.shard, host))).is_some_and(|passed| passed.out);
@@ -497,7 +498,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     Some(true) => Reached::Attached,
                     _ => Reached::Recorded,
                 },
-                Some(_) if waits_on(report(host), record.shard, record.active) => Reached::Waits,
+                Some(_)
+                    if waits_on(report(host), record.shard, record.active) && !unjudged(host) =>
+                {
+                    Reached::Waits
+                }
                 Some(_) => Reached::Enrolled,
             };
             let kept = (clocks.get(&held.shard).copied()).filter(|clock| {
@@ -548,6 +553,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 refuses(named.map(|report| report.as_ref()), record)
                     || reports.unhealthy(standby) >= UNHEALTHY_REPORTS
                     || verdict(standby) == Some(HostEvidence::Lost)
+                    || volume.live(standby).is_none()
             });
             let stands = match short {
                 true => sick && !judged && !waits_on(named, record.shard, record.active),

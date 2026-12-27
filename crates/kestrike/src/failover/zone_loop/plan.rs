@@ -1855,7 +1855,8 @@ impl<'a> Zone<'a> {
             record.reach == Reach::Shared
                 && slot.target == Target::of(record)
                 && !self.slot_failed(records, slot.host)
-                && (record.standby != Some(slot.host) || enrolling(slot.host))
+                && (record.standby != Some(slot.host)
+                    || (enrolling(slot.host) && !self.unconfirmed(record, slot.host)))
                 && !self.stalled(records)
                 && (volume.live(slot.host).is_some() || self.records_next(records, slot.host))
                 && !(self.hosts.get(&slot.host))
