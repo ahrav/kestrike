@@ -1394,6 +1394,60 @@ fn an_unnamed_role_s_takeover_over_a_record_that_names_no_checkpoint_opens_cold(
 }
 
 #[test]
+fn a_takeover_over_a_lower_root_of_another_id_opens_cold_under_the_higher_root_s_id() {
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let mut world = World::warm(true);
+    let media = world.media.clone().expect("the warm volume's media");
+    let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+        panic!("premise: both nominal slots hold a root");
+    };
+    assert!(in_b == id && id != LOWER, "premise: one format ID");
+    crate::storage::place_lower_root(&media, LOWER, Slot::A);
+    let planted = media.borrow().clone();
+    let cleared = incarnation(&world, &Link::default(), Drive::plain());
+    assert!(cleared.ending.is_some(), "the owner's restart ends");
+    let before = shard_now(&world.store);
+    assert_eq!(
+        (before.attempts, before.checkpoint),
+        (5, None),
+        "the owner's fallback cleared the checkpoint its load refused over the pair"
+    );
+    assert!(
+        *media.borrow() == planted,
+        "the owner's refused load and its drop leave the media as they stood"
+    );
+    world.standby = true;
+    designate(&world.store, None);
+    let link = Link::default();
+    let calls = Cell::new(0_u32);
+    let mut named = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            designate(&world.store, Some(c_host()));
+            fence_owner(&world.store);
+            let witness = witness_of(&world.store);
+            assert!(link.inbox.deliver(Inbound::Nominate(witness)));
+        }
+    };
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let ran = incarnation(&world, &link, nominated(&mut named));
+    let ending = ran.ending.expect("a takeover's tenure ends");
+    let record = shard_now(&world.store);
+    assert_eq!((record.owner, record.attempts), (c_host(), 6));
+    let Opening::Cold(generation, epoch) = ending.open else {
+        panic!("the open ended {:?}", ending.open);
+    };
+    assert_eq!((generation, epoch.get()), (record.generation, 12));
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(id); 2],
+        "the takeover's cold open reset both slots under the higher root's ID"
+    );
+}
+
+#[test]
 fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once() {
     use crate::host::supervise::{
         BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy,

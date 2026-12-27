@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -641,9 +641,10 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   becomes owner by its own takeover, which a nomination or the takeover fence's mark of the owner starts and which
   the stop does not interrupt once it runs (`stand_by` in `host/recover.rs`), or by the owner's planned transfer while the process is stopped. On
   an abort do not stop; escalate to `{escalation_owner}` with the records. The host agent
-  turns the host's health bit false for a process that gives no status for longer than `RESTART_GRACE_US`
-  (60 s) after the last status that renewed its silence clock, a parked or closing one included, where its last synced record names the host owner of the
-  process's volume and a standby on another host. The bit is host-wide, and a standby's detector that reads the
+  turns the host's health bit false for a process that gives no status, where its last synced record names the host
+  owner of the process's volume and a standby on another host. It does so once the last status that renewed the
+  process's silence clock is older than `RESTART_GRACE_US` (60 s) and a last status that is a parked or closing one
+  is itself older than `STALE_US` (3 s). The bit is host-wide, and a standby's detector that reads the
   host failed by it nominates each shard the host owns whose tenure the host's unhealthy heartbeat leaves out:
   a shard whose tenure that heartbeat lists on an active volume keeps its owner, and every shard whose
   record names a standby on another host is open once the host's heartbeats stop (`healthy` in `host/agent.rs`,
@@ -661,8 +662,9 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   the stop flag and a serving one at the end of its turn (`wait_with` and `serve` in `host/serve.rs`), each
   `Exit::Stopped` with no final status, so the agent keeps the process's last status. While the agent's last
   synced record names the host owner of the volume beside a standby on another host, the health bit reads false
-  once the last status that renewed the agent's silence clock, a parked or closing one included, is older than `RESTART_GRACE_US` (`healthy` in
-  `host/agent.rs`) and no later status has renewed it, which only a `serving` status does once a third or later start of the volume has come more than that grace behind its first start since it last served, and the standby of each shard
+  once the last status that renewed the agent's silence clock is older than `RESTART_GRACE_US` and a last status that
+  is a parked or closing one is itself older than `STALE_US` (`healthy` in
+  `host/agent.rs`), and no later status has renewed the clock, which only a `serving` status does once a third or later start of the volume has come more than that grace behind its first start since it last served, and the standby of each shard
   the host owns by then can take it over as in
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). While the agent's record names the
   host standby or in no role for the volume, the stop leaves the health bit as it is.
@@ -688,7 +690,7 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   stop; it does not after every stop.
   Three conditions give it, each for a shard whose last synced record names the host owner beside a standby on
   another host (HOST-HEALTH in `host/agent.rs`): the process of the record's active volume reports a hold, it
-  is silent past the restart grace, a process whose last status was parked or closing included, or the agent holds no status of
+  is silent by the two ages the Action states, or the agent holds no status of
   it for longer than the grace. The stop of this step produces the second, and the bit does not say which of
   the three stands. Read it as the case the target proof names, and escalate to `{escalation_owner}` with the
   records and the reports, whose owner entries hold each process's phase and exit label; where no takeover

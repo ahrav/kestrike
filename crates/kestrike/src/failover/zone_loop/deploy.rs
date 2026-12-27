@@ -305,6 +305,12 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
     })
 }
 
+/// Whether the owner's report shows the transfer's request not taken: the owner's host reads live, the tick's read
+/// of its report answered, and the report holds an entry of the shard on `active` at the admitted tenure with no
+/// exit of the action in progress. The final entry of an incarnation that ended held ([`VolumeEntry::held_shape`])
+/// is left out, whichever session its tenure names: its incarnation is held and serves nothing, so it shows
+/// nothing of an exit of the action. A report that holds no other entry of the shard there reads as a report that
+/// holds none.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
     let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
@@ -320,7 +326,10 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
             .flatten()
             .any(|exit| exit.operation == action.id)
     };
-    let mut entries = transfer_entries(report, action, Some(active)).peekable();
+    let own = |entry: &&VolumeEntry| entry.held_shape().is_none();
+    let mut entries = transfer_entries(report, action, Some(active))
+        .filter(own)
+        .peekable();
     entries.peek().is_some() && !entries.any(exits)
 }
 
@@ -941,7 +950,9 @@ pub(super) fn status(
 
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
 /// less each whose owner reads lost with its named standby absent, lost, or holding a live attach of the active
-/// volume with no enrolled pair ([`Need::Fresh`]).
+/// volume with no enrolled pair ([`Need::Fresh`]). `idle` takes out of the owner's report each final entry of an
+/// incarnation that ended held ([`VolumeEntry::held_shape`]), so a report that holds no other entry of the shard at
+/// the admitted tenure keeps the shard held.
 pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeMap<Shard, Host> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeMap::new();
