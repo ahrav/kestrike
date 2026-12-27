@@ -432,6 +432,89 @@ fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_
     refused(&cell, &mut mem, "a last_seq the peer's ledger lacks");
 }
 
+fn former_s_cell(replies: &[(Op, Outcome)]) -> (Cell, Mem) {
+    INSTANCE.set(Some(A.to_owned()));
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let header = cell.exercise.header();
+    super::succeeding(&mut cell, &header, &[]);
+    let (own, _) = Book::open(cell.dir(), &header).unwrap().unwrap();
+    let last = own.lines.last().unwrap();
+    let record = Record {
+        run: cell.exercise.base.run.clone(),
+        cycle: cell.exercise.base.cycle,
+        former: (A.to_owned(), OWN),
+        successor: (B.to_owned(), Some(super::PEER)),
+        last_acknowledged: Some(Last {
+            seq: last.seq,
+            key: last.key,
+            at: "2026-12-24T09:59:30Z".to_owned(),
+        }),
+        invalidated: (own.lines.iter())
+            .filter(|line| line.op == Op::Invalidate)
+            .map(|line| (line.key, line.version))
+            .collect(),
+        excluded: Excluded::Listing {
+            asked: "2026-12-24T09:59:58Z".to_owned(),
+            detached: "2026-12-24T10:00:00Z".to_owned(),
+            at: [
+                "2026-12-24T10:05:00Z".to_owned(),
+                "2026-12-24T10:10:00Z".to_owned(),
+            ],
+            marked: "2026-12-24T10:10:05Z".to_owned(),
+            listened: true,
+            ledger: Some(super::super::boundary::closed(&cell.dir().join(LEDGER)).unwrap()),
+        },
+        replies: replies.to_vec(),
+        silent: None,
+        former_end: None,
+    };
+    given(&mut cell, &record);
+    (cell, mem)
+}
+
+#[test]
+fn a_stray_own_ledger_on_the_former_s_cell_exits_1_with_the_ledger_s_reason() {
+    let (cell, mut mem) = former_s_cell(&ANSWERED);
+    let header = cell.exercise.header();
+    let (_, mut book) = Book::open(cell.dir(), &header).unwrap().unwrap();
+    book.append(Op::Invalidate, key_of(Fate::Invalidated), 1, OWN)
+        .unwrap();
+    drop(book);
+    let base = cell.exercise.base.clone();
+    let ((theirs, unfilled), _) = peer(&cell.exercise).unwrap().unwrap();
+    let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
+    let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
+    let read = read(&cell.exercise).unwrap().unwrap();
+    let marked = boundary(&read, &base, (1, &open), None).unwrap();
+    let successor = Peer {
+        open: &theirs,
+        ledger: &unfilled,
+        base: 1,
+    };
+    let (own, _) = cell.exercise.loaded().unwrap();
+    let held = ledgered(&cell.exercise, &own, &open, (Some(successor), Some(marked)));
+    assert_eq!(
+        held.map(|(_, _, strayed)| strayed),
+        Ok(Some("the ledger's lines are not the pattern's".to_owned()))
+    );
+    let before = (mem.asked, cell.connects.get());
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str()), (1, ""));
+    assert_eq!((mem.asked, cell.connects.get()), before, "no connect");
+    drop(cell);
+
+    let unproduced = [(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Acked)];
+    let (cell, mut mem) = former_s_cell(&unproduced);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(
+        (exit, out.as_str()),
+        (2, ""),
+        "a reply that its operation does not produce, over a ledger of the pattern's lines"
+    );
+}
+
 #[test]
 fn a_peer_ledger_that_gains_a_row_behind_the_check_s_read_of_it_is_held_to_the_bytes_that_read_took()
  {

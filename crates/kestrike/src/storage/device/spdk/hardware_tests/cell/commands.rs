@@ -3581,7 +3581,8 @@ pub(crate) fn ledgered(
     let strayed = match historied(pattern, lines, opening, exercise.event, peered) {
         Ok(()) => None,
         Err(why) => {
-            historied(pattern, &empty, opening, exercise.event, peered).map_err(refused)?;
+            let apart = (peered.0, peered.1.map(Boundary::unmarked_here));
+            historied(pattern, &empty, opening, exercise.event, apart).map_err(refused)?;
             Some(why)
         }
     };
