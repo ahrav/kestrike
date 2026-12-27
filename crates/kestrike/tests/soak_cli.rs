@@ -118,8 +118,10 @@ fn formats() -> [String; 9] {
 /// is refused with status 2, no set and the program's one line for a word it does not take, which quotes
 /// that word, also where the line cannot be written, on a device that takes no byte and at the process's
 /// file size limit. `format-set` takes precedence over `KESTRIKE_DEVICE_ACCEPTANCE=1`: the run prints the
-/// same set and exits 0 with an empty standard error. `build` ends 2 with an empty standard output and, on
-/// standard error, the line that quotes it.
+/// same set and exits 0 with an empty standard error. Ahead of that run the first run's text is held to
+/// [`declared_set`], whose digest the case computes over the executable's bytes, so both runs are held to the
+/// one executable's digest by a hash made outside the program and outside the helper. `build` ends 2 with an
+/// empty standard output and, on standard error, the line that quotes it.
 #[test]
 fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     let soak: &Path = env!("CARGO_BIN_EXE_kestrike-soak").as_ref();
@@ -137,6 +139,11 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
         refused_word("\"format-set\"")
+    );
+    assert_eq!(
+        set,
+        declared_set(),
+        "the first run's set states the digest of the executable's bytes as the case hashes them"
     );
     let selected = Command::new(soak)
         .env_clear()
