@@ -465,6 +465,8 @@ const VIEW: &str = "view";
 /// link passes no mount below `proc`, while a lookup from the working
 /// directory starts at the held one. Both links end at the root of the
 /// one `proc`, so a plain read gives the boot ID under both layouts.
+/// Behind the refusal the working directory is set to the upper `/work`,
+/// by its name, and the same base and entry read under the same mounts.
 fn below_a_working_directory(boot: &str, covered: bool) -> i32 {
     let made = || -> Result<(), i32> {
         fs::create_dir("/work").map_err(|_| NO_LAYOUT)?;
@@ -494,8 +496,17 @@ fn below_a_working_directory(boot: &str, covered: bool) -> i32 {
         ..Host::system()
     };
     if covered {
-        refused(&host, &entry, COVERED)
-    } else if reads(&host, &entry, boot) {
+        let answered = refused(&host, &entry, COVERED);
+        if answered != 0 {
+            return answered;
+        }
+        let upper = std::env::set_current_dir("/work").is_ok()
+            && fs::read_link(VIEW).ok().as_deref() == Some(Path::new("/proc"));
+        if !upper {
+            return NO_ROUTE;
+        }
+    }
+    if reads(&host, &entry, boot) {
         0
     } else {
         CONTROL_UNREAD
@@ -512,7 +523,9 @@ fn below_a_working_directory(boot: &str, covered: bool) -> i32 {
 /// directory by mount ID and inode and counts the base as covered where
 /// they differ. Both links end at the root of the one `proc`, so the
 /// base's tie to its canonical name passes and does not refuse the entry.
-/// The same base reads where no mount covers the working directory.
+/// The same base reads where no mount covers the working directory, and
+/// it reads under the refusing layout's own mounts once the working
+/// directory is the upper one: the mounts alone refuse nothing.
 #[test]
 fn a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry() {
     run_body(
