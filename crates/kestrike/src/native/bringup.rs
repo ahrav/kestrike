@@ -500,6 +500,9 @@ pub trait CallerStage<P: Platform> {
     /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
     /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
     /// without this claim has its address given to the environment with no look at its pair ahead of it.
+    /// A start can end behind a claim that succeeded with neither the stage's stop nor its detach called: each
+    /// refusal between the claim and the stage's attach returns with the claim as the stage holds it, so a
+    /// stage that is given to a later start reuses what it claimed or drops it first.
     ///
     /// # Errors
     ///
@@ -1196,8 +1199,10 @@ impl<P: Platform> Stages<P> for Native {
 /// the process, one that overlaps a start still under way included, returns
 /// [`StartError::Second`] before any stage. A start whose DMA policy admits
 /// no address mode on the host's posture returns [`StartError::Dma`] behind
-/// those checks and before any stage, with its reservation given back, so a
-/// corrected start runs in the same process.
+/// those checks and before any stage, with its reservation of the process's
+/// one environment given back, so a later start in the process is no second
+/// start. A claim the caller's stage took stays with that stage: this
+/// refusal calls neither the stage's stop nor its detach.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
