@@ -21,7 +21,7 @@ use super::instants::{
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Paced, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -360,7 +360,6 @@ fn first_armed<T: Send>(
                 Some(instant) if instant.held() => 200_000,
                 _ => 10_000_000,
             },
-            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);

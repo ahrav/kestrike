@@ -21,7 +21,7 @@ use super::characterize::{
     node_opened, printed, procfs_devices, through_procfs, unbound, under_targets, volume_admitted,
 };
 use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
-use super::measure_tests::{inputs, once_free, quoted, shell_in, shell_pinned as tools};
+use super::measure_tests::{inputs, once_free, quoted};
 use super::relay::{CAPTURED, NONE};
 use super::tenure::identity;
 use super::tenure_tests::{Dir, Restored, entries};
@@ -213,6 +213,10 @@ fn handed(state: &Path) -> Vec<String> {
 /// The host's load that a case hands a run for its end, apart from the load the cases state for its start.
 fn loaded() -> Option<String> {
     Some("0.70 0.80 0.90".to_owned())
+}
+
+fn tools() -> Result<Tools, String> {
+    Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned())
 }
 
 fn stated() -> Stated<'static> {
@@ -2125,7 +2129,8 @@ fn a_tools_file_changed_under_fio_run_ends_the_run_ahead_of_the_judge() {
     let (state, aside) = (Dir::new(), Dir::new());
     let inputs = characterizing(state.path());
     let fio = StandIn::whole().written(&inputs);
-    let copy = shell_in(aside.path());
+    let copy = aside.path().join("sh");
+    std::fs::copy("/bin/sh", &copy).unwrap();
     let pinned = Tools::pinned(&copy).map_err(|_| "unpinned".to_owned());
     let script = std::fs::read_to_string(&inputs.top).unwrap();
     let append = format!("  fio-run)\n    printf x >> {}", quoted(&copy));
@@ -2290,7 +2295,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
     };
     assert_eq!(aliased(&unset, &given, held, &fio), Ok(()), "no entry");
     let mappings = crate::bind::MAPPINGS_NAME;
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
     let first = [CAPTURE_SAMPLES, mappings];
     let names: Vec<String> = (first.into_iter().chain(added))
         .flat_map(|name| [name.to_owned(), format!("{name}.tmp")])
@@ -2335,7 +2340,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
         std::fs::remove_file(&entry).unwrap();
         std::fs::write(&entry, "an earlier run's\n").unwrap();
     }
-    assert_eq!(refusals, 42, "each name, and each variable by its own");
+    assert_eq!(refusals, 36, "each name, and each variable by its own");
 
     let missing = Inputs {
         workload: outside.path().join("no-file"),

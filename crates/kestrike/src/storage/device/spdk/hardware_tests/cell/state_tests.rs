@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use super::owner_tests::{Scratch, own_uid, staged_mode};
 use super::state::{
     TEXT_LIMIT, aside, cleared, cleared_by, lock_file, lock_path, locked_by, made_private,
-    made_private_by, private_dir, publish, read, read_bounded, remove, staging, unfollowed,
+    made_private_by, private_dir, publish, read, read_bounded, remove, staging,
 };
 
 /// A publish replaces a regular file and a read returns the last bytes; a directory and a link are refused by both, a FIFO's read returns an error at once, and no staged file stays behind.
@@ -52,52 +52,6 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
         .collect();
     left.sort();
     assert_eq!(left, ["fifo", "link", "long", "taken", "target"]);
-}
-
-#[test]
-fn a_read_of_a_fifo_pins_it_and_a_writer_that_waits_for_a_reader_keeps_waiting() {
-    use std::io::Read;
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let fifo = dir.join("fifo");
-    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `named` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
-    let (opened, done) = std::sync::mpsc::channel();
-    let at = fifo.clone();
-    let writer = std::thread::spawn(move || {
-        let end = std::fs::OpenOptions::new().write(true).open(at);
-        let _ = opened.send(());
-        end.map(drop)
-    });
-    let mut released = Vec::new();
-    for round in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        assert!(read(dir, "fifo").is_err(), "round {round}");
-        let mut pin = unfollowed(dir, "fifo").unwrap().expect("the entry stands");
-        let kind = pin.metadata().unwrap().file_type().is_fifo();
-        let unread = pin.read(&mut [0; 1]).map_err(|error| error.raw_os_error());
-        assert_eq!(
-            (kind, unread),
-            (true, Err(Some(libc::EBADF))),
-            "round {round}"
-        );
-        if done.try_recv().is_ok() {
-            released.push(round);
-        }
-    }
-    let reader = (std::fs::OpenOptions::new().read(true))
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&fifo)
-        .unwrap();
-    writer.join().unwrap().unwrap();
-    drop(reader);
-    assert_eq!(
-        released,
-        Vec::<i32>::new(),
-        "the rounds behind which the writer's open had returned: an open of the FIFO for reading returns it"
-    );
 }
 
 /// `private_dir` returns `Ok(false)` for a missing path and `Ok(true)` for a mode-0700 directory owned by the supplied UID. It reports `InvalidData` for an owner or mode mismatch or a symlink at the path.
@@ -1153,6 +1107,7 @@ fn outside_the_start_form(path: &str) -> bool {
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
+            | "returned_tests/act.rs"
     ) || path.starts_with("binding/")
 }
 

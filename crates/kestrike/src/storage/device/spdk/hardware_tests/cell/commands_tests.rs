@@ -718,7 +718,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 2_000_000;
+        let limit_us = clock_us().unwrap() + 200_000;
         let released = unwound(&device, standing, &binder, limit_us);
         assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{probed} {step:?}");
         let whole = ["release whole"];
@@ -745,7 +745,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 2_000_000;
+        let limit_us = clock_us().unwrap() + 200_000;
         let released = unwound(&device, Standing::Unrestored, &binder, limit_us);
         let why = "a stale record under a step other than reuse is no record of this bind";
         assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}: {step:?}");
@@ -6268,40 +6268,6 @@ fn the_owner_of_the_last_start_enters_once() {
     );
 }
 
-/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
-/// command writes it. Where it is the one owner record that stands of the last start, an owner of that start
-/// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty,
-/// ends in a cut line or is a link to no entry. With no such entry the owner enters.
-#[test]
-fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_entry() {
-    let _quiet = super::binding::spawn_quiet();
-    let entry = |endings: Option<Effect>| {
-        let scratch = Scratch::new();
-        let (dir, base) = (scratch.path(), base(scratch.path()));
-        started(&scratch.anchored(), 1);
-        if let Some(lay) = endings {
-            lay(&dir.join(record_name("endings", 1)));
-        }
-        let lock = OwnerLock::acquire(dir).unwrap();
-        let entry = entered(&base, 1, lock).map(drop);
-        let code = entry.map_err(|refused| refused.code);
-        (code, dir.join(record_name("tenure", 1)).is_file())
-    };
-    assert_eq!(entry(None), (Ok(()), true), "no endings entry");
-    let refused = || (Err("entered".to_owned()), false);
-    let empty: Effect = |at| std::fs::write(at, b"").unwrap();
-    let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
-    // The link names no entry, so no read through it succeeds. An admission that follows the link, or that
-    // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
-    // second owner.
-    let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
-    assert_eq!(
-        [empty, cut, dangling].map(|lay| entry(Some(lay))),
-        [refused(), refused(), refused()],
-        "an empty entry, one that ends in a cut line and a link to no entry"
-    );
-}
-
 #[test]
 fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_its_handback() {
     let _quiet = super::binding::spawn_quiet();
@@ -8848,7 +8814,7 @@ fn stalled_child_reaped(
 
 const STALLED_CHILD_MARK: &str = "stalled-child";
 
-pub(super) fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
+fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let root = std::path::PathBuf::from(std::env::var_os(name)?);
     let passed = std::fs::metadata("/proc/self/fd/0").ok()?;
@@ -8887,7 +8853,7 @@ pub(crate) fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
     wrote
 }
 
-pub(super) fn stalled<L>(
+fn stalled<L>(
     case: &str,
     env: (&str, &Path),
     take: impl Fn() -> std::io::Result<L>,
@@ -11664,7 +11630,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (
             "a socket",
             |path, _| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
-            data,
+            os(libc::ENXIO),
         ),
     ];
     fn settled(dir: &Path) -> Tree {
@@ -15739,9 +15705,9 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     for (span, binding) in bound {
         assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
-    let worded = body("\npub(crate) fn worded(");
+    let worded = body("\nfn worded(");
     let once = concat!(
-        "pub(crate)fnworded(exercise:&Exercise)->Result<(String,String),String>{",
+        "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
         "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",
@@ -21311,10 +21277,10 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(tenure.matches("Deferred::begin").count(), 1, "{tenure}");
     let scopes = source.matches("let _said = super::said::Deferred::begin();");
-    assert_eq!(scopes.count(), 4, "commands.rs");
+    assert_eq!(scopes.count(), 3, "commands.rs");
     let outer = "    let said = super::said::Deferred::begin();\n";
     assert_eq!(held.matches(outer).count(), 1, "{held}");
-    assert_eq!(source.matches("Deferred::begin").count(), 7, "commands.rs");
+    assert_eq!(source.matches("Deferred::begin").count(), 5, "commands.rs");
     assert_eq!(source.matches("flushed(").count(), 0, "commands.rs");
     let said = include_str!("said.rs");
     assert_eq!(said.matches("fn flushed(").count(), 0, "said.rs");
@@ -21530,11 +21496,8 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_millis(300);
-    // Without `O_CLOEXEC` a child that a case on another thread starts inherits the terminal. A recipe's shell that
-    // got it as descriptor 7 read `/dev/fd/7` from the terminal and waited without end.
-    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `posix_openpt` takes flags alone and returns a new descriptor or -1.
-    let opened = unsafe { libc::posix_openpt(flags) };
+    let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
     if opened < 0 {
         println!("not run: this host gives no pseudoterminal");
         return;

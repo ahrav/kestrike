@@ -233,7 +233,7 @@ fn each_sampled_call_of_the_relay_keeps_the_loss_its_one_sample_reads() {
         for unwinds in [true, false] {
             let (disk, control) = sim(config(modeled));
             let (disk, registry) = gate_fixture::reserving(disk);
-            let capped = Capped::new(disk.with_medium_open(), 32 * u64::from(BLOCK))
+            let capped = Capped::new(disk, 32 * u64::from(BLOCK))
                 .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
             let mut disk = Relayed::over(capped);
             let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();

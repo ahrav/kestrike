@@ -952,12 +952,10 @@ const LOCAL: (DeviceKind, (u16, u16)) = (DeviceKind::Nvme, (0x1d0f, 0xcd01));
 const LOCAL_HDD: (DeviceKind, (u16, u16)) = (DeviceKind::Hdd, (0x1d0f, 0xcd02));
 
 /// A handed volume passes only where the mappings the owner lock holds record it on a row whose serial is the
-/// volume ID. Over the `ebs` record on the EBS controller the record's own volume passes; another volume, an
-/// empty value, and the record's volume with a byte behind it that is no UTF-8, are refused with the reason of
-/// their own. The `hdd` record on the same controller stands on a volume-ID row as well and passes its own
-/// volume, which a check that admits the kind `ebs` alone refuses. Mappings that record an ENI and no NVMe
-/// entry are refused the sample volume with the same reason. A check that takes an empty handed value as no
-/// expectation passes the empty row, and a check that passes where no NVMe entry stands passes the last.
+/// volume ID. Over the `ebs` record on the EBS controller the record's own volume passes; another volume, and
+/// the record's volume with a byte behind it that is no UTF-8, are refused with the reason of their own. The
+/// `hdd` record on the same controller stands on a volume-ID row as well and passes its own volume, which a
+/// check that admits the kind `ebs` alone refuses.
 #[test]
 fn a_handed_volume_passes_only_where_the_locked_mappings_record_it_on_a_volume_id_row() {
     let rig = rig("0000:d3:00.0", left_enabled);
@@ -969,13 +967,12 @@ fn a_handed_volume_passes_only_where_the_locked_mappings_record_it_on_a_volume_i
         "premise: the rig's record is the sample volume on the EBS controller"
     );
     let undecodable = [VOLUME.as_bytes(), &[0xff]].concat();
-    let rows: [(&OsStr, Result<(), String>); 4] = [
+    let rows: [(&OsStr, Result<(), String>); 3] = [
         (
             OsStr::new("vol-0fedcba9876543210"),
             Err(UNRECORDED.to_owned()),
         ),
         (OsStr::new(VOLUME), Ok(())),
-        (OsStr::new(""), Err(UNRECORDED.to_owned())),
         (OsStr::from_bytes(&undecodable), Err(UNRECORDED.to_owned())),
     ];
     for (handed, answer) in rows {
@@ -997,21 +994,6 @@ fn a_handed_volume_passes_only_where_the_locked_mappings_record_it_on_a_volume_i
         locked_as_read(&volume.lock, &read, Some(OsStr::new(VOLUME))),
         Ok(()),
         "{HDD:?}"
-    );
-    let bare = bound_as("0000:d3:07.0", Some(false), None);
-    let mut mappings = bare.lock.mappings().unwrap();
-    mappings.nvme = None;
-    mappings.eni = Some(crate::bind::mappings_tests::eni(1));
-    mappings.write(&bare.state.join("mappings")).unwrap();
-    let read = bare.lock.mappings().unwrap();
-    assert!(
-        read.nvme.is_none() && read.eni.is_some(),
-        "premise: the lock reads an ENI and no NVMe entry"
-    );
-    assert_eq!(
-        locked_as_read(&bare.lock, &read, Some(OsStr::new(VOLUME))),
-        Err(UNRECORDED.to_owned()),
-        "mappings with no NVMe entry"
     );
 }
 

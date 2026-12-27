@@ -35,15 +35,12 @@ use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_clock, boot_ticks, fills_held,
-    limits,
+    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_ticks, fills_held, limits,
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
-use crate::bind::{format_pci, identity_reach};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
-use crate::failover::records::{Reach, delta_blocks};
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
@@ -638,7 +635,6 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
-    let shape = sizing::kinded(shape)?;
     let base = &exercise.base;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
@@ -921,11 +917,6 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
-    let kinded = match sizing::kinded(shape.clone()) {
-        Ok(kinded) => kinded,
-        Err(why) => return usage(&why),
-    };
-    let shape = &kinded;
     let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
@@ -1294,7 +1285,6 @@ fn tenure(
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
-        serving_clock: &boot_clock,
         clock_us: &clock_us,
         timed: &timed,
         time: &time,
@@ -1305,9 +1295,6 @@ fn tenure(
         endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let direct = road.adapter(direct, &rig, &gated.local);
-    if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
-        told(format_args!("CONNECT {line}"));
-    }
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
@@ -1349,41 +1336,6 @@ fn tenure(
         ));
     }
     parted && served && !latched
-}
-
-pub(super) fn connecting(
-    (base, ordinal): (&Base, u64),
-    lock: &crate::bind::OwnerLock,
-    shape: &Wide<'_>,
-    pattern: Pattern,
-) -> Option<String> {
-    let mapped = lock.mappings().ok()?.nvme?;
-    if identity_reach(mapped.kind, mapped.pci) == Reach::Shared {
-        return None;
-    }
-    let values = shape.values();
-    let sized = sizing::sized(shape, pattern, &BOUNDS).ok();
-    let line = serde_json::json!({
-        "run": base.run,
-        "cycle": base.cycle,
-        "ordinal": ordinal,
-        "connector": "product",
-        "kind": mapped.kind.to_string(),
-        "pci": format_pci(mapped.pci),
-        "serial": mapped.serial,
-        "shape": {
-            "read_ops": values.read_ops,
-            "read_commands": values.read_commands,
-            "read_ahead": values.read_ahead,
-            "buffer_bytes": values.buffer_bytes,
-            "table_depth": values.table_depth,
-            "metadata_commands": values.metadata_commands,
-            "write_join": values.write_join,
-        },
-        "sizing": "carried",
-        "log_blocks": sized.map(|sized| delta_blocks(&sized.layout)),
-    });
-    Some(line.to_string())
 }
 
 pub(super) fn tenure_on(
@@ -1616,6 +1568,7 @@ pub(crate) fn tenure_served(
 
 /// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &commands::passed_once(var);
     start_with(var, &networked)
 }
 
@@ -1655,13 +1608,14 @@ pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
 pub(super) type Launch<'l> =
     &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
 
-/// `hosted` reads each variable that the launch passes to the owner's unit once, so the unit gets the values
-/// that `start` admitted.
+/// `hosted` runs `start` as the host's root over the cell's launch. It observes the count of the device's
+/// bytes once, so that the cell's launch, which reads the owner unit's settings from the command's words, hands
+/// that unit the count `start` admitted.
 pub(super) fn hosted(
     var: Var<'_>,
     start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,
 ) -> i32 {
-    let var: Var<'_> = &commands::passed_once(var);
+    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),

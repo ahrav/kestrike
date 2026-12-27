@@ -558,33 +558,14 @@ pub(crate) fn opened(
     Ok(Some((file, bytes)))
 }
 
-/// `unfollowed` pins `dir/name` with `O_PATH | O_NOFOLLOW` and reads the entry's type on the pin. It returns
-/// `ELOOP` for a symbolic link. For a regular file it returns a read-only open made through the pin's
-/// `/proc/thread-self/fd` path. For every other type it returns the pin, whose `metadata` answers and whose
-/// reads fail with `EBADF`. Only regular files receive a data open.
+/// `O_NOFOLLOW` rejects a final symlink. `O_NONBLOCK` lets the caller inspect a FIFO through the descriptor
+/// without waiting for a writer.
 pub(crate) fn unfollowed(dir: &Path, name: &str) -> io::Result<Option<fs::File>> {
-    use std::os::fd::AsRawFd;
-    let pin = libc::O_PATH | libc::O_NOFOLLOW;
-    let pinned = match (OpenOptions::new().read(true).custom_flags(pin)).open(dir.join(name)) {
-        Ok(pinned) => pinned,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let entry = pinned.metadata()?;
-    if entry.file_type().is_symlink() {
-        return Err(io::Error::from_raw_os_error(libc::ELOOP));
-    }
-    if !entry.is_file() {
-        return Ok(Some(pinned));
-    }
-    let through = format!("/proc/thread-self/fd/{}", pinned.as_raw_fd());
-    let file = (OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)).open(through)?;
-    let opened = file.metadata()?;
-    match (opened.dev(), opened.ino()) == (entry.dev(), entry.ino()) {
-        true => Ok(Some(file)),
-        false => Err(io::Error::other(format!(
-            "{name} opened as another file than the entry pinned"
-        ))),
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    match (OpenOptions::new().read(true).custom_flags(flags)).open(dir.join(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

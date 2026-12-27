@@ -1427,10 +1427,10 @@ fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refu
 #[test]
 fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_start_refuses_the_spare()
  {
-    use super::super::cell::binding::shard_held;
+    use super::super::cell::binding::{shard_held, superseded};
     use super::super::cell::exercise::tenure_record;
     use super::super::cell::measure::{Unclaimed, admitted_by};
-    use super::super::cell::replace::slotted;
+    use super::super::cell::replace::{Store, succeeded_by};
     let rows = [
         (
             "authority.tmp",
@@ -1441,7 +1441,7 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         (
             "cell-generation.2.tmp",
             "cell-generation.2",
-            "the device's kind states no volume ahead of its bind",
+            "an entry stands at the staging name of cell-generation.2",
             "is not that of",
         ),
         (
@@ -1484,11 +1484,21 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         assert!(refused, "{staging}: {admitted:?}");
 
         let before = held(&cell);
-        let read = || shard_held(&cell.setup.lock);
+        let store = Store {
+            held: &shard_held,
+            superseded: &superseded,
+        };
         let ended = std::cell::Cell::new(None);
         let probed = Ok(spare_device(&cell));
         let given = (&cell.base, Event::Replace);
-        let unstarted = slotted(probed, given, (true, None), &read, &ended);
+        let unstarted = succeeded_by(
+            probed,
+            given,
+            (None, None),
+            &cell.setup.lock,
+            &ended,
+            &store,
+        );
         let (exit, told) = ended.take().expect("the start's act ends the start");
         assert!(unstarted.is_err() && exit == 2, "{staging}: {told}");
         assert!(told.contains(started), "{staging}: {told}");
@@ -1789,7 +1799,7 @@ fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_ce
             identity: identity.clone().filter(|_| known),
             probe: &probe,
             node: &|_| Ok(NODES.0.to_owned()),
-            root: &|_, _, _| Ok(vec![0; ROOT_BYTES]),
+            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
             clock: &|| Some(1),
             wait: &|_| {},
         };
@@ -1955,7 +1965,7 @@ fn replace_runs_to_exit_0_with_its_generation_line_and_exit_1_where_the_line_doe
             identity: Some(cell.host.clone()),
             probe: &|_: &Base, _: &OwnerLock| Ok(device.clone()),
             node: &|_| Ok(NODES.0.to_owned()),
-            root: &|_, _, _| Ok(vec![0; ROOT_BYTES]),
+            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
             clock: &|| Some(now.get()),
             wait: &|us| now.set(now.get() + us),
         };

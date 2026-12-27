@@ -136,11 +136,12 @@ struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     loading: Vec<usize>,
     steps: Arc<AtomicUsize>,
     exchange: Option<(u64, Exchange<'a>)>,
-    /// When `POLLS < AMPLE` and either `formatting` or `resetting` is true, the rig runs `survey` extra simulation steps per poll, one per buffer-sized chunk of the delta region.
-    survey: usize,
+    /// When `POLLS < AMPLE` and either `formatting` or `resetting` is true, the rig runs `clear` extra simulation steps per poll, one per buffer-sized chunk of the delta region.
+    clear: usize,
     unformatted: bool,
     warmed: bool,
     fallback: bool,
+    writes: Option<usize>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -154,7 +155,7 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
         let layout = shape.layout().expect("the shape lays out");
         let region =
             crate::failover::records::delta_blocks(&layout) * crate::storage::IO_UNIT as u64;
-        let survey = region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize;
+        let clear = region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize;
         Self {
             sim: Sim::shaped(arena, shape),
             now,
@@ -171,10 +172,11 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
             loading: Vec::new(),
             steps: Arc::default(),
             exchange: None,
-            survey,
+            clear,
             unformatted: false,
             warmed: false,
             fallback: false,
+            writes: None,
         }
     }
 
@@ -182,6 +184,7 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
         let warm = super::binding::warm_sourced(authority);
         self.fallback = self.warmed && !warm;
         self.warmed |= warm;
+        self.writes = None;
     }
 }
 
@@ -220,9 +223,11 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
         let bootstrapping = crate::storage::MetadataOutcome::Bootstrapping;
         let formatting =
             std::mem::take(&mut self.unformatted) && volume.metadata_outcome() == bootstrapping;
-        let resetting = std::mem::take(&mut self.fallback);
+        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
+        let first = *self.writes.get_or_insert(accepted);
+        let resetting = self.fallback && accepted == first + 1;
         if POLLS < AMPLE && (formatting || resetting) {
-            for _ in 0..self.survey {
+            for _ in 0..self.clear {
                 self.sim.step(volume, out);
             }
         }

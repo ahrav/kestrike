@@ -42,7 +42,7 @@ use super::commands::{
 use super::hold;
 use super::instant;
 use super::instants::Given;
-use super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Stored, Tenured};
+use super::owner::{Attacher, Direct, Inside, Restarting, Tenured};
 use super::relay::Relayed;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -650,24 +650,13 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
         self.inner.gated(rig)
     }
 
-    fn fresh(
-        &mut self,
-        rig: &mut R,
-        local: &FreshRecords<'_>,
-        admitted: Admitting,
-        storage: &Stored,
-    ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.fresh(rig, local, admitted, storage)
-    }
-
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
-        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held, storage)
+        self.inner.restart(rig, local, held)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -1132,7 +1121,7 @@ fn optional<'v>(of: &'v Members, name: &str) -> Option<&'v Value> {
     of.get(name).filter(|value| !value.is_null())
 }
 
-pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
+fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),

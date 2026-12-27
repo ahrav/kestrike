@@ -20,7 +20,6 @@ use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::Opening;
-use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::usage;
@@ -168,7 +167,6 @@ pub(super) fn marking(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let _said = Deferred::begin();
     let admitted = match locked(base, "mark") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
@@ -537,7 +535,6 @@ pub(super) fn refusing<C: Call>(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let _said = Deferred::begin();
     let admitted = match locked(base, "refused") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
@@ -730,7 +727,6 @@ pub(super) fn probing<C: Call>(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let _said = Deferred::begin();
     let admitted = match locked(base, "probe") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
