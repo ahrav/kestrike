@@ -2112,7 +2112,8 @@ models are the files of `tla/`, both under the top.
   digest and, where the judge could read the receipt's other inputs and the evidence holds a readable
   `commit.txt`, that record's. A record that holds other bytes than
   the revision and one line feed is a tool failure. Each case's recorded command is held to every word the
-  runner starts. It prints the report on one line and its reason, where it has one, on standard error, and
+  runner starts. A runner's exit 120, a failed write to one of its standard streams, is a tool failure,
+  whatever `results.json` holds. It prints the report on one line and its reason, where it has one, on standard error, and
   exits with the report's code: 0 credited, 1 an outcome mismatch, 2 a tool failure or drift, 3
   incomplete. Without `--revision` it starts `git -C <top> rev-parse --verify --quiet HEAD^{commit}`, which has 60
   seconds to end; where Git exits nonzero, as at an unborn `HEAD`, the receipt's revision is null.
