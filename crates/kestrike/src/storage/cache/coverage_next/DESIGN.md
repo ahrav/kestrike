@@ -257,7 +257,7 @@ Six properties, together `safety`:
 
 TLC, every state to the bound, no violation. The first two rows are the control: with one version and the
 floor off the model is the log alone, and it visits the counts that the log's model gave before the floor was
-written into it. The eleven rows with the floor on hold 195.8 million distinct states.
+written into it. The eleven rows with the floor on hold 240.7 million distinct states.
 
 | tenures | start | pages | versions, floor | steps | distinct states | states generated |
 |---|---|---|---|---|---|---|
@@ -271,7 +271,7 @@ written into it. The eleven rows with the floor on hold 195.8 million distinct s
 | 2 | an acknowledged raise to 1 | 1 | 2, on | 11 | 14,100,311 | 59,158,825 |
 | 2 | tenure 1 ready | 2 | 2, on | 10 | 9,789,400 | 32,343,738 |
 | 2 | an acknowledged entry folded, its name trimmed | 2 | 2, on | 10 | 5,420,669 | 16,439,546 |
-| 3 | an acknowledged entry inline, its segment unwritten | 1 | 2, on | 8 | 10,037,093 | 27,385,525 |
+| 3 | an acknowledged entry inline, its segment unwritten | 1 | 2, on | 9 | 54,973,943 | 161,444,773 |
 | 3 | an acknowledged entry folded, its name trimmed | 1 | 2, on | 9 | 5,648,934 | 16,157,404 |
 | 3 | an acknowledged raise to 1 | 1 | 2, on | 9 | 4,490,613 | 16,344,987 |
 
