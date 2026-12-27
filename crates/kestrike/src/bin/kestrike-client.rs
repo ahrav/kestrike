@@ -230,7 +230,8 @@
 //! publication and the wait for the stop, or the release, lie at most two
 //! seconds for the line and then at most two for the notify, four seconds
 //! in all. Between its first stage and the `end` record's publication a
-//! start writes no line on the error stream. Behind that publication it
+//! start writes no line on the error stream, a start asked to contain
+//! apart, which writes the native log named below ahead of its park. Behind that publication it
 //! writes its reasons on the error stream and then its `END` line and
 //! waits at most two seconds for the two streams to take them: a reader
 //! that takes none holds the process, and the locks it keeps to its exit,
@@ -245,9 +246,10 @@
 //! the dataplane is up and writes it on the error stream behind the `end`
 //! record, ahead of its reasons and inside the same two seconds. A start
 //! asked to contain, which publishes no `end` record, writes it ahead of
-//! its park, inside two seconds of its own. A start that is killed writes
-//! none of it, and neither does a start that parks behind its attempt at
-//! its `end` record. These bounds cover the
+//! its park, inside two seconds of its own. A start that is killed ahead
+//! of either write writes none of it, and one killed inside a write
+//! leaves the lines the stream had taken by then; a start that parks
+//! behind its attempt at its `end` record writes none of it. These bounds cover the
 //! program's own lines, not what the native libraries write to the same
 //! streams themselves while the dataplane comes up and while it is released, and
 //! they do not bound the stop as a

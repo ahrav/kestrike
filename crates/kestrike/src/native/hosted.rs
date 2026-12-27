@@ -224,7 +224,8 @@
 //!   start's two output streams can extend: each wait of the starter on a
 //!   stream is bounded.
 //!   Between its first stage and its end record's
-//!   publication a start writes no line on the error stream, and its one
+//!   publication a start writes no line on the error stream, the kept
+//!   log of a start asked to contain apart, which is named below, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
 //!   most `TOLD`. A line that did not go out whole in that time, by the
