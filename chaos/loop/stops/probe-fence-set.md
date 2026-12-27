@@ -257,3 +257,134 @@ than `stale-receipt` of a run receipt with the `witness-missing` and `control-mi
 lines that follow from it, stop the make ahead of its first run.
 
 **The answer's stamp, added on 2026-12-27.** The answer above is the campaign's decided entry of `2026-12-27T06:27:52Z`, given in the owner's place. No number stands beside it.
+
+## The join with another change of the same frozen paths, added on 2026-12-27
+
+Another change of the same frozen paths stands ahead of these four for `main`. Its head,
+read on 2026-12-27, is `aa42625beef4df62741ebdbc17226b0a3c2f5e4c`; `main` does not hold it
+at this section's writing. It made the fifteen runs again on 27 December under run ids
+that end `-1227`, the ids this branch's own make took, and it retired the fifteen `-1226`
+pairs that this note's answer names. The four changes of this note join that head with
+one merge commit. Two requests, each its own answer:
+
+1. Name the run and receipt pairs a session may retire behind the join: that change's
+   fifteen pairs with their 34 receipts and 75 evidence files, for one make of the runs
+   under run ids that end `-1227b`.
+2. Say how the make treats the five fences behind the join. The join edits files that the
+   probe's launcher builds and runs, `crates/kestrike-tools/src/process.rs` and the
+   workspace's `Cargo.toml` among them, so each fence is probed again at the merge commit
+   ahead of the first run, or an answer for these runs names a fence it leaves unprobed.
+
+This section stands on the branch ahead of the merge commit, at a tip that passes the
+contract check: the tip holds this branch's own fifteen runs with their receipts whole. No
+tip that holds a stale receipt is pushed ahead of the answer and of the make.
+
+**The change.** The other change holds the count of a test id's names in a form of its own
+and gives `regex` the features `perf-dfa` and `perf-onepass`. So two pieces of this note's
+fourth change are withdrawn: its first commit, the count, and its second, the `regex` line
+with five features. `crates/kestrike-tools/src/verify_receipts/regression.rs`, its cases
+and `crates/kestrike-tools/Cargo.toml` stand on the join as that head has them. What is
+left of the fourth change is its third commit alone, `opt-level = 2` for the tools crate in
+the dev profile of the workspace's `Cargo.toml`; SHA-256 of that diff, 585 bytes:
+`68588af63e51486b1051dacd1304b788fa1f780683ea8b03ba1bfc951feb200e`. The fourth change was
+approved as one change, so that piece stands before the judges again, and it lands only
+with their approval by name.
+
+The three other changes stand as approved. Applied to that head's tree with `git apply`,
+each file applies as it stands, with line offsets alone: the frozen texts with none; the
+tool's bound and its judgment with eleven hunks of `crates/kestrike-tools/src/process.rs`
+28 lines lower and one hunk of the tool's cases 26 lines lower; the reading of
+`exit_status` with its hunk one line lower. The tree that the three give with the
+remaining piece of the fourth agrees with the join in every path but this note and
+`chaos/loop/log.md`.
+
+The join stops in 88 paths, and each kind is resolved one way: the tools crate's manifest
+and `regression.rs` as that head has them; the table of scenarios of `chaos/READINESS.md`
+as that head has it; both sides' entries of `chaos/loop/log.md` whole, that head's first;
+the five fence receipts and the fifteen pairs that end `-1227` as that head has them.
+`process.rs`, its cases and `chaos/project.yaml` hold both sides' changes with no stop:
+that change edits `pidfd` where this one edits the capture, and each side edits one item
+of `trusted_base`.
+
+**What the join makes stale.** Each of that change's 34 receipts and fifteen run records
+names the build digest
+`b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6`. The join holds three
+files of the chaos tools' build digest otherwise than that head:
+`crates/kestrike-tools/src/chaos_contract/receipts.rs`,
+`crates/kestrike-tools/src/process.rs` and the workspace's `Cargo.toml`. Its digest reads
+`b63e36e7be5a415c73a5beb40d526caa64b02501dc3fa068829ff10f5adc0474`, which is neither that
+head's nor this branch's
+(`3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351`). So on the join each
+receipt of these fifteen runs reads `stale-receipt`, each a directory under `chaos/runs/`
+with the directory of the same name under `chaos/receipts/`:
+
+| Run | Scenario | Mode | Receipts | Evidence files |
+| --- | --- | --- | --- | --- |
+| `upload-live-1227` | `ks-upload-no-fault` | live | 2 | 5 |
+| `upload-corrupted-1227` | `ks-upload-no-fault` | control `corrupted` | 2 | 5 |
+| `cluster-live-1227` | `ks-cluster-link-faults` | live | 3 | 5 |
+| `cluster-stale-read-1227` | `ks-cluster-link-faults` | control `cluster-stale-read` | 3 | 5 |
+| `record-upload-1-1227` | `ks-upload-no-fault` | live | 2 | 5 |
+| `record-upload-2-1227` | `ks-upload-no-fault` | live | 2 | 5 |
+| `record-cluster-1-1227` | `ks-cluster-link-faults` | live | 3 | 5 |
+| `record-cluster-2-1227` | `ks-cluster-link-faults` | live | 3 | 5 |
+| `reach-live-1227` | `ks-reach-required-events` | live | 2 | 5 |
+| `reach-control-1227` | `ks-reach-required-events` | control `requires-invalidated-of-cluster-pressure` | 2 | 5 |
+| `ordering-live-1227` | `ks-ordering-figure` | live | 2 | 5 |
+| `ordering-premise-unmet-1227` | `ks-ordering-figure` | control `cluster-order-1-premise-unmet` | 2 | 5 |
+| `closed-owner-live-1-1227` | `ks-closed-owner-admits-no-fill` | live | 2 | 5 |
+| `closed-owner-live-2-1227` | `ks-closed-owner-admits-no-fill` | live | 2 | 5 |
+| `closed-owner-open-fill-1227` | `ks-closed-owner-admits-no-fill` | control `k5-open-fill-judged-closed` | 2 | 5 |
+
+The join edits no ledger row, so no run reads `row-changed-after-run`. With every live and
+control receipt stale, the validator asks for both of each invariant: `witness-missing`
+and `control-missing` for `ks-get-not-older-than-collected`,
+`ks-bound-record-passes-its-checks`, `ks-no-fill-admitted-after-close`,
+`ks-required-events-reached` and `ks-ordering-controls-caught`.
+
+Read once on an aarch64 Linux host, on the join's tree in a scratch worktree with no
+commit: the contract check exits 1 with 44 lines, 34 `stale-receipt`, 5 `witness-missing`
+and 5 `control-missing`, and none on a fence; the receipt replay exits 1 with 34 lines,
+each naming the receipt's `key.judge` and no other member. A line of another kind at the
+merge commit holds the make. On the tree that holds this section and no join the contract
+check with `--check-claim` prints nothing and exits 0, and the receipt replay exits 0 with
+no line.
+
+This branch's own fifteen runs of 27 December were made for this note under the same run
+ids. On the join that head's runs of those ids stand in their place, and this branch's
+stand in its history, at the first parent of the merge commit.
+
+**The fences.** Both sides hold five fence receipts of 27 December, and the join keeps
+that head's. The probes at the merge commit are the campaign driver's to start, on a clean
+tree, one fence at a time; the session that makes the commits starts none.
+
+**Options.**
+
+1. **The join is made, and the fifteen runs are made again once at the merge commit.**
+   The runs take run ids that end `-1227b`, each new receipt is read against the receipt
+   of that change's run of its own name, and the fifteen pairs above leave in the commit
+   that adds their replacements. The make then stands ready when the judges answer on the
+   remaining piece of the fourth change. Its risk: an answer that takes the three other
+   changes without that piece removes three lines of the workspace's `Cargo.toml`, a
+   hashed file, so the digest moves and the make is owed once more. Undo, ahead of a
+   landing: the merge commit and the make's commit stand on this branch alone and are
+   pushed nowhere while a receipt is stale. Undo, behind a landing: revert the merge,
+   which makes every receipt written under the joined build stale in turn, and restore
+   the retired pairs from the commit before their removal.
+2. **The join and the make wait for the judges' answer.** Nothing is made twice. The four
+   changes wait longer, and each further change of a hashed file ahead of them moves the
+   digest under them again. Undo: nothing to undo.
+3. **The four changes do not join.** Nothing goes stale. The tree keeps three frozen
+   texts that name a script it does not hold, a tool `probe-fence` that keeps a command's
+   whole output in memory and can refuse a command that ended in time, and a validator
+   that takes a fence receipt with a negative `exit_status` as a refused probe's. Undo:
+   nothing to undo.
+
+**Recommendation.** Option 1, with its risk stated: one make at the merge commit serves
+the three changes and the remaining piece together, and it is ready when the judges
+answer. The fifteen pairs and the fences are the owner's to answer, or the named
+delegate's, apart from the judges' sitting. Filing this section retires no pair, starts
+no run and no probe, and lets no session push a tip that holds a stale receipt.
+
+**What left the tree.** Nothing. No run, probe or sweep was made for this section, and no
+pair was retired.
