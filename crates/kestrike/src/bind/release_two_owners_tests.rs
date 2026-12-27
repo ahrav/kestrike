@@ -41,6 +41,9 @@
 //! release fails with its record kept. A bind that held no such lock
 //! would let the release restore the route and remove its record ahead of
 //! the detach, which then takes the route off the host with the address.
+//! The control runs the same bind and release with the second owner's
+//! device lock directory in a tree of its own, where the lock the bind
+//! holds is no lock the release takes.
 //!
 //! A fourth case runs the same two in the other order. The release
 //! stands at its route read, with the lock, when the bind starts, and the
@@ -727,15 +730,21 @@ struct Beside {
     drivers: [Option<String>; 2],
 }
 
-/// Binds the first owner's interface, which stands on `ena` with its
-/// address, beside a release of the second owner's record, whose gateway
-/// route's preferred source is that address, over one scripted host. The
-/// release runs on a thread of its own from the instant `start` names, and
-/// every way out of the bind joins it ahead of the fixture's end.
-fn bound_beside_a_release(start: Start) -> Beside {
-    let tree = with_secondary();
-    let (fixture, metadata) = &tree;
-    let second_dir = second_bound(&tree, SOURCED_ROUTE);
+/// Binds the first owner's interface in the tree `first`, where it stands
+/// on `ena` with its address, beside a release of the second owner's
+/// record in the tree `second`, whose gateway route's preferred source is
+/// that address, over one scripted host. The release runs on a thread of
+/// its own from the instant `start` names, and every way out of the bind
+/// joins it ahead of the fixtures' end.
+///
+/// `second` is `first` for two owners of one host, who share its device
+/// locks' directory. Another tree gives the second owner a directory of
+/// its own, as two owners have where a deployment gives each another
+/// `/run/kestrike-bind`: such owners share no route-step lock. Of two
+/// trees the owners share [`Routes`] alone.
+fn bound_beside_a_release(first: &Tree, second: &Tree, start: Start) -> Beside {
+    let (fixture, metadata) = first;
+    let second_dir = second_bound(second, SOURCED_ROUTE);
     let record = mappings_path(&second_dir);
     let recorded = fs::read(&record).ok();
     let sourced = Mappings::read(&record).is_ok_and(|mappings| {
@@ -759,7 +768,7 @@ fn bound_beside_a_release(start: Start) -> Beside {
     let (go, word) = mpsc::channel();
     let waited = Rc::new(Cell::new(None));
     let (bound, writes, released) = thread::scope(|scope| {
-        let (host, hosted) = (&fixture.host, &*routes);
+        let (host, hosted) = (&second.0.host, &*routes);
         // No word comes where the bind ended ahead of the write that starts the release.
         let released = scope.spawn(move || {
             word.recv().ok()?;
@@ -825,32 +834,20 @@ fn bound_beside_a_release(start: Start) -> Beside {
         answered_to_a_wait: held.waited,
         refused: held.refused.clone(),
         holders,
-        drivers: [ENI_BDF, SECONDARY_BDF].map(|bdf| fixture.host.driver(bdf)),
+        drivers: [
+            fixture.host.driver(ENI_BDF),
+            second.0.host.driver(SECONDARY_BDF),
+        ],
     }
 }
 
-/// A bind of one owner beside a release of another, over one scripted
-/// host. The second owner's record holds a gateway route whose preferred
-/// source is the address of the first owner's interface, which stands on
-/// `ena` with that address. The first owner binds its interface, and the
-/// second owner's release starts, on a thread of its own, at the bind's
-/// first driver write of the interface: behind the bind's last capture and
-/// ahead of its detach. The bind goes on once the release has ended or
-/// waits on the route-step lock.
-///
-/// The release waits there for the bind's move, the bind ends `Ok`, and
-/// the release then fails its `network` step on the route the host
-/// refused, since the route's source left the host with the detach. Its
-/// record stands as its bind wrote it, and no device holds the route.
-///
-/// The wrong build this rejects is a bind that holds no route-step lock
-/// across its last capture and its move: there the release restores the
-/// route and removes its record inside the gap, and the detach then takes
-/// the route off the host with the address, behind a release that ended
-/// `Ok`.
-#[test]
-fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record() {
-    let left = bound_beside_a_release(Start::InTheGap);
+/// Holds what a bind and a release that started at the bind's first driver
+/// write left to the release's record kept or its route on its own device,
+/// and then to the release's wait on the route-step lock, the bind ended
+/// `Ok` with its interface on `vfio-pci`, and the release failed at its
+/// `network` step on the route the host refused, with its record as its
+/// bind wrote it and the route on no device.
+fn the_release_waited_for_the_move_and_kept_its_record(left: Beside) {
     assert_eq!(
         (
             ENI_BDF,
@@ -905,6 +902,50 @@ fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record
     );
 }
 
+/// A bind of one owner beside a release of another, over one scripted
+/// host. The second owner's record holds a gateway route whose preferred
+/// source is the address of the first owner's interface, which stands on
+/// `ena` with that address. The first owner binds its interface, and the
+/// second owner's release starts, on a thread of its own, at the bind's
+/// first driver write of the interface: behind the bind's last capture and
+/// ahead of its detach. The bind goes on once the release has ended or
+/// waits on the route-step lock.
+///
+/// The release waits there for the bind's move, the bind ends `Ok`, and
+/// the release then fails its `network` step on the route the host
+/// refused, since the route's source left the host with the detach. Its
+/// record stands as its bind wrote it, and no device holds the route.
+///
+/// The wrong build this rejects is a bind that holds no route-step lock
+/// across its last capture and its move: there the release restores the
+/// route and removes its record inside the gap, and the detach then takes
+/// the route off the host with the address, behind a release that ended
+/// `Ok`.
+#[test]
+fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record() {
+    let host = with_secondary();
+    let left = bound_beside_a_release(&host, &host, Start::InTheGap);
+    the_release_waited_for_the_move_and_kept_its_record(left);
+}
+
+/// The control of the case above: the same bind and release with the
+/// second owner's device lock directory in a tree of its own, so the
+/// route-step lock the bind holds is no lock the release takes. It stands
+/// for the build the case rejects, a bind that holds no lock the release
+/// takes: the release finds its own lock free at the bind's first driver
+/// write, restores its route while the route's source is still on the
+/// host, removes its record and ends `Ok`, and the bind's detach then
+/// takes the route off the host with the address. The judgment of the
+/// case fails on the record removed with its route off the host.
+#[test]
+#[should_panic(
+    expected = "a release removed its record and its route is off the host: the bind answered Ok(()), the release Some(Ok(())), and the devices [] hold the route"
+)]
+fn a_release_that_shares_no_route_step_lock_with_a_bind_removes_its_record_and_loses_its_route() {
+    let left = bound_beside_a_release(&with_secondary(), &with_secondary(), Start::InTheGap);
+    the_release_waited_for_the_move_and_kept_its_record(left);
+}
+
 /// The same bind and release in the other order. The second owner's
 /// release starts first, and the first owner's bind once the release
 /// stands at its route read, where it holds the route-step lock. The host
@@ -924,7 +965,8 @@ fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record
 /// source has left it.
 #[test]
 fn a_bind_beside_another_owner_s_release_waits_for_the_restore_and_refuses_at_its_route() {
-    let left = bound_beside_a_release(Start::AheadOfTheBind);
+    let host = with_secondary();
+    let left = bound_beside_a_release(&host, &host, Start::AheadOfTheBind);
     assert_eq!(
         (left.sourced, left.recorded.is_some()),
         (true, true),
