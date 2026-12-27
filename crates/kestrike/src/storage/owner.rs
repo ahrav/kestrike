@@ -340,6 +340,18 @@ impl<P: Platform> Storage<P> {
     /// with fragmented free memory the call can stall in kernel reclaim and
     /// compaction.
     ///
+    /// On [`LinuxPlatform`](super::LinuxPlatform) each mapping is advised `MADV_DONTDUMP` before its mapping
+    /// call returns it, ahead of any access to it and of its population, so the kernel writes no byte of the
+    /// root, the control or the index mapping into a core dump of the process.
+    /// Where the kernel refuses the advice, the mapping call makes one release of the mapping and fails with
+    /// the advice's code: the initialization ends in its mapping phase with that code, as for a failed mapping
+    /// call, and rolls back what it mapped before. A release that the kernel refuses there leaves that range
+    /// mapped, inaccessible and unpopulated, and the failure names no retained mapping for it. The advice has
+    /// three limits: it covers the mappings the platform makes through its two mapping calls, and not the
+    /// hugepage memory that the native environment maps for itself; it reaches no allocator memory, where the
+    /// key ring and the store client's credentials live; and excluding these mappings does not exclude every
+    /// copy of object bytes.
+    ///
     /// # Errors
     ///
     /// [`InitFailure`] naming the failed step and whether rollback released
