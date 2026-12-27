@@ -418,6 +418,7 @@ pub struct Agent {
     watch: Watch,
     keys: Prepared,
     version: Option<u64>,
+    listed: bool,
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
@@ -556,6 +557,7 @@ impl Agent {
                 peers: Vec::new(),
             },
             version: None,
+            listed: false,
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
             stale_us: STALE_US,
@@ -1440,7 +1442,7 @@ impl Agent {
                 let peer = peers.next().filter(|peer| peer.host == host);
                 peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
             });
-            let same = repeats && peers.next().is_none();
+            let same = repeats && peers.next().is_none() && keys(own.host).is_some() == self.listed;
             return match same && placement == self.watch.placement() {
                 true => Ok(Judged::Repeats),
                 false => Err(WatchRefusal::Divergent),
@@ -1465,6 +1467,7 @@ impl Agent {
 
     fn take(&mut self, directory: &Directory<HostProjection>, beats: &[Host]) {
         self.version = Some(directory.version());
+        self.listed = directory.keys().heartbeat(self.own).is_some();
         self.keys.peers.clear();
         let taken = others(directory.keys(), self.own).map(|(host, beat, probe)| PeerKeys {
             host,
@@ -1473,7 +1476,7 @@ impl Agent {
             keyed: probe.keyed(),
         });
         self.keys.peers.extend(taken);
-        (self.acked).retain(|acked| !beats.contains(&acked.host));
+        (self.acked).retain(|acked| beats.binary_search(&acked.host).is_err());
     }
 
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
@@ -1494,7 +1497,7 @@ impl Agent {
         self.retired.clear();
         let retired = sync.directory.zone_hosts().filter(retired);
         self.retired.extend(retired.map(|entry| entry.host));
-        (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
+        (self.outstanding).retain(|(_, prober, _)| probes.binary_search(prober).is_err());
         if matches!(judged, Judged::Takes { .. }) {
             self.take(sync.directory, beats);
         }

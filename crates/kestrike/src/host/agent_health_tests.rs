@@ -2,6 +2,7 @@ use super::tests::{
     OWN, agent, directory, fired, nominated, placement, planted, reader_key, record, status,
 };
 use super::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
+use crate::failover::detect::host::WatchRefusal;
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Members, Phase, Reader, VolumeEntry};
@@ -422,13 +423,17 @@ fn a_replay_a_refused_sync_and_a_bumped_attempt_count_leave_a_turned_clock_turne
     let unplaced = Inputs {
         sync: Some(Synced {
             records: &[record(1, 11, Some(14))],
-            directory: &directory(1, &[]),
+            directory: &directory(2, &[]),
         }),
         clock: clock(110 * S),
         ..Inputs::NONE
     };
     let out = agent.turn(110 * S, unplaced);
-    assert!(!out.refused.is_empty(), "the detector refuses the sync");
+    assert_eq!(
+        out.refused,
+        [WatchRefusal::Placement],
+        "the detector refuses the sync"
+    );
     let bumped = [ShardRecord {
         attempts: 3,
         ..record(1, OWN, Some(11))

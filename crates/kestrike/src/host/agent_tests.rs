@@ -5418,7 +5418,7 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
     }];
     let refused = Synced {
         records: &unplaced,
-        directory: &directory(1, &[]),
+        directory: &directory(2, &[]),
     };
     let out = agent.turn(
         REPORT_US,
@@ -5429,7 +5429,7 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
             ..Inputs::NONE
         },
     );
-    assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+    assert_eq!(out.refused, [WatchRefusal::Placement]);
     assert_eq!(agent.latched.len(), 1, "the kept sync supports the status");
 }
 
