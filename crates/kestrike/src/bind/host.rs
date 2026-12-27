@@ -198,8 +198,8 @@ pub trait Kernel {
     /// has, and returns the later one's output as that run printed it. Two
     /// runs agree where they print the same bytes but for two things that
     /// move with no write to a table: the count of seconds of a countdown,
-    /// the number `ip` prints behind `valid_lft`, `preferred_lft` or
-    /// `expires`, which falls with the clock alone; and the words
+    /// the number `ip` prints behind `expires`, which falls with the clock
+    /// alone; and the words
     /// `linkdown` and `dead`, which `ip` prints on a route by the state of
     /// its device's link, as a release's own link set up changes it while
     /// its route read runs.
@@ -623,11 +623,10 @@ impl Fed for SettledListing {
 
 /// What a settled listing run compares of one run's output: its lines, in
 /// their order, each as the run printed it but for the count of seconds of
-/// a countdown and the two flags of a link's state. `ip` prints an
-/// address's lifetimes behind `valid_lft` and
-/// `preferred_lft` and a route's expiry behind `expires`, each as a count
+/// a countdown and the two flags of a link's state. `ip` prints a route's
+/// expiry behind `expires`, as a count
 /// of seconds that falls with the clock alone on a table nothing changed.
-/// The count directly behind one of those three words, digits with `sec`
+/// The count directly behind that word, digits with `sec`
 /// behind them and a minus sign ahead of them where `ip` prints one, is
 /// left out. `ip` prints the words `linkdown` and `dead` on a route whose
 /// device has no carrier or is down: they follow the link's state and no
@@ -636,7 +635,7 @@ impl Fed for SettledListing {
 /// word `linkdown` or `dead` is left out, as the route readers drop both.
 /// In a listing of rules such a word can be a device's name, and leaving
 /// it out of both runs alike hides no change of a route. Every other byte
-/// counts: `forever` in a count's place, a count with no `sec` behind it,
+/// counts: a count with no `sec` behind it,
 /// a word gained or lost, a line's place and each line's end.
 pub(super) fn compared(output: &str) -> Vec<String> {
     let line = |line: &str| {
@@ -650,7 +649,7 @@ pub(super) fn compared(output: &str) -> Vec<String> {
                 !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
             });
             let kept = if counted && seconds { "sec" } else { word };
-            counted = matches!(word, "valid_lft" | "preferred_lft" | "expires");
+            counted = word == "expires";
             Some(kept)
         });
         words.collect::<Vec<&str>>().join(" ")

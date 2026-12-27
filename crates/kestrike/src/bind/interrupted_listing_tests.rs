@@ -1709,16 +1709,15 @@ fn a_release_whose_route_read_s_first_run_prints_linkdown_on_the_eni_s_routes_se
 /// What a settled listing run compares of an output leaves out a
 /// countdown's count of seconds and the two flags of a link's state, and
 /// nothing else. Two outputs that differ in the count behind `expires`, in
-/// a count with a minus sign, in an address's two lifetimes, or in the
+/// a count with a minus sign, or in the
 /// word `linkdown` or `dead` on a route compare equal. Two that differ in
-/// `forever` against a count, in a route that lost its `expires`, in a
+/// a route that lost its `expires`, in a
 /// count with no `sec` behind it, in a line one of them lacks or in the
 /// order of two lines do not.
 #[test]
 fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_else() {
     let route = "default via fe80::1 dev ens5 proto ra metric 100";
     let prefix = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003";
-    let address = "3: ens6    inet 10.0.1.5/24 scope global dynamic ens6\\       valid_lft";
     let alike = [
         (
             format!("{route} expires 1797sec pref medium\n"),
@@ -1728,10 +1727,6 @@ fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_els
             format!("{route} expires -3sec pref medium\n"),
             format!("{route} expires -4sec pref medium\n"),
         ),
-        (
-            format!("{address} 3000sec preferred_lft 3000sec\n"),
-            format!("{address} 2999sec preferred_lft 2998sec\n"),
-        ),
         (format!("{prefix} linkdown \n"), format!("{prefix} \n")),
         (format!("{prefix} dead linkdown \n"), format!("{prefix} \n")),
     ];
@@ -1739,10 +1734,6 @@ fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_els
         assert_eq!(compared(one), compared(other), "{one:?} and {other:?}");
     }
     let apart = [
-        (
-            format!("{address} forever preferred_lft forever\n"),
-            format!("{address} 3000sec preferred_lft 3000sec\n"),
-        ),
         (
             format!("{route} expires 1797sec pref medium\n"),
             format!("{route} pref medium\n"),

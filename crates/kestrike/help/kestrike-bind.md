@@ -246,7 +246,7 @@ several runs of `ip`: each of the two programs of a bind's capture that
 list routes and rules and a
 release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs in a row print the same listings, the count of
-seconds of a lifetime or of an expiry and a route's words `linkdown`
+seconds of an expiry and a route's words `linkdown`
 and `dead` apart, and hold each line a run
 before them printed. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
