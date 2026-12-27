@@ -363,8 +363,9 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
     }
 
     fn attaching(&mut self, authority: &ServingAuthority) {
-        self.fallback = self.warmed && authority.warm().is_none();
-        self.warmed |= authority.warm().is_some();
+        let warm = super::binding::warm_sourced(authority);
+        self.fallback = self.warmed && !warm;
+        self.warmed |= warm;
         self.writes = None;
     }
 }
@@ -2440,20 +2441,28 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
 }
 
 const COLD_STEPS: usize = 15;
+const COLD_STEPS_START: usize = 6;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
 #[test]
 fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
+    match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => cold_open_read::<COLD_STEPS, { COLD_STEPS - 1 }>(),
+        false => cold_open_read::<COLD_STEPS_START, { COLD_STEPS_START - 1 }>(),
+    }
+}
+
+fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let ample = Scratch::new();
     let mut rig = Tight::<{ 1 << 20 }>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
-    assert_eq!((record.open, rig.steps), (Opened::Cold, COLD_STEPS));
+    assert_eq!((record.open, rig.steps), (Opened::Cold, EXACT));
     stop(&mut rig, tenure.unwrap()).unwrap();
 
     let exact = Scratch::new();
-    let mut rig = Tight::<COLD_STEPS>::over(Sim::new(&arena, shape().bytes));
+    let mut rig = Tight::<EXACT>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, exact.path(), &shape(), &storages, &mut || Ok(()));
     assert_eq!(
@@ -2463,7 +2472,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     let _ = stop(&mut rig, tenure.unwrap());
 
     let short = Scratch::new();
-    let mut rig = Tight::<{ COLD_STEPS - 1 }>::over(Sim::new(&arena, shape().bytes));
+    let mut rig = Tight::<SHORT>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
     assert!(tenure.is_none());

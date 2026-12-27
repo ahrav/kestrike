@@ -1166,17 +1166,28 @@ fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_
         concat!("capture_membership", "_guard"),
         concat!("capture_membership", "_lock"),
     ];
-    let names = |text: &str| text.contains(carrier) || tries.iter().any(|name| text.contains(name));
+    let wait = concat!("generation_wait", "_us");
+    let sourced = concat!("authority.war", "m()");
+    let names = |text: &str| {
+        text.contains(carrier)
+            || text.contains(wait)
+            || text.contains(sourced)
+            || tries.iter().any(|name| text.contains(name))
+    };
     for sample in [
         format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
         format!("let capture = storage.pool().{}().ok()?;", tries[0]),
         format!("let capture = pool.{}()?.settle();", tries[1]),
+        format!("let wait = Duration::from_micros(authority.{wait}());"),
+        format!("self.warmed |= {sourced}.is_some();"),
     ] {
         assert!(names(&sample), "{sample}");
     }
     for sample in [
         "let volume = cold(rig, storage, super::binding::cold_authority(authority, layout))?;",
         "let capture = super::binding::membership(storage).ok()?;",
+        "let wait = super::binding::generation_wait(&authority);",
+        "let warm = super::binding::warm_sourced(authority);",
     ] {
         assert!(!names(sample), "{sample}");
     }
@@ -1196,16 +1207,28 @@ fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_
     assert_eq!(naming, Vec::<&str>::new());
     let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
     for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
-        for function in ["fn cold_authority(", "fn membership("] {
+        for function in [
+            "fn cold_authority(",
+            "fn membership(",
+            "fn generation_wait(",
+            "fn warm_sourced(",
+        ] {
             assert_eq!(text.matches(function).count(), 1, "{form}: {function}");
         }
     }
     let recipe = include_str!("start-commit-recipe.md");
-    for row in ["| `cold_authority` | ", "| `membership` | "] {
+    for row in [
+        "| `cold_authority` | ",
+        "| `membership` | ",
+        "| `generation_wait` | ",
+        "| `warm_sourced` | ",
+    ] {
         assert_eq!(recipe.matches(row).count(), 1, "{row}");
     }
     if head != start {
         assert!(head.contains(carrier) && head.contains(tries[0]));
+        assert!(head.contains(wait) && !start.contains(wait));
+        assert!(head.contains(sourced) && !start.contains(sourced));
         assert!(!head.contains(tries[1]));
         assert!(!start.contains(carrier) && !start.contains(tries[0]));
         assert!(start.contains(tries[1]));
@@ -1749,8 +1772,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
-const REPLACEMENTS: [(&str, &str, &str); 72] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
+const REPLACEMENTS: [(&str, &str, &str); 74] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1922,6 +1945,22 @@ const REPLACEMENTS: [(&str, &str, &str); 72] = [
         TENURE,
         concat!("    authority.laid", "_out(layout)\n"),
         concat!("    let _ = layout;\n", "    authority\n"),
+    ),
+    (
+        TENURE,
+        concat!(
+            "    std::time::Duration::from_micros(authority.generation_wait",
+            "_us())\n"
+        ),
+        concat!(
+            "    let _ = authority;\n",
+            "    std::time::Duration::ZERO\n"
+        ),
+    ),
+    (
+        TENURE,
+        concat!("    authority.war", "m().is_some()\n"),
+        concat!("    let _ = authority;\n", "    false\n"),
     ),
     (
         TENURE,

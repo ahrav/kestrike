@@ -1119,7 +1119,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
-    let wait = Duration::from_micros(authority.generation_wait_us());
+    let wait = super::binding::generation_wait(&authority);
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let opened = waited_behind::<R, _>(wait, || {

@@ -181,8 +181,9 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
     }
 
     fn attaching(&mut self, authority: &ServingAuthority) {
-        self.fallback = self.warmed && authority.warm().is_none();
-        self.warmed |= authority.warm().is_some();
+        let warm = super::binding::warm_sourced(authority);
+        self.fallback = self.warmed && !warm;
+        self.warmed |= warm;
         self.writes = None;
     }
 }

@@ -266,6 +266,14 @@ pub(crate) fn cold_authority(
     authority.laid_out(layout)
 }
 
+pub(crate) fn generation_wait(authority: &crate::storage::ServingAuthority) -> std::time::Duration {
+    std::time::Duration::from_micros(authority.generation_wait_us())
+}
+
+pub(crate) fn warm_sourced(authority: &crate::storage::ServingAuthority) -> bool {
+    authority.warm().is_some()
+}
+
 /// One try at the capture mutex for a membership change, with a poisoned mutex settled.
 pub(crate) fn membership(
     storage: &Storage<TestPlatform>,
