@@ -4022,8 +4022,8 @@ fn bind_record_and_bind_starts_exit_2_where_standard_output_takes_no_report() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A build that kept the word `build` beside `format-set` would answer it: the inspector reads `build` as
-/// the image scan's unknown argument, with status 2, the scan's usage and no set.
+/// The inspector reads `build` as the image scan's unknown argument, with status 2, the scan's usage and no
+/// set: an inspector that answered the word with its set would print one.
 #[test]
 fn build_is_the_image_scan_s_unknown_argument() {
     let output = inspect(&["build".as_ref()]);

@@ -1328,8 +1328,8 @@ mod format_set {
     /// refusal is the same for a file that does not exist. A word behind `format-set` other than `--version`
     /// and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device
     /// that takes no byte and at the process's file size limit, where no signal ends the run. The word
-    /// `build`, which an earlier form of the reconciler answered with its set, is an unknown command, with
-    /// exit 2 and no set: a reconciler that kept the word beside `format-set` would print one.
+    /// `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its set
+    /// would print one.
     #[test]
     fn format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set() {
         format_set_refusal::ends_2_where_standard_error_takes_no_byte(
@@ -1351,13 +1351,13 @@ mod format_set {
              [--uncompared]\n       \
              kestrike-reconciler format-set\n"
         );
-        let retired = binary(&["build".as_ref()]);
-        assert_eq!(retired.status.code(), Some(2));
-        assert!(retired.stdout.is_empty());
+        let unknown = binary(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert!(unknown.stdout.is_empty());
         assert!(
-            stderr(&retired).starts_with("kestrike-reconciler: unknown command \"build\"\n"),
+            stderr(&unknown).starts_with("kestrike-reconciler: unknown command \"build\"\n"),
             "{}",
-            stderr(&retired)
+            stderr(&unknown)
         );
     }
 }

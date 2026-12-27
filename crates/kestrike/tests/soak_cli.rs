@@ -161,16 +161,16 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
         "format-set beside KESTRIKE_DEVICE_ACCEPTANCE=1 prints the set of the empty environment; a selector \
          read ahead of the word ends 2 on the acceptance mode's usage line"
     );
-    let retired = Command::new(soak)
+    let unknown = Command::new(soak)
         .env_clear()
         .arg("build")
         .output()
         .unwrap();
     assert_eq!(
         (
-            retired.status.code(),
-            String::from_utf8_lossy(&retired.stdout),
-            String::from_utf8_lossy(&retired.stderr)
+            unknown.status.code(),
+            String::from_utf8_lossy(&unknown.stdout),
+            String::from_utf8_lossy(&unknown.stderr)
         ),
         (Some(2), "".into(), refused_word("\"build\"").into()),
         "build is refused by the line that quotes it; a selector that takes it as a second spelling of \

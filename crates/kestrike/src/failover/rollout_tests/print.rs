@@ -135,10 +135,9 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
 
 /// A line is taken only in the bytes the writer gives it: a row with a leading zero, a sign, a missing or
 /// oversized bound, another order, further text, another keyword case or a name of other bytes, a form line
-/// of another form, and a digest of another length, case or alphabet are each refused by their line. A file
-/// of the earlier form, which opened with the line `build=` and the digest's 64 digits ahead of the rows, or
-/// with `build=unread`, is refused at its first line: a reader that took that line for an entry's head would
-/// read the file as a set.
+/// of another form, and a digest of another length, case or alphabet are each refused by their line. A text
+/// that opens with `build=`, with the digest's 64 digits or with `unread` behind it, is refused at its first
+/// line: a reader that took that line for an entry's head would read the file as a set.
 /// With `build=` and the 64 digits at line 2, `entries` reports `RowRefusal::Line(2)` and [`Declared::read`]
 /// reports `SetRefusal::Digest`.
 #[test]
@@ -191,9 +190,9 @@ fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
             "{line:?}"
         );
     }
-    let retired = with_line(2, &format!("build={digits}"));
+    let build_line = with_line(2, &format!("build={digits}"));
     assert_eq!(
-        entries(&retired),
+        entries(&build_line),
         Err(RowRefusal::Line(2)),
         "entries, build= and the 64 digits behind the form line; a reader that takes build= as a second \
          spelling of the digest line reads an entry"
@@ -204,7 +203,7 @@ fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
         "premise: Declared::read takes the text whose second line the next text changes"
     );
     assert_eq!(
-        Declared::read(&retired),
+        Declared::read(&build_line),
         Err(SetRefusal::Digest),
         "Declared::read, build= and the 64 digits behind the form line; a reader that takes build= as a \
          second spelling of the digest line reads a set"

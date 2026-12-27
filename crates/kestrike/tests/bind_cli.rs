@@ -924,9 +924,8 @@ mod format_set {
     /// cannot be written, on a device that takes no byte and at the process's file size limit.
     /// `format-set` behind `--release` is an unknown argument. The two refused command lines that name a release
     /// name a state directory of the case's own, which stays absent: a binder that took either for a release
-    /// would work on that directory and on no other. The word `build`, which an earlier form of the binder
-    /// answered with its set, is an unknown argument as well, with status 2 and no set: a binder that kept the
-    /// word beside `format-set` would print one.
+    /// would work on that directory and on no other. The word `build` is an unknown argument as well, with
+    /// status 2 and no set: a binder that answered it with its set would print one.
     /// The help's table of statuses holds the word in its row of status 0 and, in its row of status 2, the
     /// sentence that tells a set that did not print from a usage error. A state directory named
     /// `format-set` is a value behind `--state-dir` and no word: `--state-dir format-set --move-kept`
@@ -963,13 +962,13 @@ mod format_set {
             "{behind:?}"
         );
         assert!(!state.exists(), "a refused command line made {state:?}");
-        let retired = bind(&["build".as_ref()]);
-        assert_eq!(retired.status.code(), Some(2));
-        assert_eq!(retired.stdout, b"");
+        let unknown = bind(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert_eq!(unknown.stdout, b"");
         assert!(
-            String::from_utf8_lossy(&retired.stderr)
+            String::from_utf8_lossy(&unknown.stderr)
                 .starts_with("kestrike-bind: unknown argument build; "),
-            "{retired:?}"
+            "{unknown:?}"
         );
         let _ = fs::remove_dir_all(&dir);
         let help = fs::read_to_string(concat!(
