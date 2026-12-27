@@ -437,3 +437,57 @@ fn a_file_opened_afresh_between_the_binder_s_two_claims_is_not_counted() {
     assert_eq!(*binder.kernel.disk.calls.borrow(), CALLS);
     assert_eq!(*binder.kernel.disk.outside_at_unbind.borrow(), [1]);
 }
+
+#[test]
+fn a_geometry_the_count_reads_that_differs_from_the_resolved_one_refuses_as_changed() {
+    const BYTES: u64 = (64 << 30) + 4096;
+    type Change = fn(&Fixture, &Binder<FakeKernel>);
+    let rows: [(&str, Change, bool); 3] = [
+        ("no change", |_, _| (), false),
+        (
+            "a size that grew behind the last resolution",
+            |fixture, binder| {
+                let size = fixture.root.join("sys/class/nvme/nvme1/nvme1n1/size");
+                let sectors = ((128u64 << 30) + 4096) / 512;
+                binder.kernel.disk.before_call.replace(Some((
+                    0,
+                    Box::new(move || fs::write(size, format!("{sectors}\n")).unwrap()),
+                )));
+            },
+            true,
+        ),
+        (
+            "a device that answers another logical block size than sysfs states",
+            |_, binder| binder.kernel.disk.logical.set(Some(4096)),
+            true,
+        ),
+    ];
+    for (name, change, changed) in rows {
+        let fixture = fixture();
+        let binder = new_binder(&fixture);
+        change(&fixture, &binder);
+        let bound = bind_volume(&binder, VOLUME, ALLOWLISTED);
+        let calls = binder.kernel.disk.calls.borrow();
+        let counted: Vec<&str> = (calls.iter())
+            .map(|call| call.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                "geometry", "size", "set", "open", "size", "claim", "size", "sync"
+            ],
+            "{name}: the count ran whole"
+        );
+        if changed {
+            assert!(
+                matches!(bound, Err(BindError::Changed)),
+                "{name}: {bound:?}"
+            );
+            left_as_found(&fixture, &binder);
+        } else {
+            let nvme = bound.unwrap().nvme.unwrap();
+            assert_eq!((nvme.sector_size, nvme.capacity), (512, BYTES), "{name}");
+            assert_eq!(fixture.host.driver(BDF).as_deref(), Some("vfio-pci"));
+        }
+    }
+}
