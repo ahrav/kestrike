@@ -2926,10 +2926,52 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
     settled_unwound(foreign, true);
 }
 
+/// What a settlement of a short bring-up left, for a case to read behind the bring-up's frame.
+struct Left {
+    /// The parked status the bring-up built for its request to retire, as [`settle`] received it.
+    built: Option<Status>,
+    exit: Exit,
+    cause: Cause,
+    fallback: Fell,
+    requested: Option<Status>,
+    /// Whether the custody ended [`Held::Unwound`] with no transport.
+    dropped: bool,
+}
+
 /// A restart's bring-up over `world` that ends short, settled with the pick of its teardown's last shutdown
 /// unwinding. `requests` is whether the bring-up ended with the parked status of a request to retire; a
 /// bring-up that did not is one held on a refused warm load.
 fn settled_unwound(world: World, requests: bool) {
+    let left = settled_short(&world, true, |_| ());
+    assert_eq!(
+        left.built.is_some(),
+        requests,
+        "premise: the bring-up's request"
+    );
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(left.requested, None, "an exit that does not park");
+    assert!(
+        left.dropped,
+        "the owner held the transport, and the unwind dropped it"
+    );
+    if requests {
+        return;
+    }
+    assert!(
+        matches!(left.fallback, Fell::Back(Fallback::Dropped(_))),
+        "{:?}",
+        left.fallback
+    );
+    let cause = Cause::Open(OpenReason::Caused(
+        LoadRefusal::StaleWrite,
+        LoadCause::Saved,
+    ));
+    assert_eq!(left.cause, cause);
+}
+
+/// A restart's bring-up over `world` that ends short, settled behind `change`, an edit of its public exit. With
+/// `unwinds`, the pick of the teardown's last shutdown unwinds.
+fn settled_short(world: &World, unwinds: bool, change: impl FnOnce(&mut Exit)) -> Left {
     let (link, gate) = (Link::default(), HostGate::qualified());
     let (disk, control) = world.driver();
     let (arena, steps) = (arena_with(16, 9), Ticking::default());
@@ -2947,7 +2989,7 @@ fn settled_unwound(world: World, requests: bool) {
     let mut ticks = turns(&control);
     let handover = crate::host::serve::tests::unread(&link);
     let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
-    let settled = inline(|| {
+    inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         let given = tenure.warm().map(WarmSource::named);
         let brought = bring_up(
@@ -2960,14 +3002,14 @@ fn settled_unwound(world: World, requests: bool) {
             &mut ticks,
             handover,
         );
-        let Err(unbrought) = brought else {
+        let Err(mut unbrought) = brought else {
             panic!("the bring-up reached Live");
         };
-        let requested = unbrought.requested.is_some();
-        assert_eq!(requested, requests, "premise: the bring-up's request");
+        let built = unbrought.requested;
+        change(&mut unbrought.exit);
         // The release's first reading is the teardown's first: its close quiesces with one pick, and the pick
         // of the last shutdown's release unwinds.
-        let mut armed = false;
+        let mut armed = !unwinds;
         let now = || {
             if !std::mem::replace(&mut armed, true) {
                 control.unwind_after(1, Some(Unwind::Pick));
@@ -2975,7 +3017,7 @@ fn settled_unwound(world: World, requests: bool) {
             ticks()
         };
         let handing = (&link.status, NonZeroU32::MIN);
-        settle(
+        let settled = settle(
             &gate,
             unbrought,
             &mut client,
@@ -2983,27 +3025,49 @@ fn settled_unwound(world: World, requests: bool) {
             &mut status,
             handing,
             (now, u64::MAX),
-        )
-    });
-    assert_eq!(settled.exit, Exit::Rerun(Rerun::Unwound));
-    assert_eq!(settled.requested, None, "an exit that does not park");
-    assert!(
-        matches!(settled.held, Held::Unwound(None)),
-        "the owner held the transport, and the unwind dropped it"
-    );
-    if requests {
-        return;
+        );
+        Left {
+            built,
+            exit: settled.exit,
+            cause: settled.cause,
+            fallback: settled.fallback,
+            requested: settled.requested,
+            dropped: matches!(settled.held, Held::Unwound(None)),
+        }
+    })
+}
+
+/// [`settle`] hands back the parked status of a bring-up's request to retire only for the exit that status
+/// names. A bring-up over a root another build formatted ends with a request to retire at its tenure's
+/// `(g, owner, E)`, the record's behind the restart's bump, and with the parked status of that request. Settled
+/// as it ended, the control, it keeps that status. Settled behind a change of the attempt count of its public
+/// exit alone, it ends with the request at the other `(g, owner, E)` and hands back no parked status: the status
+/// carries the target its own process observed, and a settlement gives it no other.
+#[test]
+fn settle_hands_back_a_request_s_parked_status_only_for_the_exit_that_status_names() {
+    for moved in [false, true] {
+        let foreign = World::warm(false);
+        earlier_format(foreign.media.as_ref().expect("the warm volume's media"));
+        let left = settled_short(&foreign, false, |exit| {
+            let Exit::Retire(target) = exit else {
+                panic!("premise: the bring-up ended {exit:?}");
+            };
+            target.attempts += u32::from(moved);
+        });
+        let target = Target::of(&shard_now(&foreign.store));
+        let built = left.built.expect("premise: the bring-up's request");
+        assert_eq!(
+            (built.phase, built.target),
+            (Phase::Parked, Some(target)),
+            "premise: the parked status names the tenure's target"
+        );
+        let named = Target {
+            attempts: target.attempts + u32::from(moved),
+            ..target
+        };
+        assert_eq!(left.exit, Exit::Retire(named), "moved: {moved}");
+        assert_eq!(left.requested, (!moved).then_some(built), "moved: {moved}");
     }
-    assert!(
-        matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
-        "{:?}",
-        settled.fallback
-    );
-    let cause = Cause::Open(OpenReason::Caused(
-        LoadRefusal::StaleWrite,
-        LoadCause::Saved,
-    ));
-    assert_eq!(settled.cause, cause);
 }
 
 /// [`settle`] hands the fallback the checkpoint its caller gave it and none of its own. A stepped caller reads the
