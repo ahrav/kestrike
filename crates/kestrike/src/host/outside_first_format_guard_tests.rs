@@ -464,3 +464,6 @@ fn a_served_volume_whose_root_blocks_were_changed_restarts_under_its_record_and_
         }
     }
 }
+
+#[path = "outside_idle_warm_tests.rs"]
+mod idle_warm;
