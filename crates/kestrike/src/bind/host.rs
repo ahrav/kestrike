@@ -1,6 +1,7 @@
 //! The host's identity and PCI driver state as the kernel reports them, the
 //! [`Kernel`] that changes it, and the forms EBS gives a volume ID.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -188,9 +189,14 @@ pub trait Kernel {
     /// a settled listing run: a listing run that applies the rule of
     /// `settled_table` in `eni.rs` to a tool's output. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
-    /// each run started behind the end of the one before, and returns the
-    /// output of two runs in a row that printed the same bytes, in
-    /// `TABLE_LISTINGS` runs at the most, the bound `settled_table` has.
+    /// each run started behind the end of the one before, until two runs
+    /// in a row agree and hold each line that a run before them printed,
+    /// in `TABLE_LISTINGS` runs at the most, the bound `settled_table`
+    /// has, and returns the later one's output as that run printed it. Two
+    /// runs agree where they print the same bytes but for the count of
+    /// seconds of a countdown: the number `ip` prints behind `valid_lft`,
+    /// `preferred_lft` or `expires`, which falls with the clock alone on a
+    /// table that nothing changed.
     ///
     /// The kernel answers a listing of routes or of rules in several
     /// replies once it passes one reply's size, holds no lock between two
@@ -203,16 +209,19 @@ pub trait Kernel {
     /// standard error and a plain listing run reads the listing as whole. A
     /// read of routes or of rules is therefore a settled listing run: a
     /// capture's two programs and a replay's route read. No one change of
-    /// the table hides an entry from it. An entry that stands through both
-    /// of the two runs that agree is left out only where each of them lost
-    /// it, which `HostRoutes` in `eni.rs` counts in writes to the table.
-    /// The compare is of bytes, so a value `ip` prints that counts down,
-    /// as an address's lifetime does once a second, costs one more run.
+    /// the table hides an entry from it, and the listing it hands out
+    /// lacks no line that any run of the read printed: an entry that one
+    /// run listed and the two that agree lack fails the read, whether the
+    /// entry left the table or both of them lost it. An entry that stands
+    /// through both of the two runs that agree is left out only where each
+    /// of them lost it, which `HostRoutes` in `eni.rs` counts in writes to
+    /// the table.
     ///
     /// Every run ends inside the first run's deadline. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs in a row
-    /// agree, the read fails: it returns no listing.
+    /// agree and hold each line of the runs before them, the read fails:
+    /// it returns no listing.
     ///
     /// An implementation says in a body of its own how it reads the listing
     /// again. One that starts a process runs the program again, as
@@ -439,7 +448,8 @@ pub trait Fed {
     /// or its refusal of a listing beside which `ip` wrote to its standard
     /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]), or of a listing of which
-    /// no two runs in a row print the same output, for one started as a
+    /// no two runs in a row agree and hold each line of the runs before
+    /// them, for one started as a
     /// settled listing run ([`Kernel::start_settled_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
@@ -556,38 +566,75 @@ impl Started for SettledListing {
 
 impl Fed for SettledListing {
     /// Finishes the first run, then starts, feeds and finishes the program
-    /// again, one run behind the end of the one before, until a run prints
-    /// the bytes the run before it printed, in [`TABLE_LISTINGS`] runs at
-    /// the most. Each further run is a listing run given the first run's
-    /// deadline, so every run has ended, reaped or given up inside its
-    /// cleanup bound, when this returns.
+    /// again, one run behind the end of the one before, until two runs in a
+    /// row agree ([`compared`]) and hold each line a run before them
+    /// printed, in [`TABLE_LISTINGS`] runs at the most, and returns the
+    /// later one's output as it printed it. Each further run is a listing
+    /// run given the first run's deadline, so every run has ended, reaped
+    /// or given up inside its cleanup bound, when this returns.
     ///
     /// # Errors
     ///
     /// The error of the first run that fails, as [`Running`]'s finish
     /// gives it, or the spawn error of a further run: neither is tried
-    /// again. `InvalidData` where no two runs in a row printed the same
-    /// output.
+    /// again. `InvalidData` where no two runs in a row agreed and held
+    /// each line an earlier run printed.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         let deadline = self.first.deadline();
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        let mut listed = self.first.run()?;
+        let mut listed = compared(&self.first.run()?);
+        // The lines of every run ahead of `listed`.
+        let mut printed = BTreeSet::new();
         for _ in 1..TABLE_LISTINGS {
             let mut again = SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
             again.feed(&self.input);
-            let relisted = again.run()?;
+            let output = again.run()?;
+            let relisted = compared(&output);
             if relisted == listed {
-                return Ok(relisted);
+                let held: BTreeSet<&str> = relisted.iter().map(String::as_str).collect();
+                if printed
+                    .iter()
+                    .all(|line: &String| held.contains(line.as_str()))
+                {
+                    return Ok(output);
+                }
             }
+            printed.extend(listed);
             listed = relisted;
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "the settled listing run printed no two outputs in a row that agree, in {TABLE_LISTINGS} runs"
+                "the settled listing run printed no two outputs in a row that agree and hold each line of the runs before them, in {TABLE_LISTINGS} runs"
             ),
         ))
     }
+}
+
+/// What a settled listing run compares of one run's output: its lines, in
+/// their order, each as the run printed it but for the count of seconds of
+/// a countdown. `ip` prints an address's lifetimes behind `valid_lft` and
+/// `preferred_lft` and a route's expiry behind `expires`, each as a count
+/// of seconds that falls with the clock alone on a table nothing changed.
+/// The count directly behind one of those three words, digits with `sec`
+/// behind them and a minus sign ahead of them where `ip` prints one, is
+/// left out. Every other byte counts: `forever` in a count's place, a word
+/// gained or lost, a line's place and each line's end.
+fn compared(output: &str) -> Vec<String> {
+    let line = |line: &str| {
+        let mut counted = false;
+        let words = line.split(' ').map(|word| {
+            let seconds = word.strip_suffix("sec").is_some_and(|count| {
+                let count = count.strip_prefix('-').unwrap_or(count);
+                !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
+            });
+            let kept = if counted && seconds { "sec" } else { word };
+            counted = matches!(word, "valid_lft" | "preferred_lft" | "expires");
+            kept
+        });
+        words.collect::<Vec<&str>>().join(" ")
+    };
+    output.split('\n').map(line).collect()
 }
 
 impl SysfsKernel {
