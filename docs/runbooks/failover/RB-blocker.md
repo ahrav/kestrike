@@ -3315,6 +3315,7 @@ reconciler service of this tree installs no source of host reports, so no host a
 run whose every admitted directory listed a host in the zone, and no row of such a run reads so for a host. A run
 that admitted a directory with no host in the zone leaves its warm-up at the settle time, the larger of
 `attach_settle_us` and twice `report_period_us`, 30 s at the default times,
+or at the later tick by which each other source has read as the hold asks,
 and keeps it off under a later directory that lists hosts ([RB-route-control-plane](RB-route-control-plane.md)).
 From that tick each shard of single reach reads `LossUnconfirmed`, with the class `Blocked`, for the rest of the
 run, over a sound host and a sound device as well, wherever its volume's health and its replacement give it no
@@ -3363,14 +3364,16 @@ Deviation of step I1 tells the two apart.
   this service leaves its warm-up only behind a tick whose directory listed
   no host in the zone, and each shard of single reach then reads `LossUnconfirmed` until the service starts again,
   wherever its volume's health and its replacement give it no other state. The table does not apply to such a row:
-  the row shows nothing of the host and nothing of the device, either way. `shard-blocked` has stood since the run's
-  third status outside the hold and fires for no shard that blocks behind it: a row that turns `VolumeImpaired`
+  the row shows nothing of the host and nothing of the device, either way. `shard-blocked` has stood since the
+  third status of the run that held such a row and fires for no shard that blocks behind it: a row that turns
+  `VolumeImpaired`
   raises no firing, so read the zone's rows at each read of the document. On a row of reach `attached`, read the
   state and status of the active volume as [RB-correlated-hold](RB-correlated-hold.md) step 1 does: a volume in
   state `error` is recorded and goes to [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone). No listing
   shows a disk of reach `instance`: record its health as unread. Record each row with the document's `holds` and
   `complete`, and escalate to `{escalation_owner}` with them as a run that left its warm-up. A start of the unit
-  over a directory that lists a host of the zone puts the hold back, and the rows then read `Protected`. No step of
+  over a directory that lists a host of the zone puts the hold back, and the rows then read `Protected`, or
+  `Initial` at `E = 0`. No step of
   the runbooks starts a running unit for it: name that start in the escalation. The rest of this
   Deviation is for a service that reads host reports.
   The row can stand for the active volume's
