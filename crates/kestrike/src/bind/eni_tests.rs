@@ -5562,8 +5562,8 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     let (fixture, kernel) = namespace();
     kernel.at_finish.set(true);
-    let (listing, gained) = (fixture.root.join(LISTING), closing.clone());
-    let gain = Box::new(move || fs::write(listing, gained).unwrap());
+    let listing = fixture.root.join(LISTING);
+    let gain = Box::new(move || fs::write(listing, closing).unwrap());
     kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
