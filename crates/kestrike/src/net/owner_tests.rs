@@ -175,6 +175,14 @@ pub(super) fn key(n: u8) -> [u8; 32] {
     key
 }
 
+/// `wide_key(n)` yields a distinct key for each `n` and equals `key(n as u8)` when `n < 256`.
+pub(super) fn wide_key(n: u16) -> [u8; 32] {
+    let [low, high] = n.to_le_bytes();
+    let mut key = key(low);
+    key[1] = high;
+    key
+}
+
 pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()

@@ -710,6 +710,99 @@ fn a_page_throttled_ten_times_in_a_row_waits_alone_while_another_page_is_acknowl
     });
 }
 
+#[test]
+fn an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_hold_ends_or_a_pair_is_held()
+ {
+    use crate::net::owner_drain_tests::COVER_SORTS;
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let (mut step, mut idle, mut sorts) = (0, 0, 0);
+        let (mut throttled_at, mut adopted_at) = (0, 0);
+        let mut slow: Option<Entry> = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                match step {
+                    0 => {
+                        probe.throttle(0, 1);
+                        slow = Some(entry(key_on(0, pages, 0)));
+                        hold(owner, slow.expect("set above"));
+                        hold(owner, entry(key_on(last, pages, 0)));
+                    }
+                    // The test holds a second pair for the last page before adoption of the job covering both pages.
+                    1 => hold(owner, entry(key_on(last, pages, 1))),
+                    5 => hold(owner, entry(key_on(last, pages, 2))),
+                    _ => {}
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                let sent = probe.log.borrow()[before..].to_vec();
+                let wrote = |page: u16| sent.contains(&(true, page));
+                match step {
+                    0 => {
+                        assert!(wrote(0) && wrote(last), "one job of both pages: {sent:?}");
+                        (step, throttled_at) = (1, now);
+                    }
+                    1 | 2 if !duties.acknowledged().is_empty() => {
+                        assert_eq!(owner.held_invalidations(), 2, "page 0's and the later one");
+                        (step, adopted_at) = (3, now);
+                    }
+                    1 => step = 2,
+                    3 if wrote(last) => {
+                        assert!(
+                            now <= adopted_at + 3 * ROUND_US,
+                            "the pair of the page that does not wait is written at once"
+                        );
+                        assert!(!wrote(0), "page 0 waits out its hold");
+                    }
+                    3 if !duties.acknowledged().is_empty() => {
+                        assert_eq!(owner.held_invalidations(), 1, "page 0's pair alone");
+                        (step, sorts) = (4, COVER_SORTS.get());
+                    }
+                    4 => {
+                        idle += 1;
+                        assert!(sent.is_empty(), "an idle turn: {sent:?}");
+                        if idle == 8 {
+                            assert_eq!(
+                                COVER_SORTS.get() - sorts,
+                                2,
+                                "eight idle turns sort the held pairs twice: once above the last \
+                                 page written and once from the lowest page"
+                            );
+                            step = 5;
+                        }
+                    }
+                    5 => {
+                        assert!(now < throttled_at + THROTTLE_WAIT_US, "inside the hold");
+                        assert!(
+                            wrote(last),
+                            "a pair held in the hold is written in its turn"
+                        );
+                        assert!(!wrote(0), "page 0 waits out its hold");
+                        step = 6;
+                    }
+                    6 if wrote(0) => {
+                        let bounds = THROTTLE_WAIT_US..=THROTTLE_WAIT_US + 10 * ROUND_US;
+                        assert!(bounds.contains(&(now - throttled_at)), "{now}");
+                        step = 7;
+                    }
+                    7 if duties.acknowledged().contains(&slow.expect("held")) => {
+                        return Some(Exit::Stopped);
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!((served.exit, step), (Exit::Stopped, 7));
+    });
+}
+
 /// One page job carries a throttled write of page 0 and a write of the last page whose outcome is unknown. The
 /// owner issues its next page request between THROTTLE_VIEW_US and THROTTLE_VIEW_US + 10 * ROUND_US after that
 /// job, and that request is the only page request of its turn.
@@ -1757,7 +1850,7 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_ten_throttled_wait_unde
     );
 }
 
-fn answered_to_one_peer() -> (usize, u64) {
+fn answered_to_one_peer(pairs: u64) -> (usize, u64) {
     use crate::host::serve::loop_tests::ROUND_CAP;
     use crate::net::SessionState;
     use crate::storage::store_tests::PAGES;
@@ -1779,7 +1872,7 @@ fn answered_to_one_peer() -> (usize, u64) {
                     answered += 1;
                 }
                 for _ in 0..4 {
-                    if sent < 64 && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
+                    if sent < pairs && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
                         sent += 1;
                     }
                 }
@@ -1788,7 +1881,7 @@ fn answered_to_one_peer() -> (usize, u64) {
                 }
             },
             |owner, now| {
-                if owner.held_invalidations() == 64 && duties.page_at == u64::MAX {
+                if owner.held_invalidations() as u64 == pairs && duties.page_at == u64::MAX {
                     duties.page_at = 0;
                 }
                 let before = duties.paging;
@@ -1811,7 +1904,14 @@ fn answered_to_one_peer() -> (usize, u64) {
 fn sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair() {
     use crate::net::owner_drain_tests::{Plant, with_plant};
     assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
-    assert_eq!(answered_to_one_peer(), (64, 0));
-    let unkept = with_plant(Plant::RefusedAnswerDropped, answered_to_one_peer);
+    assert_eq!(answered_to_one_peer(64), (64, 0));
+    let unkept = with_plant(Plant::RefusedAnswerDropped, || answered_to_one_peer(64));
     assert_eq!(unkept.0, 8, "the answers a ring of 8 takes in the turn");
+}
+
+/// The 8-slot reply ring limits how many answers it holds at once; the owner still answers all 256 pairs acknowledged in one turn.
+#[test]
+fn sixteen_pages_that_acknowledge_256_pairs_of_one_peer_in_one_turn_answer_every_pair() {
+    assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
+    assert_eq!(answered_to_one_peer(256), (256, 0));
 }

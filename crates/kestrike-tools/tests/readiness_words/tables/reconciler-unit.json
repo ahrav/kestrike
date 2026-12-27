@@ -36,7 +36,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": [
     "(the unit restarts by itself after 75 s)",
-    "The unit restarts by itself after 75 s; when it is stopped, start it once.",
+    "The unit restarts by itself after 75 s; when it is stopped, start it once, by the start rule above.",
     "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },
@@ -82,7 +82,7 @@
     "the check prints one line on standard error and the process exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
     "The tree holds AArch64 install records for the cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone",
-    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2, 1 or 126 prints no line on standard output and names its cause on standard error",
+    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2 or 126, or 1 on a failed clock, prints no line on standard output and names its cause on standard error",
     "`status=4/NOPERMISSION` or `status=126/n/a`"
    ]
   },
@@ -101,7 +101,7 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
    "in": [
-    "`failed`, behind exit 2, 3, 4 or 126, which the unit does not restart (`RestartPreventExitStatus=2 3 4 126`)",
+    "The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`).",
     "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
     "This step has no repair for it and issues no start",
     "Where the unit reads `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record",

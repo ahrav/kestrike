@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 116 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or a build that declares writes of a receipt format, 2, 3 or 4, that lies outside the declared receipt read range of the earlier artifact or of a reconciler of the zone, or step 1 cannot read that range of a reconciler of the zone, or step 1 reads a shard record stored in a format that lies outside the earlier artifact's declared shard record read range, or either of step 1's lists shows a build that declares writes of shard record format 5, 6 or 7 while the earlier artifact's declared row for the shard record reads below 7, or step 1's list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or the earlier artifact, a build of either of step 1's lists or a fresh reported digest is not shown to carry the closed-end rule, or a build of step 1's second list carries the unit total's rule and the earlier artifact's source revision does not, or one of those source revisions is unread, or step 1's run of the earlier artifact's clock probe on an AArch64 host does not pass or cannot be made, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the rollback's release is installed, or a `Rollback` or a `Start` of that release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate holds the wave `Held` with `incompatible` on a host that owns a shard of the accepted park list, and the procedure ends with that host on its build and its shards serving, the rollout partial, and the host, the shard and its stored format recorded and escalated (step 1); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)), and the return of one host over a step of the mappings format: the gate refuses a `Rollback` across such a step, and [RB-wave](RB-wave.md) step 9 carries that host's return, in which the later build releases the record it wrote, since the earlier build's tool names no act for a record of a later format. |
@@ -103,6 +103,30 @@ declared row for the checkpoint unit reads version 2: an artifact that reads thr
 slot that states a pair at unit 0's content check and loads nothing from it. The floor is a build of the last
 commit of the change that brought the read of version 2, or of a later commit: a build that reads version 2 under
 a row that declares writes of version 0 alone keeps a stated pair that its row leaves out.
+
+A start below that floor can cost the volume it opens its whole warm set, and it reads as another fault. An
+emergency return begins with a build at or above the floor: an artifact below it reads a slot of the later
+version as a stale write, and its cold fallback drops the checkpoint as it drops one.
+Such a start comes by a road around the gate's refusal: a host started from an older image, a host moved
+outside the gate, or a return of every host to such an artifact over kept volumes. The warm load of an artifact
+that reads through version 1 alone, over a slot that states a pair, ends `entries.metadata` `unloadable` with
+`entries.load_refusal` `stale-write` and, where its report carries the field, `entries.load_cause` `saved`.
+Those labels name a stale write in the saved
+state, and here they say nothing of the device either way: such an artifact refuses every slot that states a pair, a
+whole one among them, and a start of a build at or above the floor reads whether the slot is whole. An entry
+that reads `unloadable` with them shows that no clear committed: the shard record still names the
+checkpoint. Let that artifact start no more over the volume and start a build at or above the floor. No run
+has shown that start open warm. The cause
+`Saved` is one the cold fallback drops for
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). Where the artifact's
+composition calls the fallback and its conditions hold, the refusing tenure, whose open ends with the reason
+`LoadRefusal::StaleWrite cause=Saved`, clears the checkpoint, the cut and
+the suffixes from the shard record, and the next incarnation opens cold with an empty index: its entry reads
+`open`, with `stale-write` and `saved` beside it or with neither. The record then
+names no checkpoint for any build, until a tenure publishes a checkpoint of its own: a build at or above the floor that starts behind the clear opens cold as
+well, so a return to the later build brings back nothing of the warm set, and the index refills from the
+origin. Where no entry is at hand, read the checkpoint of `kestrike-record 'shard#<shard>'`. Where the artifact's composition holds, each of its starts refuses the same way and the shard record
+keeps the checkpoint's name.
 
 A build of this revision declares reads and writes of shard formats 2 to 7.
 Formats 5, 6 and 7 are the three wide formats, each the layout of one record length for a record whose cut or a
@@ -316,24 +340,37 @@ without it and reads no suffix, and each later read of step 1's stops applies th
 
 A rollback below a build that holds a warm load's unit total to the entries it restores is unsupported while a
 shard record holds a history that only such a build opens. A build with that rule counts no unit for an entry
-its conversion omits, one with the absent expiry pair, one expired at the load's reading or one that the
+its conversion omits, one with the absent expiry pair, one whose deadline lies at or below the earliest bound of
+the load's reading, less one second on a stepped scale, or one that the
 coverage covers, so its tenure fills the units the omission freed, and a later load that omits the entry again
 restores those fills, and the omitted entry adds no unit to that load's total
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)).
 A build without this rule counts the units of every entry of the final set ahead of its conversion, the entries
 its conversion then omits among them. Over a history that a build with the rule opens, one whose final set, the
-checkpoint rows that the suffix neither removed nor superseded together with the suffix's inserts, holds more
+checkpoint rows that the suffix neither removed nor superseded together with the suffix's live inserts, holds more
 units than the pool's capacity while the entries the load restores fit it,
 such a build refuses `Units` with the cause `limit`. No record version tells the two builds apart. Where no
 composition drops, each start of that build is refused the same way and the checkpoint stays named; where the cold
 fallback runs and its conditions hold, the refusing tenure clears the checkpoint, and the fills that the record
-held are lost with it. So before a zone runs a build with the rule, every build that can start warm on a shard of
-the zone, the owners, the standbys and the retained rollback artifact, carries the rule, and a rollback below it
-waits until each shard record of the zone names a checkpoint that a build with the rule published over its
-restored membership and whose cut passes the suffixes that hold the fills over the freed units. That checkpoint
-ends the state for the history it replaces and for no later one: a build without the rule makes such a history
-itself once a load of its own omits an entry, its tenure fills the freed units and its next load counts the entry
-beside the fills.
+held are lost with it.
+
+The unit rule binds the first deploy as the closed-end rule does: no build has run as an owner against a
+production store, so the first artifact that runs as an owner or a standby in a zone carries the rule, and so do
+every later artifact and every retained rollback artifact. A zone that holds a build without the rule takes the
+rule by a wave with no build order of its own, since a build without the rule makes and refuses such a history by
+itself: a host of that zone without the rule can refuse one when it starts warm or takes over, until every build
+that can start warm on a shard of the zone, the owners, the standbys and the retained rollback artifact, carries
+the rule. This holds for the unit rule alone, and the closed-end rule keeps its two crossings.
+
+The state ends for a shard at a read that shows its record naming a checkpoint of the session of the tenure the
+record names: that tenure published the checkpoint over the membership it restored and its fills. It ends for the
+history that checkpoint replaces and for no later one. Each later warm load that omits an entry, at a restart or
+a takeover, under a build with the rule as under one without it, leaves its tenure to fill the freed units, and
+where a fill stands beside the omitted entry's row in the final set the record holds such a history again until
+that tenure publishes a checkpoint of its own. A read shows that state for its own moment alone, so this runbook
+takes no read of it as a release: step 1 ends the procedure by its stop on the unit total, where a build of its
+second list carries the rule and the earlier artifact's source revision does not, and each later read of step
+1's stops applies that stop again.
 
 A rollback below a build that orders the refusals of a warm load's conversion can drop a checkpoint that the
 later build holds. A build with that order ends a load in which a kept entry carries a pair that the clock
@@ -346,7 +383,9 @@ first composition that drops: from then on every build that can start warm on a 
 rollback artifact among them, carries it.
 
 An owner build whose table of audited clock daemons holds the entry stores a deadline with each fill of an AArch64
-volume behind the audited daemon, and from the first such fill a start of that volume with no trusted reading holds
+volume whose portable conversion succeeds: the conversion needs a trusted reading behind the audited daemon and can
+still fail, and a fill whose conversion fails is published with no deadline. From the first fill that stored a
+deadline a start of that volume with no trusted reading holds
 it, where a volume that only builds without the entry filled holds no deadline and opened empty.
 A rollback to an owner build whose table holds no entry therefore holds each AArch64 volume whose
 entries carry a deadline at its next start. The reader of that build trusts no reading on AArch64, so a warm load
