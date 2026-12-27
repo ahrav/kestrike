@@ -129,6 +129,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         recovery_io: Gauge::Unavailable,
         instance: None,
         entries_refused: None,
+        other_version_frames: None,
     }
 }
 
@@ -158,6 +159,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         recovery_io: known(1 << 20, 128 << 20),
         instance: InstanceId::new(STATED),
         entries_refused: Some(1),
+        other_version_frames: Some(7),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -688,6 +690,7 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "recovery_io": gauge(report.host.recovery_io),
         "instance": report.host.instance.map(|id| id.as_str().to_owned()),
         "entries_refused": report.host.entries_refused,
+        "other_version_frames": report.host.other_version_frames,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -919,9 +922,10 @@ fn assert_labels_match(contract: &Value) {
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 14] = [
+const COUNTS: [(&str, &str); 15] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
+    ("other_version_frames", "writer.boot"),
     ("entries.recovery.attempts", "writer.boot"),
     ("entries.captures.refused", "tenure"),
     ("entries.captures.abandoned", "tenure"),
@@ -2248,6 +2252,7 @@ mod field_by_field {
             clock: optional(&mut r, CLOCK_TRUST)?,
         };
         let entries_refused = take_u64(&mut r)?;
+        let other_version_frames = take_u64(&mut r)?;
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2269,6 +2274,7 @@ mod field_by_field {
                 recovery_io,
                 instance,
                 entries_refused,
+                other_version_frames,
             },
             entries,
         })
@@ -2562,8 +2568,8 @@ const ENTRY: usize = HEADER_LEN + HOST_LEN;
 const HEALTH_AT: usize = 204;
 const CLOCK_AT: usize = 294;
 /// The flag and zero bytes of the header and host part: the zero byte, the digest flag and the gauge flags.
-const HOST: [usize; 17] = [
-    47, 52, 85, 102, 119, 136, 153, 170, 187, 204, 205, 222, 231, 240, 257, 294, 295,
+const HOST: [usize; 18] = [
+    47, 52, 85, 102, 119, 136, 153, 170, 187, 204, 205, 222, 231, 240, 257, 294, 295, 304,
 ];
 /// The label and flag bytes of an entry, from its start: role, the seven label bytes, the flags of the Report age,
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
@@ -2757,7 +2763,7 @@ fn mac_and_bounds() {
         move |b: &mut [u8]| b[at..at + 8].copy_from_slice(&value.to_be_bytes())
     };
     let (full, bare) = (&full[..], &bare[..]);
-    let rules: [(&[u8], Edit, ReportError); 47] = [
+    let rules: [(&[u8], Edit, ReportError); 49] = [
         (full, Box::new(|b| b[HEADER_LEN - 1] = 1), ReportError::Flag),
         (full, Box::new(u64_at(30, 0)), ReportError::Field),
         (full, Box::new(|b| b[52] = 2), ReportError::Flag),
@@ -2808,6 +2814,8 @@ fn mac_and_bounds() {
         (full, Box::new(|b| b[CLOCK_AT] = 3), ReportError::Flag),
         (full, Box::new(|b| b[CLOCK_AT + 1] = 2), ReportError::Flag),
         (bare, Box::new(|b| b[CLOCK_AT + 9] = 1), ReportError::Flag),
+        (full, Box::new(|b| b[CLOCK_AT + 10] = 2), ReportError::Flag),
+        (bare, Box::new(|b| b[CLOCK_AT + 18] = 1), ReportError::Flag),
         (bare, Box::new(|b| b[223] = 1), ReportError::Flag),
         (full, Box::new(u64_at(241, 2)), ReportError::Field),
         (full, Box::new(u64_at(258, u64::MAX)), ReportError::Field),
@@ -3298,6 +3306,75 @@ fn report_types_appear_only_in_the_allowed_readers() {
     );
 }
 
+/// Every non-test source that names `other_version_frames` appears in `FRAME_COUNTERS`, and every listed source
+/// names it.
+const FRAME_COUNTERS: [&str; 6] = [
+    "failover/report.rs",
+    "failover/standbys/population_kani.rs",
+    "host/agent.rs",
+    "host/duties_status.rs",
+    "host/link.rs",
+    "net/owner.rs",
+];
+
+fn frame_counters(sources: &[(String, String)]) -> Vec<&str> {
+    let names = |text: &str| {
+        text.contains("other_version_frames")
+            && crate::oracle::guard_tests::tokens(text)
+                .into_iter()
+                .any(|token| token == "other_version_frames")
+    };
+    let mut named: Vec<&str> = (sources.iter())
+        .filter(|(_, text)| names(text))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    named.sort_unstable();
+    named
+}
+
+#[test]
+fn the_count_of_frames_of_another_version_is_a_ticket_s_and_no_other_source_names_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&root, &root, &mut sources);
+    sources.retain(|(path, _)| !test_source(path));
+    assert_eq!(frame_counters(&sources), FRAME_COUNTERS);
+    for decides in [
+        "failover/zone_loop/plan.rs",
+        "failover/rollout/gate.rs",
+        "failover/takeover.rs",
+    ] {
+        assert!(sources.iter().any(|(path, _)| path == decides), "{decides}");
+        let plant = |text: &str| (decides.to_owned(), text.to_owned());
+        for prose in [
+            "// other_version_frames in prose",
+            "let other_version_frames_seen = 0;",
+        ] {
+            assert_eq!(frame_counters(&[plant(prose)]), [""; 0], "{prose}");
+        }
+        let read = plant("let frames = report.host.other_version_frames;");
+        assert_eq!(
+            frame_counters(&[read]),
+            [decides],
+            "control: a source that reads it"
+        );
+    }
+    let catalog: Value = serde_json::from_str(crate::failover::report::alarm_tests::CATALOG)
+        .expect("the catalog is JSON");
+    let rows: Vec<_> = (catalog["rows"].as_array().unwrap().iter())
+        .filter(|row| row["signal"] == "other_version_frames")
+        .map(|row| (&row["id"], &row["severity"], &row["route"]))
+        .collect();
+    assert_eq!(
+        rows,
+        [(
+            &json!("frames-other-version"),
+            &json!("ticket"),
+            &json!("deploy")
+        )]
+    );
+}
+
 fn status_readers(sources: &[(String, String)]) -> Vec<String> {
     let names_status = |text: &str| {
         (text.contains("StatusReader") || text.contains("ReconcilerStatus"))
@@ -3520,7 +3597,7 @@ fn a_sealed_schema_6_report_refuses_by_schema() {
 #[test]
 fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
     let (state, entries) = owner_serving();
-    let at = HEADER_LEN + HOST_LEN - 30;
+    let at = HEADER_LEN + HOST_LEN - 39;
     assert_eq!(at, 48 + 226);
     for stated in [Some(STATED), Some("i-01234567"), None] {
         let host = HostState {
@@ -4080,6 +4157,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         recovery_io: top,
         instance: InstanceId::new(STATED),
         entries_refused: Some(u64::MAX),
+        other_version_frames: Some(u64::MAX),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);
@@ -6537,7 +6615,7 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     10,
     11,
-    "bce27e27dadcc6e987ac5d18d74dd3c37ef9b058a6809d5a12ae5365cf968f65",
+    "f8cfffd2eb8e5cf6a6eb10a952eea445729cd12370e1c1d350a87f1a9b39d36a",
 );
 
 #[test]

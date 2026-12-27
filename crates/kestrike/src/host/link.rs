@@ -10,7 +10,7 @@
 //!   Report age, bit 3 read age, bit 4 entry), the exit label at 5 (0 none), the shard `u32` at 6, the pid `u32`
 //!   at 10, the [`Incarnation`] `u64` at 14, the volume field at 22, the tenure's `g` `u64` and `a` `u32`, the
 //!   target's `g` `u64`, owner `u64` and `E` `u32`, the Report age, the read age, `io`, `completions` and
-//!   `pending`, `u64` each, and the report entry in [`VolumeEntry::encode`]'s form.
+//!   `pending`, `u64` each, the report entry in [`VolumeEntry::encode`]'s form and `other_version_frames`, a `u64`.
 //! - Nominate, [`NOMINATE_LEN`] bytes: the shard `u32` at 3, the target's `g` `u64`, owner `u64` and `E` `u32`, and
 //!   `until_us` `u64`.
 //! - Peer, [`PEER_LEN`] bytes: a presence byte at 3 and `read_at` `u64` at 4.
@@ -74,7 +74,7 @@ const SAMPLED: u8 = 1 << 5;
 const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
-pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + ENTRY_LEN;
+pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 7 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -235,6 +235,9 @@ pub struct Status {
     /// Report reads `pending` at 0 under its attached Report, and an idle owner whose device answers no Report
     /// carries work pending beside counts that stand still.
     pub pending: u64,
+    /// `other_version_frames` counts frames the owner dropped because their version field names another wire
+    /// version.
+    pub other_version_frames: u64,
     pub entry: Option<VolumeEntry>,
     pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
@@ -263,6 +266,7 @@ impl Status {
             io: 0,
             completions: 0,
             pending: 0,
+            other_version_frames: 0,
             entry: None,
             sampled_us: None,
             ended: None,
@@ -452,6 +456,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         out.put(&value.to_be_bytes());
     }
     out.put(&entry.unwrap_or([0; ENTRY_LEN]));
+    out.put(&status.other_version_frames.to_be_bytes());
     Ok(STATUS_LEN)
 }
 
@@ -599,6 +604,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         false if entry == [0; ENTRY_LEN] => None,
         false => return Err(LinkError::Field),
     };
+    let other_version_frames = body.u64();
     Ok(Status {
         shard,
         volume,
@@ -612,6 +618,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         io,
         completions,
         pending,
+        other_version_frames,
         entry,
         sampled_us,
         ended,

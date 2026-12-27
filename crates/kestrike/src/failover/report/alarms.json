@@ -2,7 +2,7 @@
  "record": "alarm-catalog",
  "version": 1,
  "contracts": {
-  "report": {"path": "failover/report/contract.json", "schema": 10, "sha256": "a44b14a6ce30831f71fe6b3e0300e958b12a8a7ae1c3ee4c7a50dac2a47e8a16"},
+  "report": {"path": "failover/report/contract.json", "schema": 10, "sha256": "1556f7cb7c6c658fd5be7f7535c336b180d8a84b951477507fa40d5cdeb79a77"},
   "status": {"path": "failover/report/status_contract.json", "schema": 8, "sha256": "fa07906b3f63ad02032a4577c4bc1cfe815f152683146504b3295b5e50eb9211"}
  },
  "routes": ["ownership", "recovery", "standby-capacity", "store", "device", "control-plane", "network", "telemetry", "deploy"],
@@ -92,6 +92,7 @@
   {"id": "owner-lost-unfenced", "class": "paging-rule", "source": "status", "signal": "zones.owners_lost_unfenced", "where": [], "condition": {"op": "positive"}, "window": {"reports": 6}, "again": {"reports": 36}, "guard": [{"field": "zones.flags.store", "in": [false]}, {"field": "zones.flags.instances", "in": [false]}], "missing": "quiet", "severity": "ticket", "route": "ownership", "runbook": "RB-route-ownership", "basis": {"window.reports": "assumed", "again.reports": "assumed"}, "control": "owner_lost_unfenced", "clean": "owner_lost_unfenced.clean"},
   {"id": "absent-pair", "class": "protocol-event", "source": "report", "signal": "entries.absent_pairs", "where": [], "condition": {"op": "delta", "at_least": 1}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "recovery", "runbook": "RB-route-recovery", "basis": {"condition.at_least": "derived", "window.reports": "derived"}, "control": "absent_pair", "clean": "absent_pair.clean"},
   {"id": "unit-disputed", "class": "protocol-event", "source": "report", "signal": "entries.retention.disputed_units", "where": [], "condition": {"op": "positive"}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "device", "runbook": "RB-route-device", "basis": {"window.reports": "derived"}, "control": "unit_disputed", "clean": "unit_disputed.clean"},
-  {"id": "block-disputed", "class": "protocol-event", "source": "report", "signal": "entries.retention.disputed_blocks", "where": [], "condition": {"op": "positive"}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "device", "runbook": "RB-route-device", "basis": {"window.reports": "derived"}, "control": "block_disputed", "clean": "block_disputed.clean"}
+  {"id": "block-disputed", "class": "protocol-event", "source": "report", "signal": "entries.retention.disputed_blocks", "where": [], "condition": {"op": "positive"}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "device", "runbook": "RB-route-device", "basis": {"window.reports": "derived"}, "control": "block_disputed", "clean": "block_disputed.clean"},
+  {"id": "frames-other-version", "class": "protocol-event", "source": "report", "signal": "other_version_frames", "where": [], "condition": {"op": "delta", "at_least": 1}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "deploy", "runbook": "RB-route-deploy", "basis": {"condition.at_least": "derived", "window.reports": "derived"}, "control": "frames_other_version", "clean": "frames_other_version.clean"}
  ]
 }

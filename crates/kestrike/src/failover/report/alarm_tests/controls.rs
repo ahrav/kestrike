@@ -779,6 +779,14 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
     }
 }
 
+/// The first report uses the `other_version_frames` count at index 0; each later report uses the count at index 1.
+pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -836,11 +844,11 @@ fn entries(n: u64, edit: impl Fn(u64, &mut VolumeEntry)) -> Vec<Step> {
 }
 
 /// `n` reports of host 1 with no entry and the host part `edit` changes.
-fn hosts(n: u64, edit: impl Fn(&mut HostState)) -> Vec<Step> {
+fn hosts(n: u64, edit: impl Fn(u64, &mut HostState)) -> Vec<Step> {
     (0..n)
-        .map(|_| {
+        .map(|at| {
             let mut state = host_state();
-            edit(&mut state);
+            edit(at, &mut state);
             Step::Report {
                 host: 1,
                 state: Box::new(state),
@@ -883,7 +891,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 86] = [
+    let rows: [(&'static str, Build); 87] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1038,12 +1046,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             })
         }),
         ("self_suspect_host", |row, f| {
-            hosts(span(row), |h| {
+            hosts(span(row), |_, h| {
                 h.detector.self_suspect_us = self_suspect_host().pick(f)
             })
         }),
         ("producer_missing", |row, f| {
-            hosts(span(row), |h| {
+            hosts(span(row), |_, h| {
                 h.producer_missing = producer_missing().pick(f)
             })
         }),
@@ -1399,6 +1407,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = absent_pair().pick(f);
             entries(span(row), |at, e| {
                 e.absent_pairs = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("frames_other_version", |row, f| {
+            let counts = frames_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_frames = Some(counts[(at as usize).min(1)])
             })
         }),
     ];

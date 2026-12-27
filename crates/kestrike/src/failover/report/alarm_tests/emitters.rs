@@ -1679,3 +1679,21 @@ fn the_recovery_report_gives_the_two_disputed_rows() {
         controls::block_disputed()
     );
 }
+
+#[test]
+fn the_owner_s_drops_under_version_give_the_frames_row() {
+    use crate::net::{DropReason, OwnerReport};
+    let counted = |lone: u64, packed: u64| {
+        let mut report = OwnerReport::default();
+        report.dropped_by[DropReason::Version as usize] = lone;
+        report.packed_dropped_by[DropReason::Version as usize] = packed;
+        report.other_version_frames()
+    };
+    assert_eq!(
+        twin(
+            [counted(2, 1), counted(2, 2)],
+            [counted(2, 1), counted(2, 1)]
+        ),
+        controls::frames_other_version()
+    );
+}

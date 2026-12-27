@@ -71,9 +71,8 @@
 //!   the body, which the `sha256` submodule computes. [`ReportKey::derive`] computes that key from the host key
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
-//! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `336 + 526·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold. `MAX_LEN` is 67,664 bytes.
+//! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume. A report with `n` entries
+//!   occupies `345 + 526·n` bytes, at most [`MAX_LEN`], which is 67,673 bytes. `MAX_ENTRIES` is 128.
 //!   A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
@@ -186,7 +185,8 @@ const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
 /// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
-const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
+const HOST_LEN: usize =
+    4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 2 * 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -204,7 +204,7 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 526 && HOST_LEN == 256 && MAX_LEN == 67_664);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 526 && HOST_LEN == 265 && MAX_LEN == 67_673);
 const _: () =
     assert!(MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6 && MAX_ENTRIES <= u8::MAX as usize);
 
@@ -260,6 +260,8 @@ pub struct HostState {
     pub instance: Option<InstanceId>,
     /// The number of entries refused at this seal.
     pub entries_refused: Option<u64>,
+    /// The frames the host's owner processes dropped because their version field names another wire version.
+    pub other_version_frames: Option<u64>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -2018,6 +2020,7 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
         clock: f.label(CLOCK_TRUST)?,
     };
     let entries_refused = f.count()?;
+    let other_version_frames = f.count()?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
     Ok(HostReport {
         writer,
@@ -2032,6 +2035,7 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
             recovery_io,
             instance,
             entries_refused,
+            other_version_frames,
         },
         entries: Vec::new(),
     })
@@ -2652,6 +2656,7 @@ impl Writer {
         w.put(host.instance.map_or([0; INSTANCE_FIELD], |id| id.field()));
         w.label(CLOCK_TRUST, d.clock);
         w.count(host.entries_refused);
+        w.count(host.other_version_frames);
         debug_assert!(
             w.at == HEADER_LEN + HOST_LEN,
             "the fields cover the host part"

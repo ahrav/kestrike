@@ -75,6 +75,7 @@ fn full(phase: Phase, ended: Option<Ended>) -> Status {
         io: u64::MAX,
         completions: u64::MAX,
         pending: u64::MAX,
+        other_version_frames: u64::MAX,
         entry: Some(bare("vol-0b", RecordedRole::Owner)),
         sampled_us: Some(u64::MAX),
         ended,
@@ -226,7 +227,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
         "absent tenure"
     );
     assert_eq!(
-        with(&idle, STATUS_LEN - 1, 1),
+        with(&idle, STATUS_LEN - 9, 1),
         Err(LinkError::Field),
         "absent entry"
     );
@@ -241,7 +242,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     odd[TENURE_AT + 8..TENURE_AT + 12].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(decode(&odd), Err(LinkError::Field), "odd epoch");
     let mut entry = status.clone();
-    entry[STATUS_LEN - 1] ^= 0xff;
+    entry[STATUS_LEN - 9] ^= 0xff;
     assert!(
         matches!(decode(&entry), Err(LinkError::Entry(_))),
         "{:?}",
@@ -645,6 +646,7 @@ fn each_message_encodes_its_stored_bytes() {
         io: 0xa1a2_a3a4_a5a6_a7a8,
         completions: 0xb1b2_b3b4_b5b6_b7b8,
         pending: 0xc1c2_c3c4_c5c6_c7c8,
+        other_version_frames: 0xf1f2_f3f4_f5f6_f7f8,
         sampled_us: Some(0xe1e2_e3e4_e5e6_e7e8),
         ended: Some(Ended::Rerun),
         ..Status::idle(
@@ -675,6 +677,7 @@ fn each_message_encodes_its_stored_bytes() {
         &[0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8],
         &[0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8],
         &[0; crate::failover::report::ENTRY_LEN],
+        &[0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8],
     ]
     .concat();
     assert_eq!(stored.len(), STATUS_LEN);

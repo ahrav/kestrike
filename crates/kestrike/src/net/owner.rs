@@ -473,6 +473,14 @@ pub struct OwnerReport {
     pub maintenance_expired: u64,
 }
 
+impl OwnerReport {
+    /// Each datagram and each packed frame dropped under [`DropReason::Version`] adds one, up to `u64::MAX`.
+    pub fn other_version_frames(&self) -> u64 {
+        let version = DropReason::Version as usize;
+        self.dropped_by[version].saturating_add(self.packed_dropped_by[version])
+    }
+}
+
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
 /// longer stall lands in one bucket.
 pub const POLL_GAP_BUCKETS: usize = 24;

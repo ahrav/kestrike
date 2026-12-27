@@ -906,6 +906,65 @@ fn the_heartbeat_progress_counters_never_fall_when_a_tenure_resets_its_counts() 
     );
 }
 
+#[test]
+fn the_report_sums_each_process_s_frames_of_another_version_and_the_heartbeat_counts_none() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let placement = placement();
+    let counted = |shard, frames| Status {
+        other_version_frames: frames,
+        ..status(shard, Phase::Serving)
+    };
+    let rolled = |frames| Status {
+        tenure: Some((
+            ShardGeneration::new(3).unwrap(),
+            ActivatedEpoch::new(6).unwrap(),
+        )),
+        io: 5,
+        completions: 1,
+        ..counted(1, frames)
+    };
+    let turns = |frames: [[u64; 2]; 3]| {
+        let mut agent = agent();
+        let statuses = [
+            [counted(1, frames[0][0]), counted(2, frames[0][1])],
+            [counted(1, frames[1][0]), counted(2, frames[1][1])],
+            [rolled(frames[2][0]), counted(2, frames[2][1])],
+        ];
+        let mut sealed = Vec::new();
+        let mut beats = Vec::new();
+        for (at, statuses) in statuses.iter().enumerate() {
+            let now = at as u64 * REPORT_US;
+            let out = agent.turn(
+                now,
+                Inputs {
+                    statuses,
+                    sync: (at == 0).then_some(Synced {
+                        records: &records,
+                        placement: &placement,
+                    }),
+                    clock: clock(now),
+                    ..Inputs::NONE
+                },
+            );
+            let report = out.report.as_ref().expect("a report each period");
+            let report = Reader::default().accept(report, reader_key).unwrap();
+            let beat = beat_to(&out, 11).0;
+            sealed.push(report.host.other_version_frames);
+            beats.push((beat.io, beat.completions, beat.pending));
+        }
+        (sealed, beats)
+    };
+    let (sealed, beats) = turns([[3, 4], [5, 4], [1, 4]]);
+    assert_eq!(
+        sealed,
+        [Some(7), Some(9), Some(10)],
+        "3 and 4, then a rise of 2, then a new tenure's 1"
+    );
+    let (quiet, quiet_beats) = turns([[0, 0]; 3]);
+    assert_eq!(quiet, [Some(0); 3]);
+    assert_eq!(beats, quiet_beats);
+}
+
 /// A sync that stops listing shard 2 keeps its fresh status: the next heartbeat still carries the process's entry,
 /// and the same process's statuses after the sync add only their increase.
 #[test]
