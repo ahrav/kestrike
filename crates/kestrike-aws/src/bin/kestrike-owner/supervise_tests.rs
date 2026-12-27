@@ -222,7 +222,8 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
 
 /// `status` prints the newest start and the newest end of the record in the configuration's state directory
 /// and ends with status 0, beside a holder of the supervisor's lock; where no record stands it ends with
-/// status 1 and one line, which names the record's file and says that no supervisor has started an owner.
+/// status 1 and one line, which names the record's file and says that no supervisor has started an owner,
+/// and where its standard output refuses the two lines it ends with status 1 and names the stream.
 /// The record opens with an earlier boot's start and end, whose incarnation and time
 /// are the greatest of the record: the newest lines are the last ones. A `status` that took the supervisor's
 /// lock would be refused beside a running supervisor, and one that printed the lines of the greatest time or
@@ -262,6 +263,19 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     assert_eq!(
         (String::from_utf8(out).as_deref(), err.as_slice()),
         (Ok(printed), &b""[..])
+    );
+    // A standard output that refuses the report, as one on a full file system does: the word names the
+    // stream and ends with status 1. A word that dropped the write's result would end with status 0 and say
+    // nothing, over a report its reader never got.
+    let mut full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    let mut err = Vec::new();
+    assert_eq!(status(&line, &mut full, &mut err), 1);
+    assert_eq!(
+        String::from_utf8(err).as_deref(),
+        Ok("kestrike-owner: status: standard output: No space left on device (os error 28)\n")
     );
     drop(held);
     removed([files, state]);

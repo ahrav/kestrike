@@ -27,8 +27,9 @@
 //! them; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
 //! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
 //! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
-//! ends with [`STOPPED`] where it read the record, whether or not its standard output took the two lines,
-//! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does.
+//! ends with [`STOPPED`] where it read the record and its standard output took the two lines,
+//! with [`FAILED`] where the record cannot be read or standard output refused a line, and with [`REFUSED`]
+//! as `supervise` does.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -273,7 +274,9 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
 }
 
 /// The word `status`: the newest start and the newest end of the record in the configuration's state
-/// directory, on `out`. A write that `out` refuses changes no status. Where the record cannot be read the
+/// directory, on `out`. The two lines are the word's report: where `out` refuses one, the word says so on
+/// `err`, naming the stream, and ends with [`FAILED`], so no reader of the status takes an empty report for
+/// a record that was read. Where the record cannot be read the
 /// line names its path ahead of the error, and behind the error of a record that does not stand it says
 /// what that is to its operator: no supervisor has started an owner under this state directory.
 pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -282,10 +285,13 @@ pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
         Err(status) => return status,
     };
     match newest(&config.state) {
-        Ok(reading) => {
-            let _ = write!(out, "{reading}");
-            STOPPED
-        }
+        Ok(reading) => match write!(out, "{reading}") {
+            Ok(()) => STOPPED,
+            Err(error) => {
+                said(err, format_args!("status: standard output: {error}"));
+                FAILED
+            }
+        },
         Err(error) => {
             let record = config.state.join(RECORD_NAME);
             let unstarted = match error.kind() {
