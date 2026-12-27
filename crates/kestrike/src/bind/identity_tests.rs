@@ -10315,7 +10315,8 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
         let table = host.mount_table().unwrap();
         let mounts = super::identity::Mounts::of(&table, host);
         let mounts = mounts.expect("premise: the table's check passes");
-        (host.kept_shown(&mounts, "mounts", kept).ok()).and_then(Host::text)
+        let accepted = host.kept_shown(&mounts, "mounts", kept).ok()?;
+        accepted.read().ok().and_then(Host::text)
     };
     for (rows, layout) in [
         (&whole, "the whole proc alone"),
@@ -10683,7 +10684,7 @@ fn an_evidence_read_is_refused_where_the_base_s_link_was_turned_behind_the_open(
     assert_eq!(
         (
             host.kernel_text(&boot).as_deref(),
-            accepted.and_then(Host::text)
+            accepted.and_then(|accepted| accepted.read().ok().and_then(Host::text))
         ),
         (Some(BOOT), None),
         "the base's link turned behind the open: the rule shows the entry by its name, and the file kept \
