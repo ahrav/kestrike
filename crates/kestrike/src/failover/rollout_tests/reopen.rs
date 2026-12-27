@@ -414,6 +414,7 @@ fn the_gate_of_a_reopen_keeps_an_unreleased_canary_ahead_of_a_later_row_it_took(
 #[test]
 fn the_gate_of_a_reopen_stands_restored_rows_in_the_replaced_gate_s_order() {
     let (mut world, [restart, later]) = two_in_flight();
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
     let transfer = handoff(&world, 3, 7);
     let moved = tick(&mut gate_with(2, 2), &mut world.clone(), vec![transfer]).admitted;
     assert_eq!(pairs(&moved), [(3, 3)]);
@@ -1297,6 +1298,7 @@ fn the_first_rebuild_of_a_reopen_spaces_a_host_from_an_admission_that_its_log_le
     alarmed(&mut replaced, &mut world);
     world.later(1);
     assert_eq!(world.now_us, first[0].admitted_us + 3);
+    resumed_in_place(&mut world, &first[0], first[0].id);
 
     let next = [Command::Resume, handoff(&world, 5, 7)];
     let [(_, on_replaced), (mut gate, on_reopened)] =
@@ -2362,16 +2364,19 @@ fn a_resume_in_the_rebuild_wait_leaves_the_halt_of_an_action_past_its_progress_b
     let command = handoff(&world, 1, 7);
     let moved = (replaced.tick(&world.observation(), vec![command])).admitted;
     assert_eq!(
-        pairs(&moved),
-        [(1, 1)],
-        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted, and the phase sends no copy"
+        (
+            pairs(&moved),
+            replaced.deliverable(moved[0].id, &world.observation())
+        ),
+        (vec![(1, 1)], Ok(())),
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted, and its view passes a first copy"
     );
     world.later(10_001);
     let late = replaced.tick(&world.observation(), Vec::new());
     assert_eq!(
         read(&late),
         (State::Halted, overdue),
-        "tick 2: the handoff stands unverified past the progress bound"
+        "tick 2: the handoff stands unverified past the progress bound behind that copy"
     );
     let mut gate = Gate::succeeding(bounds(), &replaced);
     world.later(1);
@@ -4017,6 +4022,79 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
              tick 5 read left the shard, which no step of the ended handoff explains; an owner that tick 5 \
              read by the handoff's one step and that completes it halts nothing: {:?}",
             read(&fitting)
+        );
+    }
+}
+
+#[test]
+fn a_completed_handoff_that_a_rebuild_ended_waits_for_a_parked_target_and_halts_for_another_owner()
+{
+    use crate::failover::report::Phase;
+    use crate::storage::store_tests::ending_at;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Then {
+        Serves,
+        ServesBesideAWideStandby,
+        Lost,
+    }
+    let idle = (State::Idle, Some(Reason::NoWave));
+    let rows = [
+        (Then::Serves, idle),
+        (Then::ServesBesideAWideStandby, TAKEOVER),
+        (Then::Lost, TAKEOVER),
+    ];
+    for (then, settled) in rows {
+        let one_handoff = Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
+        let mut world = World::new();
+        world.records.remove(&shard(5));
+        let mut replaced = rebuilt(one_handoff);
+        let command = handoff(&world, 1, 7);
+        let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+        assert_eq!(pairs(&moved), [(1, 1)], "{then:?}: tick 1");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "{then:?}: tick 2");
+        world.inputs.store_alarm = false;
+        let mut standing = replaced.clone();
+        let mut gate = Gate::succeeding(one_handoff, &replaced);
+        assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
+        completed(&mut world, &moved[0], ExitStatus::Withdrawn);
+        world.entry(1).phase = Some(Phase::Parked);
+        world.later(20);
+        let on_standing = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let on_reopened = tick(&mut gate, &mut world.clone(), vec![Command::Resume]);
+        assert_eq!(
+            (read(&on_standing), standing.halt(), gate.halt()),
+            ((State::Verifying, None), None, None),
+            "{then:?}: tick 3, the first fitting tick behind the rebuild that ended the handoff. The \
+             handoff reads complete by host 3's lineage recovery and host 3's entry reads the phase \
+             parked. The standing gate waits, and the gate of the reopen halts for nothing: {:?}",
+            read(&on_reopened)
+        );
+        world.later(1);
+        match then {
+            Then::Serves => world.entry(1).phase = None,
+            Then::ServesBesideAWideStandby => {
+                world.entry(1).phase = None;
+                let record = world.records.get_mut(&shard(1)).unwrap();
+                *record = ending_at(*record, 0x1_0000_0000);
+            }
+            Then::Lost => {
+                let record = world.records.get_mut(&shard(1)).unwrap();
+                record.owner = host(4);
+                record.attempts += 1;
+                record.standby = None;
+            }
+        }
+        let on_reopened = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            read(&on_reopened),
+            settled,
+            "{then:?}: tick 4. A target that serves beside a standby that writes the record's format \
+             settles the handoff; one that serves beside a standby whose build can not write it reads as \
+             a takeover, as it does on a first fitting tick that reads it serving; and another owner \
+             of the shard is a takeover"
         );
     }
 }

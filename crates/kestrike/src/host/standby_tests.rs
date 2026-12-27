@@ -12,6 +12,7 @@ use super::wait_tests::keyed;
 use super::{Exit, HostGate, Inputs, Rerun, role};
 use crate::failover::admission::AdmissionError;
 use crate::failover::assignment_tests::record as local_record;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::fresh::tests::store as store_with_spare;
@@ -19,8 +20,7 @@ use crate::failover::identity::Key as ReservationKey;
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
-use crate::failover::report::Recovery;
-use crate::failover::report::{RecoveryCheck, RecoveryNext};
+use crate::failover::report::{Phase, Recovery, RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
 use crate::failover::restart::tests::{host as owner_host, own, shard_now, store, volume_id};
 use crate::failover::retire::Target;
@@ -29,7 +29,9 @@ use crate::failover::takeover::tests::{
     fence_page_zero, holder_of, holder_on, instance_of, mark_of, marked, rewrite, shard_record,
     stored_b, stored_c, successor_record, taken, volume_now, with_c, with_c_and_b,
 };
+use crate::host::cause::Cause;
 use crate::host::link::tests::run;
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, ZeroClock, arena_with, bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -107,6 +109,7 @@ struct Stood {
     asked: Vec<u32>,
     /// The writes of the shard record the store denied.
     denied: u32,
+    listings: Vec<usize>,
     /// The part the volume's recovery status reads [`AGE_US`] after the run's last clock reading. Each run starts
     /// from the status its [`Standby::found`] names.
     recovery: crate::failover::report::Recovery,
@@ -170,6 +173,7 @@ struct Standby<'t> {
     denies: Rc<Cell<bool>>,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    time: Source<'static>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
     /// The refusal the host-local record's read returns in a view period; the record `local` where it returns
@@ -177,6 +181,24 @@ struct Standby<'t> {
     refusal: &'t dyn Fn(u32) -> Option<restart::Local>,
     /// Runs at each read of the host's local record.
     on_local: Option<&'t dyn Fn()>,
+    listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+}
+
+struct Asked<'t> {
+    listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+    volume: VolumeId,
+    own: InstanceId,
+    issued: &'t dyn Fn() -> usize,
+    asked: &'t RefCell<Vec<usize>>,
+}
+
+impl ControlPlane for Asked<'_> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        assert_eq!(*volume, self.volume, "the listed volume");
+        self.asked.borrow_mut().push((self.issued)());
+        let own = || Ok(vec![self.own.as_str().to_owned()]);
+        self.listed.map_or_else(own, |listed| listed())
+    }
 }
 
 /// The host-local record of one `stand_by` run, read through [`Standby::refusal`] of the view period it falls in.
@@ -237,9 +259,11 @@ fn standby<'t>(
         sees: &|_| true,
         denies: Rc::default(),
         refused: None,
+        time: Source::INITIAL,
         step_us: 0,
         refusal: &|_| None,
         on_local: None,
+        listed: None,
     }
 }
 
@@ -299,6 +323,14 @@ fn stood(
     let pending = Cell::new(None);
     let persists = RefCell::new(Vec::new());
     let marks = RefCell::new(Vec::new());
+    let listings = RefCell::new(Vec::new());
+    let mut plane = Asked {
+        listed: run.listed,
+        volume: run.volume,
+        own: instance_of(run.host),
+        issued: &issued,
+        asked: &listings,
+    };
     let holder = holder_on(run.volume, run.host, instance_of(run.host));
     let own_link = super::Link::default();
     let link = run.link.unwrap_or(&own_link);
@@ -319,11 +351,11 @@ fn stood(
     };
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
     let recovery = stand_by(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (&HostGate::qualified(), &StandbyGate::qualified(), &run.time),
         (&inputs, &|peer| {
             (Some(peer) != run.unresolved).then(|| instance_of(peer))
         }),
-        &mut traced,
+        (&mut traced, &mut plane),
         &Reading {
             run,
             periods: &periods,
@@ -423,6 +455,7 @@ fn stood(
         persists: persists.into_inner(),
         asked: asked.into_inner(),
         denied: denied.get(),
+        listings: listings.into_inner(),
         recovery: attempts.recovery(run.now.get() + AGE_US),
         locals: locals.get(),
         status: attempts,
@@ -2512,16 +2545,15 @@ fn a_named_standby_whose_attach_ended_starts_no_takeover() {
 /// The agent of host C over `store`'s shard, owned by A with C named standby, tracking A and the probers 21 and 22
 /// in partitions other than A's, with a detector window of 10.
 fn c_agent(store: &Shared) -> super::Agent {
-    use super::agent::tests::{REPORT_US, keys, reporting};
+    use super::agent::tests::{REPORT_US, directory, keys, reporting};
     use crate::failover::arbiter::Partition;
     use crate::failover::detect::tests::{bounds, clock};
     use crate::failover::sim::host;
-    let peers = [owner_host(), host(21), host(22)];
     let mut agent = super::Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (c_host(), super::agent::tests::boot_of(c_host()), 500),
         bounds(),
-        keys(c_host(), &peers),
+        keys(c_host()),
         reporting(c_host(), REPORT_US),
     )
     .unwrap();
@@ -2537,7 +2569,7 @@ fn c_agent(store: &Shared) -> super::Agent {
         super::agent::Inputs {
             sync: Some(super::agent::Synced {
                 records: &records,
-                placement: &placement,
+                directory: &directory(1, &placement),
             }),
             clock: clock(0),
             ..super::agent::Inputs::NONE
@@ -2862,19 +2894,17 @@ fn a_waiting_standbys_report_holds_a_standby_entry_for_its_shard_and_active_volu
     assert!(listed, "a standby entry: {:?}", report.entries);
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the standby's wait, over one shard record that names C standby and one volume that
-/// enrolls C's pair. Where the volume record names another shard, each period's role read returns `Retired`: a
-/// valid witness for C's shard and target starts no takeover, and the wait persists nothing, issues no write and no
-/// device command and stays until its stop request, with both records as they were; the report sealed from the
-/// statuses the wait publishes holds the volume's entry in the role `Unrecorded`, still named, with the record's
-/// state. Where the record names no shard, as a shard's first volume has it, or its own shard, the same witness
-/// starts the one takeover, the record names C owner at `E + 1`, and the waiting report's entry reads `Standby`.
 #[test]
 fn a_standby_whose_volume_record_names_another_shard_starts_no_takeover_on_a_valid_witness() {
     use crate::failover::records::{VolumeRecord, VolumeState};
     use crate::failover::report::RecordedRole;
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
-    for (named, takes_over) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    let rows = [
+        (None, RecordedRole::Standby, false),
+        (Some(shard()), RecordedRole::Standby, true),
+        (Some(another), RecordedRole::Unrecorded, false),
+    ];
+    for (named, role, takes_over) in rows {
         let unfenced = VolumeRecord {
             shard: named,
             ..with_c()
@@ -2886,10 +2916,6 @@ fn a_standby_whose_volume_record_names_another_shard_starts_no_takeover_on_a_val
             .filter(|entry| entry.shard == shard() && entry.volume == volume_id())
             .map(|entry| (entry.role, entry.named, entry.volume_state))
             .collect();
-        let role = match takes_over {
-            true => RecordedRole::Standby,
-            false => RecordedRole::Unrecorded,
-        };
         assert_eq!(
             entries,
             [(Some(role), Some(true), Some(VolumeState::Active))],
@@ -2929,15 +2955,17 @@ fn a_standby_whose_volume_record_names_another_shard_starts_no_takeover_on_a_val
             );
             continue;
         }
-        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!(stood.exit, Some(Exit::Stopped), "naming {named:?}");
         assert_eq!(stood.device, "unconnected", "no device call");
-        assert!(commands(&registry).is_empty());
-        assert_eq!(
-            stood.calls,
-            two_reads().repeat(3),
-            "three role reads, no step 1 of a takeover and no write"
-        );
-        assert_eq!(shard_now(&store), shard_record());
+        assert!(commands(&registry).is_empty(), "naming {named:?}");
+        if named.is_some() {
+            assert_eq!(
+                stood.calls,
+                two_reads().repeat(3),
+                "three role reads, no step 1 of a takeover and no write"
+            );
+        }
+        assert_eq!(shard_now(&store), shard_record(), "naming {named:?}");
     }
 }
 
@@ -4032,6 +4060,68 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Running, 1));
 }
 
+fn stood_under(time: Source<'static>, fencer: Held) -> (Stood, Vec<&'static str>, Option<Phase>) {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let link = super::Link::default();
+    let run = Standby {
+        link: Some(&link),
+        fencer,
+        time,
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(
+        &store,
+        &run,
+        &mut |period, stop| {
+            stop.store(period == 2, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    let published = link.status.take().map(|status| status.phase);
+    (stood, commands(&registry), published)
+}
+
+#[test]
+fn a_standby_in_the_initial_time_namespace_reads_its_role_and_publishes_its_wait() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let (stood, commands, published) = stood_under(time, Held::Nothing);
+        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!((stood.periods, stood.cause), (2, None));
+        assert_eq!(stood.calls, two_reads());
+        assert_eq!(published, Some(Phase::Standby));
+        assert!(stood.device == "unconnected" && commands.is_empty());
+    }
+}
+
+#[test]
+fn a_standby_in_another_time_namespace_ends_before_its_first_read_and_status() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let (stood, commands, published) = stood_under(Source::reading(other), Held::Nothing);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::TimeNamespace)));
+    let refused = Refused::Other { inode: other };
+    assert_eq!(stood.cause, Some(Cause::TimeNamespace(refused)));
+    assert_eq!((stood.periods, stood.calls.len()), (0, 0));
+    assert_eq!(published, None);
+    assert!(stood.device == "unconnected" && commands.is_empty());
+}
+
+#[test]
+fn a_standby_whose_time_namespace_is_unread_ends_the_same_way_and_returns_its_driver() {
+    let kind = std::io::ErrorKind::PermissionDenied;
+    for (held, device) in [(Held::Nothing, "unconnected"), (Held::Driver, "driver")] {
+        let (stood, commands, published) = stood_under(Source::unreadable(kind), held);
+        assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::TimeNamespace)));
+        let refused = Refused::Unverified { kind };
+        assert_eq!(stood.cause, Some(Cause::TimeNamespace(refused)));
+        assert_eq!((stood.periods, stood.calls.len()), (0, 0));
+        assert_eq!(published, None);
+        assert!(stood.device == device && commands.is_empty(), "{held:?}");
+    }
+}
+
 struct Nominated {
     stood: Stood,
     delivered: usize,
@@ -4686,3 +4776,6 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
     );
     assert!(oldest.iter().all(|&age| age < silent_us));
 }
+
+#[path = "standby_listing_tests.rs"]
+mod listing;
