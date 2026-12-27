@@ -1039,7 +1039,11 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   serving machine still admits a checkpoint-root command, the volume reads no device loss behind that admission,
   and the bootstrap's own step withholds the storage's readiness. A confirming read that fails or completes
   short, one that completes whole while the serving machine denies that command, a pair that decision refuses, a
-  whole root at a candidate and a failed read of one each hold. The verdict asks for the device's loss ahead
+  whole root at a candidate and a failed read of one each hold. On an atomic area under a record of shared reach
+  the gate stores that decision over two valid roots. Beside a slot that decoded no valid root, where the pair
+  would reset or format, a bootstrap whose load ends refused the same way reads both slots again, each compared
+  with its first read, and makes the same confirming read before it stores a decision that permits; a read that
+  fails or returns other bytes than the slot's first read holds. The verdict asks for the device's loss ahead
   of a decision to drop and holds for the root where it reads one; a tick, a close, a housekeeping call or a loss
   query of the volume that unwound reads as a loss there. Behind that it holds for the authority where the owner
   is poisoned: a turn of the owner unwound, or a `drain` or a `resume` of the owner unwound in its loss query,
@@ -2842,11 +2846,10 @@ held behind both persisted RESET roots, with no further device write, replay or 
 `entries.metadata` `open`. In both, `entries.phase` reads held and the next incarnation decides again from the
 record and the roots with no operator act.
 
-An open that goes on behind its look at the other root positions rests on two readings of each block that
-showed it no root. A cold open that would format or reset, a warm open on an atomic area whose nominal pair the
-label admits, and the cold answer behind a refused load on a sealed area each read such a block a second time:
-a nominal slot's block that decoded no valid root, and each block read at another position (`again` and
-`read_again` in `storage/volume/metadata.rs`). A block that two reads of the same open already returned with the
+An open that goes on rests on two readings of each block that showed it no root. A cold open that would format
+or reset, a warm open whose nominal pair a committed label admits, and the cold answer behind a refused load
+each read such a block a second time: a nominal slot's block that decoded no valid root, and each block read at
+another position (`again` and `read_again` in `storage/volume/metadata.rs`). A block that two reads of the same open already returned with the
 same bytes is read no further time, and a nominal block that holds a valid root is read once. Where a second
 read fails, or returns bytes whose crc32c differs from an earlier read's of the same block, the open ends
 `MetadataOutcome::SlotUnreadable { slot }`, at slot A for a block of slot A and at slot B for every other block,
@@ -2855,8 +2858,11 @@ with no write to the device and no write of the record's label: the entry reads 
 Behind a refused load the differing read stores no cold answer, so the record keeps its checkpoint. Two readings
 that return the same wrong bytes pass this check. A record whose pending label already names another ID than its
 device's roots carry reads `other-device` or `format-mismatch` as the items above state, and this runbook holds
-no step that repairs it. An open that ends with a refusal reads each block once, and so does an open under a
-record of shared reach on an atomic area, which looks at no other position.
+no step that repairs it. An open that ends with a refusal reads each block once. Under a record of shared reach
+on an atomic area an open looks at no other position: a cold open that would format or reset reads a second
+time each nominal slot that decoded no valid root, a warm load reads each slot once, and the second readings
+stand ahead of a true cold answer alone, as the cold fallback's item on the root decision states. A slot whose
+read failed at a warm open is unread, and the warm gate's rule for an unread slot decides it as before.
 
 ## A record read failed or a host-local refusal
 
