@@ -558,14 +558,14 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
 /// judgment handed no module reads `unbound-input`: the receipt derived from the evidence
 /// for no module differs from the saved one. So the first verdict fails where the command
 /// hands the module on to no one. A judge of another module reads `unbound-input` as well,
-/// so a row is judged on a run of its own module alone. The run holds its output and its
-/// exit, and the lane's receipt step, `receipt` under the module, saves its receipt beside
-/// them; no step of the judgment reads the record the judge names, so the case names one of
-/// no catalog. Whether the job and the module cover the record stays `credit`'s rule, which
-/// its own cases hold. Each verdict is a tool failure, and no incomplete run, which gives the
-/// same two texts. The judgment is the read-only one: over a stored run whose directory is
-/// absent it fails and makes no directory, where a judgment that opens its evidence for
-/// writing makes one.
+/// so a row is judged on a run of its own module alone. The run holds its output, its exit
+/// and, among its pins, the line of the judged commit, by which the workspace arm takes a
+/// stored run, and the lane's receipt step, `receipt` under the module, saves its receipt
+/// beside them; no step of the judgment reads the record the judge names, so the case names
+/// one of no catalog. Whether the job and the module cover the record stays `credit`'s rule,
+/// which its own cases hold. Each verdict is a tool failure, and no incomplete run, which
+/// gives the same two texts. Over a stored run whose directory is absent the judgment fails
+/// and makes no directory: the arm's binding of a stored run refuses it ahead of `credit`.
 #[test]
 fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     const MODEL: &str = "credit_model";
