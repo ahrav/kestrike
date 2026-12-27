@@ -13,9 +13,10 @@ mod trace;
 use super::NAME;
 
 const MEASURE: &str = "measure";
-const USAGE: &str = "usage: measure-trace CHECKOUT MEASURE_EXE NEW_EVIDENCE_DIR SECONDS; on the \
-                     measurement road this tool stands behind kestrike-measure and ahead of \
-                     measure-judge: docs/agents/tools.md, section The measurement road.";
+const USAGE: &str = "usage: measure-trace CHECKOUT BINARY NEW_EVIDENCE_DIR SECONDS, BINARY the built \
+                     kestrike-measure; on the measurement road this tool stands behind \
+                     kestrike-measure and ahead of measure-judge: docs/agents/tools.md, section \
+                     The measurement road.";
 type Fault = Box<dyn std::error::Error>;
 
 struct Run {

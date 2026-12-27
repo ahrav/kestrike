@@ -482,10 +482,12 @@ libtest's crate `test`; that is named `bcmp`, `memcmp`, `__sanitizer_weak_hook_m
 libFuzzer's namespace `fuzzer`, local names, qualified members, thunks and thread-local wrappers included, or of the crate
 `libfuzzer_sys`; or that is of the crate `kestrike` or `kestrike_measure` through a module `tests` or `*_tests`
 other than the library's `storage::device::spdk::hardware_tests` and `storage::volume::warm::cycle_tests`, each
-read from the crate root through modules. It refuses a table that defines no `main` or no
-function of the two crates, where only an `STT_FUNC` row whose section index names an `SHT_PROGBITS` section header
+read from the crate root through modules. It refuses a table that defines no `main`, no
+function of the two crates or no function of them with local binding (`STB_LOCAL`), where only an `STT_FUNC` row whose section index names an `SHT_PROGBITS` section header
 with `SHF_EXECINSTR` counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
-takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
+takes them from the C library. A pass covers the rows of the three kinds alone: code that the compiler inlined has no
+row of its own in the table, and the tool skips the rows of every other type, `STT_OBJECT` and `STT_TLS` among them.
+It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
 bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`, whose last component
 before its hash it reads as the item. It reads a name that opens with `_ZN` as a legacy Rust name only where
 its last component, at the name's end or ahead of such a suffix, is a hash, `h` and 16 hex digits: a `_ZN`

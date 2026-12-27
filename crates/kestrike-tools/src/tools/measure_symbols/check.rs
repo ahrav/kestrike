@@ -1,3 +1,7 @@
+//! The check judges a linked binary by its ELF symbol table alone. A pass covers the function and
+//! untyped symbols that the table defines: inlined code has no row of its own there, and the check
+//! skips the rows of every other type, objects and thread-local storage among them.
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
