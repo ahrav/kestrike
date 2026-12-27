@@ -556,7 +556,7 @@
   {"case": "a_committed_rollback_reads_its_two_lists_again_ahead_of_each_send",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2"}, {"after": "**Retry or reconcile:**"}, {"before": "- **Rollback or roll-forward:**"}],
-   "in": ["send the command again, a `Start` for the renewing `Start` and a `Rollback` for every other send, only once that readback shows it neither applied nor remains queued. Repeat the pre-send checks for the command sent again"]},
+   "in": ["send the command again under a new order, a `Start` for the renewing `Start` and a `Rollback` for every other send, only once that readback shows it neither applied nor remains queued. The same command under its own order may go out ahead of that readback: where the gate decided the original, the copy reads its first answer and changes nothing, and where the original never arrived, the copy is decided in its place ([RB-wave](RB-wave.md), ORDERED). Repeat the pre-send checks for the command sent again"]},
   {"case": "a_committed_rollback_reads_its_two_lists_again_ahead_of_each_send",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2"}, {"after": "**Evidence:**"}],
