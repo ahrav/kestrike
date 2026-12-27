@@ -42,6 +42,12 @@ of free slots follow from it. Maintenance evicts down to the lesser of
 and a PUT takes one while the slot of the object it evicts waits for the
 journal's block.
 
+A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
+storage's memory against. A configuration that omits it plans under
+268,435,456 bytes, and the table below is for that value.
+[A larger owner](#a-larger-owner) gives what a higher value admits and what
+it costs the owner's host.
+
 ```sh
 kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
 ```
@@ -54,7 +60,10 @@ charge beside its budget, and its line `layout` the `units`, `slots`,
 blocks. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
-alone.
+alone. With `--engine-bytes <n>` the command plans under that engine budget
+in place of 268,435,456, and prints the value on its first line. Its line
+`budgets` gives the start's allowance, the capture's headroom and their sum
+with the engine budget.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
@@ -84,9 +93,10 @@ percent of the units or more at every publication behind the fill.
 | 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,226 |
 | 1 TiB | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 |
 
-- **The plan admits a `keys_max` under two million, and a lower one on a
-  larger volume.** The storage's memory, with its index, is charged to an
-  engine budget of 268,435,456 bytes, which no key sets. The charge grows
+- **Under the absent `engine_bytes` the plan admits a `keys_max` under two
+  million, and a lower one on a larger volume.** The storage's memory, with
+  its index, is charged to the engine budget, which is 268,435,456 bytes
+  where the configuration omits the key. The charge grows
   with the keys and with the volume's units, so a larger volume leaves room
   for fewer keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
@@ -102,8 +112,40 @@ percent of the units or more at every publication behind the fill.
   larger `object_bytes`, and its refusal names the limit. The command prints
   the size the storage places as `placed_bytes`.
 
-A workload of more objects than one owner rests takes more owners, whatever
-the volume size. No count of owners lifts the largest object.
+A workload of more objects than one owner rests under that budget takes a
+larger `engine_bytes` or more owners, whatever the volume size. Neither
+lifts the largest object.
+
+## A larger owner
+
+`engine_bytes` lifts the first ceiling. A sizing plans where its engine
+charge fits the key's value, and the plan then sizes two further budgets
+from the layout's entries, `keys_max` and 64 more:
+
+- **The start's allowance** is the larger of 1,073,741,824 bytes and a warm
+  start's charges: the storage's estimate of the checkpoint slot's decode
+  and of the replay of a full delta region in four suffixes, 136 bytes an
+  entry for the warm attach, the recovery's input bytes twice, the capture
+  policy's side list, and a sixteenth of that sum.
+- **The capture's headroom** is the larger of 1,073,741,824 bytes and a
+  pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
+  each unit of the checkpoint slot, and a sixteenth of that sum.
+
+The line `budgets` of the command prints both with their sum, and an owner's
+start ends with status 1 on a host whose available memory is below that sum.
+At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
+3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+allowance is 7,884,023,544 bytes, the capture's headroom 3,997,611,064 bytes
+and the sum 16,176,601,904 bytes.
+
+The layout follows `keys_max` and no budget, so a start under a changed
+`engine_bytes` opens warm over a volume that the same `keys_max` laid out.
+On a simulated device, owners of 8,000,000 and of 20,000,000 keys started
+cold, loaded a checkpoint of every key, wrote a checkpoint of their own and
+started warm from it. No device has run an owner above the first table's
+keys. The plan's times stand as they were: the delta region's blocks, the
+pace of a capture pass's unit writes, the roll cap and the capture ceiling
+are constants, so a pass over more entries takes longer in proportion.
 
 ## What each owner and each standby takes
 
@@ -123,9 +165,11 @@ each takes:
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
   hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
-  `registrant_max` of 8. The engine budget and the two budgets of that size
+  `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
+  engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. An owner's coverage stands beside both: at most
+  stand beside that sum. A larger owner's three budgets are larger
+  ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).

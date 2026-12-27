@@ -275,7 +275,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let keys: Vec<u64> = volumes.iter().map(|(_, counts)| counts[0]).collect();
     assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small > large));
     page.states(
-        "The plan admits a `keys_max` under two million, and a lower one on a larger volume.",
+        "Under the absent `engine_bytes` the plan admits a `keys_max` under two million, and a lower one on a \
+         larger volume.",
     );
     let column = objects.iter().position(|object| *object == 20_000).unwrap() + 1;
     let binding = |units: bool| {
@@ -314,9 +315,39 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(unit)
     ));
     page.states(&format!(
-        "an engine budget of {} bytes, which no key sets",
+        "which is {} bytes where the configuration omits the key",
         grouped(example.engine_budget as u64)
     ));
+    assert_eq!(example.engine_budget as u64, ENGINE_BYTES);
+    page.states(&format!(
+        "{} bytes an entry for the warm attach",
+        super::super::WARM_AN_ENTRY
+    ));
+    page.states(&format!(
+        "{} bytes an entry for its copy of the cut, {} bytes for each unit of the checkpoint slot",
+        super::super::CUT_AN_ENTRY,
+        grouped(crate::storage::checkpoint::PER_UNIT as u64)
+    ));
+    let (many, raised) = (20_000_000_u64, 4 * GIB);
+    let refused = Sizing::of(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();
+    assert_eq!(refused.keys, ENGINE);
+    let large = Sizing::of(128 * GIB, many, 1024, raised).expect("the larger owner plans");
+    page.states(&format!(
+        "At {} keys of {} bytes on 128 GiB the engine charge is {} bytes. Under an `engine_bytes` of {} the \
+         start's allowance is {} bytes, the capture's headroom {} bytes and the sum {} bytes.",
+        grouped(many),
+        grouped(1024),
+        grouped(large.engine_charge as u64),
+        grouped(raised),
+        grouped(large.allowance as u64),
+        grouped(large.headroom as u64),
+        grouped(large.budgets)
+    ));
+    assert_eq!(
+        large.budgets,
+        raised + (large.allowance + large.headroom) as u64
+    );
+    page.states("owners of 8,000,000 and of 20,000,000 keys started cold");
 
     assert_eq!(
         GUARD_LIMIT as u64 * 8 * unit,
