@@ -1058,9 +1058,11 @@ impl Tick<'_> {
     fn lost(&self, record: &ShardRecord, volume: &VolumeRecord, host: Host) -> bool {
         let shard = record.shard;
         let held = records(self.view, shard);
-        let yields = held
-            .is_some_and(|held| drained(self.view, held, host) || outgrown(self.view, held, host));
         let named = record.standby == Some(host);
+        let yields = !named
+            && held.is_some_and(|held| {
+                drained(self.view, held, host) || outgrown(self.view, held, host)
+            });
         let surveyed = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && surveyed && self.silent.contains(&shard);
         let paired = volume.enrolled(host).is_some();
