@@ -281,7 +281,7 @@ fn scripted_pair(boxes: u32, slots: u32) -> Config {
     config
 }
 
-/// The start itself, over the bring-up's scripted stages, builds a slot of an owner and its standby whose standby's request-slot cap, 3, is above the owner's 2. The start returns behind the sixteen stages with no owner reachable, as a start of one endpoint does: the polling thread made a release board for each client, each of the three request slots every client's table has, and built the driver over both. A get ends `OwnerUnavailable` with nothing sent, and the stop releases every stage in order behind the port's proven stop. A start that makes one board, or boards of the first client's two request slots, is refused at its driver's stage.
+/// The start itself, over the bring-up's scripted stages, builds a slot of an owner and its standby whose clients differ: the standby's request-slot cap, 3, is above the owner's 2, and its batch, 1, is below the owner's 2. The start returns behind the sixteen stages with no owner reachable, as a start of one endpoint does: the polling thread made a release board for each client, each of the three request slots every client's table has, and built the driver over both, each client from its own value. A get ends `OwnerUnavailable` with nothing sent, and the stop releases every stage in order behind the port's proven stop. The case fails against a start that makes one board, or boards of the first client's two request slots, which its driver's stage refuses, and against a load or a driver's build that holds a slot's clients to one batch, which refuses this slot.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -289,7 +289,9 @@ fn scripted_pair(boxes: u32, slots: u32) -> Config {
 #[test]
 fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages() {
     let scene = Scripted::new();
-    let started = scene.start(scripted_pair(4, 3), None, None);
+    let mut config = scripted_pair(4, 3);
+    config.clients[1].batch = 1;
+    let started = scene.start(config, None, None);
     let runtime = started.expect("the start returned with no owner reachable");
     let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
     assert_eq!(stages, bringup_tests::UP);

@@ -494,7 +494,7 @@ impl Config {
         if peers != clients || !wired {
             return Err(ConfigError::Peers);
         }
-        // EACH CLIENT'S CHECKS, FOR EACH CLIENT: in index order, each refusal under its client's index. The shape the start keeps is the first of the largest request-slot cap, by [`request_slots`](Self::request_slots).
+        // EACH CLIENT'S CHECKS, FOR EACH CLIENT: in index order, each refusal under its client's index. The shape the start keeps is the first of the largest request-slot cap, by [`request_slots`](Self::request_slots). A REQUEST TABLE'S SLOTS ALONE ARE READ FROM IT: the request driver builds each client's table from the kept shape and each client from its own value, so a client's batch is its own and never the kept shape's.
         let slots = self.request_slots();
         let mut widest = None;
         for (index, client) in (0..).zip(&self.clients) {
