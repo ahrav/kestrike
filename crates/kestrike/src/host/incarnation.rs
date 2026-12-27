@@ -1134,8 +1134,7 @@ pub struct Serving {
     /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
     /// clock's reading behind the lane's start.
     pub capture: Option<(CaptureConfig, EngineBudget)>,
-    /// The cap of a roll at the tenure's bound (`Duties::rolling`). A roll starts only under a capture policy, so
-    /// without `capture` this cap ends no tenure.
+    /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
     pub roll: Option<(Deadline, u64)>,
@@ -2154,7 +2153,7 @@ where
             let publishing = (inputs, cell, status, named);
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
             let left = match left {
-                Exit::Rerun(Rerun::RoleChanged) if unsettled => Exit::Rerun(Rerun::RoleUnsettled),
+                Exit::Rerun(Rerun::RoleChanged) => Exit::Rerun(Settling::new(unsettled).changed()),
                 left => left,
             };
             // A parked status is built on the final status and stands for it: none is left unpublished once

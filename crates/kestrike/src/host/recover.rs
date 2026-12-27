@@ -81,7 +81,7 @@ use crate::failover::records::{
 use crate::failover::report::{
     Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
-    RefusedLoad, StoreOutcomes, VolumeEntry, held_tenure,
+    RefusedLoad, StoreOutcomes, VolumeEntry, Withdrawal, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1690,10 +1690,36 @@ pub(super) fn held_back_status(
     root_hold_status(key, exit, (state, Metadata::Unformatted), recovery, now_us)
 }
 
+pub(super) fn suspended_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, withdrawal): (State, Option<Withdrawal>),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    if withdrawal != Some(Withdrawal::Suspend) {
+        return None;
+    }
+    let mut status = short_hold_status(key, exit, (state, None), recovery, now_us)?;
+    let entry = status.entry.as_mut()?;
+    (entry.serving, entry.withdrawal) = (Some(state), withdrawal);
+    Some(status)
+}
+
 fn root_hold_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
     (state, metadata): (State, Metadata),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    short_hold_status(key, exit, (state, Some(metadata)), recovery, now_us)
+}
+
+fn short_hold_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, metadata): (State, Option<Metadata>),
     recovery: RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
@@ -1706,7 +1732,7 @@ fn root_hold_status(
         State::Closed => Phase::Closing,
         State::Serving => return None,
     };
-    let observed = (Some(metadata), recovery.recovery(now_us));
+    let observed = (metadata, recovery.recovery(now_us));
     Some(early_end(key, (phase, exit), Some(target), observed))
 }
 
@@ -1735,6 +1761,7 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
     Err(())
 }
 
+/// `Settling` tracks whether an earlier run's takeover write could account for an observed role change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settling {
     unsettled: bool,
@@ -1750,6 +1777,9 @@ impl Settling {
     }
 
     pub(super) fn read(&mut self, record: &ShardRecord) {
+        if !self.unsettled {
+            return;
+        }
         let written = (self.last.as_ref())
             .is_some_and(|last| Target::of(last) == Target::of(record) && last != record);
         self.unsettled &= !written;

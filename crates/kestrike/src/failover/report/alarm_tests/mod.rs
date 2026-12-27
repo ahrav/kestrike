@@ -51,6 +51,7 @@ mod near_cap;
 mod owner_states;
 pub(crate) mod rises;
 mod status_rows;
+mod thresholds;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -1981,7 +1982,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 92);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 95);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2008,8 +2009,9 @@ fn the_lsn_budget_row_holds_its_siblings_form() {
     }
 }
 
-/// The rows that page, a chosen subset of the protocol events whose numbers are all derived; the other such rows
-/// ship at `ticket`. A row a later change adds as a paging row joins this list.
+/// The rows that page: a chosen subset of the protocol events whose numbers are all derived, the other such rows
+/// shipping at `ticket`, and `owner-report-stale`, whose one threshold stands on the basis `owner`. A row a later
+/// change adds as a paging row joins this list.
 const PAGING: &[&str] = &[
     "store-regression",
     "store-instance-change",
@@ -2022,6 +2024,7 @@ const PAGING: &[&str] = &[
     "suffix-only",
     "enumeration-foreign",
     "registrant-foreign",
+    "owner-report-stale",
     "self-suspect-host",
     "replacement-held",
     "replacement-exhausted",
@@ -2318,6 +2321,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("hold-device", "entries.recovery.next", "stop".into()),
         ("hold-store", "entries.recovery.next", "stop".into()),
         ("handoff-due", "entries.role", "standby".into()),
+        ("owner-report-stale", "entries.serving", "withdrawn".into()),
         ("registrant-ended", "entries.serving", "withdrawn".into()),
         (
             "recovery-stuck",
@@ -2325,6 +2329,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "completed".into(),
         ),
         ("publication-stuck", "entries.role", "standby".into()),
+        ("checkpoint-stale", "entries.role", "standby".into()),
         ("capture-side-list", "entries.role", "standby".into()),
         ("census-near-cap", "zones.flags.cap-below", false.into()),
         ("sources-unread", "zones.flags.reports", true.into()),
@@ -3203,7 +3208,8 @@ fn the_counters_follow_each_contract_resets_table() {
     assert_eq!(refusals(named), []);
 }
 
-fn row_at(catalog: &Value, id: &str) -> usize {
+/// The index of the row `id` among `catalog`'s rows.
+pub(crate) fn row_at(catalog: &Value, id: &str) -> usize {
     let rows = catalog["rows"].as_array().unwrap();
     rows.iter().position(|row| row["id"] == id).unwrap()
 }

@@ -52,6 +52,7 @@ mod boot_mark;
 mod further_counts;
 mod peer_turns;
 mod port_counts;
+mod slot_of_two;
 
 const KEY: [u8; 32] = [9; 32];
 
@@ -721,10 +722,10 @@ fn link_start(
             };
             let parts = || Parts {
                 view,
-                releases,
+                releases: std::slice::from_ref(releases),
                 arena: sourced,
             };
-            assert_eq!(source_slots(arena), sources);
+            assert_eq!(source_slots(arena.config(), 1), sources);
             if custody == Custody::RefusedTwice {
                 let early = Charged {
                     config: Config {
@@ -1297,6 +1298,17 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
     });
 }
 
+/// A park of the hosted client makes one attempt at its notice, however long it stands. The supervisor's park runs over a scripted stream that keeps every write and a wait that ends the case at its third call: the stream then holds the supervisor's line once, and each wait was given no period. A hosted park that goes through the storage side's entry writes the line three times and waits 60 seconds a call.
+#[test]
+fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands() {
+    const NOTICE: &str = "kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, waits) = crate::storage::device::scripted_park(false, None, || {
+        crate::native::Supervisor::contain(&super::Parked);
+    });
+    assert_eq!(kept, NOTICE);
+    assert_eq!(waits, [(None, NOTICE.len()); 3]);
+}
+
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
 #[cfg_attr(
     miri,
@@ -1540,7 +1552,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1615,7 +1627,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1813,7 +1825,7 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     assert_eq!(handle.counters().entries_in_use, 0);
 }
 
-/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
+/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome and discharges none: the report names none, each request stays pending behind the stop and ends at its own deadline, and the entry of a get the driver held stays occupied behind its taken and dropped completion. Two gets stand at the stop: one the driver took behind a session with an owner that takes no further turn, its admission published, and one that still waits in its entry. The gate is shut ahead of the first get and lets eight turns through, so no further turn runs the get's retry ladder out ahead of the stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1823,8 +1835,15 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Unproven);
     let handle = runtime.handle();
+    // The session is up, and the owner takes no further turn.
+    gate.passed(8);
+    gate.silent.store(true, Ordering::SeqCst);
     let _shut = gate.stall();
     let deadline_us = handle.now_us() + 2_000_000;
+    let held = handle.get([0x61; 32], 0, deadline_us);
+    let held = held.expect("the table takes the get").ticket;
+    // Eight turns, and no more, offer the first get to the engine and publish its admission; the second get meets no turn.
+    (0..8).for_each(|_| gate.step());
     let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
     let stopper = thread::spawn(move || runtime.stop());
@@ -1837,13 +1856,29 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, None, "no stop of the port was proven");
     assert_eq!(report.release, Ok(ReleaseReport::default()));
-    assert!(
-        matches!(handle.take(ticket), Taken::Pending),
-        "the stop wrote the request no outcome"
-    );
+    for pending in [ticket, held] {
+        assert!(
+            matches!(handle.take(pending), Taken::Pending),
+            "the stop wrote the request no outcome"
+        );
+    }
     let expired = done(handle.wait(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
     assert!(expired.decided_us() >= deadline_us);
+    drop(expired);
+    let driven = done(handle.wait(held));
+    assert_eq!(driven.outcome(), Outcome::Expired);
+    assert!(driven.decided_us() >= deadline_us);
+    assert!(
+        driven.admitted_us().is_some(),
+        "the premise: a turn drove the get ahead of the stop: {driven:?}"
+    );
+    drop(driven);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "a stop that proved nothing discharges nothing: the entry of the get the driver held stays occupied"
+    );
 }
 
 impl Scripted {
@@ -2720,7 +2755,7 @@ fn negative_control_source_slots_of_a_foreign_arena() {
     one_byte_publication(Custody::ForeignSources);
 }
 
-/// What `entries_in_use` counts behind a proven stop and the polling thread's join: occupied entries, and not the values a service still holds. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, keep their entries for the life of the handle: the polling side took their buffers and published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`; with every completion taken and dropped the gauge reads four while the loan beside them is held, and three once it is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
+/// What `entries_in_use` counts behind a proven stop and the polling thread's join: each ticket not yet read, each completion not yet dropped and each loan, and no request the dropped driver took. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, had their buffers with the polling side, which published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`. The gauge reads four while the three completions stand unread beside a loan, and each entry leaves the count where its completion is taken and dropped, and not while it is held: one with the loan alone, and zero once that is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2733,8 +2768,9 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     // The turns behind the session's first answer retire it, so every entry is free.
     gate.passed(8);
     assert_eq!(handle.counters().entries_in_use, 0);
-    // The owner takes no further turn, so nothing decides what the driver is given from here on.
+    // The owner takes no further turn, so nothing decides what the driver is given from here on. The gate is shut ahead of the submits and lets eight turns through, so no further turn runs a get's retry ladder out ahead of the stop.
     gate.silent.store(true, Ordering::SeqCst);
+    let _held = gate.stall();
     let deadline_us = handle.now_us() + FAR_US;
     let gets = [[0x61; 32], [0x62; 32]].map(|key| get(&handle, key));
     let mut written = handle.lend().expect("an entry is free");
@@ -2742,8 +2778,8 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     let submitted = written.put(KEY, 1, 0, 6, 60_000, 0, deadline_us);
     let put = submitted.expect("the table takes the put").ticket;
     let loan = handle.lend().expect("an entry is free");
-    // The turns behind the submits offer all three to the engine and publish their admissions.
-    gate.passed(8);
+    // Eight turns behind the submits, and no more, offer all three to the engine and publish their admissions.
+    (0..8).for_each(|_| gate.step());
     let driven = [gets[0], gets[1], put];
     for ticket in driven {
         assert!(
@@ -2752,8 +2788,21 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         );
     }
     assert_eq!(handle.counters().entries_in_use, 4);
-    let report = runtime.stop();
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    let mut held = 4;
+    assert_eq!(
+        handle.counters().entries_in_use,
+        held,
+        "three unread completions, and the loan"
+    );
     for ticket in driven {
         let completion = done(handle.take(ticket));
         assert_eq!(completion.outcome(), Outcome::Stopped);
@@ -2761,19 +2810,26 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
             completion.admitted_us().is_some(),
             "the premise: a turn drove the request ahead of the stop: {completion:?}"
         );
+        assert_eq!(
+            handle.counters().entries_in_use,
+            held,
+            "a taken completion holds its entry until it drops"
+        );
         drop(completion);
+        held -= 1;
+        assert_eq!(
+            handle.counters().entries_in_use,
+            held,
+            "an entry the dropped driver took leaves the count with its completion"
+        );
         assert!(matches!(handle.take(ticket), Taken::Gone));
     }
-    assert_eq!(
-        handle.counters().entries_in_use,
-        4,
-        "three entries the polling side drove, and the loan"
-    );
+    assert_eq!(handle.counters().entries_in_use, 1, "the loan alone");
     drop(loan);
     assert_eq!(
         handle.counters().entries_in_use,
-        3,
-        "the driven entries stay occupied for the life of the handle"
+        0,
+        "the service holds nothing, and the gauge counts nothing"
     );
     // The control: a get that waits in its entry at the stop, which no turn drove.
     let gate: Arc<Gate> = Arc::default();

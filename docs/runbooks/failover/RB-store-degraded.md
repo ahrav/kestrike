@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -21,6 +21,8 @@
 ## What the code does during an outage
 
 - Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`) and makes no retry.
+  The reconciler's tick sends a lost read once more, for at most 16 reads
+  ([Store reads](../../agents/reconciler.md#store-reads)).
   A failed read returns `Unavailable`; a write that times out with a request byte possibly written is
   `Unknown`, since it may still commit (`storage/store/dynamo.rs`, `storage/store/contract.rs`). `Unknown`
   means that a request byte of the write may have reached the service. A write whose call ended before its first request byte, at the refresh of the
@@ -180,12 +182,16 @@
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
-  - No client withdrew and the unit does not run: it reads `failed` after exit 2, 4 or 126, `inactive` after a
-    stop, or `activating (auto-restart)` between two runs, since it starts again every 75 s after exit 1,
+  - No client withdrew and the unit does not run: it reads `failed` after exit 2, 4 or 126 and after a stop
+    that outlasted `TimeoutStopSec`, `inactive` after a stop whose run exits 0, or `activating (auto-restart)` between
+    two runs, since it starts again every 75 s after exit 1,
     another exit status or a signal (`Restart=always`,
     `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). The unit sends both streams of a run to one journal
     stream (`StandardOutput=journal`, `StandardError=inherit`), so its lines stand there in the order the run
-    wrote them. `status.json` is then the last run's document and shows
+    wrote them. It bounds a core at 1 byte (`LimitCORE=1`): where a signal ended the run and the journal's
+    `Main process exited` line reads `code=dumped`,
+    [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a death by a
+    signal says what stays on the host. `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
     status and `InvocationID` stand in `systemctl status` and `systemctl show` while the service manager keeps
     the unit loaded: on a unit that ended `failed`, and on a stopped unit that another loaded unit refers to,
@@ -366,12 +372,13 @@
   reply, and a spent tenure refuses each later INVALIDATE with no typed reply (`Owner::refuse_mutations`); the
   caller's own wait and escalation then decide. A resend of a committed pair that matches no row still held is
   answered when the owner takes its frame, with no page write, while the page value that the tenure's
-  acknowledged write committed still blocks its entry; behind a re-read of that page, and on a successor until
-  its own first acknowledged write of that page, the resend is held as a new pair, under the same limit, which
+  acknowledged write committed still blocks its entry: its coverage write, or the fence write by which it took
+  the page over, so a successor answers the resend of a pair that its predecessor committed; behind a re-read
+  of that page the resend is held as a new pair, under the same limit, which
   a page write acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
-  succeeds only on an acknowledged coverage write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
+  succeeds only on an acknowledged page write, the tenure's coverage write or its fence write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
   of one tenure on each owner, the entry's `entries.tenure` equal in both reports: all three stop rising, since
   the reconciler's reads and the provider's reply do not show that the owners' own reads and writes succeed, and
   a write the store denies counts as `refused` alone.
@@ -716,7 +723,7 @@ them.
   unit file). Read both values back, `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler`, which print `disabled` and `inactive` or `failed`, and the
   host's processes, `ps -ww -eo pid,user,lstart,args`, which list no process whose arguments name the program
-  `kestrike-reconciler` with its word `run` and none whose arguments hold the words `run --config` under
+  `kestrike-reconciler` with its word `run` and none whose arguments end with `run --config <file>` under
   another program's name, as a run started from a kept file has them. Write the
   `held` line with both values, only behind a stop command that exited 0, and release the lock, `exec 8<&-`. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,

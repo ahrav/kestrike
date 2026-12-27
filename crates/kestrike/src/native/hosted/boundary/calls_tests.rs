@@ -1105,6 +1105,67 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     assert!(refusal.untouched());
 }
 
+const KEPT_LOG: &str = "native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return";
+
+/// The number of a start refused at its environment's stage names no cause, and the native libraries' own lines of that failure stand in the log the stage kept. Through the boundary's start over the scripted stages, under the boundary's own observer, in a child whose refused native start set the native log's destination up and whose error stream is then full: a start refused at its environment's stage returns that stage's number with nothing written, behind the reader that begins to drain the stream [`UNREAD`](crate::native::log_tests::UNREAD) behind the start's begin, and at its return the error stream holds the kept log and nothing else. A start refused behind its environment's stage, which completed with the same log kept, returns with the stream as it stood.
+///
+/// The case rejects a boundary whose start watches nothing, as the linked start's does, one that echoes the kept log and returns ahead of its write, and one that echoes the log of a start whose environment came up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return()
+ {
+    use crate::native::bringup_tests::hosted_start_observed;
+    use crate::native::log_tests::{CHILD, UNREAD, Unread, refused_start};
+    const KEPT: &str = "the environment's own line of a failed initialization\n";
+    crate::exact_child::run(KEPT_LOG, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let full = error.filled_behind(2);
+        // The destination keeps its duplicate of the pipe; from here on descriptor 2 is the child's own error stream again, so what a start writes there itself reaches the child's supervisor.
+        error.restored();
+        let valid = stated(&config());
+        let refused = |stage: bringup::Stage, function: Option<u16>| {
+            let mut result = Untouched::<StartResult>::new();
+            let start = move |config: Config| {
+                let dataplane = config.dataplane.config();
+                let sized = (dataplane.receive, dataplane.reserve);
+                let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
+                    script.fail.set(Some(stage));
+                    script.function.set(function);
+                    script.probe.set(Some(KEPT));
+                    script.sized.set(Some(sized));
+                    Box::new(|_| {})
+                };
+                hosted_start_observed(config, process_latch(), scripted, calls::observer)
+            };
+            let code = start_over(&valid.record, result.out(), start);
+            (code, result.untouched(), error.held())
+        };
+        // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
+        let reader = error.drained_behind(UNREAD);
+        // The function of the start refused at its environment reads its memory space on and bus mastering off, so that start returns: one that the start is not shown to control, and that reads bus mastering on, holds the start.
+        let at_the_environment = refused(bringup::Stage::Environment, Some(0x0402));
+        let drained = reader.join().expect("the reader ends");
+        let behind_it = refused(bringup::Stage::PortStart, None);
+        assert_eq!(drained, full, "premise: the reader took the fill whole");
+        let number = |stage| abi::start_error(&refused_at(Stage::Dataplane(stage)));
+        let held = KEPT.len();
+        let environment = number(bringup::Stage::Environment);
+        assert_eq!(at_the_environment, (environment, true, held));
+        let later = number(bringup::Stage::PortStart);
+        assert_eq!(
+            behind_it,
+            (later, true, held),
+            "a later refusal echoes nothing"
+        );
+        let text = error.read_behind(0, |text| text.len() >= KEPT.len());
+        assert_eq!(text, KEPT);
+    });
+}
+
 /// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.
 #[test]
 fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
@@ -1798,6 +1859,58 @@ fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
     let mut count = u32::MAX;
     assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 2, &mut count), OK);
     assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
+}
+
+/// A caller that names two endpoints in one slot starts, and its rows show both. The record states a slot of an owner and its standby as a C caller writes it: two peers, two clients and one slot whose list holds both endpoints. Through the boundary the hosted client's start takes it over the bring-up's scripted stages and writes its runtime's token, and the rows' call then writes the count of two and a row for each endpoint, each under slot 0, not admitted and with no active session, since no owner answers there, with the place behind them as it stood. A boundary that reads one endpoint of the slot's list, or a start that refuses the record, fails here. No C program reads these rows: the case holds the calls the header's functions wrap.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_record_of_two_endpoints_in_one_slot_starts_and_the_rows_call_writes_a_row_for_each() {
+    let mut pair = config();
+    config_tests::paired_at_one_address(&mut pair);
+    let scene = Scripted::new();
+    let start = |config| scene.start(config, None);
+    let mut result = sentinel::<StartResult>();
+    assert_eq!(start_over(&stated(&pair).record, &mut result, start), OK);
+    let handle = handle_of(result.runtime);
+    assert_eq!(
+        reported(handle),
+        2,
+        "a row for each endpoint the slot lists"
+    );
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 3];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 3, &mut count), OK);
+    assert_eq!((count, rows[2]), (2, stood));
+    for row in &rows[..2] {
+        let read = (row.slot, row.admitted, row.fault_present);
+        assert_eq!(read, (0, abi::admitted(false), ABSENT), "{row:?}");
+        assert_eq!(
+            (row.activations, row.active_present),
+            (0, ABSENT),
+            "{row:?}"
+        );
+    }
+    assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
+}
+
+/// A later client's refusal crosses the boundary under the number of its kind's field, which the header writes: 112, a client's `batch`, for a standby's batch of no datagram, the number the same batch of the first client has. The record has no member for a client's index. A numbering that answers a later client's refusal with 110, the number of the client list, fails here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_later_client_s_refusal_has_the_number_of_its_kind_s_field() {
+    let number = |client: usize| {
+        let mut pair = config();
+        config_tests::paired(&mut pair);
+        pair.clients[client].batch = 0;
+        refusal_number(pair)
+    };
+    assert_eq!([number(0), number(1)], [112, 112]);
 }
 
 /// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.

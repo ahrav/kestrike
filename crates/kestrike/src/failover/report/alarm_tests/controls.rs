@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::failover::loss::Health;
-use crate::failover::records::Host;
+use crate::failover::records::{Host, NamedCheckpoint};
 use crate::failover::report::status::{
     self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, HoldAlarm,
     RECEIPTS, REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm,
@@ -16,10 +16,11 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, ClockClass, Damage, Ended, EndedExit, Enumeration, Envelope, Exit, ExitOperation,
-    ExitStatus, Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole,
-    Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey,
-    Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Backlog, Captures, ClockClass, Damage, Ended, EndedExit, Enumeration, Envelope, Exit,
+    ExitOperation, ExitStatus, Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader,
+    RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
+    Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal,
+    Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -910,7 +911,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 92] = [
+    let rows: [(&'static str, Build); 95] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -985,6 +986,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |at, e| {
                 e.read_defects = Some(counts[(at as usize).min(1)])
             })
+        }),
+        ("owner_report_stale", |row, f| {
+            let age = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| e.report_age_us = Some(age))
         }),
         ("chain_at_cap", |row, f| {
             entries(span(row), |_, e| {
@@ -1069,6 +1074,16 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 e.suffix.blocks = suffix_backlog_full().pick(f)
             })
         }),
+        ("suffix_flush_lag", |row, f| {
+            // Both twins hold one block that is not yet durable: a known backlog of no block carries no positive lag.
+            let lag = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| {
+                e.suffix = Backlog {
+                    blocks: Gauge::known(1, 16),
+                    flush_lag_us: Some(lag),
+                }
+            })
+        }),
         ("publication_stuck", |row, f| {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
@@ -1076,6 +1091,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("capture_side_list", |row, f| {
             entries(span(row), |_, e| e.captures = capture_side_list().pick(f))
+        }),
+        ("checkpoint_stale", |row, f| {
+            let age = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| {
+                e.checkpoint = Some(NamedCheckpoint {
+                    slot: 1,
+                    session: (1 << 32) | 2,
+                    capture: 1,
+                    units: 1,
+                });
+                e.checkpoint_age_us = Some(age);
+            })
         }),
         ("enumeration_unlisted", |row, f| {
             entries(span(row), |_, e| {
