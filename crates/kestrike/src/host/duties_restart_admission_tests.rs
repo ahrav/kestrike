@@ -537,7 +537,6 @@ struct History {
     session: Cell<Option<u64>>,
     at_resume: Cell<Option<(u64, u64)>>,
     drained: Cell<bool>,
-    begun: Cell<Option<u32>>,
     marked: Cell<Option<Marked>>,
     starts: Cell<u32>,
 }
@@ -1264,7 +1263,6 @@ fn a_requested_restart_is_admitted_where_the_segment_was_made_anew_behind_the_se
 struct Waited {
     turns: Cell<u32>,
     drained: Cell<bool>,
-    closed: Cell<bool>,
 }
 
 fn waiting(
@@ -1497,16 +1495,7 @@ fn least_budget(
             });
         owner.admit_restart(&next.start(), record).is_ok()
     };
-    let (mut refused, mut least) = (0_usize, 1_usize << 26);
-    assert!(admitted(least) && !admitted(refused));
-    while least - refused > 1 {
-        let middle = refused + (least - refused) / 2;
-        match admitted(middle) {
-            true => least = middle,
-            false => refused = middle,
-        }
-    }
-    least
+    crate::storage::next_start_fixture::least(1 << 26, admitted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

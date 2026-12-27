@@ -378,17 +378,15 @@ pub(super) fn clock_verdict(
     Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
 }
 
-/// `destinations` returns the count of enabled shards a warm load installs into.
-///
 /// # Errors
 ///
 /// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
 /// has zero enabled shards.
-pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), MetadataOutcome> {
     match index.map(|index| index.enabled().len()) {
         None => Err(MetadataOutcome::MetadataFailed),
         Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
-        Some(count) => Ok(count),
+        Some(_) => Ok(()),
     }
 }
 
@@ -1544,7 +1542,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
         let index = self.storage.index();
         let index = match (index, destinations(index.map(|index| &index.geometry))) {
-            (Some(index), Ok(_)) => index,
+            (Some(index), Ok(())) => index,
             (_, Err(MetadataOutcome::Unloadable(refusal))) => {
                 return self.refuse(refusal, None, None);
             }

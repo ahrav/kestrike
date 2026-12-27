@@ -166,7 +166,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
 }
 
 #[cfg(test)]
-fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+pub(crate) fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
     let validated = buffer_config(pools).validate().expect("valid");
     BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
         .expect("arena")

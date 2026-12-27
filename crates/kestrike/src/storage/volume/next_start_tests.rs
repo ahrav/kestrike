@@ -351,13 +351,7 @@ fn serving_under<'s, 'a>(
 }
 
 fn arena_over(pools: &[PoolSpec]) -> BufferArena<TestPlatform> {
-    let buffers = buffer_config(pools).validate().expect("valid pools");
-    BufferArena::initialize(
-        &buffers,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-    )
-    .expect("the arena initializes")
+    super::super::volume_fixture::arena_of(TestPlatform::heap(4096), pools)
 }
 
 /// `clock_on` returns a provider on `scale` whose every reading is trusted.
@@ -432,11 +426,7 @@ fn started_on(
     }
 }
 
-const TRUSTED: Reading = Reading {
-    earliest: TEST_EARLIEST,
-    latest: TEST_EARLIEST + 2_000_000,
-    trust: Trust::Trusted,
-};
+const TRUSTED: Reading = READY.reading;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Load {
@@ -935,7 +925,7 @@ fn a_slot_count_that_the_serving_storage_already_holds_above_the_entry_cap_is_ad
 
     let more = Composition::fixture(POOLS, BUDGET).changed(|c| {
         sized(c, slots as u64 + 2, slots + 1);
-        c.shards = vec![slots + 1 - (slots + 1) / 2, (slots + 1) / 2];
+        c.shards = vec![slots + 1 - slots.div_ceil(2), slots.div_ceil(2)];
     });
     assert_eq!(
         volume.admit_start(&more.start(), source),
@@ -1147,7 +1137,6 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
 
 #[test]
 fn a_warm_start_whose_index_routes_no_shard_is_refused_by_the_load_s_own_outcome() {
-    use super::super::recovery::{LoadRefusal, MetadataOutcome};
     let written = written();
     let (storage, arena) = (
         storage(1),
@@ -1223,17 +1212,22 @@ fn a_storage_or_arena_budget_one_byte_below_its_charge_is_refused_by_the_initial
     }
 }
 
-fn least_budget(composed: impl Fn(usize) -> Composition, written: &Written) -> usize {
-    let (mut refused, mut admits) = (0, BUDGET);
-    assert_eq!(started(&composed(admits), written), Ok(()));
-    while admits - refused > 1 {
-        let middle = refused + (admits - refused) / 2;
-        match started(&composed(middle), written) {
-            Ok(()) => admits = middle,
-            Err(_) => refused = middle,
+pub(crate) fn least(top: usize, admits: impl Fn(usize) -> bool) -> usize {
+    let (mut refused, mut least) = (0, top);
+    assert!(admits(least), "a budget of {top} bytes");
+    assert!(!admits(refused), "a budget of no byte");
+    while least - refused > 1 {
+        let middle = refused + (least - refused) / 2;
+        match admits(middle) {
+            true => least = middle,
+            false => refused = middle,
         }
     }
-    admits
+    least
+}
+
+fn least_budget(composed: impl Fn(usize) -> Composition, written: &Written) -> usize {
+    least(BUDGET, |budget| started(&composed(budget), written).is_ok())
 }
 
 #[test]
@@ -1707,7 +1701,6 @@ fn a_clock_bound_below_the_width_of_the_start_s_own_reading_is_refused_by_the_lo
         ..TRUSTED
     };
     read_by(&mut volume, narrow);
-    assert_eq!(READY.reading, TRUSTED);
 
     let at = bounded(2_000_000);
     assert_eq!(loaded(&at, &written, TRUSTED), Load::LIVE);
@@ -1964,6 +1957,24 @@ fn a_reserving_start_is_admitted_where_the_next_driver_reports_the_next_fencer_s
 }
 
 #[test]
+fn a_serving_driver_whose_geometry_unwinds_inside_the_check_refuses_unwound_and_the_volume_checks_on()
+ {
+    let written = written();
+    let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
+    let volume = serving_under(&storage, &arena, &written, reserved(62));
+    let bytes = Some(fenced(&[]).heap_bytes());
+    let same = reserving_composition(62, 4096);
+    let restart = || volume.admit_restart(&same.start(), &written.record, bytes);
+    assert_eq!(restart(), Ok(()), "control");
+    gate_fixture::GEOMETRY_UNWINDS.set(true);
+    let unwound = restart();
+    gate_fixture::GEOMETRY_UNWINDS.set(false);
+    assert_eq!(unwound, Err(StartRefusal::Unwound));
+    assert_eq!(StartRefusal::Unwound.stage(), "attach");
+    assert_eq!(restart(), Ok(()), "the next check of the same volume");
+}
+
+#[test]
 fn a_reserving_start_under_a_lower_registrant_bound_is_refused_with_both_bounds() {
     let written = written();
     let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
@@ -2038,15 +2049,6 @@ pub(crate) fn unchanged_at_the_least_budget(
         let unchanged = Composition::fixture(POOLS, budget);
         volume.admit_restart(&unchanged.start(), &written.record, Some(coverage))
     };
-    let (mut refused, mut admitted) = (0, BUDGET);
-    assert_eq!(admit(admitted, fits), Ok(()), "the fixture's budget");
-    assert!(admit(refused, fits).is_err(), "a budget of no byte");
-    while admitted - refused > 1 {
-        let middle = refused + (admitted - refused) / 2;
-        match admit(middle, fits) {
-            Ok(()) => admitted = middle,
-            Err(_) => refused = middle,
-        }
-    }
+    let admitted = least(BUDGET, |budget| admit(budget, fits).is_ok());
     (admitted, prices.map(|price| admit(admitted, price)))
 }

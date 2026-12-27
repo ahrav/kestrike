@@ -445,8 +445,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }),
             _ => None,
         };
-        let loads = source.is_some() || layout.is_some();
-        self.admit_loading(next, source, loads)
+        match (source, layout.is_some()) {
+            (None, true) => self.admit_loading(next, None, true),
+            _ => self.admit_start(next, source),
+        }
     }
 
     /// `admit_start` checks `next` in start order: storage, index, buffers, then attach admission.

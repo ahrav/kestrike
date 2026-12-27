@@ -123,6 +123,8 @@ enum Admission {
 
 const AWAIT_US: u64 = 100_000;
 
+const _: () = assert!(AWAIT_US * 1_000 < crate::storage::portable::START_IDLE_NS);
+
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asked {
