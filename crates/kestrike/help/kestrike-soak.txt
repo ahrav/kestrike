@@ -467,7 +467,11 @@ Exit status, each with what stands behind it:
      0 or 1. For format-set, the executable could not be read, and standard
      output holds no set, or the set could not be written; one line on
      standard error, `kestrike-soak: format-set: ` and the cause, says
-     which.
+     which. The disposition of `SIGXFSZ`, which the program sets ahead of
+     its command line, is neither of the two: where it cannot be set, the
+     program ends with this status ahead of any word and of any read of
+     its executable, and the line on standard error is
+     `kestrike-soak: SIGXFSZ: ` and the error.
   3  Standard output did not take what the program printed: in the device
      acceptance mode the write or the flush of the record or the refusal,
      and for --help or -h the write of this text, returned an error or
