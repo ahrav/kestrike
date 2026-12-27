@@ -1,5 +1,6 @@
-//! The hosted client: the library a service links to reach one owner
-//! endpoint, and the steps of the program `kestrike-client` over it.
+//! The hosted client: the library a service links to reach the endpoints
+//! of one slot, an owner and its standbys, and the steps of the program
+//! `kestrike-client` over it.
 //!
 //! The library is this module's public surface. [`start`] takes a
 //! [`Config`] and gives a [`Runtime`], the one owner of the polling thread
@@ -2101,7 +2102,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     }
     told("host").then(|| {
         format!(
-            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings {file:?} were held against no identity: "
         )
     })
 }

@@ -3110,21 +3110,33 @@ fn a_lost_owner_past_e_0_with_no_page_read_reads_false_the_flag_of_the_read_its_
         ((true, true), (false, false)),
         ((false, false), whole),
     ] {
-        assert_eq!(built(enrolling, lost, 1, &[], lacked), (0, flags), "{lacked:?}");
+        assert_eq!(
+            built(enrolling, lost, 1, &[], lacked),
+            (0, flags),
+            "{lacked:?}"
+        );
         for blocked in BLOCKED {
             let held = built(blocked, lost, 1, &[], lacked);
             assert_eq!(held, (0, flags), "{blocked:?}: {lacked:?}");
         }
     }
     let neither = (true, true);
-    assert_eq!(built(enrolling, lost, 1, &[read], neither), (1, whole), "a page read");
+    assert_eq!(
+        built(enrolling, lost, 1, &[read], neither),
+        (1, whole),
+        "a page read"
+    );
     assert_eq!(built(enrolling, lost, 0, &[], neither), (1, whole), "E = 0");
     for verdict in [
         HostEvidence::Live,
         HostEvidence::Unknown,
         HostEvidence::Conflict,
     ] {
-        assert_eq!(built(enrolling, verdict, 1, &[], neither), (0, whole), "{verdict:?}");
+        assert_eq!(
+            built(enrolling, verdict, 1, &[], neither),
+            (0, whole),
+            "{verdict:?}"
+        );
     }
     for cold in COLD {
         assert_eq!(built(cold, lost, 1, &[], neither), (0, whole), "{cold:?}");

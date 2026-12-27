@@ -117,7 +117,10 @@ fn three_hosts_that_restart_through_a_whole_store_outage_keep_their_shards() {
     let declared = report.hosts.fired[4].expect("the three hosts read unhealthy together");
     assert!((TURNED..healed).contains(&declared), "round {declared}");
     let nominated = report.recon.first_nomination;
-    assert!(nominated.is_none_or(|round| round >= healed), "{nominated:?}");
+    assert!(
+        nominated.is_none_or(|round| round >= healed),
+        "{nominated:?}"
+    );
     let early = (report.hosts.takeovers.iter()).filter(|attempt| attempt.round < healed);
     assert_eq!(early.count(), 0, "{:?}", report.hosts.takeovers);
     assert_eq!(taken(&report), []);

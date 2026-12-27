@@ -13,8 +13,8 @@ use crate::failover::reconcile::{
 use crate::failover::records::Host;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EventKind, Layout, LayoutRefusal,
-    Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix, VolumeId,
-    VolumeRecord, VolumeState,
+    Lineage, Modification, NamedCheckpoint, Reach, Record, RecordedPair, ShardRecord, Suffix,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::sim::{host, layout};
@@ -225,7 +225,7 @@ fn world() -> Shared {
 }
 
 fn create_first(store: &Shared, record: ShardRecord) -> Result<Read<ShardRecord>, ReconcileError> {
-    provisioner(store).create_first(record, layout(), ERA)
+    provisioner(store).create_first(record, layout(), ERA, None)
 }
 
 fn unnamed_world() -> Shared {
@@ -2473,7 +2473,14 @@ fn principal_restrictions() {
     let first = vol("vol-0d");
     assert_eq!(
         provisioner
-            .provision_first(sid(), first, layout(), host(OWNER), ERA)
+            .provision_first(
+                sid(),
+                first,
+                layout(),
+                (host(OWNER), ERA),
+                Reach::Shared,
+                None
+            )
             .map(drop),
         Ok(()),
         "the provisioning principal's conditional create of a volume record"
@@ -10434,7 +10441,14 @@ fn the_operator_s_naming_names_an_unnamed_active_volume_under_the_one_shard_that
 fn the_record_a_cut_create_left_retires_under_the_shard_it_names_and_is_taken_by_no_create() {
     let store = Shared::new();
     let left = vol("vol-0c");
-    let cut = provisioner(&store).provision_first(sid(), left, layout(), host(OWNER), ERA);
+    let cut = provisioner(&store).provision_first(
+        sid(),
+        left,
+        layout(),
+        (host(OWNER), ERA),
+        Reach::Shared,
+        None,
+    );
     assert_eq!(cut.map(drop), Ok(()), "the cut create's volume record");
     assert_eq!(
         reconciler(&store).retire(sid(), left).map(drop),
@@ -10461,7 +10475,14 @@ fn the_record_a_cut_create_left_retires_under_the_shard_it_names_and_is_taken_by
     };
     assert_eq!(stored_volume(&store, left), retired);
     for shard in [sid(), other] {
-        let taken = provisioner(&store).provision_first(shard, left, layout(), host(OWNER), ERA);
+        let taken = provisioner(&store).provision_first(
+            shard,
+            left,
+            layout(),
+            (host(OWNER), ERA),
+            Reach::Shared,
+            None,
+        );
         assert_eq!(taken.map(drop), Err(ReconcileError::Conflict), "{shard:?}");
     }
     assert_eq!(stored_volume(&store, left), retired);

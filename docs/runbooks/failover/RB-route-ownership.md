@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -80,15 +80,15 @@ two stretches (UNFENCED-LOST in `report/status/build.rs`):
 - **Ahead of the bump:** the shard record reads `attempts: 0`, which no session has activated. The shard's row in
   `status.json` reads state `Initial` with no blocker, or `VolumeImpaired` or `LossUnconfirmed` where its volume
   reads so. No row of this stretch reads `RetirementRequested`: the survey joins an owner's entry to a shard only
-  at an activated tenure, which a record at `attempts: 0` has none of (`shard_records` in
-  `failover/zone_loop/observe.rs`), so it gives that state behind the bump alone.
+  at an activated tenure, which a record at `attempts: 0` has none of (`shard_records` of the loop's
+  observation), so it gives that state behind the bump alone.
 - **Behind the bump:** the shard record reads `attempts:` above 0, at the generation, owner and attempt counter
   under which the attach record step of the loop's last actuation read coverage page 0 and found a zero fence or
   the fence of a session of an earlier generation. The reading dates from that actuation and says nothing of any
   other page. The shard counts in `zones.needs.fresh` as well where its record names no standby, or one that
   reads lost, holds no live attach of the active volume or holds one with no enrolled pair, but for the shard that
-  gauge leaves out while a replacement attempt for it is pending (`attempt_serves` in
-  `failover/zone_loop/plan.rs`, as the row `need-fresh` of the standby-capacity guide states it).
+  gauge leaves out while a replacement attempt for it is pending (`attempt_serves` of the loop's plan, as the
+  row `need-fresh` of the standby-capacity guide states it).
 
 The second stretch counts only in a loop whose caller runs the gated actuation, on the first status behind an
 actuation whose attach record step read the page. The zone reconciler service of this tree runs the survey alone
@@ -101,7 +101,7 @@ status marks two of those zeros as incomplete. Where the tick reads a lost owner
 of its page, and the actuation behind the status held no whole volume listing or took a store error at its
 attach record step, the status reads `zones.flags.volumes` or `zones.flags.store` false, whatever the tick's own
 listing and store reads gave (`PageReads` and `Builder::finish` in `failover/report/status/build.rs`, filled by
-`ZoneLoop::actuate` and its attach record step in `failover/zone_loop/actuate.rs`).
+`ZoneLoop::actuate` and its attach record step).
 
 The count leaves out an owner that reads unknown or in conflict, a shard with no record, and a new shard whose
 host has not started while that host does not read lost. It leaves out a shard whose row reads class `Cold`: its
@@ -183,7 +183,7 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
   the operator hold and the zone host hold each
   withhold the attach record step, so page 0 is not read and the statuses built meanwhile count as clear ones. A
   shard that reads class `Blocked` by its owner's entry alone, as beside a held or parked owner, keeps its
-  enrollment, and its step still reads the page (`Zone::assess` in `failover/zone_loop/plan.rs`, `entry_class`
+  enrollment, and its step still reads the page (`Zone::assess` of the loop's plan, `entry_class`
   in `failover/report/status/build.rs`).
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.

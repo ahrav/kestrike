@@ -326,6 +326,10 @@ impl Store for SimStore {
     fn namespace(&self) -> Namespace {
         self.namespace
     }
+
+    fn limit(&self, _key: &Key) -> usize {
+        self.limit
+    }
 }
 
 impl SimStore {
@@ -431,6 +435,10 @@ impl Store for Shared {
     fn namespace(&self) -> Namespace {
         self.0.borrow().namespace
     }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.0.borrow().limit(key)
+    }
 }
 
 /// A store whose requests can take an arm scheduled for the next request alone.
@@ -441,6 +449,10 @@ pub(crate) trait Armed: Store {
 
     /// Removes the arm [`Armed::arm_next`] scheduled when no request took it, given the count that call returned.
     fn disarm(&mut self, before: usize);
+
+    /// A wrapper that forwards individual reads from [`Store::read_all`] calls `batch(true)` before the first read
+    /// and `batch(false)` after the last.
+    fn batch(&mut self, _open: bool) {}
 }
 
 #[cfg(test)]
@@ -716,6 +728,13 @@ impl<S: Armed> Faulted<S> {
 impl<S: Armed> Store for Faulted<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.reach((key, false), Err(Unavailable), |inner| inner.read(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.inner.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.inner.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -1025,6 +1044,10 @@ impl Drop for PageZeroGranted {
 
 #[cfg(test)]
 impl<S: Store> Store for AsReconciler<S> {
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.read(key)
     }
@@ -1049,6 +1072,10 @@ pub(crate) struct AsProvisioner<S>(pub(crate) S);
 
 #[cfg(test)]
 impl<S: Store> Store for AsProvisioner<S> {
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match key {
             Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => Err(Unavailable),

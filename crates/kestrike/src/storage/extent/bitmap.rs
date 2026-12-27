@@ -886,6 +886,35 @@ impl ExtentAllocator<'_> {
         self.decode(self.levels() - 1, 0).max
     }
 
+    /// The start and length of the lowest longest free run, or `None` when no unit is free.
+    pub(crate) fn longest_run_at(&self) -> Option<(u64, u64)> {
+        let len = self.longest_free_run();
+        let mut visits = 0;
+        let start = (len > 0).then(|| self.fit_search(len, &mut visits))??;
+        Some((start, len))
+    }
+
+    /// For `i < len`, bit `i` is 1 exactly when unit `start + i` lies within the volume and is free.
+    ///
+    /// # Panics
+    ///
+    /// When `len` exceeds 128.
+    pub(crate) fn free_in(&self, start: u64, len: u32) -> u128 {
+        assert!(len <= 128, "a span of {len} units exceeds the mask");
+        let end = self
+            .root
+            .payload_units
+            .min(start.saturating_add(u64::from(len)));
+        (start..end).fold(0, |mask, unit| {
+            let free = self.space[(unit / 64) as usize] >> (unit % 64) & 1;
+            mask | u128::from(free) << (unit - start)
+        })
+    }
+
+    pub(crate) fn payload_units(&self) -> u64 {
+        self.root.payload_units
+    }
+
     /// The first unit of the lowest run of `n` free units, descending from a root whose longest run the caller found at least `n`.
     ///
     /// Each level scans the node's children in address order, one visit each, until a run that ends in a child's start run reaches `n` units or a child's longest run does; the chunk level scans words the same way.

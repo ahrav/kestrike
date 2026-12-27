@@ -88,6 +88,7 @@ use crate::failover::records::{
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
 use crate::storage::activation::{Action, ActivationStep, Command, Fault, RECORD_LEN};
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
@@ -453,6 +454,12 @@ impl Fresh {
         let read = Target::of(shard.value());
         let held = volume.value();
         let host = self.holder.host;
+        if other_instance(&self.holder, held) {
+            return Err(Refused {
+                check: Check::Local(Local::Binding),
+                flip: None,
+            });
+        }
         let Some(key) = held.enrollment_key(host) else {
             let refusal = if held.live(host).is_some() {
                 Enrollment::Key

@@ -190,6 +190,10 @@ pub enum CodecError {
         entries: u64,
         ceiling: u64,
     },
+    PageCap {
+        cap: u64,
+        limit: u64,
+    },
 }
 
 /// The successor rule a value broke: an immutable field it changed, a field it changed that only the flip, the `E`

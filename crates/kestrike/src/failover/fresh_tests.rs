@@ -3400,9 +3400,9 @@ fn created() -> ShardRecord {
 
 /// `one_host` returns a store in which the reconciler created [`shard`] on [`volume_id`] and recorded the owner's
 /// attach. `one_host` also returns the next shard's record, which names the same owner and active volume.
-fn one_host() -> (Shared, ShardRecord) {
+fn one_host(named: Option<InstanceId>) -> (Shared, ShardRecord) {
     let store = Shared::new();
-    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA);
+    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA, named);
     assert_eq!(made.map(|read| *read.value()), Ok(created()));
     let theirs = ShardRecord {
         shard: Shard::new(shard().get() + 1).unwrap(),
@@ -3417,8 +3417,14 @@ fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
 
 #[test]
 fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s_poll_continues() {
+    for named in [None, Some(holder().instance)] {
+        a_second_act_over_a_served_volume(named);
+    }
+}
+
+fn a_second_act_over_a_served_volume(named: Option<InstanceId>) {
     use crate::failover::poll::{Reads, Verdict, poll};
-    let (store, theirs) = one_host();
+    let (store, theirs) = one_host(named);
     let log = Log::default();
     let (mut local, mut card) = (records(&log), Card::new(&log));
     let activated = run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 serves");
@@ -3428,7 +3434,7 @@ fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s
         sim.keys().map(item).collect::<Vec<_>>()
     };
     let before = held();
-    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA);
+    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA, named);
     assert_eq!(
         refused.map(drop),
         Err(ReconcileError::VolumeRecorded(volume_id()))
@@ -3457,18 +3463,36 @@ fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s
         &reads,
         &bounds,
     );
-    assert_eq!(verdict, Verdict::Continue);
+    assert_eq!(verdict, Verdict::Continue, "{named:?}");
+}
+
+#[test]
+fn a_first_attach_bound_to_another_instance_refuses_the_start_ahead_of_every_write_and_command() {
+    let other = InstanceId::new("i-0000beef").unwrap();
+    let (store, _) = one_host(Some(other));
+    let received = store.0.borrow().received();
+    let log = Log::default();
+    let mut local = records(&log);
+    let refused = run(&store, &mut plane(), &mut local, &mut Card::new(&log));
+    let binding = Refused {
+        check: Check::Local(Local::Binding),
+        flip: None,
+    };
+    assert_eq!(refused.map(drop), Err(binding));
+    assert_eq!(*log.borrow(), [""; 0], "no local record and no command");
+    assert_eq!(store.0.borrow().received(), received, "no write");
 }
 
 #[test]
 fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_created_on() {
-    let (store, theirs) = one_host();
+    let (store, theirs) = one_host(None);
     let over = Reconciler::new(client(&store)).provision_first(
         theirs.shard,
         theirs.active,
         volume_record().layout,
-        theirs.owner,
-        ERA,
+        (theirs.owner, ERA),
+        theirs.reach,
+        None,
     );
     assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
     let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));
@@ -3577,7 +3601,7 @@ fn no_sequence_of_starts_of_two_shards_of_one_host_leaves_both_a_right_to_serve_
             let starts: Vec<_> = (0..length)
                 .map(|step| STARTS[code / 4_usize.pow(step) % 4])
                 .collect();
-            let (store, theirs) = one_host();
+            let (store, theirs) = one_host(None);
             client(&store).create_shard(theirs).unwrap();
             let (served_first, served_both) = served(&store, theirs.shard, &starts);
             sequences += 1;

@@ -34,7 +34,7 @@ fn lost_hosts(part: &ZonePart) -> u32 {
     part.hosts.verdicts[verdict_at(HostEvidence::Lost)]
 }
 
-fn surveyed(cell: &mut Cell) -> Tick {
+pub(super) fn surveyed(cell: &mut Cell) -> Tick {
     crate::failover::zone_loop::plan::FRESH_FIRST.set(cell.withholds);
     part_tick(cell)
 }
@@ -300,11 +300,17 @@ fn a_failed_read_of_page_0_counts_nothing_and_a_tick_with_no_actuation_behind_it
     let (unread, _) = round(&mut cell);
     assert_eq!(lost_hosts(&unread.part), 1);
     assert_eq!(counts(&unread.part), (0, 0), "a failed read of page 0");
-    assert!(unread.survey.status().complete.store, "the survey's own reads");
+    assert!(
+        unread.survey.status().complete.store,
+        "the survey's own reads"
+    );
     assert!(!unread.part.flags.store, "the read the count lacks");
     cell.faults.borrow_mut().unread = None;
     let (behind, _) = round(&mut cell);
-    assert_eq!((counts(&behind.part), behind.part.flags.store), ((0, 0), false));
+    assert_eq!(
+        (counts(&behind.part), behind.part.flags.store),
+        ((0, 0), false)
+    );
     let (read, _) = round(&mut cell);
     assert_eq!((counts(&read.part), read.part.flags.store), ((1, 0), true));
 }

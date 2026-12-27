@@ -21,7 +21,7 @@ struct Input {
 const LATER: [(&str, &str); 14] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
-        "d146825f216e5e1b05a75cb7d19eeb0f816379d2551ca0fd886cce0494613415",
+        "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
     ),
     (
         "crates/kestrike-tools/src/measure/input.rs",
@@ -53,7 +53,7 @@ const LATER: [(&str, &str); 14] = [
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "eaf924a9cfd0f275d92a9b07e2083012e2970fbaee4894a7f3318a8bf8ecd42d",
+        "760becefa3f7ed2a0348204afcbb31f2a2f7d8ef6ea8e4fca51d3d99a8591fd8",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",

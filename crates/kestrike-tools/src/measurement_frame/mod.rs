@@ -190,7 +190,8 @@
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
-//!   names and its campaign id is the one those records and the revision derive: it is registered
+//!   names, the policy record there states the pin's version and its campaign id is the one that
+//!   `campaign` below derives for it: it is registered
 //!   under that version, and its receipt records that registration alone. A receipt issued under
 //!   the campaign's own policy version shows whether it was judged, and with what verdict.
 //!   `report` refuses such a campaign where its commit holds the three records it names under
@@ -204,7 +205,21 @@
 //!   precede the runs.
 //! - `campaign`: `measure-` and the first 16 hex digits of SHA-256 over the digests of the frame,
 //!   statistics and policy the campaign names, the commit and the patch digest, and a revision
-//!   contrast's baseline commit and patch digest, joined by `/`.
+//!   contrast's baseline commit and patch digest, joined by `/`. A campaign whose policy pin names
+//!   a version above 6 adds three parts where the cell key of its `target` decodes, names one of
+//!   the classes and holds a filled text for its field and for its stratum: the key's class, its
+//!   field, and its stratum where that is one of the hit gate's phases or `all` where it is not,
+//!   since every other stratum selects all postures of the class. Any other key adds no part, a key
+//!   whose own text holds a lone surrogate among them, and a campaign under policy version 6 or
+//!   below leaves its target out of its id. The pin decides the id's form, so a later policy alone
+//!   leaves a campaign's id as it was; the id stands while the list of phases and the reading of a
+//!   cell key stand. A pin whose version differs from the one the policy record at the campaign's
+//!   commit states is a reason of the receipt, and so is a pin above version 6 over a record that
+//!   states none. `report` derives the id of a campaign that names a policy from the campaign file
+//!   alone and names it in a reason of the receipt where the campaign's own `campaign` differs.
+//!   Where
+//!   the field or the stratum of a key that adds its parts holds a lone surrogate, which has no
+//!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
 //!   keys must exactly match the frame's conditional header keys, and a value off its type or the
 //!   frame's envelope, or a rate off the qualification's offered rate, is a reason of the receipt
@@ -268,7 +283,15 @@
 //!   reason, so the bound verdict reads `INCONCLUSIVE`.
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
-//!   receipt must hold that cell, whose identity values name the target's class and field.
+//!   receipt must hold that cell, whose identity values name the target's class and field. Under a
+//!   policy version whose campaign id takes the target, the target must be named before the blocks
+//!   are scheduled, since the id that seeds their orders holds its class, field and posture
+//!   selection. For a campaign judged under the records' policy, a block that the campaign lists in
+//!   another order than the derived id seeds is a comparison reason, and the bound verdict then
+//!   reads `INCONCLUSIVE`. The listed order is the driver's declaration: blocks listed in the
+//!   seeded order show neither that they ran in it nor when the target was named, whole blocks
+//!   relisted under a rewritten id draw no reason, and a group of one block has one order under
+//!   every id.
 //! - `safety`: the hit gate's AWS safety manifest, which [`crate::hit_gate::safety_gaps`] judges,
 //!   whose standing or created resources cover every campaign host's instance and every volume the
 //!   blocks and the calibration name, plus `host_hours`; its budget and host hours must lie within

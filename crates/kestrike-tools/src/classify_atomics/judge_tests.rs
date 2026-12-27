@@ -693,7 +693,7 @@ fn planted_writes_and_calls_outside_the_guarded_writers_refuse() {
                 "reserve.rs",
                 &[(
                     close,
-                    "    pub fn close(&self) {\n        let _ = Self::evict_step;",
+                    "    pub fn close(&self) {\n        let _ = Self::removal_step;",
                 )],
             )],
             vec![("unguarded-caller", EVICT)],
