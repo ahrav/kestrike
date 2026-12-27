@@ -279,6 +279,16 @@ pub(super) const ROWS: &[Row] = &[
         },
     },
     Row {
+        bound: "one client and no peer under two slots, a slot list that stands over neither list",
+        field: "slots",
+        change: |config| {
+            config.dataplane.peers.clear();
+            let shard = config.slots[0].shard + 1;
+            let endpoints = vec![0];
+            config.slots.push(Slot { shard, endpoints });
+        },
+    },
+    Row {
         bound: "a slot of no endpoint",
         field: "slots",
         change: |config| config.slots[0].endpoints.clear(),
