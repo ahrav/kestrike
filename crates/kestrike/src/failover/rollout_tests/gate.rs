@@ -3079,6 +3079,19 @@ fn a_superseded_pair_ends_when_the_view_lists_its_shard_and_a_fresh_entry_names_
         world.later(1);
         let again = transfer_of_the_third(&gate, &mut world);
         assert_eq!(again.decisions, refused, "omitted again, {retired}");
+
+        let (mut gate, mut world) = superseded_by_a_fresh_reading(retired);
+        world.omitted.clear();
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        world.departed.clear();
+        world.omitted.push(shard(6));
+        world.later(1);
+        let listed = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(
+            listed.decisions, refused,
+            "read ended while listed, {retired}"
+        );
     }
 }
 
