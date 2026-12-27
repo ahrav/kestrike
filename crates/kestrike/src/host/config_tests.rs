@@ -1157,9 +1157,9 @@ fn a_file_under_a_lease_is_refused_with_no_wait_for_its_holder() {
 /// The file rules run on the look at the named file, ahead of the open that reads: a file they refuse is
 /// refused by its rule and is never opened, so a write lease on it stays its holder's, unasked. An open of
 /// such a file would ask the holder for the lease, and the file would be refused as `Open`. The two refusals
-/// are asserted on every host; that the lease is kept is asserted where the file system grants a write lease.
-/// A file of another user takes a caller that can give one away, which no caller without a capability over a
-/// second user can.
+/// are asserted whether or not the file system grants a write lease; that the lease is kept is asserted where
+/// it grants one. A file of another user takes a caller that can give one away, which no caller without a
+/// capability over a second user can.
 #[test]
 fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
     const ID: &str =
@@ -1216,8 +1216,9 @@ fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
 /// The caller's user is one the file rules can tell from a user its namespace leaves unmapped, each of which
 /// reads as the overflow user ID: a caller of that ID is refused, whichever number the host sets it to, and
 /// every caller where that ID is root's, which the file rules admit as an owner. The loader applies the rule
-/// to the setting it reads and returns the rule's refusal: with that setting read as this thread's own user,
-/// from a stand-in for its file, the loader refuses the caller it admits beside the host's setting.
+/// to the setting it reads and returns the rule's refusal: from a stand-in for the setting's file, it admits
+/// this thread's user beside another nonzero ID and refuses that user beside its own. Neither judgment reads
+/// the host's own setting, and the stand-ins stand in a directory that no rule of the loader judges.
 #[test]
 fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
     const USER: u32 = 1000;
@@ -1229,12 +1230,23 @@ fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
     assert_eq!(mapped(OVERFLOW, USER), Ok(OVERFLOW));
     assert_eq!(mapped(USER, 0), Err(FileError::Owner));
     assert_eq!(mapped(0, 0), Err(FileError::Owner));
-    // This thread's user, as the kernel reports it beside the host's overflow user ID, is a mapped one.
     let own = fs::metadata("/proc/thread-self").unwrap().uid();
-    assert_eq!(user(), Ok(own));
-    let scratch = Scratch::new("owner-config");
-    let _overflow = StandInOverflow::holding(&scratch.0, &format!("{own}\n"));
-    assert_eq!(user(), Err(FileError::Owner));
+    // `Scratch::new` holds its base to the state directory's rule, which reads the host's own overflow user ID
+    // and judges the home directory. The user rule reads no directory, so this one is made under no such rule,
+    // at the case's mode whatever the umask.
+    let scratch = Scratch(crate::scratch::own_dir(
+        &std::env::temp_dir(),
+        "owner-user",
+        0o700,
+    ));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
+    // An ID that is neither root's nor this thread's own, whichever user runs the case.
+    let other = if own == 1 { 2 } else { 1 };
+    for (overflow, judged) in [(other, Ok(own)), (own, Err(FileError::Owner))] {
+        // One guard a judgment: a thread reads one stand-in at a time, and the guard's drop removes its file.
+        let _overflow = StandInOverflow::holding(&scratch.0, &format!("{overflow}\n"));
+        assert_eq!(user(), judged, "beside an overflow user ID of {overflow}");
+    }
 }
 
 /// How many lines of `source` hold `text` in their code, the part of a line ahead of a line comment.
