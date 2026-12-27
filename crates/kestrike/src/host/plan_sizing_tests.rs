@@ -3,7 +3,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
+use super::super::{BUDGET, GUARD_LIMIT, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::Layout;
@@ -169,12 +169,19 @@ struct Page {
     held: BTreeSet<u64>,
 }
 
+fn document(relative: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn flat(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl Page {
     fn read() -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/sizing.md");
-        let raw = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let raw = document("../../docs/sizing.md");
+        let flat = flat(&raw);
         Self {
             raw,
             flat,
@@ -218,6 +225,28 @@ impl Page {
         );
         (objects, volumes)
     }
+}
+
+#[test]
+fn step_eight_of_the_activation_runbook_states_the_least_page_for_each_entry_a_key_takes() {
+    let step = flat(&document("../../docs/runbooks/failover/RB-activation.md"));
+    let least = 426_u64;
+    let bytes = |entries: u64| grouped(page_len(entries as usize) as u64);
+    assert_eq!(INTERVALS, 4, "the sentence names one to four entries a key");
+    let sentence = format!(
+        "give each page {least} entries or more for each entry that a key takes: a `C_page` of {} bytes or \
+         more at one entry a key, {} entries ({} bytes) at two, {} ({}) at three and {} ({}) at four, where \
+         the ceiling below admits at most {} pages.",
+        bytes(least),
+        grouped(2 * least),
+        bytes(2 * least),
+        grouped(3 * least),
+        bytes(3 * least),
+        grouped(4 * least),
+        bytes(4 * least),
+        grouped(coverage_ceiling() / (INTERVALS as u64 * least))
+    );
+    assert!(step.contains(&sentence), "step 8 states: {sentence}");
 }
 
 #[test]
@@ -470,6 +499,48 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling / pages)
     ));
     assert!(pages * (ceiling / pages + 1) > ceiling);
+    let room = (1..=pages).map(|count| count * full.min(ceiling / count));
+    let room = room.max().expect("a page count");
+    page.states(&format!(
+        "Under the production class a page takes at most {}, the most that the store's item holds, so the \
+         largest room that the three bounds leave is {} entries.",
+        grouped(full),
+        grouped(room)
+    ));
+    page.states(&format!(
+        "A key takes one entry, and up to {INTERVALS} where its intervals lie apart (`INTERVALS`"
+    ));
+    page.states(&format!(
+        "In about one count in 1,000 of evenly spread keys of one entry each, the first page is full ahead of \
+         0.95 of the room on {} pages of {} entries, ahead of 0.88 on {} pages of {} and ahead of 0.56 on {} \
+         pages of 85.",
+        ceiling / full,
+        grouped(full),
+        grouped(pages),
+        grouped(ceiling / pages),
+        grouped(pages)
+    ));
+    page.states(
+        "three quarters of the room, on pages of 426 entries or more for each entry that a key takes.",
+    );
+    page.states(
+        "At `D` new entries a second on one shard, one for each invalidation of a new key and one for each \
+         interval that lies apart from the key's others, three quarters of a room of `R` entries are used in \
+         `3 x R / (4 x D)` seconds.",
+    );
+    let (held, changes, owners) = (3 * room / 4, 5_000_u64, 28_u64);
+    let lasts = |one_in: u64| held * one_in * owners / changes;
+    let (tenths, days) = ((lasts(2) + 180) / 360, (lasts(100) + 43_200) / 86_400);
+    page.states(&format!(
+        "a service of {} changes a second over {owners} owners, half of them deletes of distinct keys, sends \
+         each owner {} such deletes a second, and three quarters of the largest room, {} entries, are used in \
+         about {}.{} hours; at one delete in a hundred of the same changes they are used in about {days} days",
+        grouped(changes),
+        changes / 2 / owners,
+        grouped(held),
+        tenths / 10,
+        tenths % 10
+    ));
     page.states(&format!(
         "at most 208 bytes an entry by the sizes of those types, {} bytes at the ceiling",
         grouped(208 * ceiling)
