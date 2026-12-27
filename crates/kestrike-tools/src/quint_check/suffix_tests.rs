@@ -950,9 +950,9 @@ fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
     object(value).get(name).unwrap()
 }
 
-/// The leading steps of the committed trace `name` that take an action of `own`, as Quint recorded it, and no `land`
-/// of a pending block with another ahead of it.
-fn leading(name: &str, own: &[&str]) -> usize {
+/// The steps of the committed trace `name`, and its leading steps that take an action of `own`, as Quint recorded it,
+/// and no `land` of a pending block with another ahead of it.
+fn leading(name: &str, own: &[&str]) -> (usize, usize) {
     let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
     let trace = crate::json::parse(&written).unwrap();
     let lsn = |block: &Value| -> i64 {
@@ -975,13 +975,15 @@ fn leading(name: &str, own: &[&str]) -> usize {
             })
     };
     let states = array(member(&trace, "states"));
-    states.windows(2).take_while(driven).count()
+    let steps = states.windows(2);
+    (steps.len(), steps.take_while(driven).count())
 }
 
 /// The declared counts of driven steps are those the committed traces give, 202 of their 336 steps: a declaration
 /// whose driven count departs from its trace's leading steps of the replay's own actions, by one or by more, fails
-/// here under the trace's name. A `land` behind the front pending block is no such step. The judge takes the replay's
-/// report of those 202 steps and no report of another count.
+/// here under the trace's name, and so does a bound that the result states for a trace and the trace does not give. A
+/// `land` behind the front pending block is no such step. The judge takes the replay's report of those 202 steps and
+/// no report of another count.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -1002,9 +1004,17 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
         "seal",
         "startPass",
     ];
+    let (_, stated) = DISPATCH.stated(&replay).unwrap();
     for (trace, driven) in declared.traces().iter().zip(&steps) {
-        let leading = leading(trace.name(), &own);
-        assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
+        let name = trace.name();
+        let (bound, leading) = leading(name, &own);
+        assert_eq!(*driven, Integer::from(leading), "{name}");
+        let limit = if name == "uncertifiedCap" { 2 } else { 4 };
+        assert_eq!(
+            crate::json::line_sorted(stated.get(name).unwrap()),
+            format!(r#"{{"BOUND": {bound}, "UNCERTIFIED": {limit}, "driven": {leading}}}"#),
+            "{name}"
+        );
     }
     assert_eq!(Integer::sum(&steps), Some(Integer::from(202usize)));
     let session = SessionModel::no_session();
