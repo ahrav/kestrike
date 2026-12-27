@@ -206,8 +206,9 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_SLOTS 124
 /*
  * The polling thread: the operating system refused it, its core is
- * unreadable, or it is allowed a CPU at or above the native environment's
- * limit on a core's number and none below it.
+ * unreadable, it is allowed a CPU at or above the native environment's
+ * limit on a core's number and none below it, or the bring-up's own check
+ * refused a `descriptors` or a `batch` of zero ahead of its first stage.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */
