@@ -8498,8 +8498,7 @@ fn a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_en
 }
 
 #[test]
-fn a_final_refusal_whose_starting_status_the_cell_lost_leaves_the_row_that_status_would_have_left()
-{
+fn a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_status() {
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
     let closing = Status::idle(records[0].shard, volume, run(7), Phase::Closing);
