@@ -480,7 +480,7 @@ pub struct Burst<'a, P: Port> {
     quarantine: Option<Quarantined>,
     /// What the device's service reported to the hosted order's cleanup half, from that half until the recovery half acts on it: one turn's health decision, taken ahead of that turn's cleanup. While it holds a reset, the transport refuses sends.
     ///
-    /// The two halves are paired by their caller's record of a poll that asked: the hosted loan calls the cleanup half only where it records the ask, and its loop calls the recovery half behind every turn with such a record, ahead of the next turn's sends. The recovery half takes the reading first, also where it then holds the recovery back. So no send of a later turn follows a reading that no recovery half took: a loop that leaves between the two halves leaves by an unwind, which sends no more and hands no burst back. Inside the turn, the sends behind the cleanup half leave where the reading is that the device runs.
+    /// The two halves are paired by their caller's record of a poll that asked: the hosted loan calls the cleanup half only where it records the ask, and its loop calls the recovery half behind every turn with such a record, ahead of the next turn's sends. The recovery half takes the reading first, also where it then holds the recovery back. So no send of a later turn follows a reading that no recovery half took: a loop that leaves between the two halves leaves by an unwind, which sends no more and hands no burst back. Inside the turn, the sends behind the cleanup half leave where the reading is that the device runs and no frame stands set aside.
     latched: Option<Health>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
@@ -1265,6 +1265,10 @@ impl<'a, P: Port> Burst<'a, P> {
             return Err(DatagramError::Failed {
                 code: Some(libc::ESTALE),
             });
+        }
+        // Between a reset that the cleanup half read and the recovery half's call no receive reaches the port, as no send does: a receive on that ring could repost a buffer the device still holds.
+        if self.latched == Some(Health::Reset) {
+            return Ok(0);
         }
         let room = into.len().min(meta.len()).min(self.rx.len());
         let got = self.port.rx_burst(&mut self.rx[..room]).min(room);

@@ -2243,9 +2243,9 @@ fn extracting_the_port_settles_the_quarantined_chain_at_a_proven_stop() {
     }
 }
 
-/// The port's loan with its recovery held back, as the hosted loop holds it back once a stop has closed admission. An uncertain post sets a frame aside, the poll's ask makes the service call and no cleanup on the poisoned burst, and the recovery half behind the turn, handed the word that admission is closed, begins no recovery: the port ran no stop and no start, and the frame stays set aside. Handing the port back then stops it once, which settles the frame, and starts it never. With admission open the same history recovers in place, one stop and one start, and the hand-back stops nothing more.
+/// The port's loan with its recovery held back, as the hosted loop holds it back once a stop has closed admission. An uncertain post sets a frame aside, the poll's ask makes the service call and no cleanup on the poisoned burst, and the recovery half behind the turn, handed the word that admission is closed, begins no recovery: the port ran no stop and no start, and the frame stays set aside. Handing the port back then stops it once, which settles the frame, and starts it never. With admission open the same history recovers in place, one stop and one start, and the hand-back stops nothing more. A reset that the poll's service read is held back by the same word: the port ran no stop and no start, the burst counts no recovery begun, the link stays up, and the hand-back, which finds no frame set aside, stops nothing.
 ///
-/// The case rejects a loan or a recovery half that drops the word and recovers, which counts a stop and a start behind a closed admission.
+/// The case rejects a loan or a recovery half that drops the word and recovers, which counts a stop and a start behind a closed admission, and a recovery half that takes the word for a frame set aside alone and recovers behind a reset its poll read.
 #[test]
 fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_stop_of_its_hand_back()
 {
@@ -2298,11 +2298,37 @@ fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_sto
             "no segment returned twice"
         );
     }
+    // The other cause of a recovery, with admission closed: a reset that the poll's service read.
+    let mut f = fixture();
+    f.burst.port_mut().reset = true;
+    {
+        let loan = OnLoan::port(&mut f.burst);
+        let mut polled = &loan;
+        Datagrams::reclaim(&mut polled);
+        loan.reclaim_owed(|| true);
+    }
+    let port = f.burst.port();
+    assert_eq!(
+        (
+            port.stops,
+            port.restarts,
+            f.burst.report().resets,
+            f.burst.link()
+        ),
+        (0, 0, 0, Link::Up),
+        "the stops, the starts, the recoveries begun and the link behind the recovery half, a reset read and admission closed"
+    );
+    let Fixture { burst, .. } = f;
+    assert_eq!(
+        burst.into_port().stops,
+        0,
+        "the stops behind the hand-back of a burst that holds no frame set aside"
+    );
 }
 
-/// The port's loan over a healthy port, on the real burst: the pair the loan is built with is the burst's own. Two chains are out with the device. A poll's ask makes two calls of the port, the service and then the cleanup. A second ask ahead of the call behind the turn, as a second client's poll makes it, makes one cleanup more and no second service, and the call behind the turn makes no call of the port. The next turn's ask services the device again.
+/// The port's loan over a healthy port, on the real burst: the pair the loan is built with is the burst's own. Two chains are out with the device. A poll's ask makes two calls of the port, the service and then the cleanup. A second ask ahead of the call behind the turn, as a second client's poll makes it, makes one cleanup more and no second service, and the call behind the turn makes no call of the port and asks nothing of admission: its word panics when asked. The next turn's ask services the device again.
 ///
-/// The case rejects a port's loan built without the burst's pair, whose ask makes no call of the port and leaves the whole reclaim to the call behind the turn.
+/// The case rejects a port's loan built without the burst's pair, whose ask makes no call of the port and leaves the whole reclaim to the call behind the turn, and a recovery half that asks whether admission is closed on a turn that owes no recovery.
 #[test]
 fn the_port_s_loan_makes_one_service_a_turn_and_a_cleanup_at_each_ask_and_no_call_behind_a_healthy_turn()
  {
@@ -2320,6 +2346,8 @@ fn the_port_s_loan_makes_one_service_a_turn_and_a_cleanup_at_each_ask_and_no_cal
         let port = f.burst.port();
         (port.calls - calls, port.cleanups - cleanups)
     };
+    // A turn that owes no recovery asks nothing of admission.
+    let unasked = || -> bool { unreachable!("a healthy turn asked whether admission is closed") };
     {
         let loan = OnLoan::port(&mut f.burst);
         let mut polled = &loan;
@@ -2334,7 +2362,7 @@ fn the_port_s_loan_makes_one_service_a_turn_and_a_cleanup_at_each_ask_and_no_cal
         let loan = OnLoan::port(&mut f.burst);
         let mut polled = &loan;
         Datagrams::reclaim(&mut polled);
-        loan.reclaim_owed(|| false);
+        loan.reclaim_owed(unasked);
     }
     assert_eq!(
         made(&f),
@@ -2345,7 +2373,7 @@ fn the_port_s_loan_makes_one_service_a_turn_and_a_cleanup_at_each_ask_and_no_cal
         let loan = OnLoan::port(&mut f.burst);
         let mut polled = &loan;
         Datagrams::reclaim(&mut polled);
-        loan.reclaim_owed(|| false);
+        loan.reclaim_owed(unasked);
     }
     assert_eq!(
         made(&f),
@@ -3350,14 +3378,16 @@ fn a_pending_reset_whose_watchdog_cannot_arm_leaves_the_link_lost_with_everythin
     }
 }
 
-/// Between a reset that the poll's service read and the recovery behind the turn, the transport sends nothing.
-/// The device holds two chains and a reset is pending. The poll's ask, through the port's loan, makes the
-/// service call alone: no cleanup, and no recovery inside the poll. A send behind it, as a turn's offers make,
-/// is refused with `EIO` before it reaches the port. A second ask of that turn makes no call of the port. The
-/// call behind the turn then recovers the port in place, and the next send leaves.
+/// Between a reset that the poll's service read and the recovery behind the turn, the transport sends nothing
+/// and receives nothing. The device holds two chains and a reset is pending. The poll's ask, through the port's
+/// loan, makes the service call alone: no cleanup, and no recovery inside the poll. A send behind it, as a
+/// turn's offers make, is refused with `EIO` before it reaches the port, and a receive behind it hands in no
+/// frame and makes no call of the port. A second ask of that turn makes no cleanup. The call behind
+/// the turn then recovers the port in place, and the next send leaves.
 ///
 /// The case rejects a cleanup half that keeps no reading of the device's health: its cleanup runs on the
-/// turn that reads the reset, and the send behind it reaches a port that is about to be reset.
+/// turn that reads the reset, and the send behind it reaches a port that is about to be reset. It rejects a
+/// receive that reaches the port between the two halves, where it could repost a buffer the device holds.
 #[test]
 fn a_reset_the_poll_s_service_read_refuses_each_send_until_the_recovery_behind_the_turn() {
     use crate::native::hosted::runtime::OnLoan;
@@ -3392,6 +3422,16 @@ fn a_reset_the_poll_s_service_read_refuses_each_send_until_the_recovery_behind_t
         (f.burst.port().calls - calls, f.burst.report().resets),
         (1, 0),
         "the refused send made no port call, and no recovery began inside the poll"
+    );
+    let mut leases: [Option<PacketLease<'_>>; 1] = [None];
+    let mut meta = [Received::default(); 1];
+    assert_eq!(
+        (
+            f.burst.receive(f.receive, &mut leases, &mut meta),
+            f.burst.port().calls - calls
+        ),
+        (Ok(0), 1),
+        "what a receive behind the reading hands in, and the port's calls behind it"
     );
     {
         let loan = OnLoan::port(&mut f.burst);
