@@ -3478,6 +3478,11 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
         assert_eq!(restarted.warm().is_some(), names);
         if let Some(source) = restarted.warm() {
             assert_eq!(*source.layout(), volume_record().layout);
+            let fenced = restarted.fencing().shared().expect("every page is fenced");
+            assert!(
+                source.shares(fenced),
+                "the source reads the fencing's own table"
+            );
         }
     }
     a_page_cap_below_the_empty_page_refuses_before_any_command();

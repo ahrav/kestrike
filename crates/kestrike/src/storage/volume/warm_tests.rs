@@ -400,7 +400,7 @@ fn receive_buffers(storage: &Storage<TestPlatform>) -> u32 {
 fn relaunch_under<R>(
     make: fn() -> Storage<TestPlatform>,
     store: &Media,
-    coverage: super::super::super::cache::coverage::Coverage,
+    coverage: std::sync::Arc<super::super::super::cache::coverage::Coverage>,
     of: impl FnOnce(&Storage<TestPlatform>, u64) -> SlotLoad,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
@@ -2417,13 +2417,7 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(
-                &assumed.load,
-                payload_units,
-                split(storage),
-                &assumed.coverage,
-            )
-            .unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
             volume.budget = EngineBudget::new(bytes - usize::from(short));
             if short {
                 let before = pristine(storage);
@@ -2748,7 +2742,7 @@ fn conversion_of(
             payload_units,
             slots,
         },
-        coverage: std::sync::Arc::new(fenced(covered)),
+        coverage: fenced(covered),
         contracts: (contract.encode(), contract),
         sample,
         record: storage.record,
@@ -3894,7 +3888,7 @@ fn measured(
     let payload_units = job.split.payload_units;
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
-    let bytes = super::warm_bytes(&one, payload_units, split(storage), &job.coverage).unwrap();
+    let bytes = super::warm_bytes(&one, payload_units, split(storage)).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let converted = super::convert(job);
@@ -4375,9 +4369,8 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         let load = SlotLoad::handed(vec![chunks.clone()]);
         let index = storage.index().unwrap();
         let groups = super::groups_of(&index.geometry);
-        let coverage = std::sync::Arc::new(fenced(&[]));
-        let bytes =
-            super::warm_bytes(&load, payload_units, (lanes, &index.geometry), &coverage).unwrap();
+        let coverage = fenced(&[]);
+        let bytes = super::warm_bytes(&load, payload_units, (lanes, &index.geometry)).unwrap();
         let pieces = super::pieces(vec![chunks], lanes);
         assert_eq!(
             pieces.len(),
@@ -4671,7 +4664,7 @@ fn loaded_from(
     relaunch_under(
         make,
         &store,
-        Coverage::of_pages(PAGES, pages),
+        std::sync::Arc::new(Coverage::of_pages(PAGES, pages)),
         whole(&entries),
         |storage, volume, control| {
             settle(volume, control);
@@ -5995,13 +5988,7 @@ fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_save
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(
-                &assumed.load,
-                payload_units,
-                split(storage),
-                &assumed.coverage,
-            )
-            .unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
             volume.budget = EngineBudget::new(bytes - 1);
             if untrusted {
                 volume.clock = super::super::clock::Clock::new(
@@ -6186,7 +6173,7 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
         volume.budget = EngineBudget::unlimited();
         volume.metadata.assumed = Some(Box::new(Assumed {
             load,
-            coverage: fenced(&[]),
+            coverage: std::sync::Arc::unwrap_or_clone(fenced(&[])),
         }));
         let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
         let mut at_commit = false;

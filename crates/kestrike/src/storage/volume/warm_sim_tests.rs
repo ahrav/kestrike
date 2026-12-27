@@ -1658,8 +1658,8 @@ pub(crate) fn warm_device<'s, 'a>(
     session.continue_fixture_sequence();
     let mut authority = crate::storage::ServingAuthority::fixture_under(session);
     let empty = crate::storage::volume_fixture::fenced(&[]);
-    let coverage = coverage.unwrap_or(&empty);
-    let source = super::WarmSource::new(record, layout, authority.session(), coverage)?;
+    let coverage = coverage.map_or(empty, |coverage| std::sync::Arc::new(coverage.clone()));
+    let source = super::WarmSource::new(record, layout, authority.session(), &coverage)?;
     authority.warm = Some(Box::new(source));
     let physical = match clock {
         Some(clock) => {

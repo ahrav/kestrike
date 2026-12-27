@@ -1416,13 +1416,12 @@ fn least_budget(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Priced {
-    successor: usize,
     heap: usize,
     least: usize,
 }
 
 #[test]
-fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_serving_heap() {
+fn the_owner_s_admission_charges_a_start_nothing_for_the_tenure_s_coverage_table() {
     use super::super::cover_tests::{entry, hold, key_on, pages};
     const HELD: usize = 14;
     let seen = Rc::new((
@@ -1441,10 +1440,8 @@ fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_servi
             }
             let priced = |owner: &mut crate::host::serve::loop_tests::TestOwner<'_>| {
                 let fencing = owner.coverage_mut().expect("the fencing");
-                let successor = fencing.successor_bytes().expect("a complete coverage");
                 let heap = fencing.coverage().expect("a complete coverage");
                 Priced {
-                    successor,
                     heap: heap.heap_bytes(),
                     least: least_budget(owner, &record),
                 }
@@ -1483,13 +1480,9 @@ fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_servi
         .get()
         .expect("the admission ran over the empty table");
     let after = (seen.2.get()).expect("each INVALIDATE's page write was acknowledged");
-    assert_ne!(
-        after.successor, after.heap,
-        "premise: single adds leave another heap than a table built afresh"
+    assert!(
+        after.heap > before.heap,
+        "premise: the held intervals grow the tenure's table: {before:?} to {after:?}"
     );
-    assert_eq!(
-        after.least - before.least,
-        after.successor - before.successor,
-        "{before:?} to {after:?}"
-    );
+    assert_eq!(after.least, before.least, "{before:?} to {after:?}");
 }

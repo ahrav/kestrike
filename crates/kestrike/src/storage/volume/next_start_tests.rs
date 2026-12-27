@@ -251,7 +251,6 @@ fn sourced<'v>(written: &'v Written, layout: &'v Layout) -> Sourced<'v> {
         named: written.named,
         cut: written.record.cut,
         ancestry: written.record.ancestry.as_slice(),
-        coverage_bytes: fenced(&[]).heap_bytes(),
     }
 }
 
@@ -946,7 +945,7 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     );
     let (volume, _control) = serving(&storage, &arena, &written);
     let fixture = Composition::fixture(POOLS, BUDGET);
-    let (layout, bytes) = (layout(), Some(fenced(&[]).heap_bytes()));
+    let (layout, bytes) = (layout(), true);
     let named = |slot: u32, units: u32| ShardRecord {
         checkpoint: Some(NamedCheckpoint {
             slot,
@@ -979,13 +978,13 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     };
     assert_eq!(admit(&cold), Err(StartRefusal::PageCap), "no checkpoint");
 
-    let unsized_ = volume.admit_restart(&fixture.start(), &written.record, None);
+    let unsized_ = volume.admit_restart(&fixture.start(), &written.record, false);
     assert_eq!(unsized_, Err(StartRefusal::Unsized));
     let cold = ShardRecord {
         checkpoint: None,
         ..written.record
     };
-    assert_eq!(volume.admit_restart(&fixture.start(), &cold, None), Ok(()));
+    assert_eq!(volume.admit_restart(&fixture.start(), &cold, false), Ok(()));
     let prefixed = Composition::fixture(POOLS, BUDGET).changed(|c| {
         c.storage.volume.metadata_units = prefix() + 1;
         c.storage.volume.raw_bytes += super::super::IO_UNIT;
@@ -999,7 +998,7 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     };
     let warm = volume.admit_restart(&prefixed.start(), &written.record, bytes);
     assert!(named_slot(warm), "{warm:?}");
-    let cold = volume.admit_restart(&prefixed.start(), &cold, None);
+    let cold = volume.admit_restart(&prefixed.start(), &cold, false);
     assert!(!named_slot(cold), "{cold:?}");
 }
 
@@ -1703,31 +1702,4 @@ fn a_table_depth_is_judged_against_the_next_driver_s_queue_depth() {
     }));
     assert_eq!(started(&past, &written), Err(refused));
     assert_eq!(admitted(&past, &written), Err(refused));
-}
-
-pub(crate) fn unchanged_at_the_least_budget(
-    fits: usize,
-    prices: [usize; 2],
-) -> (usize, [Result<(), StartRefusal>; 2]) {
-    let written = written();
-    let (storage, arena) = (
-        storage(1),
-        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
-    );
-    let (volume, _control) = serving(&storage, &arena, &written);
-    let admit = |budget: usize, coverage: usize| {
-        let unchanged = Composition::fixture(POOLS, budget);
-        volume.admit_restart(&unchanged.start(), &written.record, Some(coverage))
-    };
-    let (mut refused, mut admitted) = (0, BUDGET);
-    assert_eq!(admit(admitted, fits), Ok(()), "the fixture's budget");
-    assert!(admit(refused, fits).is_err(), "a budget of no byte");
-    while admitted - refused > 1 {
-        let middle = refused + (admitted - refused) / 2;
-        match admit(middle, fits) {
-            Ok(()) => admitted = middle,
-            Err(_) => refused = middle,
-        }
-    }
-    (admitted, prices.map(|price| admit(admitted, price)))
 }
