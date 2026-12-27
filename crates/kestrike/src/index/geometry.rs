@@ -311,6 +311,12 @@ pub struct ValidatedIndex {
     inventory: IndexInventory,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// While true, [`IndexConfig::validate`] on this thread admits an enabled shard's visible limit below the room.
+    pub(crate) static BELOW_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl IndexConfig<'_> {
     /// Checks every invariant in the module documentation against the
     /// storage configuration's page size, object slot counts and reader
@@ -375,7 +381,10 @@ impl IndexConfig<'_> {
                     room,
                 });
             }
-            if enabled_count > 1 && visible != 0 && visible < room {
+            let below = enabled_count > 1 && visible != 0 && visible < room;
+            #[cfg(test)]
+            let below = below && !BELOW_ROOM.get();
+            if below {
                 return Err(GeometryError::LimitBelowRoom {
                     shard,
                     limit: visible,

@@ -101,6 +101,8 @@ pub(crate) use bucket::{
     occupied, occupied_pairs,
 };
 #[cfg(test)]
+pub(crate) use geometry::BELOW_ROOM;
+#[cfg(test)]
 pub(crate) use geometry::tests::tail_above;
 #[cfg(test)]
 pub(crate) use hash::{DERIVATIONS, Seam};
