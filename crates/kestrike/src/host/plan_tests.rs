@@ -111,6 +111,8 @@ pub(in crate::host) fn configured() -> Config {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 253_888,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     }
 }

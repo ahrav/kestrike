@@ -84,6 +84,8 @@ fn configured(volume_bytes: u64, keys_max: u64, object_bytes: u64) -> Result<Con
         volume_bytes,
         keys_max,
         object_bytes,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment,
     })
 }
