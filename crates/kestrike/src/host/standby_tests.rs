@@ -6,7 +6,11 @@ use super::fencer::{Fencer, Release};
 use super::fencer_tests::{
     commands, connected, host as driver_of, shared_table, stop as stop_table,
 };
+use super::incarnation::UNVETTED;
+use super::plan::Plan;
+use super::plan::tests::{configured, cpus};
 use super::recover::{Role, Signals, stand_by};
+use super::recover_reach_tests::mapped;
 use super::recover_tests::{UnwindsAfterSubmit, own_holds, reads_of, two_reads};
 use super::wait_tests::keyed;
 use super::{Exit, HostGate, Inputs, Rerun, role};
@@ -19,16 +23,18 @@ use crate::failover::fresh::tests::store as store_with_spare;
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::records::{ERA, Host, Reach, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::report::{Phase, Recovery, RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
 use crate::failover::restart::tests::{host as owner_host, own, shard_now, store, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    b_host, bound_record, c_host, c_pair, d_host, designate, end_of, fence_among, fence_owner,
-    fence_page_zero, holder_of, holder_on, instance_of, mark_of, marked, rewrite, shard_record,
-    stored_b, stored_c, successor_record, taken, volume_now, with_c, with_c_and_b,
+    a_holds_c_registered, b_host, bound_record, c_host, c_pair, card_after_cas, d_host, designate,
+    end_of, fence_among, fence_owner, fence_page_zero, holder_of, holder_on, instance_of, mark_of,
+    marked, rewrite, rewrite_volume, shard_record, stored_b, stored_c, successor_record, taken,
+    takeover_of, volume_now, with_c, with_c_and_b,
 };
+use crate::failover::takeover::{Check, Next};
 use crate::host::cause::Cause;
 use crate::host::link::tests::run;
 use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
@@ -105,6 +111,7 @@ struct Stood {
     marks: Vec<usize>,
     /// The store requests issued when each `persist` call ran.
     persists: Vec<usize>,
+    vets: Vec<usize>,
     /// `asked` records the view period each time `attached` checks whether the host sees its volume's device.
     asked: Vec<u32>,
     /// The writes of the shard record the store denied.
@@ -182,6 +189,7 @@ struct Standby<'t> {
     /// Runs at each read of the host's local record.
     on_local: Option<&'t dyn Fn()>,
     listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+    vet: &'t dyn Fn(&VolumeRecord, &ShardRecord) -> Result<(), String>,
 }
 
 struct Asked<'t> {
@@ -264,6 +272,7 @@ fn standby<'t>(
         refusal: &|_| None,
         on_local: None,
         listed: None,
+        vet: &|_, _| Ok(()),
     }
 }
 
@@ -322,6 +331,7 @@ fn stood(
     let (periods, locals) = (Cell::new(0), Cell::new(0));
     let pending = Cell::new(None);
     let persists = RefCell::new(Vec::new());
+    let vets = RefCell::new(Vec::new());
     let marks = RefCell::new(Vec::new());
     let listings = RefCell::new(Vec::new());
     let mut plane = Asked {
@@ -352,9 +362,14 @@ fn stood(
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
     let recovery = stand_by(
         (&HostGate::qualified(), &StandbyGate::qualified(), &run.time),
-        (&inputs, &|peer| {
-            (Some(peer) != run.unresolved).then(|| instance_of(peer))
-        }),
+        (
+            &inputs,
+            &|peer| (Some(peer) != run.unresolved).then(|| instance_of(peer)),
+            &mut |_, _, volume, record| {
+                vets.borrow_mut().push(issued());
+                (run.vet)(volume, record)
+            },
+        ),
         (&mut traced, &mut plane),
         &Reading {
             run,
@@ -453,6 +468,7 @@ fn stood(
         },
         marks: marks.into_inner(),
         persists: persists.into_inner(),
+        vets: vets.into_inner(),
         asked: asked.into_inner(),
         denied: denied.get(),
         listings: listings.into_inner(),
@@ -4775,6 +4791,242 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
         "the oldest age of a published status by the length of a read"
     );
     assert!(oldest.iter().all(|&age| age < silent_us));
+}
+
+fn lab_plan() -> Plan {
+    Plan::of(&configured(), cpus(), None).expect("the lab configuration plans")
+}
+
+fn nvme_plan() -> Plan {
+    let mapped = mapped(crate::bind::DeviceKind::Nvme);
+    Plan::of(&configured(), cpus(), Some(&mapped)).expect("the lab configuration plans on nvme")
+}
+
+/// When both records differ from the plan, the wait reports the reach mismatch.
+fn differing(store: &Shared, plan: &Plan, planned: Reach) -> String {
+    let (recorded, layout) = (shard_now(store).reach, volume_now(store).layout);
+    match recorded == planned {
+        false => format!(
+            "the shard record holds another reach than the plan's: {recorded:?} against {planned:?}"
+        ),
+        true => format!(
+            "the volume record holds another layout than the plan's: {layout:?} against {:?}",
+            plan.layout()
+        ),
+    }
+}
+
+#[test]
+fn a_host_whose_plan_differs_from_the_records_ends_ahead_of_its_enrollment() {
+    for (plan, planned) in [(lab_plan(), Reach::Shared), (nvme_plan(), Reach::Instance)] {
+        let store = store(shard_record(), with_c());
+        fence_page_zero(&store);
+        record_d(&store);
+        let (before, registry, now) = (volume_now(&store), own_holds(), Cell::new(0));
+        assert_ne!(before.layout, plan.layout(), "premise: another layout");
+        let stood = stood(
+            &store,
+            &Standby {
+                vet: &|volume, shard| plan.vet(volume, shard),
+                ..standby(d_host(), d_record(), &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                None
+            },
+            &|_| panic!("an arm that enrolls ahead of the comparison persists D's record"),
+        );
+        assert_eq!(stood.exit, Some(unvetted(&store, &plan, planned)));
+        assert_eq!((stood.periods, &stood.vets), (1, &vec![2]));
+        assert_eq!(stood.calls, two_reads(), "the role read alone");
+        assert_eq!(
+            volume_now(&store),
+            before,
+            "an arm that enrolls ahead of the comparison writes the pair"
+        );
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+    }
+}
+
+#[test]
+fn an_enrolled_standby_whose_plan_differs_from_the_records_ends_ahead_of_its_takeover() {
+    for (plan, planned) in [(lab_plan(), Reach::Shared), (nvme_plan(), Reach::Instance)] {
+        let store = store(shard_record(), marked(with_c()));
+        let (registry, now) = (own_holds(), Cell::new(999));
+        let stood = stood(
+            &store,
+            &Standby {
+                vet: &|volume, shard| plan.vet(volume, shard),
+                ..standby(c_host(), c_record(), &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, Some(unvetted(&store, &plan, planned)));
+        assert_eq!((stood.periods, &stood.vets), (1, &vec![2]));
+        assert_eq!(stood.calls, two_reads(), "the role read alone");
+        assert_eq!(
+            stood.recovery.attempts,
+            Some(0),
+            "an arm that starts the takeover ahead of the comparison counts one attempt"
+        );
+        assert_eq!(shard_now(&store), shard_record(), "no ownership write");
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+    }
+}
+
+fn unvetted(store: &Shared, plan: &Plan, planned: Reach) -> Exit {
+    Exit::Fault(format!("{UNVETTED}: {}", differing(store, plan, planned)))
+}
+
+#[test]
+fn a_vetting_step_that_unwinds_ends_the_wait_unwound_ahead_of_the_enrollment_and_of_the_takeover() {
+    for enrolls in [true, false] {
+        let store = match enrolls {
+            true => store(shard_record(), with_c()),
+            false => store(shard_record(), marked(with_c())),
+        };
+        let (host, local) = match enrolls {
+            true => {
+                fence_page_zero(&store);
+                record_d(&store);
+                (d_host(), d_record())
+            }
+            false => (c_host(), c_record()),
+        };
+        let (before, registry, now) = (volume_now(&store), own_holds(), Cell::new(999));
+        let stood = stood(
+            &store,
+            &Standby {
+                vet: &|_, _| panic!("the vetting step unwinds"),
+                ..standby(host, local, &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                None
+            },
+            &|_| panic!("a step that unwound reaches no enrollment"),
+        );
+        assert_eq!(
+            stood.exit,
+            Some(Exit::Rerun(Rerun::Unwound)),
+            "enrolls {enrolls}: an arm that calls the step outside a boundary lets its unwind leave the wait"
+        );
+        assert_eq!(stood.calls, two_reads(), "enrolls {enrolls}");
+        assert_eq!(stood.recovery.attempts, Some(0), "enrolls {enrolls}");
+        assert_eq!(
+            (volume_now(&store), shard_now(&store)),
+            (before, shard_record()),
+            "enrolls {enrolls}: no write"
+        );
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+    }
+}
+
+#[test]
+fn a_layout_that_changes_behind_the_wait_s_comparison_refuses_the_takeover_ahead_of_its_write() {
+    use crate::failover::report::{RecoveryKind, RecoveryOutcome};
+    let plan = lab_plan();
+    let store = store(shard_record(), marked(with_c()));
+    rewrite_volume(&store, |record| record.layout = plan.layout());
+    let other = crate::failover::records::Layout {
+        units: plan.layout().units + 1,
+        ..plan.layout()
+    };
+    let (registry, now) = (own_holds(), Cell::new(999));
+    let (changing, vetted) = (store.clone(), Cell::new(0_u32));
+    let vet = |volume: &VolumeRecord, shard: &ShardRecord| {
+        let verdict = plan.vet(volume, shard);
+        vetted.set(vetted.get() + 1);
+        if vetted.get() == 1 {
+            assert_eq!(verdict, Ok(()), "premise: the role read fits the plan");
+            rewrite_volume(&changing, |record| record.layout = other);
+        }
+        verdict
+    };
+    let stood = stood(
+        &store,
+        &Standby {
+            vet: &vet,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            stop.store(period == 4, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(
+        stood.vets,
+        [2, 4, 6],
+        "behind the role read, behind the takeover's step-1 reads, and behind the next role read"
+    );
+    let first = [two_reads(), step_one_reads()].concat();
+    assert_eq!(stood.period(1), first, "the takeover issued its two reads");
+    assert!(
+        writes(&stood.calls).is_empty(),
+        "a takeover that compares nothing at its own reads writes the shard record: {:?}",
+        stood.calls
+    );
+    assert_eq!(shard_now(&store), shard_record(), "no ownership write");
+    assert!(commands(&registry).is_empty(), "no device command");
+    let part = stood.recovery;
+    assert_eq!(
+        (part.kind, part.outcome, part.attempts),
+        (
+            Some(RecoveryKind::Takeover),
+            Some(RecoveryOutcome::Refused),
+            Some(1)
+        )
+    );
+    assert_eq!(
+        (part.check, part.next, part.store),
+        (Some(RecoveryCheck::Records), Some(RecoveryNext::Stop), None),
+        "the class of a record of another reach, with no store label"
+    );
+    assert_eq!(stood.period(2), two_reads(), "the next role read alone");
+    assert_eq!(stood.exit, Some(unvetted(&store, &plan, Reach::Shared)));
+    assert_eq!(volume_now(&store).layout, other);
+}
+
+#[test]
+fn a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_write() {
+    for (plan, planned) in [(lab_plan(), Reach::Shared), (nvme_plan(), Reach::Instance)] {
+        let store = store(shard_record(), with_c());
+        fence_owner(&store);
+        let recorder = Recorder::new(&store);
+        let mut taking = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+        let takeover = takeover_of(&store, c_host());
+        let refused = takeover
+            .run_vetted(&mut taking, &stored_c(), &mut card, |_, volume, shard| {
+                plan.vet(volume, shard)
+            })
+            .unwrap_err();
+        let expected = crate::failover::takeover::Refused {
+            check: Check::Unvetted(differing(&store, &plan, planned)),
+            recovery: None,
+        };
+        assert_eq!(refused, expected);
+        assert_eq!(
+            refused.local_check(),
+            Some(true),
+            "the host-local record's check passed ahead of the step"
+        );
+        assert!(matches!(takeover.next(&refused), Next::Stop));
+        assert_eq!(keyed(&recorder), step_one_reads(), "two reads and no write");
+        assert_eq!(shard_now(&store), shard_record(), "no ownership write");
+        assert!(card.log.is_empty(), "no device command");
+        let taken_over = takeover.run(&mut taking, &stored_c(), &mut card);
+        assert!(
+            taken_over.is_ok(),
+            "the same records take over under a step that admits them"
+        );
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    }
 }
 
 #[path = "standby_listing_tests.rs"]

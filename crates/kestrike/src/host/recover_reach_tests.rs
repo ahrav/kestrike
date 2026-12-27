@@ -3209,7 +3209,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         let run = AssertUnwindSafe(|| {
             stand_by(
                 (&gate, &StandbyGate::qualified(), &Source::INITIAL),
-                (&inputs(), &|_| None),
+                (&inputs(), &|_| None, &mut |_, _, _, _| Ok(())),
                 (
                     &mut client(&store),
                     &mut crate::failover::sim::Plane::default(),
