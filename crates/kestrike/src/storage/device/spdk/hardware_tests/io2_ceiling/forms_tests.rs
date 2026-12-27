@@ -41,10 +41,15 @@ const CURED: [(&str, &str); 9] = [
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "serial_admitted(var, &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
     ),
-    // The type of the entry at fio's path is read ahead of its open for data, which runs a device's driver.
+    // The entry at fio's path is pinned and its type read on the pin, ahead of an open for data, which runs a device's driver.
     (
         "let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
-        "if !std::fs::metadata(path).ok()?.is_file() { return None; } let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
+        r#"let mut options = std::fs::OpenOptions::new();
+        let pin = options.read(true).custom_flags(libc::O_PATH).open(path);
+        let pin = pin.ok()?;
+        if !pin.metadata().ok()?.is_file() { return None; }
+        let path = Path::new("/proc/thread-self/fd").join(pin.as_raw_fd().to_string());
+        let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);"#,
     ),
     // The run starts fio's program as root, so no other account may own it or write it.
     (

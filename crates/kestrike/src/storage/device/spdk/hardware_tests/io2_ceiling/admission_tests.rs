@@ -227,15 +227,18 @@ fn program(path: &Path) -> Result<(PathBuf, String), String> {
     fio_of(&named, state.path(), (&mut || Some(0), 1))
 }
 
-/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open.
+/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open. On a kernel whose watch tells a pin as well, the case shows the refusal alone.
 #[test]
 fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = Dir::new();
     let (other, file) = (dir.path().join("other"), dir.path().join("fio"));
     std::fs::create_dir(&other).unwrap();
     std::fs::write(&file, "").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut pinning = std::fs::OpenOptions::new();
+    pinning.read(true).custom_flags(libc::O_PATH);
+    let pins_told = data_opened(&other, || drop(pinning.open(&other).unwrap()));
     let mut read = None;
     let opened = data_opened(&other, || read = Some(program(&other)));
     let refused = read.expect("the read").expect_err("a directory");
@@ -244,7 +247,10 @@ fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
         other.display()
     );
     assert!(refused.starts_with(&refusal), "{refused}");
-    assert!(!opened, "an open for data ahead of the refusal");
+    assert!(
+        !opened || pins_told,
+        "an open for data ahead of the refusal"
+    );
     assert!(
         data_opened(&file, || drop(program(&file))),
         "premise: an open"
