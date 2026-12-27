@@ -52,7 +52,7 @@ impl Sizing {
 fn rest(storage: &ValidatedConfig) -> Option<u64> {
     let marks = storage.volume().maintenance?;
     let slots = (storage.volume().slot_count).checked_sub(marks.min_free_slots)?;
-    let room = storage.placeable_ceiling().checked_sub(marks.low_units)?;
+    let room = (storage.geometry().payload_units()).checked_sub(marks.low_units)?;
     let charges = room.checked_div(storage.largest_geometry().units(0))?;
     Some(u64::try_from(slots).map_or(charges, |slots| slots.min(charges)))
 }

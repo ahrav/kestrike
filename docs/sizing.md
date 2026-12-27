@@ -65,20 +65,19 @@ volume reaches: free space in separate runs holds fewer, and no volume was
 filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
-keeps free runs of that size and makes them by evicting its policy's victims
+keeps one free run, of the longest object that stood at its load or that a
+PUT was refused a run for, and makes it by evicting its policy's victims
 wherever they lie. On a simulated device, on a volume whose units bind,
-objects of one unit under an `object_bytes` of 65,536 or 253,888 held 69 to
-87 percent of the units on average, and a sixth to two thirds at a trough.
-Where the keys bind with room to spare, or every object is of the largest
-size, the count stood.
+objects of one unit under an `object_bytes` of 253,888 held 95 percent of the
+units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,247 | 173,694 | 51,081 | 13,778 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,901 | 236,142 | 63,715 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,639 | 297,830 | 80,361 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,395 | 263,466 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,469 |
+| 4 GiB | 1,834,944 | 434,247 | 173,695 | 51,082 | 13,779 |
+| 16 GiB | 1,831,802 | 1,831,802 | 802,902 | 236,143 | 63,716 |
+| 20 GiB | 1,830,628 | 1,830,628 | 1,012,640 | 297,831 | 80,362 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,396 | 263,467 |
+| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,470 |
 | 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -158,7 +157,8 @@ states a figure for the network traffic of a role.
 
 ## What a client reaches
 
-A client process reaches one owner
+A client process reaches the hosts its one slot lists, an owner and where
+listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
@@ -175,7 +175,7 @@ So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is
 the service's to decide, and the shard number a client declares places no
 key. A zone of N owners is read by at most 2 client processes for each
-owner, each on one owner's share of the keys. A host that reads N owners
+owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
 polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 
@@ -269,8 +269,9 @@ whoever creates a shard needs that figure first.
 
   From the takeover on the shard answers at its standby's address, and so it
   does behind a planned handoff and a drain of its owner's host. A client
-  process names one owner's address, so each client process of the shard
-  reads nothing until the shard returns, the process is started again
+  process whose slot lists the standby reads on there, with what step C1 of
+  RB-handoff states it needs. A client process whose slot lists the owner
+  alone reads nothing until the shard returns, the process is started again
   toward the successor, or a second client process stood ready toward the
   standby; no record prints the successor's address
   ([RB-handoff](runbooks/failover/RB-handoff.md), step C1).
@@ -286,8 +287,8 @@ steps for both.
 
 ## What a zone cannot do
 
-- Serve a service as one cache: a client process reaches one owner, and the
-  service places each key.
+- Serve a service as one cache: a client process reaches the hosts of one
+  shard, and the service places each key.
 - Serve more than 2 client processes from one owner under this plan, so no
   more than 2 hosts read a whole zone.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
@@ -330,7 +331,8 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Filling.** Filled by one client behind the log's opening, an owner of
   1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
-  eviction: 2 changes an object, so 513 PUTs fill a tenure's blocks.
+  eviction, and the two records share a block, so 1,027 PUTs fill a
+  tenure's blocks.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
   gives the reads that each shard adds to a tick of the reconciler. No
   document states a figure for the table's writes.

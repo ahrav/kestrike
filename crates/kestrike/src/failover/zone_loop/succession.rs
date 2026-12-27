@@ -106,10 +106,9 @@ impl Crossing {
 }
 
 pub(super) fn destined(view: &ZoneView, records: &ShardRecords) -> Option<Host> {
-    let Drive::Runs(phase) = drive(view, records)? else {
-        return None;
-    };
-    let (record, layout) = (&records.record, pending(records)?.layout);
+    let record = &records.record;
+    let receipt = pending(records).filter(|receipt| marks(receipt, record).is_ok())?;
+    let (phase, layout) = (receipt.phase, receipt.layout);
     let left = |disk: &DiskEntry| match view.disks.get(&disk.volume) {
         Some(Ok(Some(held))) => left_by_create(held, record.shard, layout),
         _ => false,
@@ -266,12 +265,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let earlier = |(&volume, &since): (&VolumeId, &u64)| (since < self.ticks).then_some(volume);
         view.dropped = self.omitted.iter().filter_map(earlier).collect();
-        let picks = |records| {
-            let phase = match drive(view, records) {
-                Some(Drive::Runs(phase)) => Some(phase),
-                _ => None,
+        let picks = |records: &ShardRecords| {
+            let issued = |receipt: &&Receipt| {
+                receipt.phase == Phase::Issued && marks(receipt, &records.record).is_ok()
             };
-            matches!(phase, Some(Phase::Open | Phase::Issued))
+            pending(records).filter(issued).is_some()
+                || drive(view, records) == Some(Drive::Runs(Phase::Open))
         };
         let read = || view.shards.iter().filter_map(read_of);
         let actives: BTreeMap<Shard, VolumeId> = (read().filter(single))

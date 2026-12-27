@@ -57,7 +57,7 @@ use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
+    ENDINGS_6, ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -80,16 +80,34 @@ const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
 pub const READS: (u16, u16) = (10, 12);
 
-const fn status_len(version: u16) -> usize {
-    let fixed = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8;
+type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
+
+const fn status_form(version: u16) -> Option<(usize, usize, EntryDecoder, bool)> {
     match version {
-        10 => fixed + ENTRY_9,
-        11 => fixed + ENTRY_10,
-        _ => fixed + ENTRY_11 + 8,
+        10 => Some((ENTRY_9, ENDINGS_6, entry::<ENTRY_9>, false)),
+        11 => Some((ENTRY_10, ENDINGS.len(), entry::<ENTRY_10>, false)),
+        12 => Some((ENTRY_11, ENDINGS.len(), entry::<ENTRY_11>, true)),
+        _ => None,
     }
 }
 
-const ENDINGS_6: usize = 8;
+const fn status_len(version: u16) -> usize {
+    let Some((entry, _, _, counts_frames)) = status_form(version) else {
+        panic!("a version the link reads");
+    };
+    let frames = if counts_frames { 8 } else { 0 };
+    HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + entry + frames
+}
+
+const _: () = {
+    let mut version = READS.0;
+    while version <= READS.1 {
+        assert!(status_form(version).is_some());
+        version += 1;
+    }
+    assert!(status_form(READS.0 - 1).is_none() && status_form(READS.1 + 1).is_none());
+};
+
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -461,6 +479,9 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
+    if status.entry.is_some_and(|entry| entry.ended_exit.is_some()) {
+        return Err(LinkError::Field);
+    }
     let mut out = header(out, STATUS_LEN, Kind::Status, VERSION)?;
     let present = [
         (status.tenure.is_some(), TENURE),
@@ -501,7 +522,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
 ///
 /// `Length` when `out` is shorter than the message's layout.
 pub fn encode(message: &Inbound, version: u16, out: &mut [u8]) -> Result<usize, LinkError> {
-    if !(READS.0..=READS.1).contains(&version) {
+    if status_form(version).is_none() {
         return Err(LinkError::Version);
     }
     match message {
@@ -532,13 +553,13 @@ pub fn encode(message: &Inbound, version: u16, out: &mut [u8]) -> Result<usize, 
 pub fn version_of(bytes: &[u8]) -> Result<u16, LinkError> {
     let head = bytes.first_chunk::<2>().ok_or(LinkError::Length)?;
     let version = u16::from_be_bytes(*head);
-    match (READS.0..=READS.1).contains(&version) {
-        true => Ok(version),
-        false => Err(LinkError::Version),
+    match status_form(version) {
+        Some(_) => Ok(version),
+        None => Err(LinkError::Version),
     }
 }
 
-fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
+fn expected(bytes: &[u8]) -> Result<(Kind, u16, usize), LinkError> {
     if bytes.len() < HEADER {
         return Err(LinkError::Length);
     }
@@ -563,7 +584,7 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
             HEADER + 2 + count
         }
     };
-    Ok((kind, len))
+    Ok((kind, version, len))
 }
 
 /// Decodes one link message. The codec checks the layout only: the caller admits link messages from its paired
@@ -575,7 +596,7 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
 /// `Length` for a length outside the kind's layout, `Version`, `Kind`, `Field` for a byte outside its encoding,
 /// and `Entry` for a status entry its codec refuses.
 pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
-    let (kind, len) = expected(bytes)?;
+    let (kind, version, len) = expected(bytes)?;
     #[cfg(test)]
     let bytes = match tests::trailing() {
         true => bytes.get(..len).ok_or(LinkError::Length)?,
@@ -586,7 +607,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
     }
     let mut body = In { bytes, at: HEADER };
     match kind {
-        Kind::Status => status(&mut body).map(|status| Message::Status(Box::new(status))),
+        Kind::Status => status(&mut body, version).map(|status| Message::Status(Box::new(status))),
         Kind::Nominate => {
             let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
             let target = body.target(true)?.ok_or(LinkError::Field)?;
@@ -611,12 +632,9 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
     }
 }
 
-fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
-    let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
-    let endings = match version {
-        10 => &ENDINGS[..ENDINGS_6],
-        _ => &ENDINGS[..],
-    };
+fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
+    let (_, endings, entry, counts_frames) = status_form(version).ok_or(LinkError::Version)?;
+    let endings = &ENDINGS[..endings];
     let phase = usize::from(body.u8())
         .checked_sub(1)
         .and_then(|i| PHASES.get(i))
@@ -648,11 +666,10 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
     let sampled_us = body.optional(presence & SAMPLED != 0)?;
-    let present = presence & ENTRY != 0;
-    let (entry, other_version_frames) = match version {
-        10 => (entry::<ENTRY_9>(body, present)?, 0),
-        11 => (entry::<ENTRY_10>(body, present)?, 0),
-        _ => (entry::<ENTRY_11>(body, present)?, body.u64()),
+    let entry = entry(body, presence & ENTRY != 0)?;
+    let other_version_frames = match counts_frames {
+        true => body.u64(),
+        false => 0,
     };
     Ok(Status {
         shard,
@@ -702,13 +719,14 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 /// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
-/// slots under one lock. The final status of a bring-up held on a warm load that ended `collided` or
-/// `metadata-failed`, which the agent gives no status row ([`Agent::unrefused_hold`]), waits in the second, so its
-/// publication replaces no untaken status of the first, where every other status waits and a publication replaces
-/// an untaken one. A take gives the first slot's status ahead of the second's, so two takes in one turn give the
-/// agent a status of the incarnation and then its final status. A publication into the first slot discards a
-/// final status of an earlier incarnation that waits in the second, as it replaced that status in a cell of one
-/// slot: the agent would drop it behind the later status (INCARNATION-ORDER in [`agent`](super::agent)).
+/// slots under one lock. A final status that follows its incarnation's statuses ([`Agent::follows`]) waits in the
+/// second: that of a restart refused at a named check or in its lineage arm, and that of a bring-up held on a warm
+/// load that ended `collided` or `metadata-failed`. Publishing to the second slot preserves any untaken status in
+/// the first slot. Every other status waits in the first slot, where a publication replaces an untaken one. A take
+/// gives the first slot's status ahead of the second's, so two takes in one turn give the agent a status of the
+/// incarnation and then its final status. Publishing to the first slot discards an earlier incarnation's pending
+/// final status from the second slot because the agent drops that final status if it arrives after the later
+/// status (INCARNATION-ORDER in [`agent`](super::agent)).
 #[derive(Debug, Default)]
 pub struct StatusCell {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
@@ -721,7 +739,7 @@ impl StatusCell {
     /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
     /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
-        let last = Agent::unrefused_hold(&status);
+        let last = Agent::follows(&status);
         let Some(mut slots) = try_hold(&self.slots) else {
             return false;
         };

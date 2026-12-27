@@ -91,9 +91,8 @@
 //! K4 starts from REUSE (`storage` module documentation; obligation record
 //! `mc-event-derived-return-oracle`): an extent returns to the allocator only
 //! after service observes its slot's count at zero. Its histories run over
-//! the two-slot storage, where any held unit leaves the placeable units below
-//! the low watermark: the owner's maintenance evicts the resident, or the
-//! first replacement's publication replaces it.
+//! the two-slot storage, where the owner's maintenance evicts the resident or the
+//! first replacement's publication displaces it.
 //! `k4-reserve-beside-held-slots` publishes a
 //! replacement under its publisher's lease, fills a second replacement, and
 //! reserves a fill of a second key while the lease holds one slot and the
@@ -1326,7 +1325,10 @@ fn reserve_beside_held(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 fn reserve_with_room(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match reserve_other(world, now) {
         Claim::Granted => mark(world, ROOM_GRANTED),
-        Claim::NoSpace | Claim::NoRecord => STAY,
+        Claim::NoSpace | Claim::NoRecord => {
+            rest(world, now);
+            STAY
+        }
         Claim::Other => unformed(world, ROOM_GRANTED),
     }
 }
@@ -1351,7 +1353,7 @@ const K4_BESIDE: [Step; 10] = joined(
     joined::<2, 4, 6>(
         K4_LEASED,
         [
-            step("fill-second", always, fill_second),
+            step("fill-second", rested, fill_second),
             step("reserve-beside-held", always, reserve_beside_held),
             step("incumbent-get", active_put, fresh_get),
             step("incumbent-read", fresh_decided, fresh_exact_b),
@@ -1364,8 +1366,8 @@ const K4_ROOM: [Step; 10] = joined(
     joined::<2, 4, 6>(
         K4_LEASED,
         [
-            step("reserve-with-room", always, reserve_with_room),
-            step("fill-second", always, fill_second),
+            step("reserve-with-room", rested, reserve_with_room),
+            step("fill-second", rested, fill_second),
             step("incumbent-get", active_put, fresh_get),
             step("incumbent-read", fresh_decided, fresh_exact_b),
         ],
@@ -1378,7 +1380,10 @@ const K4_ROOM: [Step; 10] = joined(
 /// pending, repeats the step; every other answer goes to that judgment.
 fn reserve_judged_with_room(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match reserve_other(world, now) {
-        Claim::NoSpace => STAY,
+        Claim::NoSpace => {
+            rest(world, now);
+            STAY
+        }
         claim => judge_beside_held(world, claim),
     }
 }
@@ -1386,7 +1391,7 @@ fn reserve_judged_with_room(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 const K4_ROOM_JUDGED: [Step; 10] = replaced(
     K4_ROOM,
     "reserve-with-room",
-    step("reserve-judged-with-room", always, reserve_judged_with_room),
+    step("reserve-judged-with-room", rested, reserve_judged_with_room),
 );
 
 /// Registers the history's reader, which a closed storage refuses.
