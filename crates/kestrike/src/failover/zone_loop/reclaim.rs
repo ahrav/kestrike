@@ -1844,12 +1844,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         else {
             return;
         };
-        let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
-            .map(|entry| Peer {
-                host: entry.host,
-                instance: entry.instance,
-            })
-            .collect();
+        let peers = tick.view.directory.peers();
         let stated = stated(&tick.view.hosts);
         let restaged = (self.reconciler).witness(gate, shard, target, spare, &peers, &stated);
         let witness = match restaged.map_err(crate::failover::reconcile::Unwitnessed::error) {
