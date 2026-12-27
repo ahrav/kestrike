@@ -946,7 +946,7 @@ fn request(pk: &str) -> String {
         "--key",
         &key,
         "--query",
-        "[ConsumedCapacity.TableName, Item.ver.N, Item.val.B, Item.wid.B]",
+        "[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]",
         "--output",
         "text",
     ]
@@ -957,15 +957,14 @@ fn request(pk: &str) -> String {
 
 const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
 
-const VALID: &str =
-    "printf 't\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
+const VALID: &str = "printf 't\\tshard#7\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
 /// The stand-in `aws` uses this reply when the requested key is absent from `t`.
-const ABSENT: &str = "printf 't\\tNone\\tNone\\tNone\\n'";
+const ABSENT: &str = "printf 't\\tNone\\tNone\\tNone\\tNone\\n'";
 
 /// The stand-in `aws` uses this reply for an item at version `ver`.
 fn versioned(ver: &str) -> String {
-    format!("printf 't\\t{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'")
+    format!("printf 't\\tshard#7\\t{ver}\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'")
 }
 
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
@@ -1060,7 +1059,8 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let record = shard_record().encode();
     let fields = text(&decode(&["shard#7"], &record).stdout);
     let decoded = |ver: &str| format!("ver: {ver}\n{fields}");
-    let wid = |wid: &str| format!("printf 't\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
+    let keyed = "printf 't\\tshard#7";
+    let wid = |wid: &str| format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{wid}\\n'");
     let unreadable = |reply: &str| {
         (
             "",
@@ -1103,7 +1103,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         (
             "",
             "shard#7",
-            format!("printf 't\\t5\\tAAAA{WID}\\n'"),
+            format!("{keyed}\\t5\\tAAAA{WID}\\n'"),
             1,
             "ver: 5\nval: AAAA\n".to_owned(),
         ),
@@ -1203,24 +1203,33 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     for reply in [
         format!("{VALID}; echo"),
         format!("{VALID}; echo 5"),
-        format!("printf 't\\t5\\t\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
-        format!("printf 't\\t\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
-        format!("printf 't\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}'"),
-        format!("printf 't\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '!!{WID}\\n'"),
-        format!("printf 't\\t5\\tA'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
-        format!("printf 't\\t5\\t{WID}\\n'"),
-        format!("printf 't\\t5\\tNone{WID}\\n'"),
-        format!("printf 't\\t0\\tAAAA{WID}\\n'"),
-        format!("printf 't\\t05\\tAAAA{WID}\\n'"),
-        format!("printf 't\\t18446744073709551616\\tAAAA{WID}\\n'"),
-        format!("printf 't\\t100000000000000000000\\tAAAA{WID}\\n'"),
-        format!("printf 't\\t5\\t!!!!{WID}\\n'"),
-        format!("printf 't\\tNone\\tAAAA{WID}\\n'"),
-        "printf 't\\tNone\\tNone\\n'".to_owned(),
-        "printf 't\\tNone\\tNone\\tNone\\tNone\\n'".to_owned(),
-        format!("printf 't\\tx5\\tAAAA{WID}\\n'"),
-        format!("printf 't\\t\u{661}\u{662}\\tAAAA{WID}\\n'"),
-        "printf 't\\t5\\t'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
+        format!("{keyed}\\t5\\t\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("{keyed}\\t\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '{WID}'"),
+        format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '!!{WID}\\n'"),
+        format!("{keyed}\\t5\\tA'; base64 -w0 < \"$RECORD\"; printf '{WID}\\n'"),
+        format!("{keyed}\\t5\\t{WID}\\n'"),
+        format!("{keyed}\\t5\\tNone{WID}\\n'"),
+        format!("{keyed}\\t0\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t05\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t18446744073709551616\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t100000000000000000000\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t5\\t!!!!{WID}\\n'"),
+        format!("{keyed}\\tNone\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\tNone\\tNone\\tNone\\n'"),
+        format!("{keyed}\\tNone\\tNone\\n'"),
+        format!("{keyed}\\tNone\\tNone\\tNone\\tNone\\n'"),
+        format!("{keyed}\\n'"),
+        "printf 't\\tNone\\tNone\\tNone\\n'".to_owned(),
+        "printf 't\\tNone\\tNone\\tNone\\tNone\\tNone\\n'".to_owned(),
+        VALID.replacen("shard#7", "shard#9", 1),
+        VALID.replacen("shard#7", "shard#77", 1),
+        VALID.replacen("shard#7", "shard#", 1),
+        VALID.replacen("shard#7", "None", 1),
+        VALID.replacen("shard#7\\t", "", 1),
+        format!("{keyed}\\tx5\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t\u{661}\u{662}\\tAAAA{WID}\\n'"),
+        format!("{keyed}\\t5\\t'; base64 -w0 < \"$RECORD\"; echo"),
         wid("\\tNone"),
         wid("\\t"),
         wid("\\tAAAAAAAAAAAAAAAAAAAA"),
@@ -1232,7 +1241,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     }
     // The reader requires an exact `t` first field followed by item fields.
     for reply in [
-        "printf 'None\\tNone\\tNone\\tNone\\n'".to_owned(),
+        "printf 'None\\tNone\\tNone\\tNone\\tNone\\n'".to_owned(),
         "echo None".to_owned(),
         "true".to_owned(),
         VALID.replacen("t\\t", "None\\t", 1),
@@ -1256,7 +1265,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         cases.push((
             prefix,
             "shard#7",
-            format!("printf 't\\t\u{661}\u{662}\\tAAAA{WID}\\n'"),
+            format!("{keyed}\\t\u{661}\u{662}\\tAAAA{WID}\\n'"),
             2,
             "item unreadable\n".to_owned(),
         ));
@@ -1400,6 +1409,27 @@ fn readme_s_store_read_prints_no_item_for_a_reply_of_the_table_alone() {
             (2, "no item: shard#7\n".to_owned()),
         ),
         ("an empty body", String::new(), unreadable.clone()),
+        (
+            "an item with its key alone",
+            format!("{{\"Item\":{{\"pk\":{{\"S\":\"shard#7\"}}}},{CAPACITY}}}"),
+            unreadable.clone(),
+        ),
+        (
+            "an item whose three attributes carry another type",
+            item.replacen("\"N\"", "\"S\"", 1)
+                .replacen("\"B\"", "\"S\"", 2),
+            unreadable.clone(),
+        ),
+        (
+            "the item under another key",
+            item.replacen("shard#7", "shard#9", 1),
+            unreadable.clone(),
+        ),
+        (
+            "the item with no key",
+            item.replacen("\"pk\":{\"S\":\"shard#7\"},", "", 1),
+            unreadable.clone(),
+        ),
         (
             "the item's reply cut short",
             item[..item.len() / 2].to_owned(),
