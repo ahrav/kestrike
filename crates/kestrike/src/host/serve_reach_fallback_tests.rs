@@ -672,12 +672,10 @@ fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replaceme
 
 #[test]
 fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_cold() {
-    let rows = [
-        (false, "LoadRefusal::StaleWrite cause=Limit"),
-        (true, "LoadRefusal::Unrestorable cause=Limit"),
-    ];
-    for (several_extents, reason) in rows {
-        let (store, media) = crate::host::fallback::tests::limit_volume(several_extents);
+    let rows = crate::host::fallback::tests::LIMIT_ROWS;
+    for (at, (volume, reason)) in rows.into_iter().enumerate() {
+        let reason = &format!("row {at}: {reason}")[..];
+        let (store, media) = volume();
         let world = World::over(store);
         assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
         let gate = HostGate::qualified();
@@ -685,7 +683,8 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         labeled(&world, committed(id));
         let before = shard_now(&world.store).1;
         let fallen = incarnation((&world, &media), |owner, exit, _, _, given| {
-            assert_eq!(owner.open_reason().to_string(), reason);
+            let opened = owner.open_reason().to_string();
+            assert_eq!(format!("row {at}: {opened}"), reason);
             let at = commits(&world.store);
             let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store), given);
             assert_eq!(commits(&world.store), at + 1, "{reason}");
