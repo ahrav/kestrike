@@ -19368,7 +19368,7 @@ enum Cut {
 /// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
 /// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
 /// shards: with those histories the checkpoint rule fails the report ahead of the witnesses. An impairment
-/// scenario's cut removes the stalled shard's row, and the stall rule (`hosts::MOVED_TWICE`) fails the report
+/// scenario's cut removes the stalled shard's row, so the missing-row rule (`hosts::UNROWED`) fails the report
 /// before and after the settled rows are cut.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {

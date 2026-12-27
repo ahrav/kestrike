@@ -547,7 +547,7 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`,
-`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
+`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `moved`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,
@@ -575,7 +575,10 @@ every other row. `unit_holders` lists the shard and host of each unit the
 tick's admission counted against `enroll_inflight_max`
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both
 members). A document carries `limit` and
-`unit_holders` from `"format": 9` on. `status.json` prints variant names
+`unit_holders` from `"format": 9` on. A row's `moved` is `null`, or, while the loop holds the
+shard as moved and unserved, the `count` of owner changes the loop counts for it and the loop time `last_us` of
+the last one (the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)); a document
+carries `moved` from `"format": 10` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -1174,6 +1177,7 @@ step that needs one stops.
 | `{wc_manifest}`, `{bind_checkout}`, `{client_unit}`, `{lock_units}`, `{namespace_units}` | On the same host: the write-combining manifest (`--wc-manifest`), the checkout that holds the commit `kestrike-bind` was built from, a client's unit where the operator file names one, the units that start a process that takes the owner lock of `{bind_state_dir}`, and the units that start the owner of that directory, a hosted client or another process that opens the namespace of `{volume_id}`. | site |
 | `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
+| `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
 | `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` at or above the fit of four checks and three waits for the largest process table of its hosts, which the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
@@ -1504,14 +1508,19 @@ plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
 gated steps take a gate (`StandbyGate`, `OperatorRelease`) that test builds
 construct; a lab build under the lab cfg `kestrike_lab`, which no shipped
-binary is, constructs a `StandbyGate` as well. Eight of its write steps take no
-gate (`Reconciler::provision_first`, `create_shard`,
+binary is, constructs a `StandbyGate` as well. Nine of its write steps take no
+gate (`Reconciler::create_first`, `provision_first`, `create_shard`,
 `provision`, `record_attach`, `record_attach_bound`, `add_spare`, `retire`
 and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
-gated step that is the change that opens the production gate. Seven of the eight
+gated step that is the change that opens the production gate. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
-separate inputs. `provision_first` names the shard on a volume record it
+separate inputs. `create_first`, the act that creates a shard's first records,
+takes both in the shard record it is given: it creates the volume's record
+through `provision_first`, then the coverage pages and the shard record, last,
+through `create_shard`, and where its volume create meets a record it returns
+`VolumeRecorded` with the volume's name and writes nothing. `provision_first`
+names the shard on a volume record it
 creates, on an absent record alone. `provision` names the shard on a record
 it creates and, on shared reach, on a stored record that names no shard and
 equals the record it creates in every other field. Five act on a volume that
@@ -1523,7 +1532,8 @@ and for a volume its shard record names in no role, and
 `provision_first` for that shard and volume. For a step that
 drives one of the seven it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
-or not it opens a gate.
+or not it opens a gate. A caller of `create_first` is such a caller of
+`provision_first` and of `create_shard`.
 [RB-activation](RB-activation.md) lists the conditions each of those changes
 must meet, and its
 [step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)

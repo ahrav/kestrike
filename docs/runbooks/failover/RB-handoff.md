@@ -3,16 +3,16 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 74 |
+| Revision | 76 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
-| Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
+| Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4); each client process of the shard has a holder for step C1, or a second client process of the same service stands ready toward the standby (step C1); that holder has read each of step C1's five needs for that standby ahead of step 2, since the transfer write cannot be taken back and a client line that the standby's files lack takes a restart of that process: ahead of step 2 it is a waiting standby, and behind the transfer it is the shard's one owner. |
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
-| Execution ownership | `{oncall}` executes. |
+| Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
 | Verification | For a confirmed non-enqueue at step 2: the enqueue result (readback: `TBD - BLOCKS EXECUTION`) is recorded as `Closed` or `Full` against the request's id, with no decision to record. For a handoff refused by the gate at step 2: the decision and its reason are recorded beside a read of the shard record issued after the refusal, which names the owner at step 1's `(g, E)` or another tenure that no write of this procedure made, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner at `E + 2` or above and the target's entry reads `serving` at the record's tenure; the former owner's exit reads `exited`, or the former owner keeps reporting `withdrawn` or `waiting` and that status is recorded, or its reports stopped and the missing exit is recorded: the record and the target's entry verify the service, whatever the former owner reports. The gate verifies that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` under the action's id in an entry for its shard whose `entries.withdrawal` read `planned` when the gate read the report as fresh, one tick of the gate read the record at exactly `E + 2` with the target's entry at that tenure reporting `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`, and a new standby is enrolled, with the shard row `Protected`, the target's entry counts a served read and `{wave_window_us}` has passed since the admission (step 4 lists every condition); until then the action keeps its slot, and an action whose gate holds neither reading is released by an approved `Abandon` alone, whose target proof reads `TBD - BLOCKS EXECUTION` while the former owner's host is live ([RB-wave](RB-wave.md) step 7). The gate checks that the entry with the matching exit gives `planned` as its withdrawal cause, not that the former owner submitted its transfer write or that the write moved the record, so the release alone certifies neither a recovery expectation on the handoff nor an exact membership. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. For a drained host: no shard record names it owner, and no record names it standby where step 5's check 5 named another host or none; a drain in which it gained such a role is recorded as open, with the gained role and the acknowledged escalation. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a bound of the owner's tenure and not this procedure: an owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold (ROLL-START in `host/duties_roll.rs`), and an owner whose duties hold no capture policy or no roll cap starts none ([RB-route-deploy](RB-route-deploy.md)). |
@@ -45,7 +45,13 @@
   that answered at or behind that survey, with a report, with the same report again or with no publication.
   The present tenure is the transfer's, the new owner at `E + 1`, until a survey reads the target's bump to
   `E + 2`, and the bump's from then on. The planner dates a former owner against that survey also where the
-  shard's exposure clock stood open ahead of the transfer.
+  shard's exposure clock stood open ahead of the transfer. The transfer is a change of the record's owner that
+  the loop counts (MOVE-BOUND in `failover/zone_loop/plan.rs`): until a survey reads the target's served tenure,
+  or 3,600 s pass, the planner ranks the former owner behind every host that did not own the shard. It names
+  the former owner where no such host has room. It names it also where a hold, the silent share or the full
+  start window of the tick stops the new attach of the host that rank gives and admits the former owner, whose
+  attach is live or, under the share or the window, whose start the window already holds (`chooses` in
+  `Zone::admit`).
   So a former
   owner whose agent sealed a report since the record's last change of owner or attempt is counted on the
   first survey that reads that change where the loop accepts the
@@ -658,6 +664,81 @@
   report that named the action's id or its retry's, or the shard-record read at the later tenure. Behind the escalation past the progress bound it holds the
   `gate` pair as read, or that it was not read.
 
+### Step C1: Start the shard's clients toward the target
+
+- **Effect:** REVERSIBLE
+- **Precondition:** a read of the shard record issued behind the withdrawal that step 3 watched names the
+  target owner. The target is another owner process, on another host, and answers at the address of its own
+  network interface. A client process names
+  one owner: its configuration holds one peer and one slot, and a process takes one start
+  ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)).
+  So from the withdrawal on, each client process that names the former owner reads nothing of the shard,
+  whatever the target serves. Three things end that: this step's start of the process toward the target; a
+  second client process of the same service that stood ready toward the target ahead of the handoff (Expected
+  invariant); or the shard's return to the former owner (Rollback or roll-forward). Behind a takeover no
+  step 3 ran: this step then opens on a read of the shard record that names the new owner, beside a shard row
+  in `status.json` that reads the class `Served`. The admission, the Timeout and the release of step 4 do not
+  apply, and the generation is the record's own.
+- **Target proof:** the shard record names the target owner at the admitted generation, and each process this
+  step starts is a client of the moved shard: its unit's `--shard` is the record's shard and its `--peer` is
+  the former owner's address ([a client host](../../client-host.md#the-unit)). The former owner's address,
+  to hold the word against: `TBD - BLOCKS EXECUTION`, as need 1 states. The list of a shard's client
+  hosts: `TBD - BLOCKS EXECUTION`. No record, host report or field of `status.json` names a client.
+- **Action:** `TBD - BLOCKS EXECUTION`. On each client host of the shard the client's unit is stopped and
+  started with the target's values in its words. The start needs five things:
+  1. The target's address, for `--peer`: `TBD - BLOCKS EXECUTION`. The shard record names the target by its
+     fleet host number, and `{directory_file}` lists a host's `instance`, `zone`, `partition`, `color` and
+     `state`. No record, host report, field of `status.json` or command prints the address of an owner
+     process's network interface.
+  2. The target's base port, for the port of `--peer`: the `port` line of the target owner's configuration
+     file, on the target's host.
+  3. The target's endpoint identifier, for `--endpoint`: the `endpoint` line of the same file.
+  4. A next hop for the target's address in the client host's `mappings` file. A client's bind writes that
+     file from its `--peer` words, and a start whose peer has no next hop there fails. A bind takes more
+     than one `--peer`, and a start looks up its own peer's hop alone: a bind made ahead of the host's first
+     client start in the boot can record the standby's hop beside the owner's, and the start of this step
+     then needs no further bind. A bind that leaves one hop unresolved is refused whole, and the run that
+     shows a bind of both addresses and a start over its file reads `TBD - BLOCKS EXECUTION`. On a host where a
+     hosted client ran in the present boot a bind waits on the Entry conditions of
+     [RB-bind-volume](RB-bind-volume.md): each such client leaves its stop unresolved there, and the owner of
+     that runbook's escalation lifts the bar. The bind for this start: `TBD - BLOCKS EXECUTION`.
+  5. The client's own lines in the target's files: a `client.<n>` line of the target owner's configuration
+     file with the client's principal and address, and the principal's key in the key file that
+     configuration names. The target reads both at its start alone, so a line added later takes a restart of
+     the target. That start looks up a next hop for each client's address in the target's own `mappings`
+     file, as a client's start does for its peer, so a client address that the target's bind did not record
+     takes a bind of the target's host ([RB-bind-volume](RB-bind-volume.md)) beside the restart. The read
+     that shows them: `TBD - BLOCKS EXECUTION`.
+- **Expected invariant:** each started client's endpoint row counts a new activating READY, whose shard is the
+  record's and whose tenure is the target's, and a get of a stored key ends `Complete`. A unit over
+  `kestrike-client` prints no endpoint row, and its `READY` line shows its dataplane alone: its word `get`
+  shows the read, where the fill set stands at the target. Its word `miss` completes no read and raises no
+  count. That completed read is
+  the one step 4's condition 4 waits on: the target's `entries.served` counts the reads of its tenure that
+  completed, and `grade` in `failover/rollout/grade.rs` grades no transfer healthy while the count stands at 0. A
+  second client process that stood ready toward the target needs no start here. The hosted configuration
+  takes it as one more process with one peer, on a network interface, an arena and a CPU of its own. The
+  target's files name that process's own address, as need 5 states for a started one. With no
+  session its requests end `OwnerUnavailable`, and it serves the shard from the target's first READY. It
+  holds for this one move: the shard's next standby is another host at another address.
+- **Timeout:** `{wave_progress_us}` from the admission of the handoff's action, shared with step 4.
+- **Deviation:** no holder, or one of the five things is missing: the clients stay at the former owner and
+  the target completes no read. The action then stays unreleased, past `{wave_progress_us}` the gate halts
+  `progress-unverified`, and it then refuses every handoff of the zone `halted` (step 3's Deviation states the
+  `Abandon` and the `Resume` that end it). Escalate to `{escalation_owner}` with the record and the clients'
+  words. A client the target does not admit, for its address, its principal or its endpoint identifier, opens
+  no session, and with no session its requests end `OwnerUnavailable`. A target that has not come up, or
+  that holds, gives the same ending: read the shard's row for the class `Served` ahead of a second start.
+- **Retry or reconcile:** a start refused for its words or its mappings changed nothing at the target; read
+  the refusal's line ([a client host](../../client-host.md#the-days-lines)) before a second start.
+- **Rollback or roll-forward:** a second handoff returns the shard to the former owner once enrollment names
+  it standby (step 4), and each client that still names the former owner then reads the shard again. A drained
+  or retired former owner takes no shard back, so behind step 5 and behind
+  [RB-host-replacement](RB-host-replacement.md) only a client's start or a second client process ends the
+  state.
+- **Evidence:** each client unit's words before and after, its `READY` line with its `run`, and the first get
+  that ended `Complete` at the target, in `{evidence_store}`.
+
 ### Step 4: Verify the target serves
 
 - **Effect:** READ-ONLY
@@ -669,7 +750,8 @@
   no fault can leave no report of the former owner showing the exit `withdrawn`, `waiting` or `exited` for this
   shard under this handoff's operation id beside `entries.withdrawal` `planned`; a missing exit is by itself
   no sign of a fault, but the action never verifies unless the gate reads that pair (condition 2), and it keeps its
-  handoff slot until an approved `Abandon` ([RB-wave](RB-wave.md) step 7).
+  handoff slot until an approved `Abandon` ([RB-wave](RB-wave.md) step 7). Step C1 was taken for the shard's
+  clients, or a second client process stood ready for each.
 - **Target proof:** the shard record names the target owner.
 - **Action:** read the target's entry: `entries.recovery.outcome` `completed`, `entries.serving` `serving`,
   `entries.served` above 0, the record at `E + 2` or above and the entry's `entries.tenure` `(g, a)` at the record's
@@ -798,6 +880,10 @@
   shard row reads `overdue` once its exposure is past `standby_target_us`, 600 s unless `{config}` sets it; that
   bound is no bound of the gate.
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
+  The shard record names the target owner and the target's entry does not read `serving`, with or without that
+  refusal: read the shard record and the record of its active volume, and where the volume's record names
+  another shard follow [its branch](#an-active-volume-whose-record-names-another-shard). A record that cannot
+  be read or decoded is unknown, and no clean pair.
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
@@ -822,7 +908,19 @@
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
   `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}` from its admission, escalate as for the takeover without waiting for `progress-unverified`.
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** a second handoff once enrollment names the former owner standby.
+- **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby
+  and the gate admits the action. Enrollment alone gives neither. Until a survey reads the target's served tenure,
+  or 3,600 s pass, the planner ranks the former owner behind every host that did not own the shard, so the
+  standby it names is another host wherever one has room. Where the record names another host standby, no handoff
+  returns the shard to the former owner while that standby stays named, and the step rolls forward on the
+  target's service. The gate refuses a handoff beside an unreleased action
+  on the same host, target or shard, and one whose present owner's entry does not read serving with nothing
+  withheld and no refusal (`owner-not-serving`; `beside` and `usable` in `failover/rollout/gate.rs`). A second
+  handoff that the loop counts within 3,600 s of the first, with no served tenure of the target read between
+  the two, is the shard's second counted change: the loop then names no standby for the shard's standby need
+  and its row reads `MoveBound`, until a survey reads a served tenure or 3,600 s pass behind that handoff,
+  whichever comes first (`moved-unserved` in [RB-route-standby-capacity](RB-route-standby-capacity.md)). A loop
+  that started between the two handoffs holds no count of the first.
 - **Evidence:** four records, kept apart: the current owner and tenure, as the shard record names them; the
   service on that owner, as this step's Action reads the target's entry; the disposition of the gate's handoff
   slot, held while the gate's action list shows the action, or its retry under the derived id (step 3),
@@ -899,7 +997,9 @@
   named another host or none is a role gained across the edit (Expected invariant): record it and escalate to
   `{escalation_owner}`. No step sheds it (`TBD - BLOCKS EXECUTION`, as Retry or reconcile states), so the drain is
   not complete while that record names the host standby. Hand off each shard the host owns, one at a time, with
-  steps 1 to 4; wait for the moved shard's new standby (its row `Protected`) and for the release of the moved
+  steps 1 to 4, step C1 among them: a drained host takes no shard back, so each client process of a moved shard
+  is started toward its target, or a second client process stood ready toward it; wait for the moved shard's
+  new standby (its row `Protected`) and for the release of the moved
   shard's action, which needs every condition of step 4, before the next handoff from the host: the gate refuses
   that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier
   handoff's admission.
@@ -963,10 +1063,75 @@
 
 The owner's volume check of the target and the transfer write are two requests, so a transfer can commit naming
 a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `host/lane.rs`). The named owner's
-restart then refuses `Local::Ended` and parks, and publishes no status (an owner's ruling for this feature; no
-production caller of `Status::parked` exists on this tree to show it). The zone counts `need-fresh` and `owner-attach-ended`
+restart then refuses `Local::Ended` and parks, and the park publishes nothing behind the `Starting` status of its
+incarnation (an owner's ruling for this feature; no
+shipped binary runs `incarnate` of `host/incarnation.rs` on this tree to show it). One case differs, an active
+volume whose record names another shard:
+[its branch below](#an-active-volume-whose-record-names-another-shard) states it.
+The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
-host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
-unreported past `RESTART_GRACE_US` and the bit turns false (HOST-HEALTH in `host/agent.rs`). The standbys of
+host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
+once its receipt of that `Starting` status is older than `RESTART_GRACE_US` (where the agent holds no status
+of the volume, the same grace counts from the first sync in the role's current run of mentions), and the bit
+turns false (HOST-HEALTH in `host/agent.rs`). The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
 standby-capacity routes read the two rows.
+
+### An active volume whose record names another shard
+
+This branch holds where the record of the shard's active volume names another shard while the shard record
+names the parked process's host owner and that volume active: the two records contradict each other
+(`VolumeMismatch::ForeignShard` of `volume_state` in `failover/flip.rs`). Its reads and its act hold for every
+owner's process over such a pair of records, and its consequences are stated for a transfer's target. These
+differ from the paragraph above:
+
+- A target whose role read returned the two records so reads the retired role: it runs no restart and refuses
+  no `Local::Ended`, and its park takes a parked status with no entry from its start. A park that began with
+  no status takes one at its own first role read, where that read returns the two records so (ONE-EXIT in
+  `host/incarnation.rs`). Where neither read does, as for a name that lands behind the park's first role
+  read, the park takes none and publishes nothing, and the health bit follows
+  [the rule of a park that publishes nothing](RB-blocker.md#what-the-code-does).
+- The agent sets that parked status, which holds no entry, aside from its silence rule only while its last
+  receipt of the status is at most `STALE_US` (3 s) old (`healthy` in `host/agent.rs`). So
+  a parked process whose parked status the agent took within the last 3 s does not turn the host's health bit
+  false by its silence, and one whose status is older reads silent on the terms of
+  [every parked process](RB-blocker.md#what-the-code-does). The park publishes that status while its role
+  reads return a volume record that names another shard or fail on a usable store client.
+- A survey of the zone loop that shows the name plans no attach step and no step of the shard's enrollment,
+  and a takeover whose step 1 reads the two records so refuses (HOLD-UNDER-NAMED-SHARD in
+  `failover/flip.rs`). The rule holds at a read: work that passed its last read of the volume's record ahead
+  of the name can still land.
+
+The reads that show the state: read the shard record, `shard#<shard>`, and the record of the volume that its
+`active:` line names, `volume#<volume id>`, each as
+[reading a store record](README.md#reading-a-store-record) states. The state stands where the shard record's
+`owner:` line names the parked process's host and the volume record's `shard:` line names a shard other than
+the one read. A volume record whose `shard:` line reads `none`, or names the shard read, is outside this
+branch, and a cleared name alone does not return the case to the paragraph above. Where that record's `state:`
+line reads `retired` or `deleted` while the shard record names the volume active, the two records contradict
+each other as well (`VolumeMismatch::RetiredNamedActive` of `volume_state`): escalate it by the act below.
+The two are separate reads of two items. They show the records as each was read, and neither what the
+park took at its own reads nor what the agent holds. A parked status with no entry seals no entry in a host
+report, so a report shows neither. This branch needs no further read.
+
+The act: escalate to `{escalation_owner}` with both readings, each with its `ver:` line, and write neither
+record by hand. The reads show that the two records disagree, and not which of them a write would correct.
+The escalation rests on the two reads alone, whatever the park took.
+
+What ends the park follows what it took. A park that took a parked status for the name ends with no
+operator's act: its first role read that returns both records with a volume record that names this shard or
+none clears the parked status and ends the park `Rerun::RoleChanged`, whatever role that read returns. A park
+reads its role once a view period, and a read that fails on a usable store client keeps it. A park that took
+no status for the name does not end on the name's leaving: it ends as
+[RB-blocker](RB-blocker.md#what-the-code-does) lists for every park. A correction of the shard record alone,
+to another owner or another active volume, leaves the name on this volume's record and ends neither park by
+itself. The end of a park starts no process and
+recovers nothing. The start of a next incarnation is its supervisor's act, and no supervisor ships on this
+tree; an operator's stop and start of an owner process reads `TBD - BLOCKS EXECUTION`. The agent keeps the
+last status it took of the volume until a later status of the volume replaces it or a sync drops the row
+(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park. The agent sets the ended process aside
+while its last receipt of that row is at most `STALE_US` (3 s) old, and behind that it reads the process silent
+on the terms of [every parked process](RB-blocker.md#what-the-code-does). A park that ended ahead
+of the agent's first take of a parked status leaves the `Starting` row under the silence rule. A next
+incarnation reads its role anew and runs the sequence that role selects, and this branch predicts no outcome
+of it.

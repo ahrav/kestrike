@@ -2328,7 +2328,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     use crate::failover::restart::tests::{host as a_host, volume_id};
     use crate::failover::sim::host;
     use crate::failover::takeover::tests::{c_host, holder_of};
-    use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
+    use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
     use crate::host::agent::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
     use crate::host::link::tests::run;
     use crate::host::link::{Link, Status};
@@ -2375,7 +2375,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
-        keys(a_host(), &[c_host(), host(21), host(22)]),
+        keys(a_host()),
         reporting(a_host(), 3 * H),
     )
     .unwrap();
@@ -2383,9 +2383,10 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     let turn = |agent: &mut Agent, now: u64, synced: bool| {
         let statuses: Vec<Status> = std::iter::from_fn(|| link.status.take()).take(2).collect();
         let records = [shard_now(&store)];
+        let listed = directory(1, &placement);
         let sync = synced.then_some(Synced {
             records: &records,
-            placement: &placement,
+            directory: &listed,
         });
         let inputs = Inputs {
             statuses: &statuses,

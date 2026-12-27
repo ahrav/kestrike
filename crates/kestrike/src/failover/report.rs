@@ -513,7 +513,7 @@ labels! {
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
         Restart, Predecessor, TakeOver, Unparsed, Holder, Register, SecondUnparsed, Superseded, Origin, Persist,
         EnrollWrite, EnrollRefused, Acquire, Report, Hold, Write, Read, Activation, Confirm, Named, Fencing,
-        Fence, UnresolvedPage, Release, Retention, Unfenced,
+        Fence, UnresolvedPage, Release, Retention, Unfenced, Window,
     ]
 }
 
@@ -1077,7 +1077,7 @@ impl From<CodecError> for ReportError {
             CodecError::Length => Self::Length,
             CodecError::Magic => Self::Magic,
             CodecError::Flag | CodecError::Version => Self::Flag,
-            CodecError::Field | CodecError::Checksum => Self::Field,
+            CodecError::Field | CodecError::Checksum | CodecError::Coverage { .. } => Self::Field,
         }
     }
 }
@@ -1178,7 +1178,7 @@ impl From<&StoreError> for StoreClass {
         match error {
             StoreError::Unavailable => Self::Unavailable,
             StoreError::Refused(_) => Self::Refused,
-            StoreError::Unknown => Self::Unknown,
+            StoreError::Unknown | StoreError::Throttled => Self::Unknown,
             StoreError::Absent => Self::Absent,
             StoreError::Codec(_) => Self::Codec,
             StoreError::Successor(_) => Self::Successor,
@@ -1223,19 +1223,8 @@ impl Headroom {
 
 /// Bytes in use, `MemTotal - MemAvailable`, out of `MemTotal`.
 fn ram(meminfo: &str) -> Gauge {
-    let kib = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            let value = line.strip_prefix(name)?.strip_prefix(':')?;
-            value
-                .trim()
-                .strip_suffix("kB")?
-                .trim()
-                .parse::<u64>()
-                .ok()?
-                .checked_mul(1024)
-        })
-    };
-    match (kib("MemTotal"), kib("MemAvailable")) {
+    let bytes = |name| crate::bind::Host::meminfo_bytes(meminfo, name);
+    match (bytes("MemTotal"), bytes("MemAvailable")) {
         (Some(total), Some(available)) if available <= total => {
             Gauge::known(total - available, total)
         }
