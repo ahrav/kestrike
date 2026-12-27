@@ -175,6 +175,7 @@ fn a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each() {
     refuse(libc::SYS_clock_nanosleep, 0);
     refuse(libc::SYS_nanosleep, 0);
     let fixture = Fixture::new(4096);
+    fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     hold_ring(&fixture, &HOLDER.to_string(), 5, &ring_info(&["file"]));
     assert_eq!(
         fixture.host.registered_through(|_| true, true),
