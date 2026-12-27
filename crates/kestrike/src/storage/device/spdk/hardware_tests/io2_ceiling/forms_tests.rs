@@ -1,5 +1,6 @@
 //! The module's functions and constants beside the ones they repeat: those of the kind `io2`'s driver, and those of the two forms of `cell_form.rs`.
 
+use super::super::cell::exercise::OWNER_LOCK;
 use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
 
 const COMPILED: &str = include_str!("cell_form.rs");
@@ -25,7 +26,7 @@ fn tokens(text: &str) -> String {
     tokens.to_string()
 }
 
-/// Each function of `source` with the tokens of its signature and its body, and each constant with those of its type and its value. A function of an inherent impl stands under its type's name and its own. An attribute and a visibility are left out.
+/// Each function of `source` with the tokens of its signature and its body, and each constant with those of its type and its value. A function of an inherent impl stands under its type's name and its own. An attribute and a visibility are left out, and so is an item of another kind: an import, a type, a static, a macro and an impl of a trait.
 fn items(source: &str) -> Vec<(String, String)> {
     use syn::spanned::Spanned;
     let file = syn::parse_file(source).expect("the source parses");
@@ -80,11 +81,11 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure, but for the listed calls: the copy refuses what that driver refuses, in its order and its words. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
+/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls: the copy refuses what that driver refuses, in its order and its words. The files are those that the module's root declares beside `cell_form` and the cases. The one name that the copy imports where the measure states it, the lock's, has the measure's value. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
-    for (file, own, sealed) in [
+    let files = [
         ("admission.rs", admission, &[DRIVER][..]),
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
         ("held.rs", held, &[DRIVER, MEASURE]),
@@ -95,9 +96,21 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
             &[DRIVER, MEASURE],
         ),
         ("sums.rs", include_str!("sums.rs"), &[DRIVER]),
-    ] {
+    ];
+    let root = syn::parse_file(include_str!("mod.rs")).expect("the root parses");
+    let declared = root.items.iter().filter_map(|item| match item {
+        syn::Item::Mod(item) => Some(format!("{}.rs", item.ident)),
+        _ => None,
+    });
+    let driver: Vec<String> = declared
+        .filter(|file| file != "cell_form.rs" && !file.ends_with("_tests.rs"))
+        .collect();
+    assert_eq!(driver, files.map(|(file, ..)| file), "the driver's files");
+    for (file, own, sealed) in files {
         assert_eq!(departures(own, sealed), Vec::<String>::new(), "{file}");
     }
+    let lock = items(&format!("const OWNER_LOCK: &str = {OWNER_LOCK:?};"));
+    assert!(items(MEASURE).contains(&lock[0]), "{lock:?}");
     for (own, sealed, from, to, name) in [
         (
             held,
@@ -126,7 +139,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures, and the serial's read has the signature of the kind `io2`'s. The start form names none of the four cell items that the start commit's cell lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures, and the serial's read has the signature of the kind `io2`'s. No build of this tree compiles the start form, so its read of the serial is held, body and all, to the one of the kind `io2`'s start form. The start form names none of the four cell items that the start commit's cell lacks. As controls, a start form with a function commented out or doubled differs from the compiled one, and a read over an unwritten record differs from the kind's.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
@@ -147,4 +160,12 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
     for changed in [block_commented(START, "fitted"), doubled(START, "fitted")] {
         assert_ne!(form_functions(&changed).unwrap(), compiled, "a control");
     }
+    let read = |form: &str| {
+        let mut held = items(form).into_iter();
+        (held.find(|(name, _)| name == "serial_shown")).expect("the serial's read")
+    };
+    let kind = read(include_str!("../io2/cell_form.start.rs"));
+    assert_eq!(read(START), kind);
+    let unwritten = START.replacen("::zeroed()", "::uninit()", 1);
+    assert_ne!(read(&unwritten), kind, "a control");
 }

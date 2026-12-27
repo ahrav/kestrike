@@ -1,16 +1,17 @@
-//! The refusals of a characterization's admission. The class is refused through the admission itself. The node, the volume's size, a binding on record and the owner lock stand behind the admission's refusal of a caller that is not root in the host's PID namespace, so each is entered through the part the admission calls for it.
+//! The refusals of a characterization's admission. The class is refused through the admission itself. The node, the volume's size, a binding on record and the owner lock stand behind the admission's refusal of a caller that is not root in the host's PID namespace, so each is entered through the part the admission calls for it. The first three stand behind the probe of a real volume as well, so no case without a device reaches them through the admission, whatever user runs it.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
 use super::super::cell::record::Binding;
 use super::super::cell::tools::children_awaited;
-use super::super::io2::measure::{AdmittedDir, HELD_BY_A_RUN};
+use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
+use super::fio::{fio_named, fio_placed};
 use super::held::guarded_lock_beside;
 use super::node::{node_of, node_opened, volume_admitted};
 use crate::storage::CpuSet;
@@ -49,7 +50,7 @@ fn variables(dir: &Path, class: &str) -> HashMap<String, OsString> {
     pairs.into_iter().map(named).collect()
 }
 
-/// `run` on a thread that may use the caller's two lowest permitted CPUs alone. The input check reads its thread's CPUs ahead of the first variable and refuses a pair above the driver's lcore bound.
+/// `run` on a thread that may use the caller's two lowest permitted CPUs alone. The input check refuses a pair of its thread's CPUs above the driver's lcore bound.
 fn on_low_cpus(run: impl FnOnce() + Send) {
     let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
     let permitted = CpuSet::current().unwrap();
@@ -68,7 +69,7 @@ fn on_low_cpus(run: impl FnOnce() + Send) {
     });
 }
 
-/// The admission refuses each class of the cache that takes no targets file, by the class's variable. Under the class `characterization` the same variables pass that check and are refused at the next variable the admission reads, fio's, so no other variable gave the refusal. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
+/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
 #[test]
 fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory() {
     let id = concat!(
@@ -87,7 +88,11 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
             ("characterization", fio),
         ] {
             let dir = Dir::new();
-            let variables = variables(dir.path(), given);
+            let mut variables = variables(dir.path(), given);
+            if given != "characterization" {
+                let program = dir.path().join("tools");
+                variables.insert("KESTRIKE_CELL_FIO".to_owned(), program.into());
+            }
             let refused = admission(&|name| variables.get(name).cloned()).map(drop);
             let refused = refused.expect_err(given);
             assert!(refused.starts_with(refusal), "{given}: {refused}");
@@ -107,13 +112,16 @@ fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     assert_eq!(sized(1_073_745_919), Err(short.to_owned()));
 }
 
-/// A volume with a binding on record is refused by the device's variable at each step that the cell's probe gives for one, ahead of its size: the volume of the case has no block behind the span.
+/// A volume with a binding on record is refused by the device's variable at each step that the cell's probe gives for one, where the volume has room behind the span and where it has none: the binding is refused ahead of the size.
 #[test]
 fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     let refusal = "KESTRIKE_CELL_DEVICE: the state directory records a binding of the volume, and this entry runs on the kernel node of a volume with none on record";
-    for step in [Binding::Reuse, Binding::RemoveThenBind, Binding::Refuse] {
-        let refused = volume_admitted((step, 1 << 30), 1 << 30);
-        assert_eq!(refused, Err(refusal.to_owned()), "{step:?}");
+    let span = 1 << 30;
+    for size in [span, span + 4096] {
+        for step in [Binding::Reuse, Binding::RemoveThenBind, Binding::Refuse] {
+            let refused = volume_admitted((step, size), span);
+            assert_eq!(refused, Err(refusal.to_owned()), "{step:?}, {size} bytes");
+        }
     }
 }
 
@@ -157,27 +165,26 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     assert_eq!(null, Some((libc::makedev(1, 3), false)));
 }
 
-/// The answer of `ask`, asked again for ten seconds while it is a refusal in `transient`: a child that another case forked keeps its copy of a released lock's descriptor until its `exec`.
-fn asked<T>(ask: impl Fn() -> Result<T, String>, transient: &[&str]) -> Result<T, String> {
-    let begun = Instant::now();
-    loop {
-        match ask() {
-            Err(held)
-                if transient.contains(&held.as_str())
-                    && begun.elapsed() < Duration::from_secs(10) =>
-            {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            answered => return answered,
-        }
-    }
+/// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.
+#[test]
+fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
+    let assigned =
+        "KESTRIKE_CELL_FIO: /a=b: a path with no =, which /usr/bin/env reads as an assignment";
+    let named = fio_named(&|_| Some("/a=b".into()));
+    assert_eq!(named, Err(assigned.to_owned()));
+    let unresolved =
+        "KESTRIKE_CELL_STATE: /dev/null/state: a path that resolves: the read gave NotADirectory";
+    let placed = fio_placed(Path::new("/dev/null/state"), Path::new("/fio"));
+    assert_eq!(placed, Err(unresolved.to_owned()));
 }
 
-/// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition leaves the directory with no lock file.
+/// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition makes no lock file in the empty directory.
 #[test]
 fn a_held_owner_lock_refuses_the_run_by_the_state_s_variable() {
     use std::os::unix::fs::MetadataExt;
     const LOCKED: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
+    // No child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = crate::bind::fixture::Live::enter();
     let (state, beside) = (Dir::new(), Dir::new());
     let owner = std::fs::metadata(state.path()).unwrap().uid();
     let device = beside.path().join("device");
@@ -196,9 +203,7 @@ fn a_held_owner_lock_refuses_the_run_by_the_state_s_variable() {
         "no lock is asked for"
     );
     let held = OwnerLock::acquire(state.path()).unwrap();
-    let refused = asked(|| entered(Ok(())), &[HELD_BY_A_RUN]).map(drop);
-    assert_eq!(refused, Err(LOCKED.to_owned()));
+    assert_eq!(entered(Ok(())).map(drop), Err(LOCKED.to_owned()));
     drop(held);
-    let taken = asked(|| entered(Ok(())), &[HELD_BY_A_RUN, LOCKED]);
-    assert_eq!(taken.map(drop), Ok(()));
+    assert_eq!(entered(Ok(())).map(drop), Ok(()));
 }
