@@ -61,7 +61,7 @@ fn started(
     })
 }
 
-/// What a start left: how often it asked its stages to show the scripted function's bus mastering off, and the function's command register, `None` where its `config` cannot be read.
+/// What a start left: how often it asked its stages to show the scripted function stopped, its bus mastering off and no request of its own pending, and the function's command register, `None` where its `config` cannot be read.
 type Remains = (usize, Option<u16>);
 
 /// What `process`'s start left, as it reads now.

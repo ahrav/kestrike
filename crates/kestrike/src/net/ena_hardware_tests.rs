@@ -58,8 +58,9 @@
 //! start, and where the start ends at or behind its environment's native
 //! initialization with no stop of the port proven, by a refused stage, a
 //! held release or an unwind, it has the function's bus mastering shown
-//! off before the case fails, as a hosted start does where its bring-up
-//! returns. Where that is not shown, the case's thread parks for good in
+//! off, with no request of its own pending, before the case fails, as a
+//! hosted start does where its bring-up returns. Where that is not shown,
+//! the case's thread parks for good in
 //! place of failing, behind its attempt at one line on standard error, and
 //! the process keeps its memory and its lock until the host is contained
 //! from outside. The runner's claim and its reading are the network
