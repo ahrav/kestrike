@@ -1043,18 +1043,28 @@ survey, the first survey that read the report source whole beside that
 host since the last that did not, and the last read of that host's report
 that returned a report the loop recorded, went unanswered or was refused.
 The plan then reserves another host as it does for a standby with no wait
-entry. Each later step of the reserved host, to its designation, is
-planned only on a survey that reads the standby silent in this way
+entry. While the standby still reads unknown, each later step of the
+reserved host, to its designation, is planned only on a survey that reads
+the standby silent in this way
 (`displaced` in `crates/kestrike/src/failover/zone_loop/plan.rs`), so a
 doubt of the report source behind the reservation pauses them until the
-bound has passed again; the census entry stays, and the clock of a slot
-whose host holds no enrolled pair stands meanwhile. The report source
+bound has passed again; a standby that reads live again is displaced by
+the older rule, which asks no such proof. The census entry stays, and on
+every survey of the pause, one that reads no directory or leaves the
+shard's record unread among them, the clock of a slot whose host holds no
+enrolled pair and the clock of that host's attach request stand, and the
+slot holds no unit of `enroll_inflight_max`. One older road takes the
+role of a standby that reads unknown with no such proof: the attach bound
+of a named standby whose instance a whole listing of the active volume
+omits (LISTED-STANDBY in the same file). The report source
 reads whole beside a host on a survey that read the directory, whose every
 report read returned a report the loop accepted, the host's last accepted
 bytes again, or no report for a host of which the loop holds none, and on
 which every other host of the zone holds a fresh report or reads lost
 beside a read instance listing (REPORTS-WHOLE, `Reports` in
-`crates/kestrike/src/failover/zone_loop/observe.rs`). One unanswered read,
+`crates/kestrike/src/failover/zone_loop/observe.rs`). A host that the
+directory lists `retired` stands outside this reading by that state
+alone, whatever its report read returns. One unanswered read,
 one refused reply, a read that returns no report for a host whose report
 the loop holds, a second silent host and a new run each start the bound
 anew, and the shard's row reads `StandbyUnknown` with `LossUnconfirmed`
