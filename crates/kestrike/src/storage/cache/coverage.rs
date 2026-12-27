@@ -753,8 +753,9 @@ fn saturated(fence: u64) -> CoveragePage {
 /// holds their hull, and a page whose held intervals would encode past `limits.page_bytes` saturates, dropping its
 /// keys.
 ///
-/// [`joined`] merges the incoming interval with each held interval of the same key that overlaps or touches the
-/// growing union. The union covers exactly the versions in the incoming interval and the held intervals it absorbs.
+/// [`Coverage::adding`] merges the incoming interval with each held interval of the same key that overlaps or
+/// touches the growing union. The union covers exactly the versions in the incoming interval and the held
+/// intervals it absorbs.
 ///
 /// The held intervals are one entry per `(key, interval)` in an open-addressing table of groups of eight slots.
 /// Each group has one control word of eight bytes, one per slot: [`EMPTY`], [`DELETED`], or the control byte of
