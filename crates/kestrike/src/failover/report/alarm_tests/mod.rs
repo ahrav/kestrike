@@ -2458,15 +2458,13 @@ fn the_withdrawal_filters_name_their_causes() {
 /// pages it where the client raised one, and `withdrawn-regression` where it raised none or none was read.
 #[test]
 fn a_regression_withdrawal_pages_once_under_each_watermark() {
-    use crate::failover::report::{VolumeEntry, Watermark, Withdrawal};
-    for (watermark, row) in [
-        (Watermark::Unavailable, "withdrawn-regression"),
-        (Watermark::Clear, "withdrawn-regression"),
-        (Watermark::Regression, "store-regression"),
-        (Watermark::Log, "store-regression"),
-        (Watermark::Checkpoint, "store-regression"),
-        (Watermark::Namespace, "store-instance-change"),
-    ] {
+    use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
+    for &watermark in WATERMARKS {
+        let row = match watermark {
+            Watermark::Unavailable | Watermark::Clear => "withdrawn-regression",
+            Watermark::Regression | Watermark::Log | Watermark::Checkpoint => "store-regression",
+            Watermark::Namespace => "store-instance-change",
+        };
         let (firing, _) = report_rows_firing(VolumeEntry {
             serving: Some(crate::failover::serving::State::Withdrawn),
             withdrawal: Some(Withdrawal::Regression),
