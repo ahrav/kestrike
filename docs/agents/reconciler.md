@@ -1052,8 +1052,9 @@ bound has passed again; a standby that reads live again is displaced by
 the older rule, which asks no such proof. The census entry stays, and on
 every survey of the pause, one that reads no directory or leaves the
 shard's record unread among them, the clock of a slot whose host holds no
-enrolled pair and the clock of that host's attach request stand, and the
-slot holds no unit of `enroll_inflight_max`. One older road takes the
+enrolled pair and the clock of that host's attach request stand, and on
+one that reads the record the slot holds no unit of
+`enroll_inflight_max`. One older road takes the
 role of a standby that reads unknown with no such proof: the attach bound
 of a named standby whose instance a whole listing of the active volume
 omits (LISTED-STANDBY in the same file). The report source

@@ -4155,9 +4155,9 @@ and no such proof, and the reserved host's steps go on. A doubt of the report so
 pauses them. The census entry stays, and the row reads `StandbyUnknown` with `LossUnconfirmed` and no step
 meanwhile. The pause stands on every survey that leaves the silence in doubt, one that reads no directory or
 leaves the shard's record unread among them. A reserved host that holds no enrolled pair is charged none of that
-time, by the clock of its census slot or by the clock of its attach request, and its slot holds no unit of
-`enroll_inflight_max` meanwhile, whatever the row shows. A reserved host that reads lost or retired is judged by
-that at any time. The steps go on once the bound has passed again behind the first survey that reads the source
+time, by the clock of its census slot or by the clock of its attach request, and on each such survey that
+reads the shard's record its slot holds no unit of `enroll_inflight_max`, whatever the row shows. A reserved
+host that reads lost or retired is judged by that at any time. The steps go on once the bound has passed again behind the first survey that reads the source
 whole.
 
 One older road takes the role of a standby that reads unknown with no such proof: the attach bound of a named
