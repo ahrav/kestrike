@@ -1,0 +1,35 @@
+system: kestrike
+scope:
+  - the release of the bind tool's binder, Binder::release of crates/kestrike/src/bind/binder.rs, which restores each device its record names and then removes the record
+  - the binder model quint/binder.qnt at the instance of two binders and two devices that crates/kestrike-tools/src/quint_check/binder.rs states
+  - the replay of the model's two committed traces against the binder's own processes, crates/kestrike/src/bind/replay_tests.rs
+out_of_scope:
+  - power loss
+  - every request path of the cache
+  - the production gates, which no row states
+  - a deployed volume, since no row runs on a device
+fault_model:
+  - a kernel command that is refused
+  - a kill of a binder between two of its steps
+freeze: the lander's merge to main of a change that adds or changes a row or changes a path of frozen_paths, by its full commit id, with every status open at it
+tools:
+  - quint 0.33.0
+trusted_base:
+  - for everything a lane read beside a row's statement file and mutant target, the row's receipt trusts the lane's receipt, which credit held to the judged revision; the credit change binds the judged commit and each lane run by name and by the digest of its receipt, and the pointer rule of verify-receipts admit guards a credited row's obligation record and the expected entries that record names
+  - one lane run that the grader starts from a clean tree serves every row of its lane, so a credit rests on two runs a lane and one mutant run a row
+  - the validator compares a row's receipts with each other and with the tree and does not authenticate who ran a lane
+  - the ledger verification/service/ledger.json and the claim verification/service/CLAIM.md, which the credit change writes
+  - the lanes' shared registries, namely the obligation catalog verification/obligations.json, the expected-outcome file verification/quint/expected.json and the test inventory scripts/test-inventory.json, which the row judge reads as the judged commit holds them and of which the pointer rule compares a credited row's obligation record and named expected entries alone, so an edit of the inventory alone reopens no row
+  - the lanes' own judges and pinned tools, namely the workspace lane of scripts/rust-lane.sh with its summary and its receipt step, and the Quint lane with judge-quint and the tools that verification/quint/expected.json pins
+  - the judge's tool root crates/kestrike-tools/src/tools/verify_receipts.rs and the other modules of the tools crate outside crates/kestrike-tools/src/verify_receipts/
+  - the toolchain pin, the STABLE line of .github/workflows/agent-checks.yml that scripts/tool.sh reads
+  - Cargo.lock and .cargo/, which frozen_paths does not list and which the lanes' locked builds bind, each made at the one commit that a row's receipts name
+frozen_paths:
+  - scripts/tool.sh
+  - crates/kestrike-tools/src/verify_receipts/
+  - verification/service/project.yaml
+  - verification/service/findings-policy.md
+  - quint/binder.qnt
+  - crates/kestrike-tools/src/quint_check/binder.rs
+  - crates/kestrike/src/bind/replay_tests.rs
+  - crates/kestrike/src/bind/binder.rs

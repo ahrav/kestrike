@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "system": "kestrike",
+  "rows": [
+    {
+      "id": "e-release-keeps-the-record-until-every-device-is-restored",
+      "property": {
+        "text": "A release is at its record's removal only with every device its record names restored, the ENI's four network values included.",
+        "agreed": "panel",
+        "source": {
+          "kind": "module-documentation",
+          "ref": "the documentation of Binder::release",
+          "path": "crates/kestrike/src/bind/binder.rs",
+          "commit": "bf21339884befe4f6659db1b8ae466fede5e042d",
+          "quote": "unlink runs only once every recorded device is restored"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "crates/kestrike-tools/src/quint_check/binder.rs",
+        "text": "st.releasedNames.nth(a).contains(1) implies st.network % 16 == 15,"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --row e-release-keeps-the-record-until-every-device-is-restored --job quint --record binder-unlink-only-after-restores-model",
+      "bounds": "2 binders, 2 devices (an NVMe controller and an ENI), a kill of either binder between any two steps; the whole instance, 152,323 distinct states",
+      "assumptions": [
+        "a kill is a SIGKILL with the kernel up",
+        "power loss, a third owner and a second ENI are outside the model"
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "the reach case binder-reach-guarded-unlink: a release at its record's removal holding both group guards",
+        "expect": "binder-reach-guarded-unlink: violation neverUnlinksUnderBothGuards"
+      },
+      "mutant": {
+        "path": "quint/binder.qnt",
+        "old": "else if (st.requests.nth(a).contains(1)) 34 else 35",
+        "new": "else 35",
+        "expect": "control binder-mutant-release-skips-network: violation UnlinkOnlyAfterRestores"
+      },
+      "oracle": "The property is stated over the model's state by the instance text, apart from the actions that change it.",
+      "depends_on": [],
+      "status": "open"
+    },
+    {
+      "id": "e-release-replay-follows-the-binder-model",
+      "property": {
+        "text": "The binder's steps are the model's actions: each recorded action is the next step of that binder's process, and each network command the next of the restore's four.",
+        "agreed": "panel",
+        "source": {
+          "kind": "model-documentation",
+          "ref": "the binder model's own account of its network state",
+          "path": "quint/binder.qnt",
+          "commit": "bf21339884befe4f6659db1b8ae466fede5e042d",
+          "quote": "restored by the four network"
+        }
+      },
+      "kind": "conformance",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/bind/replay_tests.rs",
+        "text": "fn committed_traces_replay()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --row e-release-replay-follows-the-binder-model --job workspace --record binder-trace-correspondence",
+      "bounds": "2 committed schedules: a campaign of 225 actions with 6 kills, and a prefix of 7 actions",
+      "assumptions": [
+        "the fixture's sysfs tree and fake kernel stand in for the host"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "the campaign runs every action of the model and confirms six kills",
+        "expect": "bind::replay_tests::committed_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/bind/binder.rs",
+        "old": "let ahead = inputs([set_mtu, link]",
+        "new": "let ahead = inputs([link, set_mtu]",
+        "expect": "networkBatch"
+      },
+      "oracle": "The model's recorded state after each action, from traces the model wrote.",
+      "depends_on": [
+        "e-release-keeps-the-record-until-every-device-is-restored"
+      ],
+      "status": "open"
+    }
+  ],
+  "excluded": [
+    {
+      "property": "On the host pair, a release of a second network interface in the same subnet ends at status 0 and removes its mappings file.",
+      "reason": "no-lane",
+      "detail": "No lane credits a run on the host pair. The missing lane is a hardware lane, with an arm of the row judge, that releases a second network interface of one subnet on a host of the pair and reads the release's exit status and its mappings file."
+    },
+    {
+      "property": "On the host pair, a bind of a volume no process holds succeeds while the host's services run.",
+      "reason": "no-lane",
+      "detail": "No lane credits a run on the host pair. The missing lane is a hardware lane, with an arm of the row judge, that binds a volume no process holds on a host of the pair while that host's services start their tasks."
+    },
+    {
+      "property": "A gp3 volume and a plain io2 volume report bit 0 of the controller attributes clear, and a Multi-Attach io2 volume reports it set.",
+      "reason": "no-lane",
+      "detail": "No lane attaches a volume of each of the three types. The missing lane is a hardware lane, with an arm of the row judge, that reads the controller attributes of an attached gp3 volume, an attached plain io2 volume and an attached Multi-Attach io2 volume."
+    },
+    {
+      "property": "The SPDK bindings build against a real install at a second prefix.",
+      "reason": "no-lane",
+      "detail": "Each lane builds the bindings against the one SPDK install that its host holds at the prefix of that install's record. The missing lane is a build of the bindings against a real install at a second prefix, with a receipt that the row judge has an arm for."
+    },
+    {
+      "property": "A release eventually removes its record.",
+      "reason": "no-lane",
+      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends. The missing lane is a check of a temporal property of the binder model under a fairness assumption, with a record of the catalog and an arm of the row judge."
+    }
+  ]
+}
