@@ -901,9 +901,9 @@ fn seed<S: Store, L: WatermarkLog>(
 
 /// Binds the attach this tenure seeded to the holder's instance. `seeded` is the volume record the seed wrote,
 /// as [`records`] states it. The read that the write is conditioned on is held to its shard and its events: a
-/// record that names another shard or holds other events was replaced behind the seed, and its first event is
-/// no attach of this tenure's. The tenure then ends refused `store` with no write, as it does for a record that
-/// holds no event.
+/// record that names another shard or holds other events was replaced behind the seed, and the event that
+/// stands first in it may be another host's attach. The tenure then ends refused `store` with no write, as it
+/// does for a record that holds no event.
 fn bind<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     holder: &Holder,
