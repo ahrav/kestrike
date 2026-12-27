@@ -1968,6 +1968,7 @@ impl Gate {
             admitted.begun_us = admitted.begun_us.map(|_| now_us);
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
+            admitted.unsent = false;
         }
         if let Some(started) = self.wave.as_mut() {
             started.lapsed = true;
