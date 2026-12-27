@@ -57,14 +57,20 @@ pub struct Failed {
     pub count: usize,
     /// The fault that every failed read of the source returned in the tick, `None` where two of them differ.
     pub fault: Option<String>,
+    /// The source's first failed read of the tick whose fault differs from that of `first`, in words.
+    pub other: Option<String>,
 }
 
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.source, self.first)?;
-        match self.count {
-            1 => Ok(()),
-            count => write!(f, "; {count} reads of this source failed in the tick"),
+        if self.count > 1 {
+            let count = self.count;
+            write!(f, "; {count} reads of this source failed in the tick")?;
+        }
+        match &self.other {
+            Some(other) => write!(f, "; the first with another fault: {other}"),
+            None => Ok(()),
         }
     }
 }
@@ -84,6 +90,7 @@ impl Failures {
                 failed.count = failed.count.saturating_add(1);
                 if failed.fault.as_deref() != Some(fault) {
                     failed.fault = None;
+                    failed.other.get_or_insert(first);
                 }
             }
             None => tally.push(Failed {
@@ -91,6 +98,7 @@ impl Failures {
                 first,
                 count: 1,
                 fault: Some(fault.to_owned()),
+                other: None,
             }),
         }
     }
