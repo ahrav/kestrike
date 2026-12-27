@@ -652,7 +652,18 @@ the run writes the state directory alone, whose files a `SIGKILL` leaves as
 The run writes its lines to standard output and standard error in the
 loop's thread. A reader that stops draining either stream stalls the loop
 until the stream drains or systemd ends the process at `TimeoutStopSec`;
-under the unit the streams go to the journal.
+under the unit the streams go to the journal. A stream that refuses a line
+stalls nothing: the run drops the line and goes on
+([Commands](#commands)). Under the unit both streams are one stream to the
+journal service, and a stop of `systemd-journald.service` ends that stream
+until the unit's next start, where a restart of the journal service keeps
+it (`systemd-journald.service(8)`). From the stream's end the journal
+holds no line of the run, a status line, a failed read's line and an
+`admitted` line alike, while each tick still publishes its `status.json`
+and `status.sealed`, and no alarm row reads the journal. The sign is a `tick`
+of `status.json` that rises under one `InvocationID` while the journal's
+last line of the unit stays the same line. A restart of the unit gives the
+next run a new stream.
 
 ### A tick that runs over
 

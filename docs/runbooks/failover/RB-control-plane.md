@@ -165,7 +165,8 @@
 - **Timeout:** two tick periods (`tick_us`, default 10 s) for the unit's next document that counts, where the
   Deviation asks for one; none otherwise.
 - **Deviation:** one case to an item, each by what the operator sees.
-  - The unit runs but prints no line: a reader stopped draining its output, or a tick is still running its reads; read
+  - The unit runs but prints no line: a reader stopped draining its output, a tick is still running its reads,
+    or the unit's stream refuses its lines; read
     the journal's last overrun line, then take step 3's branch for a running unit that prints no line. The overrun line
     reads `tick <n> took <d> us, longer than tick_us (<t> us)`, and [a late status](#a-late-status) tells it from the
     gap line and both from the `status_schema=<n>` line.
@@ -1422,7 +1423,13 @@
     `status.json`. The wait is that one interval, taken once: the second reading ends this branch by one of the
     three outcomes below, and the branch waits for no further interval and no later document. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
     the run published, so its loop works. [A late status](#a-late-status) reads its lines; where the journal
-    holds no status line of the later tick, escalate to `{escalation_owner}` with the readings. Leave the unit
+    holds no status line of the later tick, that line did not reach the journal: a run drops each line that its
+    stream refuses and publishes on, as behind a stop of the journal service, which ends a unit's stream until
+    the unit's next start ([the reconciler guide](../../agents/reconciler.md#tick-timing)). Behind a stream's end
+    every later line of the run is dropped the same way, a failed read's line among them, so the journal's
+    silence shows no sound source. Escalate to `{escalation_owner}` with the readings and the time of the
+    journal's last line of the unit; a restart of the unit gives the next run a new stream, and this branch
+    gives none. Leave the unit
     running. Both replies read `active` under one `InvocationID` and the `tick` is unchanged: the readings show
     no publication and no cause. A tick that still runs its reads, a loop that stands inside one read, publish
     or print, and a stream that nothing drains

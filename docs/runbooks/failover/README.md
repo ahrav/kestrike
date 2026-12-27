@@ -601,20 +601,27 @@ journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --val
 The match takes a status line by its opening words: `tick=`, the tick's
 number, a space and `zone=`. A run prints a status line behind each publish
 and nowhere else
-([the reconciler guide](../../agents/reconciler.md#status-output)), and a
+([the reconciler guide](../../agents/reconciler.md#status-output)), it
+drops a status line that its standard output refuses, and a
 publish replaces the name `status.json` by the rename of a file the run
 created. A build ahead of this one prints an unknown member's name of a
 refused configuration file as the file spells it, line feeds included, so
 its run that exits 2 can leave a line with those opening words: where the
 invocation that is read ended by exit 2, the match is no proof and no
-document is read. Where the match prints no line, that run has published nothing, and
-the name holds what stood there before the run: an earlier run's document,
+document is read. Where the match prints no line, the journal holds no proof that the run has published, and
+the name can hold what stood there before the run: an earlier run's document,
 or a file that no run published. Make no read of `status.json` or of any
 other name in `{state_dir}` then, whatever the program's line in the journal
 reads. The one condition covers a run that ended ahead of its first publish
 by exit 1, 2, 4 or 126 or by a signal, a unit whose reply prints no
-`InvocationID`, and a running unit ahead of its first status line, whose
-first document the reading step waits for inside its own timeout. For a run
+`InvocationID`, a running unit ahead of its first status line, whose
+first document the reading step waits for inside its own timeout, and a
+running unit whose stream took no status line, which reads the same in the
+journal. A run whose stream ended behind its first status line passes the
+match, and
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s
+branch for a running unit that prints no line reads its rising `tick`
+beside the journal's silence. For a run
 that ended, go by
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service),
 whose reads of `{state_dir}` for the exit print no content of a file.

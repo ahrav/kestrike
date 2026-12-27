@@ -312,6 +312,68 @@
    "in": [
     "It bounds a core at 1 byte (`LimitCORE=1`): where a signal ended the run and the journal's `Main process exited` line reads `code=dumped`, [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a death by a signal says what stays on the host."
    ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nStandardOutput=journal\n", "\nStandardError=inherit\n"]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "crates/kestrike-reconciler/src/run.rs",
+   "region": [],
+   "in": [
+    "let _ = writeln!(std::io::stdout(), \"{}\", status::schema_line());",
+    "let _ = writeln!(std::io::stdout(), \"{}\", status::line(status, &context));"
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "crates/kestrike-reconciler/src/cli.rs",
+   "region": [],
+   "in": ["let _ = writeln!(std::io::stderr(), \"kestrike-reconciler: {message}\");"]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "### Tick timing"}],
+   "in": [
+    "A stream that refuses a line stalls nothing: the run drops the line and goes on ([Commands](#commands)).",
+    "Under the unit both streams are one stream to the journal service, and a stop of `systemd-journald.service` ends that stream until the unit's next start, where a restart of the journal service keeps it (`systemd-journald.service(8)`).",
+    "From the stream's end the journal holds no line of the run, a status line, a failed read's line and an `admitted` line alike, while each tick still publishes its `status.json` and `status.sealed`, and no alarm row reads the journal.",
+    "The sign is a `tick` of `status.json` that rises under one `InvocationID` while the journal's last line of the unit stays the same line.",
+    "A restart of the unit gives the next run a new stream."
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading the reconciler status"}],
+   "in": [
+    "A run prints a status line behind each publish and nowhere else ([the reconciler guide](../../agents/reconciler.md#status-output)), it drops a status line that its standard output refuses, and a publish replaces the name `status.json` by the rename of a file the run created.",
+    "and a running unit whose stream took no status line, which reads the same in the journal. A run whose stream ended behind its first status line passes the match, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a running unit that prints no line reads its rising `tick` beside the journal's silence."
+   ]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "The unit runs but prints no line: a reader stopped draining its output, a tick is still running its reads, or the unit's stream refuses its lines; read the journal's last overrun line, then take step 3's branch for a running unit that prints no line."
+   ],
+   "out": ["a reader stopped draining its output, or a tick is still running its reads;"]
+  },
+  {
+   "case": "a_run_whose_stream_refuses_its_lines_publishes_on_and_the_journal_s_silence_is_no_proof",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "A running unit that prints no line (step 1)"}],
+   "in": [
+    "where the journal holds no status line of the later tick, that line did not reach the journal: a run drops each line that its stream refuses and publishes on, as behind a stop of the journal service, which ends a unit's stream until the unit's next start ([the reconciler guide](../../agents/reconciler.md#tick-timing)).",
+    "Behind a stream's end every later line of the run is dropped the same way, a failed read's line among them, so the journal's silence shows no sound source.",
+    "Escalate to `{escalation_owner}` with the readings and the time of the journal's last line of the unit; a restart of the unit gives the next run a new stream, and this branch gives none. Leave the unit running."
+   ],
+   "out": ["where the journal holds no status line of the later tick, escalate to `{escalation_owner}` with the readings."]
   }
  ]
 }
