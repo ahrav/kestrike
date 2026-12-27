@@ -6,8 +6,9 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::seeded::SplitMix64;
 use super::{
-    Coverage, Draft, ENTRY_LEN, Entry, Fencing, Held, Interval, KeyHash, Limits, Marks, Progress,
-    REMOVAL_SHARE, decode_entries, encode_entries, merge, merge_each, merged, page_len, page_of,
+    Coverage, Draft, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash, Limits,
+    Marks, Progress, REMOVAL_SHARE, decode_entries, encode_entries, loaded_within, merge,
+    merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
@@ -1125,6 +1126,66 @@ fn successor_bytes_is_at_least_the_heap_of_a_coverage_built_afresh_from_the_same
     );
     assert_eq!(grown.successor_bytes(0, true), grown.heap_bytes());
     assert_eq!(grown.successor_bytes(0, false), refenced.heap_bytes());
+}
+
+fn reserved(entries: usize) -> usize {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut coverage = Coverage::new(NonZeroU16::MAX, limits);
+    coverage.reserve(entries);
+    coverage.heap_bytes()
+}
+
+#[test]
+fn loaded_within_is_the_most_entries_one_reservation_holds_within_the_bytes() {
+    let vectors = usize::from(u16::MAX) * (size_of::<usize>() + size_of::<bool>());
+    assert_eq!((GROUP_BYTES, vectors), (392, 589_815));
+    for (groups, entries) in [(2, 13), (4, 27), (1 << 19, 3_670_015)] {
+        let bytes = vectors + groups * GROUP_BYTES;
+        assert_eq!(
+            (loaded_within(bytes), loaded_within(2 * bytes - vectors - 1)),
+            (entries, entries),
+            "{groups} groups"
+        );
+        assert_eq!(reserved(entries), bytes, "{groups} groups hold {entries}");
+        let doubled = vectors + 2 * groups * GROUP_BYTES;
+        assert_eq!(reserved(entries + 1), doubled, "{groups} groups");
+    }
+    assert_eq!(loaded_within(vectors + 2 * GROUP_BYTES - 1), 0);
+    assert_eq!(loaded_within(0), 0);
+}
+
+fn one_entry_past_the_count_passes_the_bytes(load: fn(&mut Coverage, usize)) {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let vectors = usize::from(u16::MAX) * (size_of::<usize>() + size_of::<bool>());
+    let bytes = vectors + 2 * GROUP_BYTES;
+    let mut coverage = Coverage::new(NonZeroU16::MAX, limits);
+    load(&mut coverage, loaded_within(bytes) + 1);
+    assert!(
+        coverage.heap_bytes() > bytes,
+        "one entry past the count passes the bytes"
+    );
+}
+
+#[test]
+fn one_reservation_of_an_entry_past_the_count_passes_the_bytes() {
+    one_entry_past_the_count_passes_the_bytes(|coverage, entries| coverage.reserve(entries));
+}
+
+#[test]
+#[should_panic(expected = "one entry past the count passes the bytes")]
+fn negative_control_entries_added_one_at_a_time_fill_the_table_one_past_the_count() {
+    one_entry_past_the_count_passes_the_bytes(|coverage, entries| {
+        let mut rng = SplitMix64::new(0x5eed);
+        for _ in 0..entries {
+            coverage.insert((key_among(&mut rng, NonZeroU16::MAX, 0), interval(1, 1)));
+        }
+    });
 }
 
 #[test]

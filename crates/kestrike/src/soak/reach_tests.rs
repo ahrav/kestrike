@@ -372,7 +372,6 @@ fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_co
 }
 
 fn a_single_reach_soak_drains_fresh_and_then_cold(name: &str) {
-    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch(name);
     let device = media(MEDIA);
     let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();

@@ -80,7 +80,12 @@ fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
         .unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(&store));
     reconciler
-        .provision(shard(number), volume(number), layout())
+        .provision(
+            shard(number),
+            volume(number),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     reconciler
         .record_attach(volume(number), owner, ERA)

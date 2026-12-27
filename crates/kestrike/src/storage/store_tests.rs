@@ -86,8 +86,8 @@ pub(crate) fn instance_reach(record: ShardRecord) -> ShardRecord {
     }
 }
 
-/// A store holding `record` alone, created by a direct store write. The client's create refuses a single-reach
-/// record, so a test that needs one in a store plants it here.
+/// The helper writes `record` directly to an empty store. The client's create refuses a `Reach::Instance` or
+/// `Reach::Attached` record at generation 2 or above.
 pub(crate) fn planted(record: &ShardRecord) -> Shared {
     let mut store = Shared::new();
     let created = store.write(&Key::Shard(record.shard), &Write::Create(record.encode()));
@@ -6084,8 +6084,8 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
     }
 }
 
-/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
-/// first store request.
+/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` before the first store
+/// request for a `Reach::Instance` or `Reach::Attached` record at generation 2 or above.
 #[test]
 fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
     use crate::failover::records::{Reach, SHARD_CREATE_MAX};
@@ -6094,31 +6094,37 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
         fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
     let key = Key::Shard(shard());
     let (lowest, highest) = FormatSet::current().versions(Family::ShardRecord).writes;
+    assert_eq!(SHARD_CREATE_MAX, 4, "a create introduces formats 2 to 4");
     let designated = ShardRecord {
         standby: Some(Host::new(SPARE).unwrap()),
         ..single_reach(Reach::Shared)
     };
+    let at = |generation: u64, reach| ShardRecord {
+        generation: ShardGeneration::new(generation).unwrap(),
+        ..single_reach(reach)
+    };
+    let last = u64::from(u32::MAX);
     let records = [
-        (2, single_reach(Reach::Shared)),
-        (3, designated),
-        (4, single_reach(Reach::Instance)),
-        (4, single_reach(Reach::Attached)),
+        (2, single_reach(Reach::Shared), true),
+        (3, designated, true),
+        (2, at(last, Reach::Shared), true),
+        (4, at(1, Reach::Instance), true),
+        (4, at(1, Reach::Attached), true),
+        (4, at(2, Reach::Instance), false),
+        (4, at(2, Reach::Attached), false),
+        (4, single_reach(Reach::Instance), false),
+        (4, at(last, Reach::Attached), false),
     ];
     let creates: [Create; 2] = [Client::create_shard, |client, record| {
         client.create(Key::Shard(record.shard), record)
     }];
-    for (version, record) in records {
+    for (version, record, creatable) in records {
+        let (reach, generation) = (record.reach, record.generation.get());
         let encoded = record.encode();
         assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
         assert!(
             (lowest..=highest).contains(&u32::from(version)),
             "the declared range holds format {version}"
-        );
-        let creatable = version <= SHARD_CREATE_MAX;
-        assert_eq!(
-            creatable,
-            version < 4,
-            "a create introduces formats 2 and 3"
         );
         for (at, create) in creates.into_iter().enumerate() {
             let store = Shared::new();
@@ -6131,15 +6137,18 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
                 held.keys().map(|key| held.commit_count(key)).sum::<usize>()
             };
             if creatable {
-                assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
+                assert_eq!(
+                    created.map(Read::into_value),
+                    Ok(record),
+                    "{version} {at}: {reach:?} at generation {generation}"
+                );
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(stored.value, encoded, "{version} {at}");
             } else {
                 assert_eq!(
                     created.map(drop),
                     Err(StoreError::Codec(CodecError::Version)),
-                    "{version} {at}: {:?}",
-                    record.reach
+                    "{version} {at}: {reach:?} at generation {generation}"
                 );
                 unused_arm(&store);
                 assert_eq!(commits, 0, "{version} {at}");
@@ -6149,28 +6158,47 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
 }
 
 #[test]
-fn a_format_4_create_is_refused_below_the_end_of_the_declared_write_range() {
-    use crate::failover::records::{Reach, SHARD_CREATE_MAX, SHARD_SUCCESSOR_MAX};
-    use crate::failover::rollout::{Family, FormatSet};
-    let declared = FormatSet::current().versions(Family::ShardRecord).writes;
-    assert_eq!(
-        declared,
-        (2, u32::from(SHARD_SUCCESSOR_MAX)),
-        "premise: the rollout gate declares shard writes up to the successor's format"
-    );
-    assert!(
-        u32::from(SHARD_CREATE_MAX) < declared.1,
-        "the client's create ceiling lies below the end of the declared range"
-    );
-    let store = Shared::new();
-    store.schedule(Arm::Unavailable);
-    assert_eq!(
-        client(&store)
-            .create_shard(single_reach(Reach::Instance))
-            .map(drop),
-        Err(StoreError::Codec(CodecError::Version)),
-        "a format-4 create is refused above the create ceiling"
-    );
-    unused_arm(&store);
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
+fn a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_loads() {
+    use crate::failover::records::Reach;
+    use crate::storage::page_coverage::page_len;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    let paged = |pages: u16, entries: usize| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(u32::try_from(page_len(entries)).unwrap()).unwrap(),
+        ..single_reach(Reach::Shared)
+    };
+    let ceiling = 7 * (1 << 19) - 1;
+    let rows = [
+        (paged(5, 734_003), None),
+        (paged(6, 734_003), Some(4_404_018)),
+        (paged(5, 734_004), Some(3_670_020)),
+        (paged(2_048, 1_792), Some(3_670_016)),
+    ];
+    for (record, over) in rows {
+        let (pages, cap) = (record.pages, record.page_cap);
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = Shared::new();
+            if over.is_some() {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            let Some(entries) = over else {
+                let made = created.map(Read::into_value);
+                assert_eq!(made, Ok(record), "{pages} {cap} {at}");
+                continue;
+            };
+            let refusal = CodecError::Coverage { entries, ceiling };
+            assert_eq!(
+                created.map(drop),
+                Err(StoreError::Codec(refusal)),
+                "{pages} {cap} {at}"
+            );
+            unused_arm(&store);
+            assert_eq!(store.0.borrow().keys().count(), 0, "{pages} {cap} {at}");
+        }
+    }
 }
