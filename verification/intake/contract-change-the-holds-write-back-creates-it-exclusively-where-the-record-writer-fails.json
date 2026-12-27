@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-the-holds-write-back-creates-it-exclusively-where-the-record-writer-fails",
+  "kind": "contract-change",
+  "changed": "One clause of the invariants of b-fresh-crash-table-no-retention and of b-restart-crash-table in verification/obligations.json, the clause on the exclusive create of the single-reach hold's write-back. The clause states a second condition that the code has, and no code changes: discard_hold of crates/kestrike/src/bind/authority.rs runs the record file's writer where the probe behind a failed removal reads the name absent, and it runs the exclusive create where that writer fails or the probe returns an error. Before, in the first record: 'creates the hold exclusively where the probe returns an error'. After: 'creates the hold exclusively where that writer fails or the probe returns an error'. Before, in the second record: 'where the probe returns an error the write-back creates the hold exclusively'. After: 'where that writer fails or the probe returns an error the write-back creates the hold exclusively'. Both records now cite the two cases in which the record file's writer fails behind a probe that reads the name absent: bind::authority_tests::a_release_whose_write_back_meets_an_entry_at_the_staging_name_creates_the_hold_at_its_own_name, where the writer fails over an entry planted at its staging name and the exclusive create writes the hold at its own name, and bind::authority_tests::a_release_whose_removal_and_both_write_backs_fail_leaves_no_hold_and_a_later_hold_and_release_succeed, where the writer and the exclusive create each fail at their create and no hold stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-restart-crash-table"
+  }
+}

@@ -78,6 +78,10 @@ const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 const PAUSED_TICK: usize = 3;
 const FAULTED_TICK: usize = 2;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
+/// The second line of a run names the fixture's table, the endpoint of the fixture's region and `NAMESPACE` as a
+/// DynamoDB `TableId`.
+const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
+                      opened, TableId 07070707-0707-0707-0707-070707070707";
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
 /// The format 2 fixture contains a watermark with marks.
@@ -180,6 +184,44 @@ fn command(name: &str, config: &Path) -> Output {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Writes to `/dev/full` fail with `ENOSPC`.
+fn full() -> fs::File {
+    fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap()
+}
+
+/// `closed_pipe` returns the writer only after a probe write fails with `EPIPE`. A child that another case
+/// forks while both ends are open holds a copy of the read end until its `execve`.
+fn closed_pipe() -> fs::File {
+    use std::io::Write;
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut writer = fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let until = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        match writer.write(b"x") {
+            Err(refusal) => break refusal,
+            Ok(_) => assert!(Instant::now() < until, "the pipe's read end stayed open"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(refusal.raw_os_error(), Some(libc::EPIPE));
+    writer
+}
+
+/// Each row pairs a named stream with its expected write-error text.
+fn refusing() -> [(&'static str, fs::File, String); 3] {
+    let text = |errno| std::io::Error::from_raw_os_error(errno).to_string();
+    let reader = fs::File::open("/dev/null").unwrap();
+    [
+        ("full", full(), text(libc::ENOSPC)),
+        ("pipe", closed_pipe(), text(libc::EPIPE)),
+        ("reader", reader, text(libc::EBADF)),
+    ]
 }
 
 /// Every call the child's fakes received, in order: `GetItem <key>` and `PutItem <key>` for the table, and the
@@ -431,7 +473,7 @@ fn child_of(name: &str) -> Option<PathBuf> {
 
 /// A child case runs its scenario only where the command line is a parent's ([`child_of`]). Under [`CHILD`],
 /// with one of the two first words or both elsewhere, or with a further word behind the parent's five, libtest
-/// still selects the one case, and each of the three children returns at once: the case passes and the process
+/// still selects the one case, and each child returns at once: the case passes and the process
 /// exits 0. A child that went on would end on a variable or a file that no parent gave it, with libtest's
 /// status. The first four command lines move the two words together, in the other order and behind another
 /// option, and each alone, `--exact` from its place behind the name and the name from its place ahead of
@@ -439,7 +481,12 @@ fn child_of(name: &str) -> Option<PathBuf> {
 #[test]
 fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
     let scratch = Scratch::new("child-guard");
-    for name in ["runs::child", "verdicts::child", "long_ticks::child"] {
+    for name in [
+        "runs::child",
+        "verdicts::child",
+        "long_ticks::child",
+        "unread_shards::child",
+    ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
             &["--nocapture", name, "--exact", "--test-threads", "1"],
@@ -574,7 +621,7 @@ mod init {
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let printed = String::from_utf8(first.stdout).unwrap();
         let opens = format!(
-            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 writer=900; \
+            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; \
              times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), \
              tick_us=10000000 (10 s), ",
             scratch.path().join("state").display()
@@ -596,6 +643,32 @@ mod init {
     }
 
     #[test]
+    fn init_exits_1_naming_standard_output_and_the_recorded_watermark_where_the_stream_refuses_its_report()
+     {
+        for (name, stream, error) in refusing() {
+            let scratch = Scratch::new(&format!("init-refused-{name}"));
+            let config = scratch.config(|_| {});
+            let state = scratch.path().join("state");
+            let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+                .args(["init".as_ref(), "--config".as_ref(), config.as_os_str()])
+                .stdout(stream)
+                .output()
+                .unwrap();
+            let line = format!(
+                "kestrike-reconciler: standard output: {error}; recorded the empty watermark in {}\n",
+                state.display()
+            );
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(1), line),
+                "{name}"
+            );
+            assert!(state.join("watermark").exists(), "{name}");
+            assert_eq!(command("init", &config).status.code(), Some(4), "{name}");
+        }
+    }
+
+    #[test]
     fn init_names_its_zone_and_its_writer_ahead_of_the_times_in_force() {
         for (zone, writer) in [(1, 900), (7, 4407), (4407, 7)] {
             let scratch = Scratch::new(&format!("init-names-{zone}-{writer}"));
@@ -613,11 +686,27 @@ mod init {
             let output = command("init", &config);
             assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
             let printed = String::from_utf8(output.stdout).unwrap();
-            let opens =
-                format!("kestrike-reconciler: zone={zone} writer={writer}; times in force, in ");
+            let opens = format!(
+                "kestrike-reconciler: zone={zone} name=zz-fixture-1a writer={writer}; times in force, in "
+            );
             let named = printed.lines().filter(|line| line.starts_with(&opens));
             assert_eq!(named.count(), 1, "{printed}");
             assert_eq!(printed.matches("writer=").count(), 1, "{printed}");
+        }
+    }
+
+    #[test]
+    fn init_names_the_configured_zone_name_beside_the_zone() {
+        for name in ["zz-fixture-1a", "zz-fixture-1b"] {
+            let scratch = Scratch::new(&format!("init-name-{name}"));
+            let config = scratch.config(|config| config["name"] = json!(name));
+            let output = command("init", &config);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let printed = String::from_utf8(output.stdout).unwrap();
+            let opens =
+                format!("kestrike-reconciler: zone=1 name={name} writer=900; times in force, in ");
+            let named = printed.lines().filter(|line| line.starts_with(&opens));
+            assert_eq!(named.count(), 1, "{printed}");
         }
     }
 
@@ -643,6 +732,89 @@ mod init {
             fs::read(state.join("watermark.tmp")).unwrap(),
             b"a cut watermark"
         );
+    }
+
+    #[test]
+    fn an_init_over_an_empty_staged_watermark_names_its_removal_on_standard_error() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        let scratch = Scratch::new("init-swept");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let staged = state.join("watermark.tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(&staged).unwrap());
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert!(stderr(&init).starts_with(&removed), "{}", stderr(&init));
+        assert!(!staged.exists(), "the sweep removed the empty stage");
+        let recorded = fs::metadata(state.join("watermark")).map(|meta| meta.len() > 0);
+        assert_eq!(recorded.ok(), Some(true), "the init recorded its watermark");
+    }
+
+    #[test]
+    fn an_init_whose_standard_error_stalls_at_a_removal_line_holds_no_lock_of_the_state_directory()
+    {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        use std::os::unix::net::UnixStream;
+        let scratch = Scratch::new("init-swept-stalled");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(state.join("watermark.tmp")).unwrap());
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .args(["init".as_ref(), "--config".as_ref(), config.as_os_str()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(writer)))
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let recorded = || fs::metadata(state.join("watermark")).is_ok_and(|meta| meta.len() > 0);
+        let directory = fs::File::open(&state).unwrap();
+        let mut free = false;
+        while !free && Instant::now() < until {
+            free = recorded() && directory.try_lock().is_ok();
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let recorded = recorded();
+        let waits = child.try_wait().unwrap().is_none();
+        drop(directory);
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let said = drained.join().unwrap().unwrap();
+        let said = String::from_utf8_lossy(&said);
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert_eq!(
+            (recorded, free, waits, output.status.code()),
+            (true, true, true, Some(0)),
+            "(the watermark is recorded, the directory's lock is free, the init waits on its stream, its exit)"
+        );
+        assert_eq!(said.trim_start_matches('.'), removed);
     }
 
     #[test]
@@ -757,6 +929,86 @@ mod init {
             let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
             assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
             assert!(inputs() == original, "{name}: a fixture file changed");
+        }
+    }
+
+    #[test]
+    fn a_file_of_format_1_ends_each_command_at_exit_2_on_a_line_that_names_replacement() {
+        let scratch = Scratch::new("former-format");
+        let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
+        for replacement in [Some(layout), None] {
+            let config = scratch.config(|config| {
+                config["format"] = json!(1);
+                if let Some(layout) = &replacement {
+                    config["replacement"] = layout.clone();
+                }
+            });
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: format 1, expected 2, which states no \
+                 `replacement`\n",
+                config.display()
+            );
+            let candidate = scratch.path().join("directory.json");
+            for name in ["init", "run", "verdict", "check"] {
+                let mut args = vec![name.as_ref(), "--config".as_ref(), config.as_os_str()];
+                if name == "check" {
+                    args.extend(["--candidate".as_ref(), candidate.as_os_str()]);
+                }
+                let output = binary(&args);
+                assert_eq!(output.status.code(), Some(2), "{name}");
+                assert!(output.stdout.is_empty(), "{name}: {output:?}");
+                assert_eq!(stderr(&output), line, "{name}");
+                let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+                assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_standard_error_at_the_file_size_limit_exits_2_and_by_no_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let scratch = Scratch::new("refusal-limit");
+        let config = scratch.config(|config| config["format"] = json!(1));
+        let candidate = scratch.path().join("directory.json");
+        let full = "x".repeat(LIMIT as usize);
+        let loaded = |name: &'static str| -> (&str, Vec<&std::ffi::OsStr>) {
+            (
+                name,
+                vec![name.as_ref(), "--config".as_ref(), config.as_os_str()],
+            )
+        };
+        let mut checked = loaded("check");
+        checked
+            .1
+            .extend(["--candidate".as_ref(), candidate.as_os_str()]);
+        let unworded = ("check with no candidate", loaded("check").1);
+        let rows = [
+            loaded("init"),
+            loaded("run"),
+            loaded("verdict"),
+            checked,
+            unworded,
+        ];
+        for (row, (name, args)) in rows.into_iter().enumerate() {
+            let plain = binary(&args);
+            assert_eq!(plain.status.code(), Some(2), "{name}");
+            assert!(
+                !plain.stderr.is_empty(),
+                "{name}: the run owes standard error a line"
+            );
+            let log = scratch.write(&format!("refusal-{row}"), &full);
+            let at_limit = fs::OpenOptions::new().append(true).open(&log).unwrap();
+            let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            limited.args(&args);
+            limit_child(&mut limited);
+            let limited = limited.stderr(at_limit).output().unwrap();
+            assert_eq!(
+                (limited.status.signal(), limited.status.code()),
+                (None, Some(2)),
+                "{name}"
+            );
+            assert!(limited.stdout.is_empty(), "{name}: {limited:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), full, "{name}");
         }
     }
 
@@ -930,6 +1182,7 @@ mod init {
     const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
         kestrike-reconciler run --config <file>\n       \
         kestrike-reconciler verdict --config <file>\n       \
+        kestrike-reconciler marks <file>\n       \
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
         [--retire <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
@@ -963,13 +1216,9 @@ mod init {
     #[test]
     fn help_exits_1_and_names_the_help_text_where_standard_output_refuses_it() {
         for word in ["--help", "-h"] {
-            let full = fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap();
             let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
                 .arg(word)
-                .stdout(full)
+                .stdout(full())
                 .output()
                 .unwrap();
             assert_eq!(
@@ -1045,6 +1294,153 @@ mod init {
                 stderr(&refused)
             );
         }
+    }
+}
+
+mod marks {
+    use super::*;
+
+    const WIDE: &[u8] =
+        include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
+
+    const LISTED: &str = "shard 1: version 7, (g, E) = (5, 2), adopted checkpoint of generation 5: slot 1 \
+                          session 21474836482 capture 1 units 4\n\
+                          shard 2: version 3, (g, E) = (4, 6)\n\
+                          shard 3: version 4, (g, E) = (2, 0)\n\
+                          page 1#4: version 9, fence 6\n";
+
+    fn marks(file: &Path) -> Output {
+        binary(&["marks".as_ref(), file.as_os_str()])
+    }
+
+    fn written(scratch: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let path = scratch.path().join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        path
+    }
+
+    fn listed(scratch: &Scratch, name: &str, bytes: &[u8]) -> (Option<i32>, String, String, bool) {
+        let file = written(scratch, name, bytes);
+        let output = marks(&file);
+        let opening = format!("kestrike-reconciler: file {}: ", file.display());
+        let said = stderr(&output);
+        let refusal = match said.is_empty() {
+            true => String::new(),
+            false => said.strip_prefix(&opening).unwrap_or(&said).to_owned(),
+        };
+        let stands = fs::read(&file).unwrap() == bytes;
+        let printed = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), printed, refusal, stands)
+    }
+
+    #[test]
+    fn marks_prints_the_format_and_each_mark_of_a_file_of_either_format_and_writes_nothing() {
+        let scratch = Scratch::new("marks");
+        let empty = Watermark::default().encode().unwrap();
+        let rows: [(&str, &[u8], String); 3] = [
+            ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
+            ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
+            ("no mark", &empty, "format 2, marks: 0\n".to_owned()),
+        ];
+        for (case, bytes, text) in rows {
+            assert_eq!(
+                listed(&scratch, "watermark.displaced", bytes),
+                (Some(0), text, String::new(), true),
+                "(the exit, standard output, standard error, the file holds its bytes): {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn marks_exits_2_with_no_line_on_standard_output_for_a_file_it_does_not_read_whole() {
+        let scratch = Scratch::new("marks-refused");
+        let mut torn = MARKED.to_vec();
+        torn[258] ^= 1;
+        let (version, digest) = runs::UNREAD_HEADERS[1];
+        let undecoded = "does not decode as a watermark\n".to_owned();
+        let rows: [(&str, Vec<u8>, String); 4] = [
+            ("a changed byte in the last mark's slot", torn, undecoded.clone()),
+            ("seventeen bytes of text", b"not a watermark.\n".to_vec(), undecoded.clone()),
+            ("a file cut inside its last slot", MARKED[..4159].to_vec(), undecoded),
+            (
+                "a header of version 4",
+                under_header(version, digest),
+                "format version 4, this build reads versions 2 and 3; run the binary that wrote it\n".to_owned(),
+            ),
+        ];
+        for (case, bytes, line) in rows {
+            assert_eq!(
+                listed(&scratch, "watermark", &bytes),
+                (Some(2), String::new(), line, true),
+                "(the exit, standard output, standard error, the file holds its bytes): {case}"
+            );
+        }
+        let absent = marks(&scratch.path().join("absent"));
+        assert_eq!(absent.status.code(), Some(2), "{absent:?}");
+        assert!(absent.stdout.is_empty(), "{absent:?}");
+        let directory = marks(scratch.path());
+        assert_eq!(
+            (directory.status.code(), directory.stdout.is_empty()),
+            (Some(2), true),
+            "{directory:?}"
+        );
+        let relative = binary(&["marks".as_ref(), "watermark".as_ref()]);
+        assert_eq!(
+            (relative.status.code(), stderr(&relative).as_str()),
+            (
+                Some(2),
+                "kestrike-reconciler: file watermark: the path is not absolute\n"
+            )
+        );
+        for words in [&["marks"][..], &["marks", "/a", "/b"]] {
+            let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            let refused = binary(&args);
+            assert_eq!(refused.status.code(), Some(2), "{words:?}");
+            assert!(refused.stdout.is_empty(), "{words:?}");
+            assert!(
+                stderr(&refused)
+                    .starts_with("kestrike-reconciler: expected `<file>` after marks\n"),
+                "{words:?}: {}",
+                stderr(&refused)
+            );
+        }
+    }
+
+    #[test]
+    fn marks_exits_1_and_names_the_marks_where_standard_output_refuses_them() {
+        let scratch = Scratch::new("marks-full");
+        let file = written(&scratch, "watermark", MARKED);
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .arg("marks")
+            .arg(&file)
+            .stdout(full)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (refused.status.code(), stderr(&refused)),
+            (
+                Some(1),
+                format!(
+                    "kestrike-reconciler: file {}: the marks: No space left on device (os error 28)\n",
+                    file.display()
+                )
+            )
+        );
     }
 }
 
@@ -1187,6 +1583,60 @@ mod check {
     }
 
     #[test]
+    fn check_exits_1_and_names_standard_output_where_the_stream_refuses_its_report() {
+        let scratch = Scratch::new("check-refused");
+        let config = scratch.config(|_| {});
+        let next = written(&scratch, "candidate.json", |directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let read = check(&config, &next, None);
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        assert_eq!(String::from_utf8_lossy(&read.stdout).lines().count(), 2);
+        let start = || {
+            let mut start = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            start.args(["check".as_ref(), "--config".as_ref(), config.as_os_str()]);
+            start.args(["--candidate".as_ref(), next.as_os_str()]);
+            start
+        };
+        let mut closed = start();
+        // SAFETY: the hook calls the async-signal-safe `close` between fork and exec.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            closed.pre_exec(|| match libc::close(1) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let closed = closed.output().unwrap();
+        assert_eq!(
+            (closed.status.code(), stderr(&closed).as_str()),
+            (Some(0), ""),
+            "the runtime opens a closed descriptor 1 on the null device, which takes the report"
+        );
+        let line = |error: &str| format!("kestrike-reconciler: standard output: {error}\n");
+        for (name, stream, error) in refusing() {
+            let refused = start().stdout(stream).output().unwrap();
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(1), line(&error)),
+                "{name}"
+            );
+        }
+        let report = scratch.write("report", &"x".repeat(LIMIT as usize));
+        let at_limit = fs::OpenOptions::new().append(true).open(report).unwrap();
+        let mut limited = start();
+        limit_child(&mut limited);
+        let limited = limited.stdout(at_limit).output().unwrap();
+        let too_large = std::io::Error::from_raw_os_error(libc::EFBIG).to_string();
+        assert_eq!(
+            (limited.status.code(), stderr(&limited)),
+            (Some(1), line(&too_large)),
+            "a file at the file size limit, with SIGXFSZ at its default action at the start"
+        );
+    }
+
+    #[test]
     fn check_without_a_candidate_exits_2_with_the_usage() {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
@@ -1196,6 +1646,7 @@ mod check {
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
+                     kestrike-reconciler marks <file>\n       \
                      kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
                      --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
@@ -1487,6 +1938,32 @@ mod install {
             "{}",
             out(&again)
         );
+    }
+
+    #[test]
+    fn install_exits_1_naming_standard_output_and_what_it_installed_where_the_stream_refuses_its_report()
+     {
+        for (name, stream, error) in refusing() {
+            let site = site(&format!("install-refused-{name}"));
+            let next = site.scratch.write(NEW, &text(&raised));
+            let former = fs::read(&site.configured).unwrap();
+            let (kept, was) = (site.kept(0), sha256sum(&site.configured));
+            let digest = sha256sum(&next);
+            let refused = (site.command(&next, &digest).stdout(stream).output()).unwrap();
+            let line = format!(
+                "kestrike-reconciler: standard output: {error}; candidate {}: installed as directory file {}, \
+                 SHA-256 of its bytes {digest}; the former file stands as {kept}, SHA-256 of its bytes {was}\n",
+                next.display(),
+                site.configured.display()
+            );
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(1), line),
+                "{name}"
+            );
+            assert_eq!(sha256sum(&site.configured), digest, "{name}");
+            assert_eq!(fs::read(&kept).unwrap(), former, "{name}");
+        }
     }
 
     #[test]
@@ -2242,7 +2719,7 @@ mod runs {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
                 "unopened" | "linked" | "linked-malformed" => {
-                    Err("store table: DescribeTable refused".to_owned())
+                    Err("DescribeTable refused".to_owned())
                 }
                 "stopped" => {
                     // SAFETY: The `stopped` scenario requires `serve` to install the stop handler before the opener
@@ -2437,7 +2914,9 @@ mod runs {
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let times = (init.stdout.split_inclusive(|&byte| byte == b'\n')).next_back();
         let times = times.unwrap();
-        assert!(times.starts_with(b"kestrike-reconciler: zone=1 writer=900; times in force"));
+        assert!(times.starts_with(
+            b"kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force"
+        ));
         let (mut held, mut full) = std::io::pipe().unwrap();
         let descriptor = full.as_raw_fd();
         let flags = |flags: libc::c_int| {
@@ -2448,14 +2927,15 @@ mod runs {
         for chunk in [4096, 1] {
             while full.write(&vec![0; chunk]).is_ok() {}
         }
-        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `times.len()`
-        // bytes free in that buffer.
+        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
+        // free in that buffer, the two lines a run prints ahead of its first tick.
+        let room = times.len() + OPENED.len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
-        assert!(times.len() < page, "{} bytes", times.len());
+        assert!(room < page, "{room} bytes");
         held.read_exact(&mut vec![0; page]).unwrap();
-        full.write_all(&vec![0; page - times.len()]).unwrap();
-        assert!(full.write(&vec![0; times.len() + 1]).is_err());
+        full.write_all(&vec![0; page - room]).unwrap();
+        assert!(full.write(&vec![0; room + 1]).is_err());
         flags(0);
         let mut child = start_with(&scratch, "unlisted", Stdio::from(full));
         let state = scratch.path().join("state");
@@ -2500,10 +2980,12 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
-            let opens = "kestrike-reconciler: zone=1 writer=900; times in force, in microseconds and in seconds: \
+            let opens = "kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: \
                          report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
+            assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
+            assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));
@@ -2567,7 +3049,7 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0));
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains(": store"))
+            .filter(|line| line.contains(": store:"))
             .collect();
         let failed = |tick: usize| {
             let shard = 2 - tick % 2;
@@ -2631,7 +3113,9 @@ mod runs {
             child.signal(libc::SIGTERM);
             assert_eq!(exit_code(&mut child), Some(0));
             let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-            let opens = format!("kestrike-reconciler: zone=1 writer={writer}; times in force, in ");
+            let opens = format!(
+                "kestrike-reconciler: zone=1 name=zz-fixture-1a writer={writer}; times in force, in "
+            );
             assert!(log.starts_with(&opens), "{log}");
             assert_eq!(log.matches("writer=").count(), 1, "{log}");
             let sealed = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
@@ -2685,7 +3169,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(11));
+            assert_eq!(document["format"], json!(12));
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
                 document["inflight"].as_u64().map(|_| 0),
@@ -3314,6 +3798,89 @@ mod runs {
         assert_eq!(calls(&control).0, json!("Stopped"));
     }
 
+    /// The running loop continues to print consecutive tick numbers after the configuration replacement.
+    #[test]
+    fn a_file_of_another_format_put_under_a_running_loop_ends_its_next_start_at_exit_2() {
+        let rows = [
+            (libc::SIGTERM, "rewritten-stop", 3, ""),
+            (
+                libc::SIGKILL,
+                "rewritten-kill",
+                1,
+                ", which states no `replacement`",
+            ),
+        ];
+        for (signal, name, format, clause) in rows {
+            let scratch = Scratch::new(name);
+            let mut child = spawn(&scratch, "directory");
+            let config = scratch.path().join("config.json");
+            await_line(&scratch, 0, |_| true);
+            let mut other = read_json(&config);
+            other["format"] = json!(format);
+            scratch.write("config.json", &other.to_string());
+            let printed = status_lines(&scratch).len();
+            let until = Instant::now() + Duration::from_secs(60);
+            let lines = loop {
+                let lines = status_lines(&scratch);
+                if lines.len() > printed + 11 {
+                    break lines;
+                }
+                assert!(child.running(), "{name}: the loop ended behind the rename");
+                assert!(Instant::now() < until, "{name}: no twelve lines in 60 s");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            // The last line can stand half written; a line with a line behind it is whole.
+            for (at, line) in lines[..printed + 11].iter().enumerate() {
+                let opens = format!("tick={} zone=1 shards=2 ", at + 1);
+                assert!(
+                    line.starts_with(&opens) && line.ends_with(" client=Admitted"),
+                    "{name}: {line}"
+                );
+            }
+            child.signal(signal);
+            let code = exit_code(&mut child);
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert_eq!(
+                code,
+                (signal == libc::SIGTERM).then_some(0),
+                "{name}: {log}"
+            );
+            assert!(!log.contains("configuration"), "{name}: {log}");
+            let state = scratch.path().join("state");
+            let held = || {
+                let mut entries: Vec<_> = fs::read_dir(&state)
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        let meta = entry.metadata().unwrap();
+                        let bytes = fs::read(entry.path()).unwrap();
+                        (
+                            entry.file_name(),
+                            meta.ino(),
+                            meta.modified().unwrap(),
+                            bytes,
+                        )
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let before = held();
+            let output = command("run", &config);
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: format {format}, expected 2{clause}\n",
+                config.display()
+            );
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert!(
+                held() == before,
+                "{name}: the refused start changed the state directory"
+            );
+        }
+    }
+
     #[test]
     fn a_kept_staged_watermark_exits_4_before_the_table_opens_and_stays() {
         let scratch = Scratch::new("staged");
@@ -3479,12 +4046,24 @@ mod runs {
 
     #[test]
     fn a_table_that_fails_to_open_exits_1_before_any_read() {
-        let scratch = Scratch::new("unopened");
-        let mut child = spawn(&scratch, "unopened");
-        assert_eq!(exit_code(&mut child), Some(1));
-        let (exit, calls) = calls(&scratch);
-        assert_eq!(exit, json!("Open(\"store table: DescribeTable refused\")"));
-        assert_eq!(calls, ["DescribeTable"]);
+        for region in ["zz-fixture-1", "zz-other-2"] {
+            let scratch = Scratch::new(&format!("unopened-{region}"));
+            let config = scratch.config(|config| {
+                config["region"] = json!(region);
+                config["name"] = json!(format!("{region}a"));
+            });
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let mut child = start(&scratch, "unopened");
+            assert_eq!(exit_code(&mut child), Some(1));
+            let (exit, calls) = calls(&scratch);
+            let named = format!(
+                "Open(\"store table \\\"kestrike-store\\\" at dynamodb.{region}.amazonaws.com: DescribeTable \
+                 refused\")"
+            );
+            assert_eq!(exit, json!(named));
+            assert_eq!(calls, ["DescribeTable"]);
+        }
     }
 
     /// DIRECTORY-SUCCESSION: a reread with another listing at the admitted `version` is refused on every later
@@ -3529,7 +4108,7 @@ mod runs {
 
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
     /// copies of every tick but the last, then the state directory's own file.
-    fn sealed_parts(
+    pub(super) fn sealed_parts(
         scratch: &Scratch,
         ticks: usize,
     ) -> Vec<kestrike::failover::report::status::ZonePart> {
@@ -3913,6 +4492,8 @@ mod verdicts {
     /// The line the child writes on standard output ahead of the command's own output.
     const STARTED: &str = "verdicts::child runs the command";
 
+    const REFUSING: &str = "KESTRIKE_RECONCILER_REFUSING";
+
     /// The child process: loads the configuration in the scratch directory [`CHILD`] names, writes [`STARTED`],
     /// runs `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not
     /// call its source once, for the configured zone, fails this case, so the child then exits with libtest's
@@ -3927,6 +4508,13 @@ mod verdicts {
         let service = config::load(&scratch.join("config.json")).unwrap();
         let mut volumes = injected(&name);
         println!("{STARTED}");
+        if let Ok(named) = std::env::var(REFUSING) {
+            use std::os::fd::AsRawFd;
+            let streams = refusing().into_iter();
+            let (_, stream, _) = { streams }.find(|(name, ..)| *name == named).unwrap();
+            // SAFETY: `stream` and descriptor 1 are open descriptors of this process.
+            assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 1) }, 1);
+        }
         let code = process::verdict(service.bounds(), &mut volumes);
         assert_eq!(volumes.calls, [service.bounds().config().zone]);
         std::process::exit(i32::from(code));
@@ -3966,6 +4554,14 @@ mod verdicts {
     /// entries with their identity, mode, time and bytes, and the directory's own time, which an entry made and
     /// removed inside the run would move.
     fn run(scratch: &Scratch, name: &str) -> (String, String, Option<i32>) {
+        run_over(scratch, name, None)
+    }
+
+    fn run_over(
+        scratch: &Scratch,
+        name: &str,
+        refusing: Option<&str>,
+    ) -> (String, String, Option<i32>) {
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         for entry in fs::read_dir(scratch.path()).unwrap() {
             let file = fs::File::open(entry.unwrap().path()).unwrap();
@@ -3985,6 +4581,7 @@ mod verdicts {
             ])
             .env(CHILD, scratch.path())
             .env(LISTING, name)
+            .envs(refusing.map(|stream| (REFUSING, stream)))
             .output()
             .unwrap();
         assert!(
@@ -4030,6 +4627,21 @@ mod verdicts {
         assert_eq!(errors, "");
         assert_eq!(code, Some(0));
         assert_eq!(entries(&scratch), files);
+    }
+
+    #[test]
+    fn a_run_whose_lines_standard_output_refuses_exits_1_behind_a_complete_read_and_5_behind_an_incomplete_one()
+     {
+        let scratch = Scratch::new("verdict-child-refused");
+        scratch.config(|_| {});
+        for (name, _, error) in refusing() {
+            let named = format!("kestrike-reconciler: standard output: {error}\n");
+            let complete = run_over(&scratch, "complete", Some(name));
+            assert_eq!(complete, (String::new(), named.clone(), Some(1)), "{name}");
+            let failed = run_over(&scratch, "failed", Some(name));
+            let listing = format!("kestrike-reconciler: the volume listing: {REFUSED}\n");
+            assert_eq!(failed, (String::new(), named + &listing, Some(5)), "{name}");
+        }
     }
 
     /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
@@ -4094,17 +4706,12 @@ mod verdicts {
     }
 }
 
-/// A diagnostic or a status line that `/dev/full` refuses leaves the exit code the command chose.
+/// When `/dev/full` rejects a diagnostic, the command retains its chosen exit code. When `/dev/full` rejects
+/// the `init` report, `init` exits with code 1.
 #[test]
 fn exit_codes_stand_when_standard_output_and_error_refuse_writes() {
     let scratch = Scratch::new("full");
     let config = scratch.config(|_| {});
-    let full = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap()
-    };
     let run = |name: &str| {
         Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
             .args([name.as_ref(), "--config".as_ref(), config.as_os_str()])
@@ -4114,7 +4721,7 @@ fn exit_codes_stand_when_standard_output_and_error_refuse_writes() {
             .unwrap()
             .code()
     };
-    assert_eq!(run("init"), Some(0));
+    assert_eq!(run("init"), Some(1));
     assert!(scratch.path().join("state").join("watermark").exists());
     assert_eq!(run("init"), Some(4));
     assert_eq!(run("actuate"), Some(2));
@@ -4157,7 +4764,7 @@ mod long_ticks {
         unread: bool,
     }
 
-    fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
+    pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
         VolumeRecord {
             volume: VolumeId::new(volume).unwrap(),
             state: VolumeState::Provisioning,
@@ -4780,5 +5387,277 @@ mod long_ticks {
             assert!(!log.contains("made no progress"), "{name}: {log}");
             assert!(!log.contains("tick started"), "{name}: {log}");
         }
+    }
+}
+
+/// These tests check when `volume-lost` fires across statuses that `run::serve` seals while one shard record is
+/// unreadable.
+mod unread_shards {
+    use std::cell::Cell;
+
+    use kestrike::failover::report::status::ZonePart;
+    use kestrike::failover::zone_loop::evidence::{
+        ListedVolumeState, VolumeCondition, VolumeStatus,
+    };
+
+    use super::long_ticks::volume_record;
+    use super::*;
+
+    const HISTORY: &str = "KESTRIKE_RECONCILER_HISTORY";
+    const READ_US: u64 = 400_000;
+    const TICK_US: u64 = 1_000_000;
+    const SHARDS: u32 = 4;
+    const COMPLETENESS: [&str; 4] = [
+        "zones.flags.reports",
+        "zones.flags.instances",
+        "zones.flags.volumes",
+        "zones.flags.store",
+    ];
+
+    /// `History` specifies the tick count, volume losses, and shard read failures for one child run.
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    struct History {
+        ticks: usize,
+        losses: Vec<(u32, usize, Option<usize>)>,
+        unread: (u32, usize, usize),
+    }
+
+    fn volume_of(shard: u32) -> String {
+        format!("vol-{:02x}", shard + 9)
+    }
+
+    /// `tick` counts census reads.
+    struct Table {
+        reads: Rc<Cell<u64>>,
+        tick: usize,
+        unread: (u32, usize, usize),
+        items: BTreeMap<String, Item>,
+    }
+
+    impl Exchange for Table {
+        fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+            self.reads.set(self.reads.get() + 1);
+            if key.starts_with("standbys#") {
+                self.tick += 1;
+            }
+            let (shard, first, last) = self.unread;
+            if key == format!("shard#{shard}") && (first..=last).contains(&self.tick) {
+                return Err(Fault::Transport);
+            }
+            Ok(self.items.get(key).cloned())
+        }
+
+        fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+            Err(Fault::Transport)
+        }
+
+        fn namespace(&self) -> Namespace {
+            NAMESPACE
+        }
+    }
+
+    struct Listing {
+        scratch: PathBuf,
+        listings: usize,
+        history: History,
+    }
+
+    impl Refused for Listing {
+        fn refused(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl VolumeSource for Listing {
+        fn volumes(&mut self, _: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+            self.listings += 1;
+            let tick = self.listings;
+            if tick > 1 {
+                let sealed = self.scratch.join("state").join("status.sealed");
+                fs::copy(sealed, self.scratch.join(format!("sealed-{}", tick - 1))).unwrap();
+            }
+            if tick == self.history.ticks {
+                // SAFETY: `serve` installed the stop handler for SIGTERM before the loop's first tick.
+                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            }
+            let losses = &self.history.losses;
+            let lost = |shard: u32| {
+                losses.iter().any(|&(of, first, last)| {
+                    of == shard && tick >= first && last.is_none_or(|last| tick <= last)
+                })
+            };
+            let listed = (1..=SHARDS).map(|shard| {
+                let (state, status, attachments) = match lost(shard) {
+                    true => (ListedVolumeState::Error, VolumeStatus::Impaired, Vec::new()),
+                    false => {
+                        let owner = format!("i-{:017x}", 10 + shard.min(2));
+                        (ListedVolumeState::InUse, VolumeStatus::Ok, vec![owner])
+                    }
+                };
+                ListedVolume {
+                    volume: VolumeId::new(&volume_of(shard)).unwrap(),
+                    condition: VolumeCondition { state, status },
+                    attachments,
+                    units: 64,
+                    layout: None,
+                }
+            });
+            Ok(listed.collect())
+        }
+    }
+
+    #[test]
+    fn child() {
+        let Some(scratch) = child_of("unread_shards::child") else {
+            return;
+        };
+        let service = config::load(&scratch.join("config.json")).unwrap();
+        let history: History = serde_json::from_str(&std::env::var(HISTORY).unwrap()).unwrap();
+        let item = |value: Vec<u8>| Item {
+            version: Version::FIRST,
+            value,
+        };
+        let mut items = BTreeMap::new();
+        for shard in 1..=SHARDS {
+            let volume = volume_of(shard);
+            let record = ShardRecord {
+                shard: Shard::new(shard).unwrap(),
+                active: VolumeId::new(&volume).unwrap(),
+                owner: Host::new(10 + u64::from(shard.min(2))).unwrap(),
+                ..shard_record()
+            };
+            items.insert(format!("shard#{shard}"), item(record.encode()));
+            let record = volume_record(&volume, shard);
+            items.insert(format!("volume#{volume}"), item(record.encode()));
+        }
+        let reads = Rc::new(Cell::new(0));
+        let table = Table {
+            reads: reads.clone(),
+            tick: 0,
+            unread: history.unread,
+            items,
+        };
+        let volumes = Listing {
+            scratch: scratch.clone(),
+            listings: 0,
+            history,
+        };
+        let instances = FakeInstances(Log::default(), false);
+        let clock = || Ok(reads.get() * READ_US);
+        let none = || None::<CallFaults>;
+        let exit = run::serve(
+            &service,
+            || Ok((table, none)),
+            instances,
+            volumes,
+            clock,
+            run::wall_us,
+        );
+        std::process::exit(i32::from(exit.code()));
+    }
+
+    fn sealed(name: &str, history: &History) -> Vec<ZonePart> {
+        let scratch = Scratch::new(name);
+        let config = scratch.config(|config| config["tick_us"] = json!(TICK_US));
+        let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
+        scratch.directory(|directory| {
+            let listed = (1..=SHARDS).map(|shard| json!({ "shard": shard, "layout": layout }));
+            directory["shards"] = listed.collect();
+        });
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let log = fs::File::create(scratch.path().join("stderr")).unwrap();
+        let mut command = Command::new("/proc/self/exe");
+        command
+            .args([
+                "unread_shards::child",
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, scratch.path())
+            .env(HISTORY, serde_json::to_string(history).unwrap())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log));
+        let mut child = ServiceChild(command.spawn().unwrap());
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert_eq!(code, Some(0), "{name}: {log}");
+        runs::sealed_parts(&scratch, history.ticks)
+    }
+
+    fn pages(id: &str, parts: &[ZonePart]) -> Vec<u64> {
+        let catalog = "../kestrike/src/failover/report/alarms.json";
+        let catalog = read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join(catalog));
+        let rows = catalog["rows"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(
+            (&row["source"], &row["condition"], &row["where"]),
+            (&json!("status"), &json!({ "op": "positive" }), &json!([])),
+            "{id}"
+        );
+        assert_eq!(
+            (&row["window"], &row["again"]),
+            (&json!({ "reports": 1 }), &json!({ "reports": 0 })),
+            "{id}"
+        );
+        let guards = row["guard"].as_array().unwrap();
+        for guard in guards {
+            let field = guard["field"].as_str().unwrap();
+            assert!(COMPLETENESS.contains(&field), "{id}: a guard on {field}");
+        }
+        let (mut last, mut fired) = (None, Vec::new());
+        for part in parts {
+            let view = part::view(part);
+            let read = |field: &Value| {
+                let path = field.as_str().unwrap().strip_prefix("zones.").unwrap();
+                path.split('.')
+                    .fold(&view, |at, member| &at[member])
+                    .clone()
+            };
+            let count = read(&row["signal"]).as_u64().unwrap();
+            let rises = count > 0 && last.is_none_or(|last| count > last);
+            let held = |guard: &Value| {
+                guard["in"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&read(&guard["field"]))
+            };
+            if guards.iter().any(held) && !rises {
+                continue;
+            }
+            if rises {
+                fired.push(part.tick);
+            }
+            last = (count > 0).then_some(count);
+        }
+        fired
+    }
+
+    #[test]
+    fn each_lost_volume_pages_once_while_ticks_leave_a_shard_unread() {
+        let second = History {
+            ticks: 110,
+            losses: vec![(1, 21, Some(60)), (2, 71, None)],
+            unread: (3, 1, 110),
+        };
+        let parts = sealed("second-loss", &second);
+        assert!(
+            parts.iter().all(|part| !part.flags.store),
+            "every tick leaves shard 3 unread"
+        );
+        assert_eq!(pages("volume-lost", &parts), [22, 72]);
+
+        let own = History {
+            ticks: 110,
+            losses: vec![(1, 21, None)],
+            unread: (1, 40, 49),
+        };
+        let parts = sealed("own-shard-unread", &own);
+        let unread = parts.iter().filter(|part| !part.flags.store);
+        let unread: Vec<u64> = unread.map(|part| part.tick).collect();
+        assert_eq!(unread, (40..=49).collect::<Vec<u64>>());
+        assert_eq!(pages("volume-lost", &parts), [22]);
     }
 }

@@ -340,7 +340,13 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds);
+            let opened = match self.behind {
+                Behind::Cold => {
+                    let ends = d.planted_ends(&world.records);
+                    d.opened(&world.records, bounds, &ends, false).unwrap()
+                }
+                _ => d.open_suffix_under_refused_bounds(&world.records, bounds),
+            };
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;

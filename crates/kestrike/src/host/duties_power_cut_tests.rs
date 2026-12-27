@@ -358,11 +358,11 @@ const GROWN: Shape = Shape {
     replace: true,
     least: 64,
     flush_ns: Some(8_000_000),
-    window: Some((58, 8)),
+    window: Some((60, 8)),
     ..PLAIN
 };
 
-const GROWN_SEED: u64 = 4;
+const GROWN_SEED: u64 = 6;
 
 const GROWN_DRAWS: u64 = 8;
 
@@ -617,6 +617,8 @@ fn tenure_or_cut(
                 arms: shape.faults.map(Choices::of),
             };
             let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            duties.periods = crate::host::duties::tests::brisk_periods()
+                .with_step(NonZeroU64::new(STEP_US).unwrap());
             if matches!(acquire, Start::Owner) {
                 duties.records = crate::host::duties::tests::records_for(identity.host);
             }
@@ -772,6 +774,7 @@ fn tenure_or_cut(
                     covers_acked
                         .borrow_mut()
                         .extend(covered_by(duties.acknowledged()));
+                    queued.set(owner.held_invalidations());
                     let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                     let record = stored_record(&store);
                     let session = owner.tenure().get();
@@ -792,6 +795,10 @@ fn tenure_or_cut(
                     }
                     let mutating =
                         mutations < shape.least || published_at.is_none_or(|at| mutations < at + 3);
+                    // A FILL on a covered key can return Superseded and stall the tenure.
+                    let covered = |n: &u8| covers.borrow().contains(n);
+                    let spent = shape.cover && held.is_empty() && keys.iter().all(covered);
+                    let mutating = mutating && !spent;
                     if mutating {
                         let (n, payload, fill) = target.get_or_insert_with(|| {
                             let n = keys[choices.next(keys.len() as u64) as usize];
@@ -3907,11 +3914,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 24 short of the ledger and 56 over a durable floor;",
-        " 68 that changed payload bytes under a waiting two-unit write;",
-        " 64 behind an acknowledged cover;",
-        " 74 ahead of the first named checkpoint and 64 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 73b6f1d9cc63249d",
+        " 32 short of the ledger and 33 over a durable floor;",
+        " 52 that changed payload bytes under a waiting two-unit write;",
+        " 70 behind an acknowledged cover;",
+        " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
+        " chain 8 cuts, 4 over a ledger; identity af477addb60aba11",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3929,11 +3936,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 13 short of the ledger and 42 over a durable floor;",
-        " 16 that changed payload bytes under a waiting two-unit write;",
-        " 44 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 48 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity feaa0baa80a9498a",
+        " 16 short of the ledger and 27 over a durable floor;",
+        " 13 that changed payload bytes under a waiting two-unit write;",
+        " 46 behind an acknowledged cover;",
+        " 47 ahead of the first named checkpoint and 40 behind it over a served object;",
+        " chain 8 cuts, 4 over a ledger; identity bbc0b51145e1b8df",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -4207,6 +4214,14 @@ fn a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_n
 }
 
 fn tight() -> Storage<TestPlatform> {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            crate::index::BELOW_ROOM.set(false);
+        }
+    }
+    let _cleared = Cleared;
+    crate::index::BELOW_ROOM.set(true);
     crate::storage::warm_sim::storage_of(64, [6, 6])
 }
 
@@ -4257,19 +4272,19 @@ fn tight_sweep(shape: Shape) -> Swept {
 fn a_restart_under_the_same_limits_and_another_index_key_pair_opens_warm_at_every_cut() {
     let same = made((tight, tight), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("one pair", &same);
-    assert_eq!((warm_cuts(&same), same.cuts), (32, 32), "one pair");
+    assert_eq!((warm_cuts(&same), same.cuts), (35, 35), "one pair");
     let rekeyed = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("another pair", &rekeyed);
     assert_eq!(
         (warm_cuts(&rekeyed), rekeyed.cuts),
-        (32, 32),
+        (35, 35),
         "another pair"
     );
     let writing = |row: &&Row| row.waiting.contains("slot1.unit");
     let writing: Vec<u64> = (rekeyed.rows.iter().filter(writing))
         .map(|row| row.round)
         .collect();
-    assert_eq!(writing, [26, 33], "premise: cuts inside a checkpoint write");
+    assert_eq!(writing, [30, 36], "premise: cuts inside a checkpoint write");
 }
 
 #[test]
@@ -4290,7 +4305,7 @@ fn a_tenure_that_opened_from_a_stated_pair_states_it_again_and_a_restart_under_a
     ] {
         let returned = made((tight_third, tight_rekeyed), wrote, || tight_sweep(shape));
         unmarked(what, &returned);
-        assert_eq!((warm_cuts(&returned), returned.cuts), (32, 32), "{what}");
+        assert_eq!((warm_cuts(&returned), returned.cuts), (35, 35), "{what}");
         let publications = "publications 1";
         assert!(
             returned.lines[0].contains(publications),
@@ -4308,10 +4323,10 @@ fn a_tenure_of_this_build_over_a_slot_that_states_no_pair_holds_only_ahead_of_th
     });
     let failure = failure_of("an earlier build's slot", &adopted);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&adopted), [35, 36, 37, 38], "{failure}");
+    assert_eq!(held_rounds(&adopted), Vec::from_iter(34..=41), "{failure}");
     assert_eq!(
         (marked_cuts(&adopted), warm_cuts(&adopted), adopted.cuts),
-        (4, 28, 32),
+        (8, 27, 35),
         "{failure}"
     );
 }
@@ -4324,7 +4339,7 @@ fn a_takeover_under_the_same_limits_and_another_index_key_pair_opens_warm_at_eve
     };
     let taken = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(shape));
     unmarked("the standby's pair", &taken);
-    assert_eq!((warm_cuts(&taken), taken.cuts), (32, 32));
+    assert_eq!((warm_cuts(&taken), taken.cuts), (35, 35));
 }
 
 #[test]
@@ -4336,7 +4351,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
     let failure = failure_of("no stated pair", &unstated);
     let holds = held_cuts(&unstated);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&unstated), Vec::from_iter(35..=44), "{failure}");
+    assert_eq!(held_rounds(&unstated), Vec::from_iter(34..=42), "{failure}");
     assert_eq!(
         (
             holds,
@@ -4344,7 +4359,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
             warm_cuts(&unstated),
             unstated.cuts
         ),
-        (10, 10, 22, 32),
+        (9, 9, 26, 35),
         "{failure}"
     );
 }
@@ -4378,7 +4393,7 @@ fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard
             warm_cuts(&own),
             own.cuts
         ),
-        (10, 10, 22, 32),
+        (9, 9, 26, 35),
         "{failure}"
     );
 }

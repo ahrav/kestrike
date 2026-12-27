@@ -7,6 +7,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use super::super::area_listing::assert_on_every_area;
 use super::super::init::{InitError, InitPhase};
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::mapping::{Region, RetainedMapping};
@@ -913,6 +914,9 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     };
     assert_eq!(result, 0);
     assert!(status.iter().all(|byte| byte & 1 == 1));
+    // The kernel's listing of the backing: each area over it is a hugetlb area (`ht`) and carries
+    // `VM_DONTDUMP` (`dd`), which the mapping call's advice set on the hugepage mapping.
+    assert_on_every_area("arena", (base, 2 * TWO_MIB), &["dd", "ht"]);
     assert_eq!(arena.release().unwrap(), Released::Complete);
     assert_eq!(log.ranges(Op::Unmap), [(base, 2 * TWO_MIB)]);
 }

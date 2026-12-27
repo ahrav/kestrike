@@ -472,6 +472,7 @@ fn a_successor_observation_at_any_step_ends_flip_requests() {
         Cause::Unheld,
         Cause::Unverified,
         Cause::HolderVolume,
+        Cause::Suspend,
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Status(Deposing::Conflict),
         Cause::Status(Deposing::PreemptAborted),
@@ -625,6 +626,7 @@ fn withdraw_on_each_trigger() {
         Cause::Unheld,
         Cause::Unverified,
         Cause::HolderVolume,
+        Cause::Suspend,
         Cause::Report(ReportTrigger::new(NotSole::ReservationType).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignRegistrant).unwrap()),
@@ -749,7 +751,7 @@ fn withdraw_on_each_trigger() {
     }
     assert_eq!(
         escalations,
-        8 * 4,
+        9 * 4,
         "premise: the trigger after each quiet withdrawal but a planned one escalated in every row"
     );
 
@@ -1226,6 +1228,73 @@ fn negative_control_comparing_peer_reads_with_the_last_success_withholds() {
                 withhold.peer_read_at(),
             )
     });
+}
+
+#[test]
+fn a_peer_read_given_once_withholds_until_it_is_ten_seconds_old_and_no_longer() {
+    let (token, mut machine) = serving_unbounded();
+    machine.step(Event::Refresh { at: 0 });
+    let hit = |machine: &Machine, now: u64| machine.admit_at(Operation::Get, token, now).is_ok();
+    let tenth = S / 10;
+    let mut missed = Vec::new();
+    for tick in 0..=615 {
+        let now = tick * tenth;
+        if tick > 0 && tick % 25 == 0 {
+            machine.step(Event::ReadFailed { sent_at: now });
+        }
+        if tick == 42 {
+            machine.step(Event::Peer {
+                read_at: Some(4 * S),
+            });
+        }
+        if !hit(&machine, now) {
+            missed.push(tick);
+        }
+    }
+    assert_eq!(
+        missed,
+        (51..=140).collect::<Vec<u64>>(),
+        "the tenths of a second, of 61.5 s, whose GET missed"
+    );
+    assert_eq!(machine.withhold().failed_at(), Some(2_500_000));
+    assert_eq!(machine.withhold().peer_read_at(), Some(4 * S));
+    let at = [5 * S, 5 * S + 1, 14 * S, 14 * S + 1];
+    assert_eq!(at.map(|now| hit(&machine, now)), [true, false, false, true]);
+    for later in [3_600 * S, 86_400 * S, 365 * 86_400 * S] {
+        assert!(hit(&machine, later), "a hit at {later} us");
+    }
+}
+
+#[test]
+fn peer_reads_that_stay_current_withhold_every_get_to_the_end_of_ten_minutes() {
+    let tenth = S / 10;
+    for (lag, first_miss) in [(0, 51), (1_500_000, 60), (9 * S, 130)] {
+        let (token, mut machine) = serving_unbounded();
+        machine.step(Event::Refresh { at: 0 });
+        let mut hits_behind_the_first_miss = Vec::new();
+        let mut first = None;
+        for tick in 0..=6_000 {
+            let now = tick * tenth;
+            if tick > 0 && tick % 25 == 0 {
+                machine.step(Event::ReadFailed { sent_at: now });
+            }
+            if tick % 10 == 0 && now >= lag {
+                machine.step(Event::Peer {
+                    read_at: Some(now - lag),
+                });
+            }
+            match (machine.admit_at(Operation::Get, token, now), first) {
+                (Err(Denial::Withheld), None) => first = Some(tick),
+                (Ok(_), Some(_)) => hits_behind_the_first_miss.push(tick),
+                _ => {}
+            }
+        }
+        assert_eq!(first, Some(first_miss), "a peer read {lag} us old");
+        assert_eq!(
+            hits_behind_the_first_miss, [0u64; 0],
+            "a peer read {lag} us old"
+        );
+    }
 }
 
 #[test]

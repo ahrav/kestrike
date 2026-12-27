@@ -69,33 +69,20 @@ fn waits_and_formats(name: &str, store: &Media) {
     assert!(*store.borrow() == before, "{name}: the medium is unchanged");
     let requested = volume.format_from(fixture_format);
     let opened = run(&mut volume, &control);
-    let region = u64::from(block_unit(0))..prefix();
-    let cleared = region.clone().map(|unit| unit * IO_UNIT as u64);
-    let written: Vec<u64> = cleared.chain([0, 4096]).collect();
     assert_eq!(
         (requested, opened, writes(&control)),
-        (Ok(()), MetadataOutcome::Open, written),
-        "seed {ARBITRARY:#x}: the {name} medium zeros each unit of its delta region, then formats slot A, then slot B, on request"
+        (Ok(()), MetadataOutcome::Open, vec![0, 4096]),
+        "seed {ARBITRARY:#x}: the {name} medium formats slot A, then slot B, on request"
     );
     let roots = decoded_roots(store, roots());
     assert!(
         roots.iter().all(Option::is_some),
         "{name}: both roots decode after the format"
     );
-    let (from, to) = (
-        region.start as usize * IO_UNIT,
-        region.end as usize * IO_UNIT,
-    );
-    let mut bytes = store.borrow_mut();
     assert!(
-        bytes[from..to].iter().all(|&byte| byte == 0),
-        "{name}: the format zeroed the delta region"
+        store.borrow()[2 * IO_UNIT..] == before[2 * IO_UNIT..],
+        "{name}: the format wrote the two root blocks alone"
     );
-    assert!(
-        bytes[2 * IO_UNIT..from] == before[2 * IO_UNIT..from] && bytes[to..] == before[to..],
-        "{name}: the format wrote the delta region and the two root blocks alone"
-    );
-    bytes[from..to].copy_from_slice(&before[from..to]);
 }
 
 #[derive(Debug, PartialEq, Eq)]

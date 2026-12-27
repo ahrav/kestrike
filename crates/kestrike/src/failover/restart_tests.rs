@@ -1382,15 +1382,22 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());
-    let mut restarting = client(&store);
+    let log = MemLog::default();
+    let mark = || log.held().shard_mark(shard()).map(|(_, value)| value);
+    let mut restarting = Client::open(store.clone(), log.clone()).unwrap();
     assert_eq!(
         crate::host::recover::role(&mut restarting, shard(), &restart_holder()),
         Ok(crate::host::Role::Restart),
         "premise: the role read of the owned record at E > 0 selects the restart"
     );
+    let generation = shard_record(4).generation.get();
+    assert_eq!(
+        mark(),
+        Some((generation, 4)),
+        "premise: the role read left its mark in the client's log"
+    );
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
-        generation: crate::net::ownership::ShardGeneration::new(record.generation.get() + 1)
-            .unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(generation + 1).unwrap(),
         attempts: 0,
         ..record
     });
@@ -1415,6 +1422,11 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
     assert!(
         !restarting.withdrawn(),
         "the raised record stands above the mark the role read left"
+    );
+    assert_eq!(
+        mark(),
+        Some((generation + 1, 0)),
+        "the restart's read raised the mark in the client's log to the raised record"
     );
     assert_eq!(shard_now(&store), raised, "no store write");
     assert_eq!(
@@ -3466,6 +3478,11 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
         assert_eq!(restarted.warm().is_some(), names);
         if let Some(source) = restarted.warm() {
             assert_eq!(*source.layout(), volume_record().layout);
+            let fenced = restarted.fencing().shared().expect("every page is fenced");
+            assert!(
+                source.shares(fenced),
+                "the source reads the fencing's own table"
+            );
         }
     }
     a_page_cap_below_the_empty_page_refuses_before_any_command();

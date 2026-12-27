@@ -234,6 +234,10 @@ impl crate::storage::ServingClock for Sampled {
     fn clear_suspend(&mut self) {
         self.clock.clear_suspend();
     }
+
+    fn suspended(&self) -> bool {
+        self.clock.suspended()
+    }
 }
 
 /// How the device answers a quiesce request.
@@ -625,6 +629,15 @@ pub(crate) struct HeldCommand {
     pub posted: bool,
 }
 
+#[derive(Clone)]
+struct AtLossQuery(Rc<dyn Fn()>);
+
+impl std::fmt::Debug for AtLossQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AtLossQuery")
+    }
+}
+
 #[derive(Debug)]
 struct Core {
     config: SimConfig,
@@ -651,6 +664,7 @@ struct Core {
     /// The next refused submit marks the device gone before returning the original refusal.
     latch_refusal: bool,
     latch_read: Option<usize>,
+    at_loss_query: Option<AtLossQuery>,
     /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
     at_sample: Option<(AtSample, bool)>,
     /// The last pick delivered every open posted completion.
@@ -844,9 +858,69 @@ fn garble(sector: &mut [u8], choice: &mut SplitMix64) {
     }
 }
 
-/// Fresh zeroed media of `capacity` bytes.
+/// `Fill` specifies the initial contents of simulated media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fill {
+    Zero,
+    /// The fill starts with `zeroed` zero bytes, then continues with bytes generated from `seed`.
+    Seeded {
+        seed: u64,
+        zeroed: usize,
+    },
+}
+
+impl Fill {
+    const NEW_VOLUME: u64 = 0x0E57_F111_5EED_0600;
+    pub(crate) const RANDOM: Self = Self::seeded(0);
+    pub(crate) const ONE_ZERO_BLOCK: Self = Self::seeded(4096);
+    pub(crate) const FOUR_ZERO_BLOCKS: Self = Self::seeded(16_384);
+    /// The zero prefixes span one, two, and four 512-byte sectors, respectively.
+    pub(crate) const ZERO_SECTORS: [Self; 3] =
+        [Self::seeded(512), Self::seeded(1024), Self::seeded(2048)];
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Zero,
+        Self::RANDOM,
+        Self::ONE_ZERO_BLOCK,
+        Self::FOUR_ZERO_BLOCKS,
+        Self::ZERO_SECTORS[0],
+        Self::ZERO_SECTORS[1],
+        Self::ZERO_SECTORS[2],
+    ];
+
+    const fn seeded(zeroed: usize) -> Self {
+        Self::Seeded {
+            seed: Self::NEW_VOLUME,
+            zeroed,
+        }
+    }
+
+    /// `hold` sets the calling thread's fill for [`media`]. Dropping the guard restores the fill it replaced.
+    pub(crate) fn hold(self) -> Filled {
+        Filled(FILL.replace(self))
+    }
+}
+
+thread_local! {
+    static FILL: std::cell::Cell<Fill> = const { std::cell::Cell::new(Fill::Zero) };
+}
+
+#[must_use = "the guard's drop restores the fill it replaced"]
+pub(crate) struct Filled(Fill);
+
+impl Drop for Filled {
+    fn drop(&mut self) {
+        FILL.set(self.0);
+    }
+}
+
+/// [`media`] initializes `capacity` bytes using the calling thread's [`Fill`], initially [`Fill::Zero`].
 pub(crate) fn media(capacity: u64) -> Media {
-    Rc::new(RefCell::new(vec![0; usize::try_from(capacity).unwrap()]))
+    let mut bytes = vec![0; usize::try_from(capacity).unwrap()];
+    if let Fill::Seeded { seed, zeroed } = FILL.get() {
+        let from = zeroed.min(bytes.len());
+        garble(&mut bytes[from..], &mut SplitMix64::new(seed));
+    }
+    Rc::new(RefCell::new(bytes))
 }
 
 /// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
@@ -954,6 +1028,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         latch_pick: false,
         latch_refusal: false,
         latch_read: None,
+        at_loss_query: None,
         at_sample: None,
         drained: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
@@ -2050,6 +2125,10 @@ unsafe impl Disk for SimDisk {
     }
 
     fn lost(&self) -> bool {
+        let act = self.0.borrow().at_loss_query.clone();
+        if let Some(AtLossQuery(act)) = act {
+            act();
+        }
         let mut core = self.0.borrow_mut();
         core.loss_queries += 1;
         core.unwind_at(Unwind::LossQuery);
@@ -2818,6 +2897,10 @@ impl SimControl {
     /// Scripts `act` for the first call to [`sampled_now`](Self::sampled_now) after a pick delivers a device completion; a call before that pick leaves it scripted.
     pub(crate) fn at_sample(&self, act: AtSample) {
         self.0.borrow_mut().at_sample = Some((act, false));
+    }
+
+    pub(crate) fn at_loss_query(&self, act: Option<Rc<dyn Fn()>>) {
+        self.0.borrow_mut().at_loss_query = act.map(AtLossQuery);
     }
 
     pub(crate) fn sampled(&self, clock: Box<dyn crate::storage::ServingClock>) -> Sampled {

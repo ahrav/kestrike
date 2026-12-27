@@ -231,6 +231,7 @@ fn a_latched_halt_refuses_a_start_and_a_handoff_and_a_rollback_clears_it() {
     let id = gate.unreleased().next().unwrap().id;
     world.later(1);
     let rollback = Command::Rollback {
+        order: mint(),
         release: release(3, OLD),
         authorization: Authorization {
             wave: Wave {
@@ -244,11 +245,8 @@ fn a_latched_halt_refuses_a_start_and_a_handoff_and_a_rollback_clears_it() {
     let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
     assert_eq!(busy.state, State::Halted);
-    let cleared = tick(
-        &mut gate,
-        &mut world,
-        vec![Command::Abandon { id }, rollback],
-    );
+    let commands = vec![Command::Abandon { id }, anew(rollback)];
+    let cleared = tick(&mut gate, &mut world, commands);
     assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_ne!(cleared.state, State::Halted);
 }
@@ -291,6 +289,7 @@ fn a_start_names_its_zone_target_color_and_validity() {
     for authorization in cases {
         let mut gate = gate();
         let command = Command::Start {
+            order: mint(),
             release: release(1, NEW),
             authorization,
         };
@@ -344,7 +343,7 @@ fn retries_of_distinct_actions_at_one_tenure_carry_distinct_identities() {
         let halted = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(halted.reason, Some(Reason::ResumedTwice));
         world.later(1);
-        let commands = vec![Command::Abandon { id: retry.id }, Command::Resume];
+        let commands = vec![Command::Abandon { id: retry.id }, resumption()];
         let cleared = tick(&mut gate, &mut world, commands);
         assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
         assert_eq!(gate.unreleased().count(), 0);
@@ -402,6 +401,7 @@ fn a_retry_waits_for_its_admission_checks_and_its_authorization() {
         let mut world = solo();
         let mut gate = gate();
         let command = Command::Start {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -585,7 +585,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 14] = [
+    let cases: [(&str, Spoil, Reason); 15] = [
         (
             "the listing's row of the active volume reads in use with no attachment",
             |world| {
@@ -637,6 +637,11 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         (
             "standby entry that reads its volume detached",
             |world| world.detached.push(shard(1)),
+            Reason::Enrolling,
+        ),
+        (
+            "standby entry in phase parked",
+            |world| world.parked.push(shard(1)),
             Reason::Enrolling,
         ),
         (
@@ -752,6 +757,23 @@ fn a_transfer_is_admitted_and_delivered_only_over_a_listing_that_reads_and_shows
 }
 
 #[test]
+fn a_handoff_is_refused_over_a_named_standby_whose_entry_reads_the_phase_parked() {
+    let mut world = World::new();
+    let mut waiting = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = tick(&mut waiting, &mut world, vec![command]);
+    assert!(matches!(admitted.decisions[..], [Decision::Admitted(_)]));
+    assert_eq!(waiting.unreleased().count(), 1);
+    let mut world = World::new();
+    let mut parked = gate();
+    world.parked.push(shard(1));
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut parked, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
+    assert_eq!(parked.unreleased().count(), 0);
+}
+
+#[test]
 fn a_committed_transfer_keeps_its_slot_until_the_new_standby_reports_the_shard() {
     let mut world = World::new();
     let mut gate = gate();
@@ -831,6 +853,7 @@ fn a_finished_release_latches_no_later_halt_input() {
     let mut only = release(1, NEW);
     only.colors = vec![A];
     let command = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -1072,7 +1095,7 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
         rows[family as usize] = Versions::one(rows[family as usize].writes.1 + 1);
         let ahead = FormatSet::new(rows).unwrap();
         assert_eq!(
-            compatible(&current, &ahead),
+            compatible(&current, &ahead, false),
             Err(FormatRefusal::PresentReads(family))
         );
     }
@@ -1083,11 +1106,11 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
     };
     let narrow = FormatSet::new(rows).unwrap();
     assert_eq!(
-        compatible(&current, &narrow),
+        compatible(&current, &narrow, false),
         Err(FormatRefusal::TargetReads(Family::VolumeRecord))
     );
     assert_eq!(
-        compatible(&narrow, &current),
+        compatible(&narrow, &current, false),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
     );
 }
@@ -1765,7 +1788,7 @@ fn a_handoff_after_a_resume_in_one_batch_waits_out_a_standing_action_halt() {
     let halted = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(halted.state, State::Halted);
     world.later(1);
-    let commands = vec![Command::Resume, handoff(&world, 2, 7)];
+    let commands = vec![resumption(), handoff(&world, 2, 7)];
     let outcome = tick(&mut gate, &mut world, commands);
     assert_eq!(
         outcome.decisions,
@@ -2416,7 +2439,7 @@ fn a_takeover_by_a_transfer_s_target_at_another_generation_latches_nothing_after
         (State::Halted, Some(Reason::Takeover))
     );
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(
         (resumed.state, resumed.reason, gate.unreleased().count()),
         (State::Verifying, None, 1)
@@ -3020,6 +3043,7 @@ fn an_unreleased_action_is_deliverable_only_while_its_standby_evidence_and_the_g
         let mut world = solo();
         let mut gate = super::gate();
         let command = Command::Start {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -3270,7 +3294,7 @@ fn a_restart_is_deliverable_only_while_its_own_host_reports_its_build() {
     );
 }
 
-fn only_color_a(id: u64) -> Command {
+pub(super) fn only_color_a(id: u64) -> Command {
     let mut only = release(id, NEW);
     only.colors = vec![A];
     start(A, only)
@@ -3591,20 +3615,20 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     let latched = tick(&mut gate, &mut world, Vec::new());
     assert_eq!((latched.state, latched.reason), (State::Halted, halted));
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!(
         (resumed.state, resumed.reason, gate.halt()),
         (State::Halted, halted, halted)
     );
     let mut waiting = Gate::succeeding(bounds(), &gate);
-    let again = tick(&mut waiting, &mut world.clone(), vec![Command::Resume]);
+    let again = tick(&mut waiting, &mut world.clone(), vec![resumption()]);
     assert_eq!(
         (again.decisions, waiting.halt(), waiting.rebuilt()),
         (vec![Decision::Accepted], halted, false),
         "a resume in the rebuild wait of a reopen reads the retry's second resume and latches the halt again"
     );
-    let commands = vec![Command::Abandon { id: retry.id }, Command::Resume];
+    let commands = vec![Command::Abandon { id: retry.id }, resumption()];
     let ended = tick(&mut waiting, &mut world.clone(), commands);
     assert_eq!(
         (ended.decisions, waiting.halt()),
@@ -3613,6 +3637,7 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     );
     world.later(1);
     let rollback = Command::Rollback {
+        order: mint(),
         release: release(2, OLD),
         authorization: Authorization {
             wave: Wave {
@@ -3629,7 +3654,7 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     let ids: Vec<_> = gate.unreleased().map(|action| action.id).collect();
     assert_eq!(ids, [retry.id]);
     world.later(1);
-    let commands = vec![Command::Abandon { id: retry.id }, rollback];
+    let commands = vec![Command::Abandon { id: retry.id }, anew(rollback)];
     let cleared = tick(&mut gate, &mut world, commands);
     assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!(gate.halt(), None);
@@ -3887,6 +3912,7 @@ fn a_finished_host_of_the_running_color_that_gains_a_shard_holds_no_slot_before_
     );
     world.later(20);
     let renewed = Command::Start {
+        order: mint(),
         release: release(1, NEW),
         authorization: Authorization {
             wave: Wave {
@@ -3897,7 +3923,7 @@ fn a_finished_host_of_the_running_color_that_gains_a_shard_holds_no_slot_before_
             until_us: 2_000_000_000,
         },
     };
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume, renewed]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption(), anew(renewed)]);
     assert_eq!(
         resumed.decisions,
         [Decision::Accepted, Decision::Accepted],
@@ -3942,7 +3968,7 @@ fn gained_and_resumed(
         (State::Halted, Some(Reason::Takeover))
     );
     world.later(20);
-    let resumed = tick(gate, world, vec![Command::Resume]);
+    let resumed = tick(gate, world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     resumed
 }
@@ -4166,7 +4192,7 @@ fn a_host_whose_unreleased_action_s_shard_moves_away_and_back_does_not_read_fini
             (State::Halted, Some(Reason::Takeover))
         );
         world.later(1);
-        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
         assert_ne!(resumed.state, State::Halted);
         assert_eq!(admitted_pairs(&resumed), []);
         world.later(1);
@@ -4212,7 +4238,7 @@ fn a_host_that_owned_no_shard_and_gains_two_keeps_its_slot_between_them() {
         (State::Halted, Some(Reason::Takeover))
     );
     world.later(1);
-    tick(&mut gate, &mut world, vec![Command::Resume]);
+    tick(&mut gate, &mut world, vec![resumption()]);
     let mut order: Vec<Action> = Vec::new();
     let mut pending = vec![first];
     while order.len() < 2 {
@@ -4450,6 +4476,7 @@ fn a_refused_rollback_leaves_the_halt_latched() {
     world.later(1);
     world.inputs.store_alarm = false;
     let expired = Command::Rollback {
+        order: mint(),
         release: release(1, NEW),
         authorization: Authorization {
             wave: Wave {
@@ -4578,7 +4605,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
     use Withdrawal::{
         ActivationRecord, Attachment, Conflict, Exhausted, Flipped, ForceDetach, HolderVolume,
         LaterTenure, Modification, NewerFence, Planned, PreemptAborted, RecordedHolder, Regression,
-        Report, RestartCheck, Unheld, Unverified,
+        Report, RestartCheck, Suspend, Unheld, Unverified,
     };
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
@@ -4611,6 +4638,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
         RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
         Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
+        Suspend => false,
     };
     let every = [
         Report,
@@ -4631,6 +4659,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         Regression,
         Unverified,
         HolderVolume,
+        Suspend,
     ];
     let past = [Withdrawn, Waiting, Exited];
     let swept = (std::iter::once(None).chain(every.map(Some))).flat_map(|cause| {
@@ -4645,8 +4674,8 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
-    // 15 named rows; 19 cause cases (18 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
-    assert_eq!(rows.len(), 15 + 19 * 3 + 3);
+    // 15 named rows; 20 cause cases (19 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
+    assert_eq!(rows.len(), 15 + 20 * 3 + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
@@ -4795,7 +4824,7 @@ fn a_color_whose_release_holds_an_unreleased_action_is_not_recorded_done() {
         (State::Halted, Some(Reason::Takeover))
     );
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!((resumed.state, resumed.reason), (State::Verifying, None));
     assert_eq!(gate.unreleased().count(), 1);
     world.later(1);
@@ -4819,19 +4848,22 @@ fn a_start_of_another_release_takes_no_done_color_from_the_release_before_it() {
 fn a_replayed_start_under_a_latched_halt_answers_its_first_decision_and_keeps_the_halt() {
     let mut world = solo();
     let mut gate = gate();
-    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let installed = start(A, release(1, NEW));
+    let first = tick(&mut gate, &mut world, vec![installed.clone()]);
     assert_eq!(first.decisions, [Decision::Accepted]);
     world.later(1);
     world.inputs.store_alarm = true;
-    let replayed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let replayed = tick(&mut gate, &mut world, vec![installed.clone()]);
     assert_eq!(replayed.decisions, [Decision::Accepted]);
     assert_eq!(
         (replayed.state, replayed.reason),
         (State::Halted, Some(Reason::StoreRegression))
     );
     world.later(1);
-    let other = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
-    assert_eq!(other.decisions, [Decision::Refused(Reason::Halted)]);
+    for command in [anew(installed), start(B, release(1, NEW))] {
+        let other = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(other.decisions, [Decision::Refused(Reason::Halted)]);
+    }
 }
 
 /// A solo world whose first admitted restart resumed in place and, once its backoff passed, took its retry: the
@@ -5797,6 +5829,7 @@ fn a_changed_descriptor_under_a_finished_color_s_release_id_takes_none_of_its_ev
     );
     world.later(1);
     let renewed = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -6595,7 +6628,7 @@ fn a_start_of_a_later_color_over_another_release_s_wave_reads_a_color_that_owns_
 
 /// An `Abandon` ends a restart that is not its release's canary, and another release then restarts both shards.
 /// When release 1 is installed again the abandoned row is an action of its earlier install: the release waits on
-/// its first new restart as its canary, and the abandoned row still answers a replayed `Abandon`.
+/// its first new restart as its canary.
 #[test]
 fn a_release_installed_again_reads_no_restart_abandoned_under_its_earlier_install_as_its_canary() {
     let mut world = solo();
@@ -6616,8 +6649,8 @@ fn a_release_installed_again_reads_no_restart_abandoned_under_its_earlier_instal
     let again = tick(&mut gate, &mut world, vec![only_color_a(1), abandon]);
     assert_eq!(
         again.decisions,
-        [Decision::Accepted, Decision::Accepted],
-        "the abandoned row stays as the receipt of its `Abandon`"
+        [Decision::Accepted, Decision::Refused(Reason::Unknown)],
+        "the abandoned row left once release 2 restarted its shard"
     );
     assert_eq!(
         (again.state, again.reason, admitted_pairs(&again)),
@@ -6682,12 +6715,14 @@ fn a_start_of_the_installed_release_under_a_new_authorization_keeps_its_evidence
     let Command::Start {
         release,
         mut authorization,
+        ..
     } = only_color_a(1)
     else {
         unreachable!("only_color_a builds a Start");
     };
     authorization.until_us += 1;
     let command = Command::Start {
+        order: mint(),
         release,
         authorization,
     };
@@ -6952,7 +6987,7 @@ fn each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_
             "{name}"
         );
         world.later(1);
-        let standing = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let standing = tick(&mut gate, &mut world, vec![resumption()]);
         assert_eq!(
             (standing.state, standing.reason),
             (State::Halted, Some(reason)),
@@ -6961,7 +6996,7 @@ fn each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_
         world.entries = clean.entries.clone();
         world.states = clean.states.clone();
         world.later(1);
-        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
         assert_eq!(
             (resumed.state, admitted_pairs(&resumed)),
             (State::Admitting, vec![(2, 2)]),
@@ -7034,6 +7069,7 @@ fn a_rollback_proceeds_while_a_restart_of_the_release_before_it_still_reports_it
 
 fn rollback_to_old(id: u64) -> Command {
     Command::Rollback {
+        order: mint(),
         release: release(id, OLD),
         authorization: Authorization {
             wave: Wave {
@@ -7091,8 +7127,8 @@ fn a_rollback_on_the_tick_that_completes_a_restart_of_the_release_before_it_latc
 fn a_resume_on_the_tick_that_abandons_the_halting_action_finds_its_shard_s_blocker_cleared() {
     let abandon = Command::Abandon { id: operation(7) };
     for commands in [
-        vec![abandon.clone(), Command::Resume],
-        vec![Command::Resume, abandon],
+        vec![abandon.clone(), resumption()],
+        vec![resumption(), abandon],
     ] {
         let mut world = World::new();
         let mut gate = gate();
@@ -7534,7 +7570,7 @@ fn halt_and_resume(gate: &mut Gate, world: &mut World) -> TickOutcome {
     let halted = tick(gate, world, Vec::new());
     assert_eq!(read(&halted), TAKEOVER);
     world.later(1);
-    let resumed = tick(gate, world, vec![Command::Resume]);
+    let resumed = tick(gate, world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!(gate.halt(), None);
     resumed
@@ -7661,4 +7697,233 @@ fn a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_ent
         (State::Halted, Some(Reason::RestartRefused))
     );
     assert!(gate.unreleased().any(|kept| kept.id == restart.id));
+}
+
+#[test]
+fn an_ended_member_latches_no_load_damage_for_a_restart_or_a_transfer_and_an_omitted_one_beside_it_does()
+ {
+    type Row = (&'static str, u64, u64, Option<u64>, bool);
+    let rows: [Row; 6] = [
+        ("one ended member", 3, 0, Some(1), false),
+        ("most members ended and one live", 1, 0, Some(40), false),
+        (
+            "the largest known count of ended members",
+            1,
+            0,
+            Some(u64::from(u32::MAX - 1)),
+            false,
+        ),
+        (
+            "ended members beside one omitted entry",
+            3,
+            1,
+            Some(2),
+            true,
+        ),
+        (
+            "an account of unknown expiry with a positive omitted count",
+            3,
+            1,
+            None,
+            true,
+        ),
+        (
+            "an account of unknown expiry that omitted nothing",
+            3,
+            0,
+            None,
+            false,
+        ),
+    ];
+    for transfer in [false, true] {
+        for (name, installed, omitted, expired, halts) in rows {
+            let what = format!("{name}, transfer {transfer}");
+            let mut world = if transfer { World::new() } else { solo() };
+            let mut gate = gate();
+            let command = match transfer {
+                true => handoff(&world, 1, 7),
+                false => start(A, release(1, NEW)),
+            };
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(20);
+            world.complete(&action);
+            world.entry(1).retention = Some(Retention {
+                installed: Some(installed),
+                omitted: Some(omitted),
+                expired,
+                ..kept().unwrap()
+            });
+            let graded = grade(&action, &world.observation(), &bounds());
+            let ticked = tick(&mut gate, &mut world, Vec::new());
+            match halts {
+                true => {
+                    assert_eq!(graded, Grade::Unhealthy(Reason::LoadDamage), "{what}");
+                    let halted = (State::Halted, Some(Reason::LoadDamage));
+                    assert_eq!((ticked.state, ticked.reason), halted, "{what}");
+                }
+                false => {
+                    assert_eq!(graded, Grade::Healthy { full: true }, "{what}");
+                    assert_eq!(gate.halt(), None, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slot_whose_members_have_all_ended_halts_for_want_of_progress_and_not_as_load_damage() {
+    for transfer in [false, true] {
+        let mut world = if transfer { World::new() } else { solo() };
+        let mut gate = gate();
+        let command = match transfer {
+            true => handoff(&world, 1, 7),
+            false => start(A, release(1, NEW)),
+        };
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        let entry = world.entry(1);
+        entry.served = Some(0);
+        entry.retention = Some(Retention {
+            installed: Some(0),
+            expired: Some(4),
+            ..kept().unwrap()
+        });
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "transfer {transfer}"
+        );
+        let mut reads = Vec::new();
+        for _ in 0..4 {
+            world.later(10_000);
+            let outcome = tick(&mut gate, &mut world, Vec::new());
+            reads.push((outcome.state, outcome.reason));
+        }
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        assert_eq!(
+            reads.last(),
+            Some(&halted),
+            "transfer {transfer}: {reads:?}"
+        );
+        assert!(
+            reads.iter().all(|read| read.1 != Some(Reason::LoadDamage)),
+            "transfer {transfer}: {reads:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shard_whose_members_have_all_ended_is_released_behind_one_completed_read_at_the_record_s_tenure()
+ {
+    let ended = |omitted: u64| Retention {
+        installed: Some(0),
+        omitted: Some(omitted),
+        expired: Some(4),
+        ..kept().unwrap()
+    };
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    for transfer in [false, true] {
+        let open = || {
+            let mut world = if transfer { World::new() } else { solo() };
+            let mut gate = gate();
+            let command = match transfer {
+                true => handoff(&world, 1, 7),
+                false => start(A, release(1, NEW)),
+            };
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(20);
+            world.complete(&action);
+            (world, gate, action)
+        };
+        let held =
+            |gate: &Gate, action: &Action| gate.unreleased().any(|kept| kept.id == action.id);
+
+        let (mut world, mut gate, action) = open();
+        let entry = world.entry(1);
+        (entry.served, entry.retention) = (Some(1), Some(ended(0)));
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Healthy { full: true },
+            "transfer {transfer}: a refill read once"
+        );
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "transfer {transfer}: a refill read once");
+        assert!(
+            !held(&gate, &action),
+            "transfer {transfer}: a refill read once"
+        );
+
+        let (mut world, mut gate, action) = open();
+        let entry = world.entry(1);
+        (entry.served, entry.retention) = (Some(0), Some(ended(0)));
+        world.later(bounds().progress_us() - 20);
+        let at_bound = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(at_bound.state, State::Halted, "transfer {transfer}");
+        world.later(1);
+        let past = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((past.state, past.reason), halted, "transfer {transfer}");
+
+        world.later(1);
+        let unread = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            unread.decisions,
+            [Decision::Accepted],
+            "transfer {transfer}"
+        );
+        assert_eq!(
+            (unread.state, unread.reason),
+            halted,
+            "transfer {transfer}: no read"
+        );
+
+        let (_, generation, attempts) = action.shard;
+        let (record, earlier) = (
+            world.entry(1).tenure,
+            ActivatedEpoch::new(attempts * 2).unwrap(),
+        );
+        let entry = world.entry(1);
+        (entry.served, entry.tenure) = (Some(1), Some((generation, earlier)));
+        world.later(1);
+        let stale = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (stale.state, stale.reason),
+            halted,
+            "transfer {transfer}: a read at the admitted tenure"
+        );
+        assert!(
+            held(&gate, &action),
+            "transfer {transfer}: a read at the admitted tenure"
+        );
+
+        world.entry(1).tenure = record;
+        world.later(1);
+        let read = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(read.decisions, [Decision::Accepted], "transfer {transfer}");
+        assert_ne!(
+            read.state,
+            State::Halted,
+            "transfer {transfer}: one completed read"
+        );
+        assert_eq!(gate.halt(), None, "transfer {transfer}: one completed read");
+        assert!(
+            !held(&gate, &action),
+            "transfer {transfer}: one completed read"
+        );
+
+        for served in [Some(0), Some(1)] {
+            let (mut world, mut gate, action) = open();
+            let entry = world.entry(1);
+            (entry.served, entry.retention) = (served, Some(ended(1)));
+            let what = format!("transfer {transfer}: one absent pair, served {served:?}");
+            assert_eq!(
+                grade(&action, &world.observation(), &bounds()),
+                Grade::Unhealthy(Reason::LoadDamage),
+                "{what}"
+            );
+            let ticked = tick(&mut gate, &mut world, Vec::new());
+            let damaged = (State::Halted, Some(Reason::LoadDamage));
+            assert_eq!((ticked.state, ticked.reason), damaged, "{what}");
+        }
+    }
 }

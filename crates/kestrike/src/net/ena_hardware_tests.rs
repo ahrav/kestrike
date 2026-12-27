@@ -60,9 +60,13 @@
 //! held release or an unwind, it has the function's bus mastering shown
 //! off before the case fails, as a hosted start does where its bring-up
 //! returns. Where that is not shown, the case's thread parks for good in
-//! place of failing, behind its attempt at one line on standard error, and
+//! place of failing, through the storage side's `hold`: the park attempts
+//! its notice on standard error at once and again 60 seconds behind the
+//! return of each attempt, for as long as the process lives, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. The runner's claim and its reading are the network
+//! from outside. Where the host refuses the thread's timed wait, the
+//! thread keeps its custody and makes no later attempt until its park
+//! returns. The runner's claim and its reading are the network
 //! function's alone: it claims over its start's inventory with no
 //! controller recorded, a controller beside the port is its role's stage
 //! to stop, and the runner shows nothing of that stop.
@@ -607,6 +611,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -715,8 +723,9 @@ pub(super) fn served_under<C>(
 }
 
 /// The notice of a case's thread that parks because its start ended with
-/// its network function in reach: the one line it attempts ahead of
-/// parking. The line is the same where no clear was made, because no port
+/// its network function in reach: the line its park attempts, at once and
+/// again 60 seconds behind the return of each attempt. The line is the
+/// same where no clear was made, because no port
 /// showed the start to control the function, where a clear was made
 /// and did not read back, and where bus mastering read off and a request
 /// of the function's own stayed pending or could not be read.
@@ -1750,10 +1759,15 @@ fn stop_with_put_data_outstanding<'e>(
     let releases = Releases::new(4, &mut budget).unwrap();
     let (mut requests, mut core, id) = staged_upload(arena, &releases, &mut budget, 0x5500);
     let (staged, taken) = send_data(&mut core, &mut requests, &mut burst);
+    // The count holds a frame the device may hold as well as each frame it accepted; the burst's own word tells the two apart.
+    assert!(
+        !burst.poisoned(),
+        "no post of a DATA frame was uncertain: the burst set no frame aside"
+    );
     assert_eq!(
         (staged.len(), taken),
         (2, 2),
-        "the device accepted both DATA frames"
+        "the transport took both DATA frames and set neither aside, so the device accepted both"
     );
     // The outstanding witness, before the first stop call: no reclaim ran, so the device's references stand.
     let before = outstanding(&burst, arena, &mut core, &staged);
@@ -2296,6 +2310,11 @@ fn fetch_rounds<'e>(
     drop((held, turn));
     let (report, burst) = client.close(now_us(start));
     assert!(!report.blocked);
+    // A close frame that met an uncertain post counts as taken and leaves the report unblocked; the burst's own word tells such a post from a frame the device accepted.
+    assert!(
+        !burst.poisoned(),
+        "no post of the close was uncertain: the burst set no frame aside"
+    );
     let sent = burst.report();
     eprintln!("burst report {sent:?}");
     assert_eq!(burst.link(), Link::Up);

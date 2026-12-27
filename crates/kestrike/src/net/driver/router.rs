@@ -20,8 +20,10 @@ use std::sync::Arc;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{Client, SessionObserved};
 use crate::net::datagram::Datagrams;
+use crate::net::frame::OtherVersion;
 use crate::net::ownership::Shard;
 
+use super::asking::Asking;
 use super::config::Slot;
 use super::operation::Turn;
 use super::policy::{self, Action, Bounds, Record, Signal};
@@ -39,6 +41,8 @@ pub struct PeerRow {
     pub fault: Option<Shard>,
     /// The engine client's session as its observer reads it at this call; its `active` is `None` while no session is active.
     pub session: SessionObserved,
+    /// The wire versions of the last owner datagram that a poll of this endpoint's client dropped at the version field. A poll that reports such a datagram replaces the stored versions. A poll that accepts a datagram and reports none clears the field. Every other poll preserves it.
+    pub other_version: Option<OtherVersion>,
 }
 
 /// What the driver holds of one endpoint.
@@ -54,8 +58,10 @@ pub(super) struct Peer {
     fault: Option<Shard>,
     /// SEEN HOLDING: whether the session of the endpoint's last counted activation held its slot's route at that activation.
     routed: bool,
+    other_version: Option<OtherVersion>,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    asking: Asking,
 }
 
 /// One configured slot.
@@ -80,9 +86,14 @@ pub(super) struct Router {
 
 impl Router {
     /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order and whose clients share `routes`.
-    pub(super) fn new(slots: &[Slot<'_>], bounds: Vec<Bounds>, routes: Arc<ShardRoutes>) -> Self {
-        let mut peers: Box<[Peer]> = (bounds.into_iter())
-            .map(|bounds| Peer {
+    pub(super) fn new(
+        slots: &[Slot<'_>],
+        bounds: Vec<Bounds>,
+        asking: Vec<Asking>,
+        routes: Arc<ShardRoutes>,
+    ) -> Self {
+        let mut peers: Box<[Peer]> = (bounds.into_iter().zip(asking))
+            .map(|(bounds, asking)| Peer {
                 slot: 0,
                 bounds,
                 record: Record::START,
@@ -91,7 +102,9 @@ impl Router {
                 admitted: false,
                 fault: None,
                 routed: false,
+                other_version: None,
                 activated: false,
+                asking,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {
@@ -139,8 +152,31 @@ impl Router {
     }
 
     /// Adds the datagrams a poll of `endpoint`'s client accepted to the endpoint's count.
-    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32) {
-        self.peers[endpoint].accepted += u64::from(accepted);
+    pub(super) fn heard(&mut self, endpoint: usize, accepted: u32, other: Option<OtherVersion>) {
+        let peer = &mut self.peers[endpoint];
+        peer.accepted += u64::from(accepted);
+        if other.is_some() || accepted > 0 {
+            peer.other_version = other;
+        }
+    }
+
+    /// Starting a turn clears `endpoint`'s waiting admissions and preserves its question cooldown.
+    pub(super) fn begin_asking(&mut self, endpoint: usize) {
+        self.peers[endpoint].asking.begin();
+    }
+
+    pub(super) fn waits(&mut self, endpoint: usize, admitted_us: u64) {
+        self.peers[endpoint].asking.waits(admitted_us);
+    }
+
+    /// `asks` returns `true` when `endpoint`'s record is up and its question is due at `now_us`. A `true` result starts the endpoint's next cooldown.
+    pub(super) fn asks(&mut self, endpoint: usize, now_us: u64) -> bool {
+        #[cfg(test)]
+        if planted(Plant::NoQuestion) {
+            return false;
+        }
+        let peer = &mut self.peers[endpoint];
+        peer.record.up() && peer.asking.ask(now_us)
     }
 
     /// The turn at `now_us` as `endpoint`'s operations read it: under its session generation and its count of accepted datagrams.
@@ -332,10 +368,13 @@ impl Router {
         }
     }
 
-    /// The earliest time at which the passed time alone changes an endpoint's record.
+    /// The earliest record transition or question deadline determines the next wake. A question deadline counts only while its endpoint's record is up.
     pub(super) fn wake_us(&self) -> Option<u64> {
         (self.peers.iter())
-            .filter_map(|peer| peer.record.wake_us(&peer.bounds))
+            .flat_map(|peer| {
+                let asks = peer.asking.due_us().filter(|_| peer.record.up());
+                peer.record.wake_us(&peer.bounds).into_iter().chain(asks)
+            })
             .min()
     }
 
@@ -347,6 +386,7 @@ impl Router {
             admitted: peer.admitted,
             fault: peer.fault,
             session,
+            other_version: peer.other_version,
         }
     }
 }

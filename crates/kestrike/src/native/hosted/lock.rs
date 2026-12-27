@@ -370,12 +370,20 @@ impl<T: Timer> Shared<T> {
     }
 
     /// Returns a lent buffer unused.
-    pub(crate) fn unlend(&self, lent: Lent) {
-        self.lock().unlend(lent);
+    ///
+    /// # Errors
+    ///
+    /// `lent` itself, whole, where the table hands it back as no loan of its own; nothing changed.
+    pub(crate) fn unlend(&self, lent: Lent) -> Result<(), Lent> {
+        self.lock().unlend(lent)
     }
 
     /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
-    pub(crate) fn refuse(&self, lent: Lent) -> Refused {
+    ///
+    /// # Errors
+    ///
+    /// `lent` itself, whole, where the table hands it back as no loan of its own; nothing changed.
+    pub(crate) fn refuse(&self, lent: Lent) -> Result<Refused, Lent> {
         let attempted_us = lent.attempted_us();
         let mut table = self.lock();
         let cause = if table.closed() {
@@ -383,18 +391,18 @@ impl<T: Timer> Shared<T> {
         } else {
             Refusal::Invalid
         };
-        table.unlend(lent);
-        Refused {
+        table.unlend(lent)?;
+        Ok(Refused {
             cause,
             attempted_us,
-        }
+        })
     }
 
     /// Queues `request` for `key` with the lent buffer, as [`Table::put`] does, and signals the polling thread.
     ///
     /// # Errors
     ///
-    /// The table's refusal with the time of the lend's entry.
+    /// `lent` itself, whole, where the table hands it back as no loan of its own; nothing changed. Behind that, inside: the table's refusal with the time of the lend's entry.
     pub(crate) fn put(
         &self,
         lent: Lent,
@@ -402,18 +410,19 @@ impl<T: Timer> Shared<T> {
         request: Request,
         intended_us: u64,
         deadline_us: u64,
-    ) -> Result<Submitted, Refused> {
+    ) -> Result<Result<Submitted, Refused>, Lent> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
         let mut table = self.lock();
         let had = table.waiting();
-        let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
+        // A loan the table hands back changed nothing in it: the section owes no word, mark or wake.
+        let queued = table.put(lent, key, request, intended_us, deadline_us, now_us)?;
         self.note_changed(&table, had);
         if let Ok(ticket) = &queued {
             self.mark(&table, ticket.entry);
         }
         let parked = self.polling_parked(&table);
         drop(table);
-        self.queued(queued, attempted_us, parked)
+        Ok(self.queued(queued, attempted_us, parked))
     }
 
     /// Queues `request` for `key` with a free entry's own buffer, as [`Table::submit`] does, and signals the polling thread.
@@ -513,8 +522,12 @@ impl<T: Timer> Shared<T> {
     }
 
     /// Returns a taken terminal with its buffer.
-    pub(crate) fn release(&self, done: Done) {
-        self.lock().release(done);
+    ///
+    /// # Errors
+    ///
+    /// `done` itself, whole, where the table hands it back as no terminal taken from it; nothing changed.
+    pub(crate) fn release(&self, done: Done) -> Result<(), Done> {
+        self.lock().release(done)
     }
 
     /// Cancels `ticket`'s request, as [`Table::cancel`] does, waking its waiters and the polling thread.
@@ -578,7 +591,7 @@ impl<T: Timer> Shared<T> {
         (now_us, table.closed())
     }
 
-    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and behind the section one wake for each entry that got its terminal while a caller was parked on it, so a call that waits for the lock behind a publish waits for the table's writes alone. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none, and a terminal over another buffer than the one its request was started with. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once, under the start's key and over the start's buffer, reads zero here and finds `reports` empty. The call allocates nothing: a refused report, and the note of each wake the section owes, is written into a place of `reports` this call already emptied. The wakes are made where the section ends by its last report: a section that panics, as it does only on a broken invariant of the table, makes none of them, and a caller parked on an entry it wrote stays parked until its deadline or another signal. AN EMPTY TURN TAKES NO LOCK: a call with no report takes no section and reads no clock.
+    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and behind the section one wake for each entry that got its terminal while a caller was parked on it, so a call that waits for the lock behind a publish waits for the table's writes alone. Returns the count of the reports the table refused: an admission, a terminal or a retirement whose key names no start its entry holds, or an entry that does not owe that report, and a terminal over another buffer than the one its request was started with. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once, under the start's key and over the start's buffer, with the start's admission ahead of its terminal and its retirement behind it, reads zero here and finds `reports` empty; an admission reported behind its start's terminal is refused, as a report the entry does not owe. The call allocates nothing: a refused report, and the note of each wake the section owes, is written into a place of `reports` this call already emptied. The wakes are made where the section ends by its last report: a section that panics, as it does only on a broken invariant of the table, makes none of them, and a caller parked on an entry it wrote stays parked until its deadline or another signal. AN EMPTY TURN TAKES NO LOCK: a call with no report takes no section and reads no clock.
     pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
         // No report writes nothing to the table and owes no wake.
         if reports.is_empty() {
@@ -596,10 +609,13 @@ impl<T: Timer> Shared<T> {
                 Report::Admitted {
                     started,
                     admitted_us,
-                } => {
-                    table.admitted(started, admitted_us);
-                    None
-                }
+                } => match table.admitted(started, admitted_us) {
+                    true => None,
+                    false => Some(Report::Admitted {
+                        started,
+                        admitted_us,
+                    }),
+                },
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
@@ -615,9 +631,10 @@ impl<T: Timer> Shared<T> {
                         Err(terminal) => Some(Report::Ended { started, terminal }),
                     }
                 }
-                Report::Retired { started } => {
-                    (!table.retired(started)).then_some(Report::Retired { started })
-                }
+                Report::Retired { started } => match table.retired(started) {
+                    true => None,
+                    false => Some(Report::Retired { started }),
+                },
             };
             if let Some(report) = back {
                 // The refused report takes the first note's place, and that note moves behind the last.
