@@ -6,7 +6,7 @@
 //!
 //! A burst follows a loss. When a datagram's committed decision is the loss fault and the direction's `burst` is above zero, the link draws a run of 0 to `burst`, and each of that many later datagrams toward that end starts its decision dropped as a burst and makes no loss draw. Only a committed loss arms a run, so each [`Reason::LostBurst`] record follows a [`Reason::Lost`] in carried order. Every datagram that reaches the draws takes one of the run, one a rule delivers included; a dead-end datagram and an injected one take none, and a change of the direction's faults ends the run. Every datagram that reaches the draws, a dropped or unparsed one included, takes a slot of the direction's resend window at every setting, and while the direction's `resend_loss` is above zero a resend no earlier draw dropped draws its loss at its own site ([`ResendKey`]). The rules decide after both, so a rule that delivers clears either drop, and the report's `lost` counts both.
 //!
-//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`. The premature return, which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
+//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`, and the link counts those returns and the ones among them made out of delivery order ([`Net::returned`]). The premature return, which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
 //!
 //! A receive writes each datagram into a buffer posted from the caller's pool, as the device would, and hands it back as a lease. An end with a receive ring of `n` posts up to `n` buffers from the caller's pool, refilling every free entry before and after each call that reaches delivery, and keeps them posted across calls; a datagram that arrives while its ring is empty is dropped and counted as missed.
 
@@ -355,6 +355,8 @@ pub(crate) struct Net<'a> {
     dead: [bool; 2],
     release: Release,
     returns: Vec<Return<'a>>,
+    /// The references a sender's `reclaim` returned, and those of them it returned while a reference the same end sent, delivered before them, stayed out. The pieces of one datagram stand in the queue in piece order, so a later piece that returns ahead of an earlier one is one of those.
+    returned: (u64, u64),
     rules: Chain,
     audit: Audit,
     /// Delivered copies the link corrupted or truncated, for the containment check.
@@ -457,6 +459,11 @@ impl<'a> Net<'a> {
             .iter()
             .filter(|held| held.sender == sender && held.returnable(now))
             .count()
+    }
+
+    /// The references a `reclaim` has returned so far, and how many of them returned out of delivery order: ahead of a reference the same end sent that was delivered before them and stayed out. The pieces of one datagram stand in the return queue in piece order, so a later piece that returns ahead of an earlier piece of its datagram counts as out of order. A return at delivery and one [`release_tx`](Self::release_tx) forces count in neither.
+    pub(crate) fn returned(&self) -> (u64, u64) {
+        self.returned
     }
 
     /// The earliest turn after the network clock at which a delayed reference becomes returnable.
@@ -1102,6 +1109,7 @@ pub(crate) fn network_later<'a>(
         dead: [false; 2],
         release: Release::Scheduled(TxRelease::AtDelivery),
         returns: Vec::new(),
+        returned: (0, 0),
         rules: Chain::default(),
         audit: Audit::new(MANIFEST.records),
         damaged: Vec::new(),
@@ -1276,8 +1284,17 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         crate::instrument::unmeasured(|| {
             let mut net = self.net.borrow_mut();
             let now = net.now;
-            net.returns
-                .retain(|held| held.sender != side || !held.returnable(now));
+            // The queue stands in delivery order, so a reference that returns while an earlier one of this end's stays has overtaken it.
+            let (mut returned, mut overtook, mut waits) = (0, 0, false);
+            net.returns.retain(|held| {
+                let stays = held.sender != side || !held.returnable(now);
+                waits |= stays && held.sender == side;
+                returned += u64::from(!stays);
+                overtook += u64::from(!stays && waits);
+                stays
+            });
+            net.returned.0 += returned;
+            net.returned.1 += overtook;
         });
     }
 }

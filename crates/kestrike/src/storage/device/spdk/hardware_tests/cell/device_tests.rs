@@ -4260,7 +4260,7 @@ fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and
         for draw in 0..2 {
             let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
             let (refused, steps) = match staging {
-                Staging::File => ("soak-store AlreadyExists", &retirement()[..=MARKER_LINK]),
+                Staging::File => ("soak-store AlreadyExists", &[][..]),
                 _ => ("the retirement marker's staging name is no file", &[][..]),
             };
             assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");

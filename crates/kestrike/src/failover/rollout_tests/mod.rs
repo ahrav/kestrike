@@ -96,6 +96,8 @@ pub(crate) enum Plant {
     ListingUnread,
     DisplacedUnread,
     OwnBuildUnread,
+    /// The gate skips this family's row when comparing its own build.
+    OwnRowOut(Family),
     SavedUnread,
     EndsUncompared,
     NamesByCheck,

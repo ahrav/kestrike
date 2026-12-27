@@ -182,6 +182,8 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod kept_shard_tests;
+#[cfg(test)]
 mod lost_owner_tests;
 #[cfg(test)]
 mod own_build_tests;
@@ -306,6 +308,7 @@ pub(crate) enum Plant {
     /// device call precedes the takeover's compare-and-swap, and the period's CAS-BEFORE-DEVICE assertion over the
     /// record the fencer's connect met panics.
     EarlyDevice,
+    EnrollBack,
     /// The log of the first admitted operation of the first returning tenure of the shard at the index reads zero
     /// commits on every coverage page, so the operation precedes the tenure's fence commits.
     EarlyAdmission,
@@ -573,7 +576,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 91] = [
+    pub(crate) const ALL: [Self; 92] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -590,6 +593,7 @@ impl Plant {
         Self::UnbackedBlocker,
         Self::UncoveredEntry,
         Self::EarlyDevice,
+        Self::EnrollBack,
         Self::EarlyAdmission,
         Self::SettledWrite,
         Self::LoopsDown,
@@ -686,6 +690,7 @@ impl Plant {
             Self::UnbackedBlocker => 24,
             Self::UncoveredEntry => 25,
             Self::EarlyDevice => 26,
+            Self::EnrollBack => 40,
             Self::EarlyAdmission => 45,
             Self::SettledWrite => 50,
             Self::LoopsDown => 68,
@@ -2651,8 +2656,9 @@ fn play_within(
 }
 
 /// The guards a run of `config`'s fleet holds while it takes its turns, each released when the value drops: the
-/// host agent mutant `config` plants, inline recovery, and the three plants a control arms for the whole run,
-/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`] and [`Plant::LostProbersCounted`]. `Fleet::report` reads those
+/// host agent mutant `config` plants, inline recovery, and the four plants a control arms for the whole run,
+/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`], [`Plant::LostProbersCounted`] and the zone loop's part of
+/// [`Plant::EnrollBack`]. `Fleet::report` reads the first
 /// three plants from the configuration, the duty writes' unknown replies and the thread's bypass record, so a test
 /// that plays a caller's configuration by hand (`Fleet::play_script`) holds these guards as `play_within` does.
 ///
@@ -2667,6 +2673,7 @@ fn guards(
     IgnoredShare,
     AckOnUnknown,
     LostProbersCounted,
+    Unshown,
 ) {
     // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
     let agent = AgentPlant::set(config);
@@ -2676,10 +2683,12 @@ fn guards(
         IgnoredShare::set(config.planted(Plant::IgnoredShare)),
         AckOnUnknown::set(config.planted(Plant::AckOnUnknown)),
         LostProbersCounted::set(config.planted(Plant::LostProbersCounted)),
+        Unshown::set(config.planted(Plant::EnrollBack)),
     )
 }
 
-/// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
+/// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`,
+/// `Plant::EnrollBack`) on the calling
 /// thread for the life of the value, and disarms it when dropped, an unwound run included. One guard at a time holds
 /// a thread's agent plants: [`AgentPlant::set`] refuses a thread that already arms one, with every other control
 /// `refuse_armed_controls` names, and [`AgentPlant::fired`] reads the agent's flag only while one is armed.
@@ -2691,6 +2700,8 @@ impl AgentPlant {
             Some("published-only")
         } else if config.planted(Plant::UnhealthyOnAnyHold) {
             Some("any-hold")
+        } else if config.planted(Plant::EnrollBack) {
+            Some("unmarked")
         } else {
             None
         }
@@ -2762,6 +2773,25 @@ impl Drop for LostProbersCounted {
     fn drop(&mut self) {
         if self.0 {
             crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED.with(|plant| plant.set(false));
+        }
+    }
+}
+
+/// Sets `zone_loop::UNSHOWN` on the calling thread for the life of the value when the run plants
+/// [`Plant::EnrollBack`], and clears it when dropped, an unwound run included.
+struct Unshown(bool);
+
+impl Unshown {
+    fn set(planted: bool) -> Self {
+        crate::failover::zone_loop::UNSHOWN.set(planted);
+        Self(planted)
+    }
+}
+
+impl Drop for Unshown {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::failover::zone_loop::UNSHOWN.set(false);
         }
     }
 }
@@ -2846,6 +2876,8 @@ fn refuse_armed_controls() {
         !counted,
         "the zone loop's LOST_PROBERS_COUNTED is armed: {counted}"
     );
+    let unshown = crate::failover::zone_loop::UNSHOWN.get();
+    assert!(!unshown, "the zone loop's UNSHOWN is armed: {unshown}");
     let kept = crate::host::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
     assert!(!kept, "the fencer's KEEPS_COMMAND is armed: {kept}");
     let guarded = crate::storage::write_guard::armed();
@@ -3039,6 +3071,7 @@ struct Cell {
     planned: Vec<(Host, bool)>,
     /// Each member whose restart or takeover of the shard holds, with the recovery its reports state.
     held: Vec<(usize, volumes::Held)>,
+    handed: Vec<(usize, volumes::Held)>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
     /// The recovery status of each host's owner process on the cell's volume since that host booted, as
@@ -3281,6 +3314,7 @@ impl Cell {
             fresh_unread: None,
             planned: Vec::new(),
             held: Vec::new(),
+            handed: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),
@@ -4373,6 +4407,8 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
+    /// Each running host rereads its zone's shard records at this interval, measured in host rounds.
+    reread: Option<u64>,
     /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
     waves: waves::Waves,
     alarms: alarms::AlarmLog,
@@ -4601,6 +4637,7 @@ impl<'c> Fleet<'c> {
             unparked: Vec::new(),
             waves: waves::Waves::start(),
             grace_us: None,
+            reread: None,
             cycles: cycles::CycleLog::default(),
             zone_requests: Vec::new(),
             down_detached: false,

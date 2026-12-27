@@ -704,7 +704,14 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         let entry = client.bound.join("mappings");
         let inventory = mappings(false);
         inventory.write(&entry).unwrap();
-        let admit = || super::super::hosted::admitted_on(&Host::system(), &client.start, TRIES);
+        let admit = || {
+            super::super::hosted::admitted_on(
+                &Host::system(),
+                &client.start,
+                TRIES,
+                &mut Vec::new(),
+            )
+        };
         let stood = files(&client.state);
         assert!(!stood.is_empty(), "premise: an earlier start's records");
         let judged = Rc::new(std::cell::Cell::new(false));
