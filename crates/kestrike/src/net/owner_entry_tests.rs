@@ -3,7 +3,7 @@
 use super::frame::{Kind, Status, parse};
 use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
-use super::owner_tests::{OWNER, key, payload};
+use super::owner_tests::{OWNER, key, payload, wide_key};
 use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -761,6 +761,7 @@ fn the_attach_gauge_reads_the_live_attaches_of_the_own_volume_record() {
 #[test]
 fn held_invalidations_and_saturated_pages_fill_their_gauges() {
     let bound = super::owner::INVALIDATIONS;
+    store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     for loaded in [true, false] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
@@ -786,10 +787,10 @@ fn held_invalidations_and_saturated_pages_fill_their_gauges() {
             scene.owner.install_coverage(fencing).unwrap();
             let mut held = 0;
             if loaded {
-                for name in 0..=u8::MAX {
+                for name in 0..=u16::MAX {
                     let mut budget = WorkBudget::new(1 << 12);
                     let removal = (scene.owner).invalidate_interval(
-                        &key(name),
+                        &wide_key(name),
                         versions(3, 5),
                         4,
                         &mut budget,

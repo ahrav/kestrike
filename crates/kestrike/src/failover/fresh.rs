@@ -714,13 +714,19 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(
+            flip: matches!(
                 error,
-                StoreError::Unavailable
-                    | StoreError::Unknown
-                    | StoreError::Refused(_)
-                    | StoreError::Log
-            ))
+                StoreError::Throttled
+                    | StoreError::Absent
+                    | StoreError::Codec(_)
+                    | StoreError::Successor(_)
+                    | StoreError::Flip(_)
+                    | StoreError::Stale(_)
+                    | StoreError::AttemptsExhausted
+                    | StoreError::Regression(_)
+                    | StoreError::Withdrawn
+                    | StoreError::Namespace
+            )
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
