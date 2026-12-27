@@ -306,7 +306,7 @@ fn the_reader_returns_an_end_that_no_start_stands_ahead_of() {
 }
 
 /// A death by signal reads as its signal with no label, and a line that does not read as the record's
-/// writer writes it is passed over: an end under a word that is no label, one with a word behind its label,
+/// writer writes it is passed over: an end under a word that has no label's form, one with a word behind its label,
 /// one whose fields stand in another order, one of no volume, one of incarnation zero, one whose wait status
 /// is under another key, a line of a kind the reader does not read, the shell's `cut` line among them, a
 /// start with no process ID, and a status under a name that is no phase's, with a word behind its phase that
