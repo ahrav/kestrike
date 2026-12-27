@@ -1330,11 +1330,12 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
         cell.placement.shard,
         standby
     ));
+    let mut plane = fleet.takeover_plane(0, member);
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
         &grounds,
-        (&mut client, &local),
+        (&mut client, &mut plane, &local),
         (Some((witness, 0)), false, Some(&acked)),
         persist,
     );
@@ -5970,6 +5971,16 @@ fn a_hold_is_built_from_no_waiting_role() {
     let _ = super::volumes::Held::of_role(crate::host::Role::Unnamed, None);
 }
 
+/// Both scripts use `s3_fresh_held_by_h1` to trigger the rerun and the zone loop crash in the same round.
+fn loop_crash_at_h1_s_hold() -> Episode {
+    Episode {
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: Vec::new(),
+        action: Action::ReconcilerCrash(0),
+        heal: None,
+    }
+}
+
 #[test]
 fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_cold() {
     let mut script = Scenario::LostAlone.episodes(false);
@@ -5985,7 +5996,9 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     assert_eq!(replacement_held(&report, H1, 4), []);
     assert!(
         slot_held(&report, H1),
@@ -6564,7 +6577,9 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H1's held entry for s3: {held:?}")
@@ -15626,12 +15641,16 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
                 store.schedule(Arm::Reorder);
             }
         });
+        let settles: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || effects.borrow_mut().before = Some((volume, marks))
+        });
         let ends: Box<dyn FnOnce()> = Box::new({
             let effects = effects.clone();
             move || {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Timeout { commit: false });
-                effects.borrow_mut().before = Some((volume, marks));
+                effects.borrow_mut().before = Some((volume, settles));
             }
         });
         effects.borrow_mut().before = Some((volume, ends));
@@ -19167,7 +19186,7 @@ enum Cut {
 /// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
 /// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
 /// shards: with those histories the checkpoint rule fails the report ahead of the witnesses. An impairment
-/// scenario's cut removes the stalled shard's row, and the stall rule (`hosts::MOVED_TWICE`) fails the report
+/// scenario's cut removes the stalled shard's row, so the missing-row rule (`hosts::UNROWED`) fails the report
 /// before and after the settled rows are cut.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {

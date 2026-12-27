@@ -1,8 +1,7 @@
 //! The one table of the statuses `run` ends with, and the words of its command line.
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
-//! starter reads and the text an operator reads cannot differ. An incarnation's exit maps to an end by its
-//! label: the closed set of labels holds eight, of which three park, and a park leaves through a stop or a
+//! starter reads and the text an operator reads cannot differ. The closed set of labels holds eight, of which three park, and a park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
 //! status, and the usage text says so in one line behind the table's. [`exited`] is the supervisor's reading
 //! of the same table: the label of an end and whether a next start follows it.
@@ -13,7 +12,7 @@
 
 use kestrike::bind::supervise::Exited;
 use kestrike::failover::report::Ended as Label;
-use kestrike::host::Exit;
+use kestrike::host::{Exit, Rerun};
 
 /// How a `run` ended. An end's discriminant is its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +58,11 @@ pub(crate) enum End {
     /// says which refusal it is, and names the reboot where one is asked. The plan's storage, the engine's
     /// memory, stands initialized ahead of the admission.
     Marked = 10,
+    Planned = 11,
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 11] = [
+pub(crate) const ENDS: [(End, u8, &str); 12] = [
     (
         End::Stopped,
         End::Stopped.status(),
@@ -127,6 +127,12 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
          cannot be read, told stale or removed; the run's line says which refusal it is, and names the \
          reboot where one is asked",
     ),
+    (
+        End::Planned,
+        End::Planned.status(),
+        "the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that \
+         left the records naming the tenure; the next incarnation resolves its role from the records",
+    ),
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
@@ -155,6 +161,7 @@ impl End {
             (Exit::Held { .. }, _) => Self::Held,
             (Exit::Deposed, _) => Self::Deposed,
             (Exit::Fault(_), _) => Self::Fault,
+            (Exit::Rerun(Rerun::Planned), _) => Self::Planned,
             (Exit::Rerun(_) | Exit::Retire(_) | Exit::Refused(_) | Exit::Retired, _) => Self::Rerun,
         }
     }
@@ -181,7 +188,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let label = match end {
         Some(End::Stopped) => Some(Label::Stopped),
         Some(End::Failed | End::Refused | End::Marked) => carried,
-        Some(End::Rerun) => Some(Label::Rerun),
+        Some(End::Rerun | End::Planned) => Some(Label::Rerun),
         Some(End::Held) => Some(Label::Held),
         Some(End::Deposed) => Some(Label::Deposed),
         Some(End::Fault | End::Cycle) => Some(Label::Fault),
@@ -190,6 +197,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     Exited {
         label,
         last: matches!(end, Some(End::Refused | End::Cycle)),
+        planned: end == Some(End::Planned),
     }
 }
 
