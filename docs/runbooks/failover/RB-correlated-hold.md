@@ -691,8 +691,8 @@ instance and an instance whose row has left the listing with no mark written giv
   [an exhausted generation](#an-exhausted-generation). The row leaves `Replacing` with the record at its former
   generation: the evidence has gone and no mark stands, or the record has moved past the mark. Read `complete.instances`:
   false, the tick had no whole listing, so stay in this step and read the next document. True: take the shard to
-  [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance), and where the instance
-  still reads `terminated` there escalate to `{escalation_owner}` with both readings. The host of the created
+  [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance), whose table gives the act for each state of
+  the instance. The host of the created
   volume runs at another instance than the attach event names, or the row stands past the timeout under any line of the
   table: escalate to `{escalation_owner}` with the row, both records, the created volume's record and `disks`. No line of
   this step is an act on a record: the receipt and the volume records are the loop's to write.
