@@ -7658,7 +7658,6 @@ fn allowances_over_a_burst(
         let bound = &mut bound;
         for name in 5..13u8 {
             let object = payload(6 * FRAGMENT_LEN as usize, u64::from(name));
-            // Maintenance evicts until the placeable units pass the low watermark; the PUT starts once a slot is free, no retired unit holds the allowance the promise checks, and the placeable units pass that watermark.
             for _ in 0..16 {
                 let free = scene
                     .storage
@@ -11562,7 +11561,7 @@ fn a_session_that_holds_a_carried_entry_in_flight_is_acknowledged_by_its_write()
 }
 
 /// The store of a scene's fenced coverage and the coverage's store client.
-type Covered = (
+pub(super) type Covered = (
     crate::storage::store::sim::Shared,
     crate::storage::store::Client<
         crate::storage::store::sim::Shared,
@@ -11570,8 +11569,11 @@ type Covered = (
     >,
 );
 
-/// In `scene`, whose reply rings hold one reply, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so the ring holds the first INVALIDATED and the owner keeps the others. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
-fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Header)>) {
+/// In `scene`, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so each INVALIDATED stands in peer 1's reply ring or, behind a full ring, with the owner. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
+pub(super) fn acknowledged_answers(
+    scene: &mut Scene<'_, '_>,
+    count: u16,
+) -> (Covered, Vec<(u8, Header)>) {
     use super::owner_drain_tests::wire_invalidate;
     use crate::storage::page_coverage::page_of;
     use crate::storage::store_tests::record;
@@ -11594,13 +11596,19 @@ fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Hea
         asked.len(),
         "one page write covers each"
     );
+    ((store, client), asked)
+}
+
+/// [`acknowledged_answers`] in a `scene` whose reply rings hold one reply: the ring holds the first INVALIDATED and the owner keeps the others.
+pub(super) fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Header)>) {
+    let (covered, asked) = acknowledged_answers(scene, count);
     let kept = scene.owner.kept_invalidated().len();
     assert_eq!(
         kept,
         asked.len() - 1,
         "the ring of one took the first answer"
     );
-    ((store, client), asked)
+    (covered, asked)
 }
 
 /// At a reply ring of one, one page write ends two INVALIDATEs of one peer: the ring takes the first INVALIDATED and the owner keeps the second, so both are sent, the kept one behind the first, each whole under its own request, key and interval, and no reply is counted dropped. The owner answers a resend of an acknowledged entry on receipt, under the resend's request and interval, and the page's commit count stays.

@@ -123,6 +123,8 @@ enum Admission {
 
 const AWAIT_US: u64 = 100_000;
 
+const _: () = assert!(AWAIT_US * 1_000 < crate::storage::portable::START_IDLE_NS);
+
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asked {
@@ -332,7 +334,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     if record.reach == Reach::Shared {
                         owner.admit_reserving(&start)?;
                     } else {
-                        crate::failover::single_reach::admits(record, start.reservation)?;
+                        crate::failover::single_reach::admits(
+                            record,
+                            &start.bounds,
+                            start.reservation,
+                        )?;
                     }
                     owner.admit_restart(&start, record)
                 })

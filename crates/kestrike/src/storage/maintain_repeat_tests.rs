@@ -96,7 +96,7 @@ fn check_round(storage: &Storage<TestPlatform>) {
 fn settled(report: &MaintainReport) -> (u64, u64) {
     let domain = report.domain.expect("the stage read the domain");
     (
-        domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units,
+        domain.free_units.saturating_sub(domain.escrow_units) + domain.in_flight_units,
         domain.low_units,
     )
 }
@@ -473,6 +473,9 @@ fn beside_a_pinned_overwrite(
     for n in 1..=12 {
         publish(storage, key(n), u64::MAX, &[n; CAPPED_BODY]);
     }
+    let held = storage
+        .reserve(Some(4), Some(100), &mut generous())
+        .expect("a one-unit claim beside twelve objects");
     let mut reader = storage.register().unwrap();
     let pin = reader.enter().unwrap();
     replace(storage, key(12), u64::MAX, &[13; CAPPED_BODY]);
@@ -482,6 +485,7 @@ fn beside_a_pinned_overwrite(
         .reserve(Some(64), Some(CAPPED_BODY), &mut generous())
         .map(|owner| owner.cancel().unwrap());
     drop(pin);
+    held.cancel().unwrap();
     (report, domain, claim)
 }
 
@@ -499,14 +503,15 @@ fn two_charges_and_a_unit_take_a_largest_victim_beside_a_pinned_overwritten_larg
             settled(&report)
         ),
         (0, 3, 6, (12, 13)),
-        "control: 12 placeable units against 1 + 2 * 3 + 6, and 3 retired units of 6: {report:?}"
+        "control: twelve 3-unit objects, a held one-unit claim and the pinned version leave 12 free units of 52 \
+         against 1 + 2 * 3 + 6, and 3 retired units of 6: {report:?}"
     );
     let storage = sequence_storage_for_puts(CAPPED_BODY, TWELVE, limits);
     let (report, domain, claim) = beside_a_pinned_overwrite(&storage);
     assert_eq!(
         (report.evicted, settled(&report)),
         (1, (15, 14)),
-        "12 placeable units and the victim's 3 in flight against 1 + 2 * 3 + 7: {report:?}"
+        "12 free units and the victim's 3 in flight against 1 + 2 * 3 + 7: {report:?}"
     );
     assert_eq!(
         (domain.retired_units, domain.retired_limit, claim),
@@ -871,12 +876,12 @@ fn one_unit_members_behind_a_wide_member_the_allowance_refuses_are_taken_and_a_f
             calls.push((report.evicted, claim_big(storage)));
         }
         let mut expected = vec![(1, Err(ReserveError::CleanReserve))];
-        expected.extend([(1, Ok(())); 3]);
-        expected.extend([(0, Ok(())); 6]);
+        expected.extend([(1, Ok(())); 2]);
+        expected.extend([(0, Ok(())); 7]);
         assert_eq!(
             calls, expected,
-            "allowance {allowance}: each of the first four calls takes the oldest one-unit member, whose unit \
-             the next call returns, and the fifth reads four free units in one run against the watermark of 4"
+            "allowance {allowance}: each of the first three calls takes the oldest one-unit member, whose unit \
+             the next call returns, and the fourth reads four free units against the watermark of 4"
         );
         let domain = storage.domain_report().unwrap();
         assert_eq!(
@@ -886,7 +891,7 @@ fn one_unit_members_behind_a_wide_member_the_allowance_refuses_are_taken_and_a_f
                 domain.in_flight,
                 domain.members
             ),
-            (5, leased as u64, 0, 1 + scene.members.len() - 4),
+            (4, leased as u64, 0, 1 + scene.members.len() - 3),
             "allowance {allowance}: {domain:?}"
         );
         let mut reader = storage.register().unwrap();
