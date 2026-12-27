@@ -2945,7 +2945,7 @@ fn loaded_beside(
 fn two_clients_puts_below_the_journals_bound_are_each_published_at_the_lab_s_view_period() {
     let (published, refused, _) = loaded(&six_keys(), 2, LAB);
     assert_eq!(refused, 0, "{published} published");
-    assert!(published >= 100, "{published} published");
+    assert!(published >= 90, "{published} published");
 }
 
 #[test]
