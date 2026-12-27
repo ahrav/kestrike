@@ -3529,3 +3529,44 @@ fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_s
         );
     }
 }
+
+#[test]
+fn a_remove_and_a_replace_past_the_blocks_whose_records_a_suffix_is_charged_for_apply_as_any_other()
+{
+    assert_eq!(bytes(1_027), Some(1_027 * (4_096 + 3_980 * 17)));
+    assert_eq!(bytes(1_100), Some(1_100 * 4_096 + 1_027 * 3_980 * 17));
+    assert_eq!(bytes(16_387), Some(136_607_972));
+    let (removed, old) = (wide(1, 0, 1), wide(2, 8, 1));
+    let mut new = wide(2, 16, 1);
+    new.allocation += 1;
+    let filler = |lsn: u64| {
+        let mut gone = wide(3, 24, 1);
+        gone.version = lsn;
+        remove(&gone, Cause::Evict)
+    };
+    let record = |lsn: u64| match lsn {
+        0 => Record::Insert(removed.clone()),
+        1 => Record::Insert(old.clone()),
+        1_050 => remove(&removed, Cause::Invalidate),
+        1_060 => Record::Replace {
+            old: identity_of(&old),
+            cause: Cause::Evict,
+            new: new.clone(),
+        },
+        lsn => filler(lsn),
+    };
+    let mut medium = Medium::default();
+    for lsn in 0..1_100 {
+        medium.write(lsn, packed_at(block(lsn), [(lsn, &record(lsn))]));
+    }
+    let load = medium.replay(&[], 0, &[suffix(0, 1_100, 1_100)]);
+    assert_eq!(load.entries, vec![new.clone()]);
+    assert!(load.installable(), "{:?}", load.report);
+    assert_eq!(load.report.excluded.len(), 1_098);
+    for gone in [&removed, &old] {
+        assert!(load.report.excluded.contains(&identity_of(gone)));
+    }
+    // The same records with the suffix recorded to its 1,027th block: the two inserts stand.
+    let short = medium.replay(&[], 0, &[suffix(0, 1_027, 1_027)]);
+    assert_eq!(short.entries, vec![removed, old]);
+}

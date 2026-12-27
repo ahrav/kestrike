@@ -355,6 +355,12 @@ pub const fn room() -> usize {
     ROOM
 }
 
+pub const PAYLOAD_BLOCKS: u64 = 1027;
+
+pub const fn payload_cap() -> u64 {
+    PAYLOAD_BLOCKS * ROOM as u64
+}
+
 /// The payload bytes of one block under `write`.
 pub const fn room_under(write: BlockWrite) -> usize {
     match write {

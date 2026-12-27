@@ -227,7 +227,7 @@ const CHANGES_A_KEY: u64 = 4;
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
-const JOURNAL_MAX: u64 = 1024;
+const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
@@ -1006,7 +1006,11 @@ impl Plan {
             let (recorded, planned) = (volume.layout, self.layout);
             let way = match self.keys_of(&recorded) {
                 Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
-                None => "no `keys_max` plans the recorded layout at this `object_bytes`".to_owned(),
+                None => format!(
+                    "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {} \
+                     blocks",
+                    crate::failover::records::delta_blocks(&recorded)
+                ),
             };
             return Err(format!(
                 "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
