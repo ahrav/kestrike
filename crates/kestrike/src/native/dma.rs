@@ -192,7 +192,10 @@ pub(crate) trait DmaPort {
 /// one, so a start calls them ahead of its environment's stage
 /// ([`DmaObserved::read`]). [`guest_iommu`](DmaPort::guest_iommu) reads the
 /// calling thread's mount table, by which no mount covers the kernel's
-/// IOMMU class, and then that class's directory.
+/// IOMMU class, and then that class's directory. The cover is judged by
+/// that table as the bind module's readers judge it, with that module's
+/// stated limit: a table that is itself another file system's text is
+/// outside the guard.
 /// [`vfio_no_iommu`](DmaPort::vfio_no_iommu) is DPDK's read of one byte of
 /// VFIO's module parameter `enable_unsafe_noiommu_mode`: where the
 /// parameter does not open, other than as absent, or gives no byte, DPDK
