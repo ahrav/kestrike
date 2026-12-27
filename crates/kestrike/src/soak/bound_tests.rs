@@ -3526,7 +3526,7 @@ fn refused_runs_behind_a_receipt() {
         (
             "a mappings file that holds no mappings",
             |setup, _| fs::write(setup.state.join("mappings"), b"not a mappings record").unwrap(),
-            "mappings /",
+            "mappings: ",
             Beside::Nothing,
         ),
         (
