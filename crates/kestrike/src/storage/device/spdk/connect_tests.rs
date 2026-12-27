@@ -1502,9 +1502,9 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
 }
 
 #[test]
-fn a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_before_the_connect() {
+fn a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_stale_before_the_connect() {
     in_child(
-        "a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_before_the_connect",
+        "a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_stale_before_the_connect",
         || {
             type Aged = (&'static str, fn(&mut Mappings));
             let stale: [Aged; 2] = [
@@ -1541,8 +1541,8 @@ fn a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_be
                 .map(drop);
                 assert_eq!(
                     refused,
-                    Err(SpdkAttachError::Authority(AdmissionError::Binding)),
-                    "{name}: the restart's own read refuses a stale mappings file"
+                    Err(SpdkAttachError::Stale),
+                    "{name}: the restart's own read refuses a stale mappings file as the connect's read does"
                 );
                 assert!(
                     SCRIPT.with_borrow(|script| script.connected.is_none()),

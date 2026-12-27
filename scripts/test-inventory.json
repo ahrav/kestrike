@@ -7488,7 +7488,7 @@
             "storage::device::spdk::connect_tests::a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect",
             "storage::device::spdk::connect_tests::a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_connect",
             "storage::device::spdk::connect_tests::a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_connect",
-            "storage::device::spdk::connect_tests::a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_binding_before_the_connect",
+            "storage::device::spdk::connect_tests::a_restart_over_a_mappings_file_of_another_instance_or_boot_refuses_stale_before_the_connect",
             "storage::device::spdk::connect_tests::a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop",
             "storage::device::spdk::connect_tests::a_table_still_unquiesced_at_its_patience_parks_the_table_stop_and_names_the_table",
             "storage::device::spdk::disk_tests::a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false",
