@@ -3,7 +3,9 @@
 use super::binding::{OwnerLock, Record, RecordStep, SCRIPT, Script, Scripted};
 use super::binding_tests::renew;
 use super::cap::Capped;
-use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, content};
+use super::ops::{
+    Class, Compared, Drained, Local, Memo, Op, Ops, Outcome, Pattern, Request, content, digest,
+};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, OwnerScope, RETIRING, Refused,
     Shape, Storages, Tenure, Turn, open, remove_store_owned, remove_store_with, stop,
@@ -1425,6 +1427,146 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
         long[at] ^= 0x01;
     }
     assert!(!Pattern::new(6, 3, 2).matches(bytes));
+}
+
+/// `digest` tells an input of each length from 0 to 200 from every input that differs from it in one byte and from the input one zero byte longer, and tells the 200 bytes from themselves with two words exchanged, in one lane and across two. A digest that passes over the bytes behind the last whole block, over one lane or over the length fails here.
+#[test]
+fn the_digest_changes_with_each_changed_byte_with_the_length_and_with_the_order() {
+    let bytes = content(6, 3, 1, 200);
+    for len in 0..=bytes.len() {
+        let base = digest(&bytes[..len]);
+        let mut changed = bytes[..len].to_vec();
+        for at in 0..len {
+            for flip in [0x01, 0x80, 0xff] {
+                changed[at] ^= flip;
+                assert_ne!(digest(&changed), base, "length {len} byte {at} {flip:#04x}");
+                changed[at] ^= flip;
+            }
+        }
+        changed.push(0);
+        assert_ne!(digest(&changed), base, "length {len} and a zero byte");
+    }
+    let base = digest(&bytes);
+    for (first, second) in [(0, 64), (0, 8), (72, 136), (120, 192)] {
+        assert_ne!(bytes[first..first + 8], bytes[second..second + 8]);
+        let mut exchanged = bytes.clone();
+        let (head, tail) = exchanged.split_at_mut(second);
+        head[first..first + 8].swap_with_slice(&mut tail[..8]);
+        assert_ne!(digest(&exchanged), base, "words at {first} and {second}");
+    }
+}
+
+/// One get of key 3 under seed 6, its pieces ending at `ends`: whether the get began at the memo's chunks, and each piece's verdict. A get that `hit` hands the memo its chunks, as `Local::deliver` does behind a hit alone.
+fn compared(
+    memo: &mut Memo,
+    version: u64,
+    object: &[u8],
+    ends: &[usize],
+    hit: bool,
+) -> (bool, Vec<bool>) {
+    let mut get = Compared::new(memo, 6, 3, version);
+    let held = get.held();
+    let mut start = 0;
+    let mut verdicts = Vec::with_capacity(ends.len());
+    for &end in ends {
+        let allocations = crate::instrument::allocations();
+        verdicts.push(get.chunk(memo, 3, end as u64, &object[start..end]));
+        assert_eq!(crate::instrument::allocations(), allocations, "allocated");
+        start = end;
+    }
+    if hit {
+        get.keep(memo, 3);
+    }
+    (held, verdicts)
+}
+
+/// A get behind a hit of its key and version returns for each piece what the pattern returns for it: in the split of the hit, where each piece is compared by digest, and in a split that leaves the hit's at its first piece or at a later one, whose rest is compared with the pattern from the byte it starts at. The objects are the pattern's 200 bytes and those bytes with each one byte changed. A get that was no hit keeps nothing, a later version is drawn from its own pattern and takes the slot, also from under a get of the earlier version, whose later pieces are then compared with the pattern, and a get of more chunks than a slot holds keeps nothing.
+#[test]
+fn a_get_behind_a_hit_is_compared_as_the_pattern_compares_it() {
+    let bytes = content(6, 3, 1, 200);
+    let later = content(6, 3, 2, 200);
+    let cuts = |size: usize| -> Vec<usize> {
+        (size..bytes.len())
+            .step_by(size)
+            .chain([bytes.len()])
+            .collect()
+    };
+    let equal = |object: &[u8], pattern: &[u8], ends: &[usize]| -> Vec<bool> {
+        let starts = [0].into_iter().chain(ends.iter().copied());
+        (starts.zip(ends))
+            .map(|(start, &end)| object[start..end] == pattern[start..end])
+            .collect()
+    };
+    let mut objects = vec![bytes.clone()];
+    for at in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[at] ^= 0x01;
+        objects.push(changed);
+    }
+    for kept in [64, 61, 13, 200] {
+        let kept = cuts(kept);
+        let mut memo = Memo::new();
+        let refused = compared(&mut memo, 1, &objects[1], &kept, false);
+        assert_eq!(refused, (false, equal(&objects[1], &bytes, &kept)));
+        let hit = compared(&mut memo, 1, &bytes, &kept, true);
+        assert_eq!(hit, (false, vec![true; kept.len()]));
+        let mut splits = vec![kept.clone(), cuts(64), cuts(61), cuts(7), cuts(200)];
+        if kept[0] < 100 {
+            splits.push(vec![kept[0], 100, 200]);
+        }
+        splits.push(vec![50, 200]);
+        for (at, object) in objects.iter().enumerate() {
+            for ends in &splits {
+                let read = compared(&mut memo, 1, object, ends, false);
+                let wanted = (true, equal(object, &bytes, ends));
+                assert_eq!(read, wanted, "kept {kept:?} object {at} {ends:?}");
+            }
+        }
+        let earlier = compared(&mut memo, 2, &bytes, &kept, false);
+        assert_eq!(earlier, (false, equal(&bytes, &later, &kept)));
+        assert!(earlier.1.iter().all(|&verdict| !verdict));
+        let next = compared(&mut memo, 2, &later, &kept, true);
+        assert_eq!(next, (false, vec![true; kept.len()]));
+        assert!(!compared(&mut memo, 1, &bytes, &kept, false).0);
+        let again = compared(&mut memo, 2, &objects[1], &kept, false);
+        assert_eq!(again, (true, equal(&objects[1], &later, &kept)));
+    }
+    let mut memo = Memo::new();
+    let each: Vec<usize> = (1..=bytes.len()).collect();
+    let hit = compared(&mut memo, 1, &bytes, &each, true);
+    assert_eq!(hit, (false, vec![true; each.len()]));
+    assert!(!compared(&mut memo, 1, &bytes, &each, false).0);
+    // A hit of the later version takes the slot while a get of the first stands behind its first piece.
+    let (mut memo, kept) = (Memo::new(), cuts(64));
+    assert!(!compared(&mut memo, 1, &bytes, &kept, true).0);
+    let mut get = Compared::new(&memo, 6, 3, 1);
+    assert!(get.held() && get.chunk(&memo, 3, 64, &bytes[..64]));
+    assert!(!compared(&mut memo, 2, &later, &kept, true).0);
+    assert!(get.chunk(&memo, 3, 128, &bytes[64..128]) && !get.held());
+    assert!(!get.chunk(&memo, 3, 192, &later[128..192]));
+    assert!(get.chunk(&memo, 3, 200, &bytes[192..]));
+}
+
+/// A second get of a key by one `Local` reads as its first: `hit` behind a hit, and `mismatched` behind a get of a record filled under another seed. A `Local` that kept the chunks of a get that was no hit would compare the second get's bytes with themselves and read `hit`.
+#[test]
+fn a_second_get_of_a_key_by_one_local_reads_as_its_first() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let twice = [all(Op::Get), all(Op::Get)].concat();
+    let hits = drive(&mut rig, scratch.path(), &mut tenure, &twice);
+    assert!(
+        hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "{hits:?}"
+    );
+    let other = drive_under(&mut rig, scratch.path(), &mut tenure, (SEED ^ 1, &twice));
+    assert!(
+        other.iter().all(|&outcome| outcome == Outcome::Mismatched),
+        "{other:?}"
+    );
 }
 
 /// The closed-load case uses `Counted::poll` calls as clock ticks.

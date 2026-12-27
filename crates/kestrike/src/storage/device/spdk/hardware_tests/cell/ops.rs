@@ -200,6 +200,191 @@ impl Pattern {
         }
         equal
     }
+
+    /// `skip` consumes `bytes` pattern bytes, as `matches` does for a piece of that length, and compares none.
+    fn skip(&mut self, bytes: usize) {
+        let take = (self.word.len() - self.used).min(bytes);
+        self.used += take;
+        let rest = bytes - take;
+        for _ in 0..rest / 8 {
+            self.stream.next_u64();
+        }
+        if !rest.is_multiple_of(8) {
+            self.word = self.stream.next_u64().to_le_bytes();
+            self.used = rest % 8;
+        }
+    }
+}
+
+/// The most chunks of one object a [`Memo`] holds. The largest object the storage places, 253,952 bytes, takes 31 chunks of 8,192 bytes; a get of more chunks is compared with the pattern each time.
+const MEMO_CHUNKS: usize = 32;
+/// The objects a [`Memo`] holds, one for each value of a key's low 16 bits.
+const MEMO_SLOTS: usize = 1 << 16;
+/// The words of one slot: the key, the version, the count of chunks, then each chunk's end in the object and its digest.
+const SLOT_WORDS: usize = 3 + 2 * MEMO_CHUNKS;
+
+/// The multiplier of each lane of [`digest`], each odd.
+const LANES: [u64; 8] = [
+    0x9E37_79B9_7F4A_7C15,
+    0xBF58_476D_1CE4_E5B9,
+    0x94D0_49BB_1331_11EB,
+    0xD6E8_FEB8_6659_FD93,
+    0xFF51_AFD7_ED55_8CCD,
+    0xC4CE_B9FE_1A85_EC53,
+    0x2545_F491_4F6C_DD1D,
+    0x9FB2_1C65_1E98_DF25,
+];
+
+/// `digest` folds `bytes` into one word without drawing the pattern: eight lanes each take one little-endian word of every 64 bytes by XOR and multiply by the lane's odd constant, the bytes behind the last whole 64 count as a block ended by zeros, and the lanes join with the length.
+/// Each step is a bijection of its lane and the join is one of each lane, so two inputs of one length that differ in the words of a single lane have different digests; inputs that differ in more lanes are told apart by all but a chance of the order of one in 2^64.
+pub(crate) fn digest(bytes: &[u8]) -> u64 {
+    fn fold(lanes: &mut [u64; 8], block: &[u8; 64]) {
+        let (words, _) = block.as_chunks::<8>();
+        for ((lane, word), odd) in lanes.iter_mut().zip(words).zip(LANES) {
+            *lane = (*lane ^ u64::from_le_bytes(*word)).wrapping_mul(odd);
+        }
+    }
+    let mut lanes = LANES;
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    for block in blocks {
+        fold(&mut lanes, block);
+    }
+    let mut last = [0; 64];
+    last[..tail.len()].copy_from_slice(tail);
+    fold(&mut lanes, &last);
+    let mut joined = bytes.len() as u64;
+    for (lane, odd) in lanes.into_iter().zip(LANES) {
+        joined = (joined.rotate_left(27) ^ lane).wrapping_mul(odd);
+    }
+    joined ^ (joined >> 32)
+}
+
+/// The chunks of the objects that gets of one [`Local`] read as hits, each chunk by its end in the object and its [`digest`]. A later get of the same key and version compares each chunk that ends where a held one does by digest, where the first get drew the pattern; a chunk that ends elsewhere, and every chunk behind it, is compared with the pattern.
+/// A slot holds the last object kept under its keys' low bits, so a key that shares them with another is drawn again, and the memory is `MEMO_SLOTS * SLOT_WORDS` words that the allocator hands over zeroed, of which a slot's are written at its first hit.
+pub(crate) struct Memo {
+    words: Vec<u64>,
+}
+
+impl Memo {
+    pub(crate) fn new() -> Self {
+        Self {
+            words: vec![0; MEMO_SLOTS * SLOT_WORDS],
+        }
+    }
+
+    fn slot(&self, key: u64) -> &[u64] {
+        let at = (key as usize % MEMO_SLOTS) * SLOT_WORDS;
+        &self.words[at..at + SLOT_WORDS]
+    }
+
+    fn holds(&self, key: u64, version: u64) -> bool {
+        let slot = self.slot(key);
+        slot[2] != 0 && (slot[0], slot[1]) == (key, version)
+    }
+
+    /// The start, the end and the digest of chunk `at` of the object of `key` and `version`, while the slot holds that object: a hit of another object under the slot takes it from a get that stands between two chunks.
+    fn chunk(&self, key: u64, version: u64, at: usize) -> Option<(u64, u64, u64)> {
+        let slot = self.slot(key);
+        let start = match at {
+            0 => 0,
+            _ => *slot.get(1 + 2 * at)?,
+        };
+        ((slot[0], slot[1]) == (key, version) && at < slot[2] as usize)
+            .then(|| (start, slot[3 + 2 * at], slot[4 + 2 * at]))
+    }
+
+    fn keep(&mut self, key: u64, version: u64, chunks: &[(u64, u64)]) {
+        let at = (key as usize % MEMO_SLOTS) * SLOT_WORDS;
+        let slot = &mut self.words[at..at + SLOT_WORDS];
+        (slot[0], slot[1], slot[2]) = (key, version, chunks.len() as u64);
+        for (held, &(end, digest)) in slot[3..].as_chunks_mut::<2>().0.iter_mut().zip(chunks) {
+            *held = [end, digest];
+        }
+    }
+}
+
+/// How the chunks of one get are compared.
+enum Check {
+    /// Each chunk is compared with the pattern, and its end and digest are kept for the memo.
+    Drawn,
+    /// The memo holds the get's key and version, and the first `at` chunks started and ended where the memo's do.
+    Held { at: usize },
+    /// A chunk ended where the memo's does not: it and every later chunk are compared with the pattern, and nothing is kept.
+    Apart,
+}
+
+/// One get's comparison of its chunks with its key's pattern, under the version of its first chunk's header.
+pub(crate) struct Compared {
+    version: u64,
+    pattern: Pattern,
+    check: Check,
+    /// The bytes compared so far, which the pattern stands behind in `Drawn` and `Apart` and at the start of in `Held`.
+    seen: usize,
+    /// In `Drawn`, the ends and digests of the first `count` chunks; a `count` above `MEMO_CHUNKS` keeps nothing.
+    chunks: [(u64, u64); MEMO_CHUNKS],
+    count: usize,
+}
+
+impl Compared {
+    pub(crate) fn new(memo: &Memo, seed: u64, key: u64, version: u64) -> Self {
+        let check = match memo.holds(key, version) {
+            true => Check::Held { at: 0 },
+            false => Check::Drawn,
+        };
+        Self {
+            version,
+            pattern: Pattern::new(seed, key, version),
+            check,
+            seen: 0,
+            chunks: [(0, 0); MEMO_CHUNKS],
+            count: 0,
+        }
+    }
+
+    /// `chunk` returns whether `bytes`, the get's next chunk, which ends at `end` in the object, are the pattern's next bytes, as [`Pattern::matches`] returns it for every split of the object, and consumes `bytes.len()` pattern bytes on either result.
+    pub(crate) fn chunk(&mut self, memo: &Memo, key: u64, end: u64, bytes: &[u8]) -> bool {
+        let equal = match &mut self.check {
+            Check::Drawn => {
+                if let Some(chunk) = self.chunks.get_mut(self.count) {
+                    *chunk = (end, digest(bytes));
+                }
+                self.count = self.count.saturating_add(1);
+                self.pattern.matches(bytes)
+            }
+            Check::Held { at } => match memo.chunk(key, self.version, *at) {
+                Some((start, ended, held))
+                    if (start, ended) == (self.seen as u64, end)
+                        && ended - start == bytes.len() as u64 =>
+                {
+                    *at += 1;
+                    digest(bytes) == held
+                }
+                _ => {
+                    self.pattern.skip(self.seen);
+                    self.check = Check::Apart;
+                    self.pattern.matches(bytes)
+                }
+            },
+            Check::Apart => self.pattern.matches(bytes),
+        };
+        self.seen += bytes.len();
+        equal
+    }
+
+    /// `keep` hands the memo the chunks of a get that read as a hit and drew the pattern for each of at most `MEMO_CHUNKS` chunks.
+    pub(crate) fn keep(&self, memo: &mut Memo, key: u64) {
+        if let Check::Drawn = self.check
+            && let Some(chunks) = self.chunks.get(..self.count)
+        {
+            memo.keep(key, self.version, chunks);
+        }
+    }
+
+    /// Whether the get's next chunk is compared with the memo's digest where it ends as the memo's chunk does.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> bool {
+        matches!(self.check, Check::Held { .. })
+    }
 }
 
 pub(crate) fn budget() -> WorkBudget {
@@ -258,7 +443,7 @@ struct Reading {
     op: ReadOp,
     class: Class,
     seen: usize,
-    pattern: Option<(u64, Pattern)>,
+    compared: Option<Compared>,
     matched: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
@@ -289,6 +474,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
+    /// The chunks of the objects this value's gets read as hits, which a later get of the same key and version is compared by.
+    memo: Memo,
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
     drained: Drained,
@@ -342,6 +529,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             classes,
             fills: Vec::new(),
             reads: Vec::new(),
+            memo: Memo::new(),
             draining: Vec::new(),
             drained: Drained::default(),
             begun,
@@ -427,7 +615,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     op,
                     class,
                     seen: 0,
-                    pattern: None,
+                    compared: None,
                     matched: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
@@ -576,15 +764,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
-                    op, info, chunk, ..
+                    op,
+                    info,
+                    range,
+                    chunk,
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
-                        let (_, pattern) = (reading.pattern).get_or_insert_with(|| {
-                            (version, Pattern::new(seed, reading.key, version))
+                        let compared = (reading.compared).get_or_insert_with(|| {
+                            Compared::new(&self.memo, seed, reading.key, version)
                         });
-                        reading.matched &= pattern.matches(chunk.bytes());
+                        reading.matched &=
+                            compared.chunk(&self.memo, reading.key, range.end, chunk.bytes());
                         reading.seen += chunk.bytes().len();
                         if keep {
                             if reading.seen > reading.class.staged() {
@@ -607,6 +799,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     };
                     let mut reading = self.reads.swap_remove(at);
                     let outcome = judge(&reading, info, status);
+                    if let (Outcome::Hit, Some(compared)) = (outcome, &reading.compared) {
+                        compared.keep(&mut self.memo, reading.key);
+                    }
                     if let (Some(versions), Outcome::Hit, Some(info)) =
                         (self.versions.as_mut(), outcome, info)
                     {
@@ -644,7 +839,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
+/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.compared` is `Some`, a `Hit` requires `identity.version` to match the version its chunks were compared under.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
@@ -656,7 +851,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     };
     let identity = info.identity();
     let version =
-        (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
+        (reading.compared.as_ref()).is_none_or(|compared| compared.version == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
