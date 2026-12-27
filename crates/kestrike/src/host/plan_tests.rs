@@ -853,7 +853,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         .entries;
     assert_eq!(entries, 300_000);
     // A smaller volume lowers the charge too: 917,504 keys of 1 KiB, 1,835,008 entries, plan on 1 GiB and are
-    // refused at the engine budget on 64 GiB, for the units of the wider volume.
+    // refused at the engine budget on 1 TiB, for the units of the wider volume.
     let wide_volume = |volume_bytes| Config {
         volume_bytes,
         keys_max: 917_504,
@@ -861,7 +861,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     assert!(planned(&wide_volume(1 << 30)).is_ok());
-    let (keys, words) = refusal(&wide_volume(1 << 36));
+    let (keys, words) = refusal(&wide_volume(1 << 40));
     assert_eq!(keys, sizing);
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
@@ -3579,11 +3579,11 @@ const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const GUARD: &str = "the warm load's guard for ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
-    (4 * KIB, 766_961),
-    (64 * KIB, 766_961),
-    (super::OBJECT_LIMIT, 766_961),
+    (4 * KIB, 822_435),
+    (64 * KIB, 822_435),
+    (super::OBJECT_LIMIT, 822_435),
 ];
-const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [14; 3];
+const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [13; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
 const START_COVERAGE_ENTRIES: usize = 3_670_015;
 const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
@@ -3635,8 +3635,8 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
  {
     let largest = [
         (1 << 30, KIB, 917_504),
-        (TIB, 4 * KIB, 766_961),
-        (TIB, super::OBJECT_LIMIT, 766_961),
+        (TIB, 4 * KIB, 822_435),
+        (TIB, super::OBJECT_LIMIT, 822_435),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);
@@ -3697,6 +3697,52 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         copy(START_COVERAGE_ENTRIES + 1) - copy(0),
         2 * (copy(START_COVERAGE_ENTRIES) - copy(0))
     );
+}
+
+/// The Erlang loss formula: the share of time `servers` servers are all held under `offered` erlangs.
+fn erlang_loss(servers: u32, offered: f64) -> f64 {
+    (1..=servers).fold(1.0, |loss, held| {
+        offered * loss / (f64::from(held) + offered * loss)
+    })
+}
+
+/// The plan's overflow reserve covers the entries that find their base bucket's fourteen pairs held, at the
+/// load's seven entries a base bucket: their mean over the base buckets, the offered entries times the Erlang
+/// loss of fourteen servers, and six standard deviations of their sum by the variance of overflow traffic
+/// (Riordan's formula, in Wilkinson, *Theories for Toll Traffic Engineering in the U.S.A.*, 1956), or an
+/// overflow bucket for every base bucket. A reserve counted from a fill alone fails here: a fill of seven
+/// entries a bucket leaves 0.0057 of the base buckets with more than fourteen, and under replacement 0.0499
+/// entries a base bucket stand past a fourteenth pair. The plan's index holds that reserve and seven visible
+/// entries a base bucket at the most.
+#[test]
+fn the_overflow_reserve_holds_the_mean_and_six_deviations_of_the_entries_past_a_base_bucket_s_pairs()
+ {
+    let offered = 7.0;
+    let mean = offered * erlang_loss(14, offered);
+    let variance = mean * (1.0 - mean + offered / (15.0 + mean - offered));
+    assert!((0.0499..0.0500).contains(&mean), "{mean}");
+    for power in 0..=40 {
+        let base = 1_usize << power;
+        let reserve = super::overflow_reserve(base);
+        let needed = base as f64 * mean + 6.0 * (base as f64 * variance).sqrt();
+        assert!(reserve <= base, "{base}: {reserve}");
+        assert!(
+            reserve == base || reserve as f64 >= needed,
+            "{base}: {reserve} under {needed}"
+        );
+    }
+    assert_eq!(super::overflow_reserve(262_144), 14_133);
+    for keys in [3, 1_024, 458_752, 458_753, 815_000] {
+        let plan = sized(TIB, 64 * KIB, keys).expect("the sizing plans");
+        let shard = plan.index.shards()[0];
+        assert_eq!(shard.visible as u64, 2 * keys);
+        assert!(shard.visible <= 7 * shard.base, "{keys}: {shard:?}");
+        assert_eq!(
+            shard.overflow,
+            super::overflow_reserve(shard.base),
+            "{keys}: {shard:?}"
+        );
+    }
 }
 
 #[path = "outside_used_media_tests.rs"]

@@ -209,7 +209,7 @@ use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_ROOT_UNIT, Reach, ShardRecord, VolumeRecord, prefix_floor, slot_units,
 };
-use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::index::{IndexConfig, PAIRS, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
 
@@ -611,27 +611,67 @@ fn watermarked(
     Ok(validated)
 }
 
+/// The index's base load: seven visible entries for each base bucket of fourteen pairs at the most, since the
+/// geometry rounds the base buckets up to a power of two.
+const LOAD: Ratio = Ratio {
+    numerator: 1,
+    denominator: 2,
+};
+
+/// The overflow buckets a shard of `base` base buckets reserves: a twentieth of them, twice their square root
+/// and one more, and no more than `base`, since a chain of the plan's depth links one.
+///
+/// The reserve is sized as a trunk group that takes the overflow of others (Wilkinson, *Theories for Toll
+/// Traffic Engineering in the U.S.A.*, 1956). A base bucket is a group of fourteen pairs that is offered seven
+/// entries at the most, the most [`LOAD`] admits. An entry that finds all fourteen held takes a pair of the
+/// chain's overflow bucket, which the chain takes from the shard's stack and gives back when its last pair
+/// leaves. Where entries arrive at random, a base bucket holds `7 * E(14, 7)` entries past its fourteenth
+/// pair at the mean, 0.0499, whatever the distribution of their lifetimes, with `E` the Erlang loss formula,
+/// and an overflow bucket that holds an entry holds one of those. The reserve holds that mean over the base
+/// buckets and six standard deviations of the sum, `0.3015 * sqrt(base)` each, or an overflow bucket for
+/// every base bucket. It counts no overflow bucket that a fill's refunded place left linked and empty, which
+/// stays with its chain until an entry takes a pair of it and leaves: a fill takes such a place where it
+/// finds its base bucket full, `E(14, 7)` of the fills at seven entries a bucket and `E(14, 3.5)`,
+/// 0.0000143, at the 3.5 that maintenance keeps. A fill or a publication that finds the stack empty is
+/// refused as one that finds its chain full is, so the reserve bounds how often one is refused, and no
+/// publication's correctness rests on it.
+const fn overflow_reserve(base: usize) -> usize {
+    let reserve = base.div_ceil(20) + 2 * base.isqrt() + 1;
+    if reserve < base { reserve } else { base }
+}
+
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
-/// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
+/// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries. The base
+/// buckets follow [`LOAD`] and the overflow buckets are [`overflow_reserve`] of the base buckets.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
-    let (limits, fills) = ([storage.volume().slot_count; SHARDS], [FILLS; SHARDS]);
-    let index = IndexConfig {
-        shards: ShardLimits::Explicit(&limits),
-        load: Ratio {
-            numerator: 1,
-            denominator: 2,
-        },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
-        depth: 1,
-        batch_max: 4,
-        fills: &fills,
+    let slots = storage.volume().slot_count;
+    let (limits, fills) = ([slots; SHARDS], [FILLS; SHARDS]);
+    let sized = |overflow| {
+        let index = IndexConfig {
+            shards: ShardLimits::Explicit(&limits),
+            load: LOAD,
+            overflow,
+            depth: 1,
+            batch_max: 4,
+            fills: &fills,
+        };
+        (index.validate(storage)).map_err(|error| format!("index config: {error:?}"))
     };
-    (index.validate(storage)).map_err(|error| format!("index config: {error:?}"))
+    // The geometry counts the base buckets, so a geometry with no reserve states them for the reserve's count.
+    let bare = sized(Ratio {
+        numerator: 0,
+        denominator: 1,
+    })?;
+    let base = bare.shards().iter().map(|shard| shard.base).max();
+    // The geometry's `ceil(N * r / (14 * t))` is the reserve itself at `r` of fourteen reserves and `t` of `N`.
+    let numerator = overflow_reserve(base.unwrap_or(0)).checked_mul(PAIRS);
+    let numerator = numerator.ok_or("index config: the overflow reserve passes its type")?;
+    sized(Ratio {
+        numerator,
+        denominator: slots.max(1),
+    })
 }
 
 /// The values one start is built from (BUILT-BEFORE-ACCESS).
