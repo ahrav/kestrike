@@ -2301,7 +2301,14 @@ impl Host {
     /// `sys`, as [`answer`](Self::answer) states of a place under
     /// neither name of a base.
     fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
-        self.covered(mounts, &self.sys, "sysfs", entry)
+        matches!(self.sysfs_answer(mounts, entry, None), Answer::Covered)
+    }
+
+    /// What the rule [`sysfs_covered`](Self::sysfs_covered) states answers
+    /// for `entry`, with the mount that shows it. `kept` is the base
+    /// directory a kept read opened, as [`answer`](Self::answer) takes it.
+    fn sysfs_answer(&self, mounts: &Mounts<'_>, entry: &Path, kept: Option<&File>) -> Answer {
+        self.answer(mounts, &self.sys, "sysfs", entry, kept)
     }
 
     /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
@@ -2374,13 +2381,15 @@ impl Host {
     /// mount's root, that record is the whole `sysfs` and the rule passes
     /// the lookup from that record's place.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
-        matches!(self.procfs_answer(mounts, entry), Answer::Covered)
+        matches!(self.procfs_answer(mounts, entry, None), Answer::Covered)
     }
 
     /// What the rule [`procfs_covered`](Self::procfs_covered) states
-    /// answers for `entry`, with the mount that shows it.
-    fn procfs_answer(&self, mounts: &Mounts<'_>, entry: &Path) -> Answer {
-        self.answer(mounts, &self.proc, "proc", entry)
+    /// answers for `entry`, with the mount that shows it. `kept` is the
+    /// base directory a kept read opened, as [`answer`](Self::answer) takes
+    /// it.
+    fn procfs_answer(&self, mounts: &Mounts<'_>, entry: &Path, kept: Option<&File>) -> Answer {
+        self.answer(mounts, &self.proc, "proc", entry, kept)
     }
 
     /// The calling thread's mount table, the one text every cover is judged
@@ -2636,7 +2645,7 @@ impl Host {
         let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
         let file = opened(Some(&base), below, flags, resolve)?;
         if file.metadata()?.is_file() {
-            Ok(Kept { entry, file })
+            Ok(Kept { entry, base, file })
         } else {
             Err(unkept())
         }
@@ -2667,8 +2676,8 @@ impl Host {
         let entry = kept.entry;
         (mounts.judged.borrow_mut()).push((entry.to_owned(), what));
         let answer = match (entry.starts_with(&self.proc), entry.starts_with(&self.sys)) {
-            (true, false) => self.procfs_answer(mounts, entry),
-            (false, true) => self.answer(mounts, &self.sys, "sysfs", entry),
+            (true, false) => self.procfs_answer(mounts, entry, Some(&kept.base)),
+            (false, true) => self.sysfs_answer(mounts, entry, Some(&kept.base)),
             _ => Answer::Covered,
         };
         if self.kept_on(&kept, answer) {
@@ -2873,7 +2882,24 @@ impl Host {
     /// it, [`Answer::Shown`]: the candidate on top on the entry's lookup,
     /// the whole mount at `base` or the admitted bind. A read that kept
     /// its file [holds it to that mount](Self::kept_on).
-    fn answer(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> Answer {
+    ///
+    /// `kept` is the base directory a kept read opened ahead of the table,
+    /// and `None` for a reader by path. The judgment answers for a kept
+    /// read only where that directory is the one it judges: its place,
+    /// mount and inode, must equal the place this judgment reads for
+    /// `base` as spelled. A base whose spelling led to another directory at
+    /// the open, and a kept directory whose place cannot be read, count as
+    /// covered. The tie holds the directory the read started at to this
+    /// judgment's sample of the base, and no more: it is no snapshot of the
+    /// names below it.
+    fn answer(
+        &self,
+        mounts: &Mounts<'_>,
+        base: &Path,
+        own: &str,
+        entry: &Path,
+        kept: Option<&File>,
+    ) -> Answer {
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -2913,6 +2939,9 @@ impl Host {
             return Answer::Covered;
         };
         if place_of(&real) != Some(spelled) {
+            return Answer::Covered;
+        }
+        if kept.is_some_and(|kept| Place::of(kept).ok() != Some(spelled)) {
             return Answer::Covered;
         }
         let Ok(inside) = resolved.strip_prefix(&real) else {
@@ -2979,7 +3008,7 @@ impl Host {
 
     /// Whether [`answer`](Self::answer) counts `entry` as covered.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
-        matches!(self.answer(mounts, base, own, entry), Answer::Covered)
+        matches!(self.answer(mounts, base, own, entry, None), Answer::Covered)
     }
 
     /// [`answer`](Self::answer) with the table's places held against
@@ -4466,9 +4495,11 @@ enum Answer {
 }
 
 /// An evidence file that [`Host::keep`] opened by its name ahead of the
-/// mount table's read, with the name it was opened by.
+/// mount table's read, with the name it was opened by and the base
+/// directory it was opened below.
 pub(super) struct Kept<'a> {
     entry: &'a Path,
+    base: File,
     file: File,
 }
 
