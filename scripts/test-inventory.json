@@ -9955,6 +9955,7 @@
     },
     "source-anchors": {
       "targets": [
+        "listing_streams",
         "source_anchors"
       ]
     },
