@@ -344,7 +344,7 @@ fn a_late_listing_that_omits_a_relisted_instance_keeps_the_slot() {
         cell.fixture.world.faults.late.1 = false;
         let view = survey.observation().zone.as_ref().unwrap();
         let listing = view.listing(volume(1)).unwrap();
-        assert!(view.late, "tick {tick}");
+        assert!(view.late_volumes, "tick {tick}");
         assert!(
             !listing.iter().any(|id| id == shown.as_str()),
             "tick {tick}"
