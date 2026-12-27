@@ -901,13 +901,6 @@ pub(super) const SCRATCH: usize = CHUNK + CARRY + 3 * CARRY;
 ///
 /// As [`Host::regular`].
 fn record(info: &Path) -> io::Result<File> {
-    // A fixture's FIFO stands for a record the host has yet to print: the
-    // test's writer holds the reading there, and what it writes reaches the
-    // scan as a regular file.
-    #[cfg(test)]
-    if let Some(record) = super::fixture::piped_record(info) {
-        return record;
-    }
     Host::regular(info)
 }
 
