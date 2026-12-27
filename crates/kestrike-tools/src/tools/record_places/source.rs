@@ -1,5 +1,4 @@
-//! [`standing`] matches `words` within individual lines of `text` and returns `None` if more
-//! than `most` lines match.
+//! [`standing`] matches `words` only within individual lines of `text`.
 //!
 //! [`in_tree`] and [`committed`] return one file as a [`Body`] of at most `most` bytes.
 //! [`in_tree`] reads up to `most.saturating_add(1)` bytes to detect an oversized file.
@@ -14,7 +13,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::tools::no_python::{Start, output_of};
+use crate::tools::no_python::{Start, output, output_of};
 use crate::tools::tracker_references::binary;
 
 #[cfg(test)]
@@ -57,52 +56,19 @@ impl Deref for Body {
     }
 }
 
-/// `position` returns the byte offset of the first occurrence of `needle` in `text`.
-fn position(text: &[u8], needle: &[u8]) -> Option<usize> {
-    // SAFETY: each pointer is valid for reads of the length passed with it, and `memmem` reads
-    // only those bytes.
-    let found = unsafe {
-        libc::memmem(
-            text.as_ptr().cast(),
-            text.len(),
-            needle.as_ptr().cast(),
-            needle.len(),
-        )
-    };
-    (!found.is_null()).then(|| found.addr() - text.as_ptr().addr())
-}
-
-/// `standing` returns the 1-based line numbers in `text` that contain `words`, or `None` if
-/// more than `most` lines contain them. Empty `words` and `words` that hold a line feed match
-/// nothing.
-pub(super) fn standing(text: &[u8], words: &str, most: usize) -> Option<Vec<usize>> {
+/// `standing` returns the 1-based line numbers in `text` that contain `words`. Empty `words`
+/// match nothing.
+pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
     let needle = words.as_bytes();
-    if needle.is_empty() || needle.contains(&b'\n') {
-        return Some(Vec::new());
+    if needle.is_empty() {
+        return Vec::new();
     }
-    let mut found = Vec::new();
-    // `rest` starts at the first byte of line `line`.
-    let (mut line, mut rest) = (1_usize, text);
-    while let Some(at) = position(rest, needle) {
-        let (mut ahead, behind) = rest.split_at(at);
-        while let Some(feed) = position(ahead, b"\n") {
-            line += 1;
-            ahead = &ahead[feed + 1..];
-        }
-        if found.len() == most {
-            return None;
-        }
-        found.push(line);
-        let Some(feed) = position(behind, b"\n") else {
-            break;
-        };
-        line += 1;
-        rest = &behind[feed + 1..];
-    }
-    Some(found)
+    text.split(|&byte| byte == b'\n')
+        .enumerate()
+        .filter(|(_, line)| line.windows(needle.len()).any(|window| window == needle))
+        .map(|(at, _)| at + 1)
+        .collect()
 }
-
-const ONE_LINE: u64 = 128;
 
 /// `commit` succeeds when `id` is the full id of a commit in the object store.
 ///
@@ -112,34 +78,11 @@ const ONE_LINE: u64 = 128;
 pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
     let peeled = format!("{id}^{{commit}}");
     let args = ["rev-parse", "--verify", "--end-of-options", &peeled];
-    let reply = output_of(start, &args, ONE_LINE)
+    let reply = output(start, &args)
         .map_err(|said| format!("the object store holds no commit {id}: {said}"))?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
         _ => Err(format!("{id} is the id of no commit")),
-    }
-}
-
-/// `resolved` succeeds when Git's look-up of `path` in the tree of `commit` names the object
-/// `id`, the id that the commit's listing gives for `path`.
-///
-/// # Errors
-///
-/// `resolved` propagates the error of `output` when the look-up fails, and names both ids when
-/// the look-up names another object.
-pub(crate) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
-    let place = format!("{commit}:{path}");
-    let args = ["rev-parse", "--verify", "--default", &place];
-    let reply = output_of(start, &args, ONE_LINE)?;
-    match reply.strip_suffix(b"\n") {
-        Some(found) if found == id.as_bytes() => Ok(()),
-        _ => {
-            let named = String::from_utf8_lossy(&reply[..reply.len().min(120)]);
-            Err(format!(
-                "{path}: git ls-tree lists the object {id} at commit {commit} and git rev-parse \
-                 names {named:?}"
-            ))
-        }
     }
 }
 
@@ -157,7 +100,7 @@ pub(super) fn committed(
     path: &str,
     most: u64,
 ) -> Result<Option<Body>, String> {
-    let kind = output_of(start, &["cat-file", "-t", id], ONE_LINE)?;
+    let kind = output(start, &["cat-file", "-t", id])?;
     match kind.as_slice() {
         b"blob\n" => {}
         b"tag\n" | b"tree\n" | b"commit\n" => return Ok(None),
@@ -166,10 +109,10 @@ pub(super) fn committed(
             return Err(format!("{path}: git cat-file -t states the type {kind:?}"));
         }
     }
-    let stated = output_of(start, &["cat-file", "-s", id], ONE_LINE)?;
+    let stated = output(start, &["cat-file", "-s", id])?;
     let size = stated
         .strip_suffix(b"\n")
-        .filter(|size| size.iter().all(u8::is_ascii_digit))
+        .filter(|size| !size.is_empty() && size.iter().all(u8::is_ascii_digit))
         .and_then(|size| std::str::from_utf8(size).ok()?.parse::<u64>().ok())
         .ok_or_else(|| format!("{path}: git cat-file -s states no size of the file"))?;
     if size > most {
@@ -188,7 +131,7 @@ pub(super) fn committed(
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const WALKED: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-const WALKED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK;
+const WALKED: libc::c_int = libc::O_DIRECTORY;
 
 /// `opened` opens each part of `path` with `O_NOFOLLOW` through the descriptor of its parent
 /// directory, starting at `top`. It returns `None` for a missing part, for a symbolic link, and
@@ -209,7 +152,7 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
         _ => Err(error),
     };
     let root = CString::new(top.as_os_str().as_bytes())?;
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | WALKED;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | WALKED;
     // SAFETY: `root` is a NUL-terminated string that outlives the call.
     let fd = unsafe { libc::openat(libc::AT_FDCWD, root.as_ptr(), flags) };
     if fd < 0 {
@@ -234,7 +177,7 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
                     libc::AT_SYMLINK_NOFOLLOW,
                 )
             };
-            if read != 0 {
+            if read < 0 {
                 return absent(io::Error::last_os_error());
             }
             // SAFETY: `fstatat` returned 0 and so wrote the whole `stat`.
