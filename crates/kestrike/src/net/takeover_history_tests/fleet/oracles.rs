@@ -389,15 +389,17 @@ fn held_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     tenure: Tenure,
-    look: u64,
+    look: (VolumeId, u64),
     holds: impl Fn(&VolumeRecord, Host) -> bool,
 ) -> bool {
     use crate::failover::retire::Target;
-    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
+    let names = |version: &&ShardRecord| {
+        super::owners::tenure_at(Target::of(version)) == tenure && version.active == look.0
+    };
     versions.iter().filter(names).any(|version| {
         let mut volumes = evidence.volume_histories.iter();
         let held = volumes.find(|(volume, _)| *volume == version.active);
-        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
+        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look.1));
         held.is_some_and(|(_, record)| holds(record, version.owner))
     })
 }
@@ -406,7 +408,7 @@ pub(crate) fn ended_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     tenure: Tenure,
-    look: u64,
+    look: (VolumeId, u64),
 ) -> bool {
     use crate::failover::records::EventKind;
     held_at(evidence, versions, tenure, look, |record, owner| {
@@ -421,7 +423,7 @@ pub(crate) fn marked_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     tenure: Tenure,
-    look: u64,
+    look: (VolumeId, u64),
 ) -> bool {
     held_at(evidence, versions, tenure, look, |record, owner| {
         record.marked(owner).is_some()
@@ -433,12 +435,12 @@ pub(crate) fn fenced_at_each_look(
     versions: &[ShardRecord],
     (shard, tenure): (Shard, Tenure),
 ) -> bool {
-    let own = |look: &&(Shard, Tenure, u64)| (look.0, look.1) == (shard, tenure);
+    let own = |look: &&(Shard, Tenure, VolumeId, u64)| (look.0, look.1) == (shard, tenure);
     let mut looks = evidence
         .looks
         .iter()
         .filter(own)
-        .map(|look| look.2)
+        .map(|look| (look.2, look.3))
         .peekable();
     looks.peek().is_some() && looks.all(|look| ended_at(evidence, versions, tenure, look))
 }
