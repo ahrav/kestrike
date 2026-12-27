@@ -1194,7 +1194,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut late: Vec<Step> = Vec::new();
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
         let due: BTreeSet<Shard> = (view.shards.iter())
-            .filter(|held| records(view, held.shard).is_some_and(|held| self.hold_due(held)))
+            .filter(|held| self.latches(view, held.shard))
             .map(|held| held.shard)
             .collect();
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -1342,7 +1342,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if budget.writes < left && verdict != Verdict::Advance {
                     let staged = matches!(step, Step::Replace { .. }).then(|| {
                         let memory = (&self.volumes, self.ticks, &self.rejected, &self.owed);
-                        let hold = records(view, shard).is_some_and(|held| self.hold_due(held));
+                        let hold = self.latches(view, shard);
                         let mut read = stage(view, shard, memory, hold);
                         if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
                             read.landed = Some(true);

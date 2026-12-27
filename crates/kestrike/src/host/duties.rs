@@ -217,9 +217,7 @@ use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest, 
 use crate::storage::store::{
     AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
 };
-use crate::storage::{
-    CaptureError, Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness,
-};
+use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +461,6 @@ pub struct Duties<'l, S, L, P: Platform> {
     periods: Periods,
     open: Open,
     possible: Set,
-    ends: Option<LoadedEnds>,
     read: Option<Read<ShardRecord>>,
     writing: bool,
     open_at: u64,
@@ -635,7 +632,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             periods,
             open: Open::Due,
             possible: Set::Unbuilt,
-            ends: None,
             read: None,
             writing: false,
             open_at: 0,
@@ -1465,9 +1461,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let unbuilt = matches!(self.possible, Set::Unbuilt);
         let attached = !unbuilt || owner.admits_layout(&layout);
         let reconciled = unbuilt || self.reconciles(&shard);
-        self.ends = owner.certified();
-        let loaded = self.ends.is_some();
-        if !(names && admits && manifest && bound && attached && reconciled && loaded) {
+        if !(names && admits && manifest && bound && attached && reconciled) {
             self.open = Open::Stopped;
             return;
         }
@@ -1676,8 +1670,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .read
                     .take()
                     .expect("an open follows its confirmed read");
-                let ends =
-                    (self.ends.clone()).expect("an open follows the view that took the ends");
+                let ends = (owner.certified())
+                    .expect("an open starts on a Live owner, whose volume stays open");
                 Job::Open {
                     possible: self.take_set(),
                     read,

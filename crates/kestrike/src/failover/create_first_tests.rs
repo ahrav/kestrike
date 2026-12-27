@@ -1,12 +1,13 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
+use crate::failover::attachments::InstanceId;
 use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
     CodecError, CoveragePage, ERA, Layout, LayoutRefusal, MIN_ERA, Namespace, Reach, Record,
     ShardRecord, VolumeState,
 };
-use crate::failover::sim::{host, layout};
+use crate::failover::sim::{host, instance_of_host, layout};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::page_coverage::page_len;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Recorder, Request, Shared};
@@ -41,8 +42,13 @@ fn provisioner<S: Store>(store: S) -> Reconciler<AsProvisioner<S>, MemLog> {
     Reconciler::new(client)
 }
 
+fn owner_s(record: &ShardRecord) -> Option<InstanceId> {
+    (record.reach != Reach::Shared).then(|| instance_of_host(record.owner))
+}
+
 fn act(store: &Shared, record: ShardRecord) -> Result<ShardRecord, ReconcileError> {
-    let created = provisioner(store.clone()).create_first(record, layout(), ERA);
+    let named = owner_s(&record);
+    let created = provisioner(store.clone()).create_first(record, layout(), ERA, named);
     created.map(|read| *read.value())
 }
 
@@ -52,16 +58,27 @@ fn held(store: &Shared) -> Vec<(Key, Item)> {
     sim.keys().map(item).collect()
 }
 
-type Create =
-    fn(Client<AsProvisioner<Recorder>, MemLog>, ShardRecord) -> Result<ShardRecord, ReconcileError>;
+type Create = fn(
+    Client<AsProvisioner<Recorder>, MemLog>,
+    ShardRecord,
+    Option<InstanceId>,
+) -> Result<ShardRecord, ReconcileError>;
 
 fn creates_in_the_act_s_order(create: Create) {
-    for reach in REACHES {
+    let own = Some(instance_of_host(record().owner));
+    for (reach, named) in [
+        (Reach::Shared, None),
+        (Reach::Shared, own),
+        (Reach::Instance, own),
+        (Reach::Attached, own),
+    ] {
         let store = Shared::new();
         let trace = Recorder::new(&store);
         let record = creation(reach);
         let client = Client::open(AsProvisioner(trace.clone()), MemLog::default()).unwrap();
-        let created = create(client, record);
+        let created = create(client, record, named);
+        let mut first = volume_of(VolumeState::Fresh, record.owner);
+        first.events[0].instance = named;
         let (shard, volume) = (Key::Shard(record.shard), Key::Volume(record.active));
         let create = |key, bytes| Request::Write(key, Write::Create(bytes));
         let page = |page| {
@@ -72,25 +89,25 @@ fn creates_in_the_act_s_order(create: Create) {
         };
         let requests = [
             Request::Read(shard),
-            create(volume, volume_of(VolumeState::Fresh, record.owner).encode()),
+            create(volume, first.encode()),
             Request::Read(shard),
             page(0),
             page(1),
             create(shard, record.encode()),
         ];
-        assert_eq!(created, Ok(record), "{reach:?}");
+        assert_eq!(created, Ok(record), "{reach:?} {named:?}");
         assert_eq!(
             trace.take(),
             requests,
-            "{reach:?}: the requests in the act's order"
+            "{reach:?} {named:?}: the requests in the act's order"
         );
     }
 }
 
 #[test]
 fn the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_each_reach() {
-    creates_in_the_act_s_order(|client, record| {
-        let created = Reconciler::new(client).create_first(record, layout(), ERA);
+    creates_in_the_act_s_order(|client, record, named| {
+        let created = Reconciler::new(client).create_first(record, layout(), ERA, named);
         created.map(|read| *read.value())
     });
 }
@@ -98,8 +115,9 @@ fn the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_
 #[test]
 #[should_panic(expected = "the requests in the act's order")]
 fn negative_control_a_seed_that_creates_the_shard_record_ahead_of_the_volume_s_record() {
-    creates_in_the_act_s_order(|mut client, record| {
-        let volume = volume_of(VolumeState::Fresh, record.owner);
+    creates_in_the_act_s_order(|mut client, record, named| {
+        let mut volume = volume_of(VolumeState::Fresh, record.owner);
+        volume.events[0].instance = named;
         let made = client.create_shard(record)?;
         client.create(Key::Volume(record.active), volume)?;
         Ok(*made.value())
@@ -116,7 +134,7 @@ fn a_stored_shard_record_of_another_creation_is_refused_conflict_behind_its_one_
     };
     let made = act(&store, record);
     let (trace, stood) = (Recorder::new(&store), held(&store));
-    let refused = provisioner(trace.clone()).create_first(another, layout(), ERA);
+    let refused = provisioner(trace.clone()).create_first(another, layout(), ERA, None);
     assert_eq!(made, Ok(record));
     assert_eq!(refused.map(drop), Err(ReconcileError::Conflict));
     let read = vec![Request::Read(Key::Shard(record.shard))];
@@ -267,8 +285,9 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
     let client = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
     let mut provisioner = Reconciler::new(client);
     for (what, record, layout, refusal) in rows {
-        let refused = provisioner.create_first(record, layout, ERA).map(drop);
-        assert_eq!(refused, Err(refusal), "{what}");
+        let named = owner_s(&record);
+        let refused = provisioner.create_first(record, layout, ERA, named);
+        assert_eq!(refused.map(drop), Err(refusal), "{what}");
         assert_eq!(store.0.borrow().asked(), 0, "{what}: no request");
     }
 }
@@ -277,9 +296,28 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
 fn an_era_below_the_least_is_refused_conflict_before_any_request() {
     let store = Shared::new();
     let record = creation(Reach::Shared);
-    let refused = provisioner(store.clone()).create_first(record, layout(), MIN_ERA - 1);
+    let refused = provisioner(store.clone()).create_first(record, layout(), MIN_ERA - 1, None);
     assert_eq!(refused.map(drop), Err(ReconcileError::Conflict));
     assert_eq!(store.0.borrow().asked(), 0);
+}
+
+#[test]
+fn a_single_reach_creation_that_names_no_instance_is_refused_conflict_before_any_request() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        let (record, mut provisioner) = (creation(reach), provisioner(store.clone()));
+        let act = provisioner.create_first(record, layout(), ERA, None);
+        let at = (record.owner, ERA);
+        let first =
+            provisioner.provision_first(record.shard, record.active, layout(), at, reach, None);
+        let conflict = Err(ReconcileError::Conflict);
+        assert_eq!(
+            (act.map(drop), first.map(drop)),
+            (conflict, conflict),
+            "{reach:?}"
+        );
+        assert_eq!(store.0.borrow().asked(), 0, "{reach:?}");
+    }
 }
 
 #[test]

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 80 |
+| Revision | 81 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -559,7 +559,11 @@ For the shard of each role, the named host:
    the shard has no census entry or its entry names another host, and one for each pending replacement whose
    created volume's first attach event names it, unless it owns that replacement's shard or that volume's record
    reads `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record
-   each names). Two rules of the planner complete both counts (`Zone::roles` and `Zone::fits`, same file). The
+   each names). A pending replacement of a shard of single reach whose receipt carries the shard record's own owner,
+   attempt and label state counts from its disk's record on, ahead of that event and under a hold as well: for the
+   host that the directory lists the disk at, where the receipt records that disk's volume as created, or, under an
+   issued receipt, where the disk's record is the one that the create left. Two rules of the planner complete both
+   counts (`Zone::roles` and `Zone::fits`, same file). The
    first is for the shard under proof. The host's own census entry of the shard under proof takes no further role:
    where that shard's census entry names the host, leave the entry out of both counts, and for a later shard of
    this list count it as the census entry it is, with no role of this list beside it. The planner leaves that
