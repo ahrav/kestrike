@@ -4213,6 +4213,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// the family with other ranges, it is held by both and both rows stand under the verdict, for a read
     /// range that differs and for a write range that alone differs. A name in another case is another family:
     /// an entry that names `census` beside `Census` is read, and the side that alone holds `census` is named.
+    /// `compare` matches rows by exact family name regardless of row order.
     #[test]
     fn compare_ends_1_with_a_family_beyond_the_set_and_the_side_that_holds_it() {
         let files = Files::new("beyond");
@@ -4249,6 +4250,41 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             compare(&files, &print(BUILD_A, &format!("{ROWS}{lower}\n")), &whole),
             differs("census", "listed", &format!("listed {lower}\n"))
         );
+        let longer = "family=StatusV2 reads=2-2 writes=2-2";
+        for (first, second, changed, family) in [
+            (
+                longer,
+                STATUS,
+                "family=Status reads=1-2 writes=1-1",
+                "Status",
+            ),
+            (
+                STATUS,
+                longer,
+                "family=StatusV2 reads=2-3 writes=2-2",
+                "StatusV2",
+            ),
+        ] {
+            let both = print(BUILD_A, &format!("{ROWS}{first}\n{second}\n"));
+            assert_eq!(
+                compare(&files, &both, &both),
+                reported(0, &format!("{BUILD_A} equal\n")),
+                "the control: {first} ahead of {second} in both files"
+            );
+            assert_eq!(
+                compare(
+                    &files,
+                    &both,
+                    &print(BUILD_A, &format!("{ROWS}{first}\n{changed}\n"))
+                ),
+                differs(
+                    family,
+                    "both",
+                    &format!("listed {second}\nprinted {changed}\n")
+                ),
+                "{changed} alone is changed, behind {first}: a lookup by `starts_with` prints `equal`"
+            );
+        }
     }
 
     /// One of the 21 families that one side lacks is no refused file: `compare` ends 1 and names that family
@@ -4356,6 +4392,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// where each is `equal`; a printed file that holds no build ends 1 with the one line that says so. A
     /// build is held to every listed entry of its digest: where another entry of that digest holds other
     /// rows, ahead of the equal entry or behind it, the verdict is that entry's first difference.
+    /// `compare` evaluates each printed build independently, even when builds share a digest.
     #[test]
     fn compare_judges_each_printed_build_against_every_listed_entry_of_its_digest() {
         let files = Files::new("several");
@@ -4379,6 +4416,19 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 compare(&files, &several, &print(BUILD_A, ROWS)),
                 differs("Census", "printed", &format!("printed {CENSUS}\n")),
                 "{several}"
+            );
+        }
+        let whole = print(BUILD_A, ROWS);
+        let equal = format!("{BUILD_A} equal\n");
+        let differing = format!("{BUILD_A} differs family=Census held=listed\nlisted {CENSUS}\n");
+        for (printed, report) in [
+            (format!("{whole}{lacking}"), format!("{equal}{differing}")),
+            (format!("{lacking}{whole}"), format!("{differing}{equal}")),
+        ] {
+            assert_eq!(
+                compare(&files, &listed, &printed),
+                reported(1, &report),
+                "two printed builds of one digest, where a verdict kept for the digest repeats the first: {report}"
             );
         }
     }
@@ -4426,7 +4476,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
     /// allocation, with no status. The probe shows that the program runs under that limit, apart from what
-    /// the words make of the two files: its word `format-set`, which reads neither, prints there and ends 0.
+    /// `compare` makes of the two files. The bare `formats` probe isolates startup under the 256 MiB limit
+    /// from the memory `formats compare` needs to process both files.
     /// Where it does not, the case judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case
     /// whose body cannot run does. Behind the probe every other end of `compare` fails the case, a refusal of
     /// the long name among them.
@@ -4439,7 +4490,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         files.write("listed", &format!("{whole}{long}\n"));
         files.write("printed", &whole.repeat(1000));
         let before = listing(&files.0);
-        let limited = |words: &[&str]| {
+        let limited = |words: &[&str], errors: Stdio| {
             Command::new("/bin/sh")
                 .env_clear()
                 .current_dir(&files.0)
@@ -4447,12 +4498,22 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 .args(words)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(errors)
                 .spawn()
                 .unwrap()
         };
-        let probe = limited(&["format-set"]).wait_with_output().unwrap();
-        if status(&probe) != Some(0) || !probe.stdout.starts_with(b"format-set=1\n") {
+        let usage =
+            refused("give formats listed <file> or formats compare <listed file> <printed file>");
+        assert_eq!(
+            files.said(&[]),
+            usage,
+            "premise: with no limit, bare `formats` prints its usage and ends 2"
+        );
+        let probe = limited(&["formats"], Stdio::piped())
+            .wait_with_output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        if (status(&probe), text(&probe.stdout), text(&probe.stderr)) != usage {
             let reason = "the program does not run under an address space limit of 256 MiB";
             assert!(
                 std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
@@ -4461,7 +4522,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             eprintln!("not run: {reason}");
             return;
         }
-        let mut run = limited(&["formats", "compare", "listed", "printed"]);
+        let mut run = limited(&["formats", "compare", "listed", "printed"], Stdio::null());
         let mut report = BufReader::new(run.stdout.take().unwrap());
         let name = long.split(' ').next().unwrap();
         let verdict = [
@@ -4608,11 +4669,18 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// word takes the limit's signal as the write's error. A shell sets that limit to zero and becomes the
     /// program, so a word that kept the signal's default disposition would end by the signal, with no status,
     /// as the premise's shell does.
+    /// The case covers equal and differing pairs on each stream.
     #[test]
     fn a_report_that_cannot_be_written_ends_2() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
         let files = Files::new("unwritten");
         let whole = files.write("whole", &print(BUILD_A, ROWS));
+        let lacking = files.write("lacking", &print(BUILD_A, &rows_with(CENSUS, "")));
+        assert_eq!(
+            files.said(&["compare".as_ref(), whole, lacking]),
+            differs("Census", "listed", &format!("listed {CENSUS}\n")),
+            "premise: the second pair's compare differs and ends 1 where its report is written"
+        );
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
@@ -4627,23 +4695,29 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             (PROGRAM, &shell[..0], unwritable),
             ("/bin/sh", &shell[..], limited),
         ] {
-            let before = listing(&files.0);
-            let output = Command::new(program)
-                .env_clear()
-                .current_dir(&files.0)
-                .args(ahead)
-                .args(["formats".as_ref(), "compare".as_ref(), whole, whole])
-                .stdin(Stdio::null())
-                .stdout(out)
-                .output()
-                .unwrap();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(status(&output), Some(2), "{stderr}");
-            assert!(
-                stderr.starts_with("kestrike-inspect: formats: writing the report: "),
-                "{stderr}"
-            );
-            assert_eq!(listing(&files.0), before, "a run changed the directory");
+            for printed in [whole, lacking] {
+                let before = listing(&files.0);
+                let output = Command::new(program)
+                    .env_clear()
+                    .current_dir(&files.0)
+                    .args(ahead)
+                    .args(["formats".as_ref(), "compare".as_ref(), whole, printed])
+                    .stdin(Stdio::null())
+                    .stdout(out.try_clone().unwrap())
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    status(&output),
+                    Some(2),
+                    "{printed:?}: an unwritten report ends 2 whatever the verdict: {stderr}"
+                );
+                assert!(
+                    stderr.starts_with("kestrike-inspect: formats: writing the report: "),
+                    "{printed:?}: {stderr}"
+                );
+                assert_eq!(listing(&files.0), before, "a run changed the directory");
+            }
         }
     }
 }
