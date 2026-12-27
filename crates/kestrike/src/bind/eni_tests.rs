@@ -5399,6 +5399,22 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         record,
         "beside empty listings, root entries alone whose device name holds U+2003: {spaced:?}"
     );
+    // A root's entry holds no source. A line that differs from one in its source alone, or in the prefix
+    // length of its source alone, is a route: the kernel lists so a reject route to `::/0` from a source
+    // prefix at the metric `ffffffff`, which a caller wrote.
+    let from = |source: &str, length: &str| {
+        format!("{zero} 00 {source} {length} {zero} ffffffff 00000001 00000000 00200200       lo\n")
+    };
+    for line in [
+        from("20010db8000200000000000000000000", "00"),
+        from(&zero, "40"),
+    ] {
+        assert_eq!(
+            captured("", Some(&format!("{roots}{line}")), "", ""),
+            tables(),
+            "beside empty listings, a kernel listing that holds {line:?} behind the root entries"
+        );
+    }
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's

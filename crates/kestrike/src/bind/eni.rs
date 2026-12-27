@@ -265,16 +265,20 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
 }
 
 /// Whether `line` of `ipv6_route` under `proc/thread-self/net` reads as the entry the kernel keeps at the root of
-/// each IPv6 table and lists with the table's routes: the destination `::/0` at the metric `ffffffff` with the
-/// flags `00200200`, those of a reject route with no next hop. Beside that entry the kernel gives those flags to
-/// a route it holds as a reject route, whose next hop it puts on the loopback device, so a route a caller wrote
-/// that lists in the same words is no route of an ENI, and a bind leaves it where it stands.
+/// each IPv6 table and lists with the table's routes: the destination `::/0` from no source at the metric
+/// `ffffffff` with the flags `00200200`, those of a reject route with no next hop. Beside that entry the kernel
+/// gives those flags to a route it holds as a reject route, whose next hop it puts on the loopback device. A
+/// reject route to `::/0` with no source at that metric, which a caller wrote, therefore lists in the root's
+/// words, word for word: it stands on the loopback device, is no route of an ENI, and the capture asks nothing
+/// for it, so a bind leaves it where it stands.
 fn null_entry6(line: &str) -> bool {
     let fields: Vec<&str> = line.split_ascii_whitespace().collect();
     fields.len() == 10
         && fields[0].len() == 32
         && fields[0].bytes().all(|digit| digit == b'0')
         && fields[1] == "00"
+        && fields[2] == fields[0]
+        && fields[3] == "00"
         && fields[5] == "ffffffff"
         && fields[8] == "00200200"
 }

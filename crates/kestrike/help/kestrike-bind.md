@@ -241,8 +241,12 @@ bind judges its IPv6 listings by a route of their own that lists a
 host with IPv6, where it holds none and the kernel's own listing of its
 IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
 line other than the one the kernel keeps for each table's root, whose
-destination and prefix length read zero, whose metric reads `ffffffff`
-and whose flags read `00200200`. A namespace with no IPv6 address that
+destination and source read zero at the prefix length zero, whose
+metric reads `ffffffff` and whose flags read `00200200`. A reject route
+to `::/0` with no source at the metric `ffffffff`, which a caller
+wrote, prints that line word for word: it stands on the loopback
+device, is no route of an ENI, and a bind asks nothing for it. A
+namespace with no IPv6 address that
 holds an IPv6 route and none outside the main table binds no ENI. In a
 namespace with no IPv6 address and no IPv6 route, and on a host without
 IPv6, a bind asks nothing of its IPv6 listings.
