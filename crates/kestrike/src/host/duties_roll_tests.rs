@@ -2830,21 +2830,19 @@ fn a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_
 #[test]
 fn a_repeated_restart_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let kind = crate::failover::planned::Kind::Restart;
-    for (above, capture) in [(0, 1)] {
-        let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (above, 0));
-        assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
-        assert_eq!(late.kinds, [ExitKind::Restart; 2]);
-        assert_eq!((resumes(), resumed_reason()), (1, Some(Resume::Deadline)));
-        let named = late
-            .record
-            .checkpoint
-            .expect("the record names a checkpoint");
-        assert_eq!(
-            (named.session, named.capture),
-            (late.session, capture),
-            "the head {above} blocks above the cut of the resumed try's pass"
-        );
-    }
+    let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
+    assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(late.kinds, [ExitKind::Restart; 2]);
+    assert_eq!((resumes(), resumed_reason()), (1, Some(Resume::Deadline)));
+    let named = late
+        .record
+        .checkpoint
+        .expect("the record names a checkpoint");
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
 }
 
 #[test]
@@ -2852,20 +2850,18 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_re
     let target = shard_record(&warm_volume_certified(0).0).standby;
     let target = target.expect("the fixture names a standby");
     let kind = crate::failover::planned::Kind::Transfer { target };
-    for (above, capture) in [(0, 1)] {
-        let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (above, 0));
-        assert_eq!(late.exit, Exit::Stopped);
-        assert_eq!(late.kinds, [ExitKind::Transfer { target }; 2]);
-        assert_eq!((resumes(), resumed_reason()), (1, Some(Resume::Deadline)));
-        let named = late
-            .record
-            .checkpoint
-            .expect("the record names a checkpoint");
-        assert_eq!(
-            (named.session, named.capture),
-            (late.session, capture),
-            "the head {above} blocks above the cut of the resumed try's pass"
-        );
-        assert_eq!(late.record.owner, target, "the transfer committed");
-    }
+    let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
+    assert_eq!(late.exit, Exit::Stopped);
+    assert_eq!(late.kinds, [ExitKind::Transfer { target }; 2]);
+    assert_eq!((resumes(), resumed_reason()), (1, Some(Resume::Deadline)));
+    let named = late
+        .record
+        .checkpoint
+        .expect("the record names a checkpoint");
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
+    assert_eq!(late.record.owner, target, "the transfer committed");
 }
