@@ -266,6 +266,11 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         self.table.start_slot_at(slot, generation);
     }
 
+    /// The request that wire slot `slot` of `peer` binds, of either operation.
+    pub(super) fn bound_at(&self, peer: PeerId, slot: u16) -> Option<RequestId> {
+        self.at(peer, slot).and_then(|at| self.marks[at].bound())
+    }
+
     /// Unbinding preserves the table record until release.
     /// `id`, when the slot binds it, must name a draining record.
     #[inline(always)]

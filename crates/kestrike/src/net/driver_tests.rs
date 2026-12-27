@@ -43,6 +43,7 @@ use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
 mod crowd;
+mod early_complete;
 mod ended;
 mod full_volume;
 mod hardware_transport;

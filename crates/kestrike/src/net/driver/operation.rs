@@ -808,7 +808,7 @@ impl Operation {
         }
     }
 
-    /// Retires the engine's request of an ended operation as soon as the engine lets it go: a GET once its CANCEL, if any, left, and an upload once `abandon` accepted an `Unknown` outcome and the device returned its source slots.
+    /// Retires the engine's request of an ended operation as soon as the engine lets it go: a GET once its CANCEL, if any, or the receipt ACK it still owes left, and an upload once `abandon` accepted an `Unknown` outcome and the device returned its source slots.
     fn retire<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
         let retired = match self.engine {
             Engine::Idle | Engine::Invalidate { .. } => true,

@@ -878,8 +878,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.abandon(&mut self.requests, id)
     }
 
-    /// Retires request `id`'s slot once its outcome is decided and its CANCEL, if any, was sent, returning whether it did; a PUT whose outcome is `Unknown` retires once [`abandon`](Self::abandon) accepted it, and a PUT retires once the device returned every slot it held. Leases already taken stay valid.
-    #[must_use = "a false result leaves the request's slot live until a later poll sends its CANCEL, `abandon` accepts an `Unknown` PUT, or the device returns a PUT's slots"]
+    /// Retires request `id`'s slot once its outcome is decided and its CANCEL, if any, or the receipt ACK a GET decided ahead of its last receipt still owes, was sent, returning whether it did; a PUT whose outcome is `Unknown` retires once [`abandon`](Self::abandon) accepted it, and a PUT retires once the device returned every slot it held. Leases already taken stay valid.
+    #[must_use = "a false result leaves the request's slot live until a later poll sends its CANCEL or its owed receipt ACK, `abandon` accepts an `Unknown` PUT, or the device returns a PUT's slots"]
     pub fn retire(&mut self, id: RequestId) -> bool {
         self.fetch.close(&mut self.requests, id) || self.upload.close(&mut self.requests, id)
     }

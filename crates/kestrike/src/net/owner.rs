@@ -3583,6 +3583,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
+                        // A get that was told early that it completed ends at its last receipt, which can stand in this receive ahead of this GET, or at this GET where it names that get's wire slot. Either leaves the get draining, so the drained ones are released here and this GET is judged against the share its peer holds behind them.
+                        self.serve
+                            .close_told(&mut self.requests, *session, &header, now_us);
+                        if self.requests.census().draining != 0 {
+                            self.release();
+                        }
                         let outcome = self
                             .serve
                             .get(&mut self.requests, *session, &header, now_us);
