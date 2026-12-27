@@ -3872,7 +3872,8 @@ fn a_forwarding_plant_replaces_the_first_verdict_of_a_slot_and_the_gate_decides_
         );
     }
     store.borrow_mut()[..root_area() as usize].fill(0);
-    assert_eq!(attach(), (MetadataOutcome::BlankDevice, blocks(8)));
+    let blank = [blocks(8), blocks(8)].concat();
+    assert_eq!(attach(), (MetadataOutcome::BlankDevice, blank.clone()));
     assert_eq!(
         planted(unread, attach),
         (MetadataOutcome::SlotUnreadable { slot: Slot::A }, blocks(2))
@@ -3901,7 +3902,7 @@ fn a_forwarding_plant_replaces_the_first_verdict_of_a_slot_and_the_gate_decides_
         );
         assert_eq!(
             ended,
-            (MetadataOutcome::BlankDevice, blocks(8)),
+            (MetadataOutcome::BlankDevice, blank.clone()),
             "{plant:?}: armed behind both nominal verdicts"
         );
     }
@@ -5208,10 +5209,14 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             Labeled::Committed(_) => MetadataOutcome::BlankDevice,
             _ => MetadataOutcome::OtherDevice,
         };
+        let reads = match label {
+            Labeled::Committed(_) => [&scanned[..], &scanned[..]].concat(),
+            _ => scanned.clone(),
+        };
         assert_eq!(
             attach(&zeroed, label, None),
-            (ended, scanned.clone()),
-            "{label:?}: blank"
+            (ended, reads),
+            "{label:?}: blank, and a committed label reads each block a second time"
         );
         assert_eq!(
             attach(&zeroed, label, Some(12_288)),
@@ -6220,9 +6225,16 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
             _ => MetadataOutcome::OtherDevice,
         };
         for (case, medium, refuse, ended, charged, peak) in rows {
-            let charged: ChargedReads = (charged.iter())
+            let mut charged: ChargedReads = (charged.iter())
                 .map(|&(start, peak)| ((start, 4096), peak))
                 .collect();
+            let mut peak = peak;
+            if ended.is_none() && matches!(label, Labeled::Committed(_)) {
+                for at in 0..charged.len() {
+                    peak += 4096;
+                    charged.push((charged[at].0, peak));
+                }
+            }
             assert_eq!(
                 charged_root_reads(medium, label, (named, layout), refuse),
                 (ended.unwrap_or(blank_end), charged, peak),
@@ -6232,8 +6244,6 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
     }
 }
 
-/// On an atomic area at a 12,288-byte unit under `Labeled::Committed`, a warm attach over a blank root area charges the
-/// recovery I/O share for its one root read after the two slot probes, its whole 12,288 bytes.
 #[test]
 fn an_atomic_warm_scan_at_a_12288_byte_unit_charges_its_whole_later_root_read_to_the_recovery_io_share()
  {
@@ -6249,9 +6259,12 @@ fn an_atomic_warm_scan_at_a_12288_byte_unit_charges_its_whole_later_root_read_to
             vec![
                 ((0, UNIT), 0),
                 ((12_288, UNIT), 0),
-                ((24_576, UNIT), 12_288)
+                ((24_576, UNIT), 12_288),
+                ((0, UNIT), 24_576),
+                ((12_288, UNIT), 36_864),
+                ((24_576, UNIT), 49_152)
             ],
-            12_288
+            49_152
         )
     );
 }
@@ -6350,19 +6363,18 @@ fn a_sealed_warm_attach_under_a_label_spaces_its_charged_root_reads_under_a_shar
         (outcome, starts),
         (
             MetadataOutcome::BlankDevice,
-            vec![0, 4096, 8192, 12_288, 16_384]
+            vec![0, 4096, 8192, 12_288, 16_384, 0, 4096, 8192, 12_288, 16_384]
         ),
-        "premise: the blank root area takes the gate's two probes and the three candidate pieces, as under the ample share: {reads:?}"
+        "premise: the blank root area takes the gate's two probes, the three candidate pieces and a second read of each of the five blocks, as under the ample share: {reads:?}"
     );
     let gaps: Vec<u64> = reads.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
     assert!(
         gaps[0] < DRAIN && gaps[1] < DRAIN,
         "the gate's second probe and the first charged piece wait for no drain: {reads:?}"
     );
-    assert_eq!(
-        (gaps[2], gaps[3]),
-        (DRAIN, DRAIN),
-        "each later charged piece waits the {DRAIN} ticks one 4096-byte charge takes to drain from a part of two units per {INTERVAL} ticks, and no longer, with one poll a tick and a device that completes each read ahead of the next poll: {reads:?}"
+    assert!(
+        gaps[2..].iter().all(|&gap| gap == DRAIN),
+        "each later charged read waits the {DRAIN} ticks one 4096-byte charge takes to drain from a part of two units per {INTERVAL} ticks, and no longer, with one poll a tick and a device that completes each read ahead of the next poll: {reads:?}"
     );
     assert_eq!(
         (report.io_peak_bytes, report.io_saturated_windows > 0),
@@ -6372,7 +6384,7 @@ fn a_sealed_warm_attach_under_a_label_spaces_its_charged_root_reads_under_a_shar
 }
 
 /// On an atomic area, a warm attach under a committed label classifies the root pair using a 4096-byte read at each of
-/// offsets 0 and 4096: the medium's own roots open after reading the root area's eight blocks; a zeroed root area ends `BlankDevice` after reading its eight blocks; both slots with a damaged
+/// offsets 0 and 4096: the medium's own roots open after reading the root area's eight blocks; a zeroed root area ends `BlankDevice` after reading each of its eight blocks twice; both slots with a damaged
 /// version field end `Unsupported` at slot A; a whole `0x8003` root in slot A beside a zeroed slot B ends
 /// `ForeignFormat`. Each refusal confines its reads to the root area, leaves `resident(storage)` at zero, keeps the
 /// write count at zero and leaves the medium unchanged.
@@ -6478,7 +6490,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "blank",
             &zeroed as &dyn Fn(&mut Vec<u8>),
             MetadataOutcome::BlankDevice,
-            blocks(8),
+            [blocks(8), blocks(8)].concat(),
         ),
         (
             "a matching slot B beside a whole root of another version at byte 0",
@@ -6493,7 +6505,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "a root at another layout's position",
             &elsewhere,
             MetadataOutcome::OtherDevice,
-            blocks(8),
+            [blocks(8), blocks(8)].concat(),
         ),
         (
             "the label's own root behind another device's, each at another position",
@@ -7529,16 +7541,16 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             "{case}: the activation unit's bytes are unchanged"
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
-        let again = if loads {
-            &roots[2..rooting]
-        } else {
-            &roots[..0]
+        let again = match ended {
+            MetadataOutcome::Open => &roots[2..rooting],
+            MetadataOutcome::BlankDevice => &roots[..rooting],
+            _ => &roots[..0],
         };
         let rooted = [&roots[..rooting], again].concat();
         let (probes, slots) = reads.split_at(rooted.len().min(reads.len()));
         assert_eq!(
             probes, rooted,
-            "{case}: the root area's reads, and on a load a second read of block 2"
+            "{case}: the root area's reads, on a load a second read of block 2, and ahead of a blank-device end a second read of each block"
         );
         let named: &[(u64, u32)] = if loads {
             &[(activation.end as u64, 2 * IO_UNIT as u32)]
@@ -7554,9 +7566,12 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
                 start < activation.end as u64 && start + u64::from(len) > activation.start as u64
             })
             .collect();
+        let twice: Vec<(u64, u32)> = (again.iter().copied())
+            .filter(|&(start, _)| start == roots[2].0)
+            .collect();
         assert_eq!(
             over,
-            [&roots[2..rooting], again].concat(),
+            [&roots[2..rooting], &twice[..]].concat(),
             "{case}: the commands that overlap the activation unit"
         );
     }

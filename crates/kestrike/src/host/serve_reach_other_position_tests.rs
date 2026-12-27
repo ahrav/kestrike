@@ -229,11 +229,11 @@ fn history(damage: bool) {
     let (world, media) = ground(true, suffix);
     let clean = one(&world, &media, None);
     assert!(
-        clean.class.contains("OtherDevice")
+        clean.class.contains("FormatMismatch")
             && clean.live.is_none()
             && clean.writes == 0
             && names_a_checkpoint(&world),
-        "premise: the clean start holds other-device and the record keeps its checkpoint: {clean:?}"
+        "premise: the clean start holds format-mismatch and the record keeps its checkpoint: {clean:?}"
     );
     let (mut met, mut held, mut breaks) = (0, 0, Vec::new());
     for number in 0..clean.reads.len() + 8 {
@@ -282,4 +282,49 @@ fn one_wrong_read_of_another_root_position_at_a_host_s_start_serves_nothing() {
 #[test]
 fn one_wrong_read_of_another_root_position_at_a_host_s_start_keeps_the_checkpoint_named() {
     history(true);
+}
+
+fn lost_slot_b() -> (World, Media) {
+    let (world, media) = ground(false, None);
+    media.borrow_mut()[IO_UNIT..2 * IO_UNIT].fill(0);
+    (world, media)
+}
+
+#[test]
+fn one_read_of_the_label_s_root_that_returns_the_zeroed_slot_beside_it_holds_a_host_s_start_and_refuses_no_device()
+ {
+    let (world, media) = lost_slot_b();
+    let clean = one(&world, &media, None);
+    assert!(
+        clean.live.is_some() && clean.reads.first() == Some(&(0, 1)),
+        "premise: the clean start reads slot A first and serves beside the lost root: {clean:?}"
+    );
+    let (world, media) = lost_slot_b();
+    let before = media.borrow().clone();
+    let wrong = one(&world, &media, Some((0, Kind::Other)));
+    assert_eq!(wrong.applied, 1, "premise: the plant met slot A's read");
+    assert!(
+        wrong.class.starts_with("Held SlotUnreadable { slot: A }"),
+        "one read of slot A that returns the zeroed slot B holds the start: {wrong:?}"
+    );
+    assert_eq!(
+        (
+            wrong.live.is_some(),
+            wrong.writes,
+            names_a_checkpoint(&world),
+            *media.borrow() == before
+        ),
+        (false, 0, true, true),
+        "the held start serves nothing, writes nothing and keeps the checkpoint named: {wrong:?}"
+    );
+    assert_eq!(
+        wrong.reads.last(),
+        Some(&(0, 1)),
+        "the start's root reads end at slot A's second read"
+    );
+    let after = one(&world, &media, None);
+    assert!(
+        after.live.is_some(),
+        "the start behind it serves: {after:?}"
+    );
 }

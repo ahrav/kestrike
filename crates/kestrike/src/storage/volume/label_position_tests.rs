@@ -244,7 +244,7 @@ fn under_a_committed_label_another_position_s_root_ends_other_device_and_a_blank
         let blank = media(MEDIA);
         assert_eq!(
             unchanged(&blank, || open(&blank, unit, label, None)),
-            refused(MetadataOutcome::BlankDevice, &every_block(unit)),
+            refused(MetadataOutcome::BlankDevice, &every_block_twice(unit)),
             "unit {unit}: a blank root area"
         );
     }
@@ -252,7 +252,7 @@ fn under_a_committed_label_another_position_s_root_ends_other_device_and_a_blank
         let store = planted(16_384, &atomic_root(16_384, OTHER, Slot::B));
         assert_eq!(
             unchanged(&store, || open(&store, unit, label, None)),
-            refused(MetadataOutcome::OtherDevice, &every_block(unit)),
+            refused(MetadataOutcome::OtherDevice, &every_block_twice(unit)),
             "unit {unit}: two blank slots"
         );
         for slot in [Slot::A, Slot::B] {
@@ -780,7 +780,7 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
         (
             Labeled::Committed(FORMAT),
             MetadataOutcome::BlankDevice,
-            every_block(4096),
+            every_block_twice(4096),
         ),
     ] {
         let store = planted(16_384, &block);

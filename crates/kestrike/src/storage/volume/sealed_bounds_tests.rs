@@ -274,20 +274,11 @@ fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to
 fn a_labeled_atomic_cold_bootstrap_at_a_12288_byte_unit_charges_its_third_block_s_whole_length() {
     const BLOCK: u64 = 12_288;
     let _unit = Unit::hold(BLOCK as u32);
-    let scan = vec![0, BLOCK, 2 * BLOCK];
-    let twice = vec![0, BLOCK, 2 * BLOCK, 0, BLOCK, 2 * BLOCK];
-    for (label, outcome, reads) in [
-        (Labeled::Unlabeled, MetadataOutcome::Unformatted, &twice),
-        (
-            Labeled::Pending(FORMAT),
-            MetadataOutcome::Unformatted,
-            &twice,
-        ),
-        (
-            Labeled::Committed(FORMAT),
-            MetadataOutcome::BlankDevice,
-            &scan,
-        ),
+    let reads = vec![0, BLOCK, 2 * BLOCK, 0, BLOCK, 2 * BLOCK];
+    for (label, outcome) in [
+        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
+        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
+        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
     ] {
         let labeled = polled_under(&media(MEDIA), AMPLE, label);
         assert_eq!(

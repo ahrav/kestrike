@@ -524,11 +524,10 @@ fn a_blank_device_is_unformatted_under_no_label_or_a_pending_one_behind_a_second
             "the shared label, sealed {sealed}: a sealed area's scan is read twice, and an atomic area reads its two nominal slots twice"
         );
         let (outcome, commands) = attached(&media(MEDIA), Labeled::Committed(FORMAT), None);
-        let once: Vec<_> = once.iter().map(|&start| (READ, start)).collect();
         assert_eq!(
             (outcome, commands),
-            (MetadataOutcome::BlankDevice, once),
-            "a committed label, sealed {sealed}: the refusal follows one reading of each block"
+            (MetadataOutcome::BlankDevice, twice),
+            "a committed label, sealed {sealed}: the refusal follows two readings of each block"
         );
     }
 }
