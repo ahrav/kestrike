@@ -1,0 +1,289 @@
+//! The shared inputs held apart from the entries a run reserves in its state directory and in the cell's device directory.
+//!
+//! - NO-INPUT-RESERVED: no input that these checks pass leads to or through a reserved entry when it is checked: a path is compared by its spelling and by the device and inode of each level it leads through. A level that cannot be read, otherwise than as a missing entry, is held as taken.
+
+use std::path::{Path, PathBuf};
+
+use super::super::cell::binding;
+use super::super::cell::inputs::Inputs;
+use super::super::cell::measure::collides;
+use super::super::cell::record::{self, SAMPLES};
+use super::super::cell::state;
+
+/// The name the kind's measure case publishes its capture samples under. That case's next run removes the entry as an earlier run's output.
+const CAPTURE_SAMPLES: &str = "cell-samples-capture";
+
+/// Whether `error` reads a missing entry: nothing at the name, or a level above it that is no directory.
+fn missing(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
+/// `path` resolved at its deepest standing directory, with the rest of the path below it. `None` where a level cannot be resolved for another reason than a missing entry.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    for above in path.ancestors() {
+        let here = above.as_os_str().is_empty();
+        match std::fs::canonicalize(if here { Path::new(".") } else { above }) {
+            Ok(real) => return Some(real.join(path.strip_prefix(above).ok()?)),
+            Err(error) if missing(&error) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(path.to_owned())
+}
+
+/// Whether `own` holds for an entry that `path` leads through: each level, with its parent resolved and no link followed at the level, and each level of a link's target, to `links` links nested one in another. A path past that count and a level that cannot be read count as held.
+fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
+    let levels: Vec<&Path> = path.ancestors().collect();
+    levels.into_iter().rev().any(|level| {
+        let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
+            return false;
+        };
+        let Some(parent) = resolved(parent) else {
+            return true;
+        };
+        let entry = parent.join(name);
+        let target = match std::fs::read_link(&entry) {
+            Ok(target) => target,
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => {
+                return own(&entry);
+            }
+            Err(_) => return true,
+        };
+        let through = |fewer| walked(&parent.join(&target), fewer, own);
+        own(&entry) || links.checked_sub(1).is_none_or(through)
+    })
+}
+
+/// Whether `path` stands at or below [`CAPTURE_SAMPLES`] in `state`, or that name with `.tmp` behind it, by its spelling and through its links. The cell's own check reserves the names its run writes, and this name is none of them.
+pub(super) fn reserved(state: &Path, path: &Path) -> bool {
+    let Some(state) = resolved(state) else {
+        return true;
+    };
+    let own = |entry: &Path| {
+        let first = (entry.strip_prefix(&state).ok()).and_then(|below| below.components().next());
+        (first.and_then(|first| first.as_os_str().to_str()))
+            .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == CAPTURE_SAMPLES)
+    };
+    resolved(path).is_none_or(|path| own(&path)) || walked(path, 40, &own)
+}
+
+/// The six input paths with their variables' names. `targets` is the path the variable gives, since the checked inputs name a sealed copy in its place.
+fn given<'i>(
+    targets: Option<&'i PathBuf>,
+    inputs: &'i Inputs,
+) -> [(&'static str, Option<&'i PathBuf>); 6] {
+    [
+        ("KESTRIKE_CELL_WC_MANIFEST", Some(&inputs.wc_manifest)),
+        ("KESTRIKE_CELL_WORKLOAD", Some(&inputs.workload)),
+        ("KESTRIKE_CELL_TOOLS", Some(&inputs.tools)),
+        ("KESTRIKE_CELL_TOP", Some(&inputs.top)),
+        ("KESTRIKE_CELL_TARGETS", targets),
+        ("KESTRIKE_CELL_SHAPE", inputs.shape.as_ref()),
+    ]
+}
+
+/// The variable of the first input that [`reserved`] holds of the run's state directory.
+pub(super) fn reserved_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+) -> Option<&'static str> {
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let held = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        path.is_some_and(|path| reserved(&inputs.state, path))
+            .then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(held)
+}
+
+/// The variable of the first input at or below a name the cell's run writes in the state directory, by the cell's own check over the directory that `inputs.state` resolves to: given through the owner lock's descriptor, that is the locked directory, whatever the state path leads to. The state's variable where it does not resolve.
+pub(super) fn colliding_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+) -> Option<&'static str> {
+    let Ok(state) = std::fs::canonicalize(&inputs.state) else {
+        return Some("KESTRIKE_CELL_STATE");
+    };
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let taken = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        path.is_some_and(|path| collides(&state, path).unwrap_or(true))
+            .then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(taken)
+}
+
+/// The entries that the cell's release unlinks inside a handoff directory. The cell keeps these names private.
+const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
+
+/// Device and inode numbers. They are a set since a store can hold thousands of records and each level of each input is compared with them.
+type Reserved = std::collections::HashSet<(u64, u64)>;
+
+/// The numbers of each entry that a run of the cell or of the kind removes, renames over, truncates or clears: in the state directory `held` the names below with their `.tmp` forms, each entry whose name ahead of its first dot is the soak store's, and the records of the store's directories; and every entry of `device`, the cell's device directory. A name with no entry gives no numbers.
+///
+/// # Errors
+///
+/// The error of a lookup or a listing that reads other than a missing entry.
+fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
+    reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
+}
+
+/// [`reserved_numbers`] with `listing` as the read of a directory's entries.
+fn reserved_numbers_by(
+    held: &Path,
+    device: &Path,
+    listing: &dyn Fn(&Path) -> std::io::Result<std::fs::ReadDir>,
+) -> std::io::Result<Reserved> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
+    let mut named = Vec::new();
+    let store = crate::soak::STORE_DIR;
+    let (kept, removed) = (format!("{store}.kept"), format!("{store}.removed"));
+    let (retiring, keeping) = (format!("{store}.retiring"), format!("{store}.keeping"));
+    let compared = [
+        record::RECORD,
+        SAMPLES,
+        CAPTURE_SAMPLES,
+        record::IDENTITY,
+        crate::bind::MAPPINGS_NAME,
+        "cell-unstopped",
+        state::OWNER,
+        state::SCOPE,
+        binding::HANDOFF,
+        store,
+        &kept,
+        &removed,
+        &retiring,
+        &keeping,
+    ];
+    for name in compared {
+        for entry in [held.join(name), held.join(format!("{name}.tmp"))] {
+            match std::fs::symlink_metadata(entry) {
+                Ok(entry) => named.push(numbers(&entry)),
+                Err(error) if error.kind() == NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let handed = held.join(binding::HANDOFF);
+    for name in HANDED {
+        match std::fs::symlink_metadata(handed.join(name)) {
+            Ok(entry) => named.push(numbers(&entry)),
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    // An entry can leave its directory between the listing and its read.
+    let mut listed = |dir: &Path, reserved: &dyn Fn(&std::ffi::OsStr) -> bool| {
+        for entry in listing(dir)? {
+            let entry = entry?;
+            if !reserved(&entry.file_name()) {
+                continue;
+            }
+            match entry.metadata() {
+                Ok(entry) => named.push(numbers(&entry)),
+                Err(error) if error.kind() == NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    };
+    let stored = |name: &std::ffi::OsStr| {
+        let first = name.to_str().and_then(|name| name.split('.').next());
+        first == Some(store)
+    };
+    listed(held, &stored)?;
+    // Each directory is listed through one descriptor opened with no link followed, so a link put at its name names no other directory's entries.
+    let stores = [store, &kept, &removed].map(|name| (held.join(name), true));
+    let mut through = Vec::new();
+    for (dir, of_store) in stores.into_iter().chain([(device.to_owned(), false)]) {
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir);
+        let other = |error: &std::io::Error| {
+            of_store && matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
+        };
+        match opened {
+            Ok(dir) => through.push(dir),
+            Err(error) if error.kind() == NotFound || other(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for dir in &through {
+        let through = Path::new("/proc/thread-self/fd").join(dir.as_raw_fd().to_string());
+        listed(&through, &|_| true)?;
+    }
+    Ok(named.into_iter().collect())
+}
+
+/// The variable of the first input that leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode.
+pub(super) fn aliased_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+) -> Option<&'static str> {
+    let device = Path::new(super::super::cell::device::DEVICE_DIR);
+    aliased_beside(var, inputs, held, device)
+}
+
+/// [`aliased_input`] with `device` as the cell's device directory. The state's variable where a reserved entry cannot be read.
+fn aliased_beside(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+    device: &Path,
+) -> Option<&'static str> {
+    let Ok(named) = reserved_numbers(held, device) else {
+        return Some("KESTRIKE_CELL_STATE");
+    };
+    aliased_among(var, inputs, &named)
+}
+
+/// The variable of the first input that leads to or through an entry of `named`. Each level is read by the kernel's own lookup with links followed as well as with none followed: a descriptor's link in `/proc` leads to the entry its reader opens where the link's text leads elsewhere.
+fn aliased_among(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    named: &std::collections::HashSet<(u64, u64)>,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    let numbered = |read: std::io::Result<std::fs::Metadata>| match read {
+        Ok(found) => named.contains(&(found.dev(), found.ino())),
+        Err(error) => !missing(&error),
+    };
+    let taken = |entry: &Path| numbered(std::fs::symlink_metadata(entry));
+    // The empty ancestor of a relative path denotes the working directory.
+    let given_as = |level: &Path| {
+        let here = level.as_os_str().is_empty();
+        let level = if here { Path::new(".") } else { level };
+        numbered(std::fs::metadata(level)) || taken(level)
+    };
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let aliased = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        let path = (*path)?;
+        let through = path.ancestors().any(given_as)
+            || resolved(path).is_none_or(|real| taken(&real))
+            || walked(path, 40, &taken);
+        through.then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(aliased)
+}
+
+/// The owner lock's file in a state directory. The binder keeps the name private.
+const OWNER_LOCK: &str = "bind.lock";
+
+/// The variable of the first input that leads to or through the owner lock's file in `held`, by device and inode, and the state's variable where that entry cannot be read. Where none stands, the acquisition makes a file of its own.
+pub(super) fn locked_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    let named = match std::fs::symlink_metadata(held.join(OWNER_LOCK)) {
+        Ok(entry) => std::collections::HashSet::from([(entry.dev(), entry.ino())]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("KESTRIKE_CELL_STATE"),
+    };
+    aliased_among(var, inputs, &named)
+}
