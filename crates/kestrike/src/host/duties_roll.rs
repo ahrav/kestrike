@@ -98,7 +98,7 @@ use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
 };
-use crate::failover::records::{ATTEMPTS_MAX, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::restart;
 use crate::failover::serving::{Cause, Event, State};
@@ -330,6 +330,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         counted,
                         ..next.next_start()
                     };
+                    if record.reach == Reach::Shared {
+                        owner.admit_reserving(&start)?;
+                    }
                     owner.admit_restart(&start, record)
                 })
                 .unwrap_or(Err(StartRefusal::Unwound)),
