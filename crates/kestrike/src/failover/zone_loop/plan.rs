@@ -838,7 +838,7 @@ pub(crate) use unverified_plant::AS_DEVICE as UNVERIFIED_AS_DEVICE;
 
 #[cfg(test)]
 thread_local! {
-    /// When true, QUORUM-PREMISE counts hosts that read `Lost` among the possible probers.
+    /// When true, `probes` counts every host, whatever its verdict and its report show.
     pub(crate) static LOST_PROBERS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE reads a retired host read `Lost` as silent while [`HostView::down`] is false.
     pub(crate) static RUNNING_RETIRED_SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1151,14 +1151,28 @@ impl Tally {
     }
 }
 
-fn probes(view: &HostView) -> bool {
+fn fresh(view: &HostView, fresh_us: u64) -> bool {
+    view.advanced_us.is_some() && view.held_us <= fresh_us
+}
+
+fn suspects(view: &HostView, fresh_us: u64) -> bool {
+    let dwell = |report: &Arc<HostReport>| report.host.detector.self_suspect_us;
+    let left = view.report.as_ref().and_then(dwell);
+    fresh(view, fresh_us) && left.is_some_and(|left| left > 0)
+}
+
+fn unreporting(view: &HostView, fresh_us: u64) -> bool {
+    view.verdict == HostEvidence::Unknown && view.answered && view.held_us > fresh_us
+}
+
+fn probes(view: &HostView, fresh_us: u64) -> bool {
     #[cfg(test)]
     let (counted, retired_silent) = (LOST_PROBERS_COUNTED.get(), RUNNING_RETIRED_SILENT.get());
     #[cfg(not(test))]
     let (counted, retired_silent) = (false, false);
     let retired_prober = view.entry.state == DirectoryState::Retired && !view.down;
     let silent = view.verdict == HostEvidence::Lost && !(retired_prober && !retired_silent);
-    !silent || counted
+    counted || !(silent || unreporting(view, fresh_us) || suspects(view, fresh_us))
 }
 
 pub(super) struct Zone<'a> {
@@ -1256,7 +1270,7 @@ impl<'a> Zone<'a> {
             .map(|host| (host.entry.host, host))
             .collect();
         let mut probers: BTreeMap<u32, u32> = BTreeMap::new();
-        for host in view.hosts.iter().filter(|host| probes(host)) {
+        for host in (view.hosts.iter()).filter(|host| probes(host, bounds.fresh_us())) {
             *probers.entry(host.entry.placement.partition.0).or_default() += 1;
         }
         Self {
@@ -1824,7 +1838,7 @@ impl<'a> Zone<'a> {
             HostEvidence::Live => false,
             HostEvidence::Lost => true,
             HostEvidence::Conflict => owner.answered,
-            HostEvidence::Unknown => owner.answered && owner.held_us > fresh_us,
+            HostEvidence::Unknown => unreporting(owner, fresh_us),
         };
         let gone = self.hosts.get(&record.owner).is_some_and(gone);
         gone && (record.standby).is_some_and(|standby| self.probers_short(record.owner, standby))
@@ -1833,26 +1847,14 @@ impl<'a> Zone<'a> {
     /// QUORUM-PREMISE: true when the possible probers of `standby` span fewer than [`QUORUM_MIN`] partitions, where
     /// `standby` is the named standby of a shard that `owner` owns or a candidate for that role.
     /// `Zone::choose_under` and `Zone::quorum_unreachable` share this partition-threshold test.
-    /// A possible prober is a host of this zone's directory view outside the
-    /// owner's partition, other than the owner and the standby, that is no silent host: a host read `Lost` is silent
-    /// unless it is retired and [`HostView::down`] is false: its instance is listed short of ended or stopped for
-    /// its dwell, or absent from fewer than `absent_ticks` listings, and its checks and report fall short of the
-    /// impairment and silence that read an active host `Lost`. A retirement is a directory state, and a retired
-    /// host's agent can still answer probes while its instance runs. The possible probers include every host
-    /// the standby's agent can draw probers from (`host::agent`) when the agent's
-    /// synced placement is the zone's directory and a silent host answers no new probe; the loop reads neither the
-    /// configured quorum `k`, the agent's probe keys, its accepted placement nor the votes it already holds. Every
-    /// valid quorum counts at least [`QUORUM_MIN`] partitions, so a true result shows that the standby can gather
-    /// fresh replies from fewer partitions than any quorum counts, and a nomination can form only from votes it
-    /// already holds within their lifetime; a false result shows no quorum. An owner the view does not list gives
-    /// false.
     fn probers_short(&self, owner: Host, standby: Host) -> bool {
         let Some(owner) = self.hosts.get(&owner) else {
             return false;
         };
         let partition = |view: &&HostView| view.entry.placement.partition.0;
         let apart = partition(owner);
-        let standby = self.hosts.get(&standby).filter(|view| probes(view));
+        let fresh_us = self.bounds.fresh_us();
+        let standby = (self.hosts.get(&standby)).filter(|view| probes(view, fresh_us));
         let own = standby.map(partition);
         let spans = |(&at, &hosts): (&u32, &u32)| at != apart && hosts > u32::from(own == Some(at));
         let spanned = self.probers.iter().filter(|&entry| spans(entry));
@@ -2097,8 +2099,7 @@ impl<'a> Zone<'a> {
             return done(state, blocker);
         }
         let fresh_us = self.bounds.fresh_us();
-        let fresh = |view: &&HostView| view.advanced_us.is_some() && view.held_us <= fresh_us;
-        let answers = self.hosts.get(&record.owner).is_some_and(fresh);
+        let answers = (self.hosts.get(&record.owner)).is_some_and(|view| fresh(view, fresh_us));
         if record.reach != Reach::Shared && !answers && !self.warming {
             return done(ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
         }
@@ -2534,6 +2535,7 @@ impl<'a> Zone<'a> {
             };
             // A detector quorum requires possible probers from at least `QUORUM_MIN` distinct partitions.
             (
+                suspects(view, self.bounds.fresh_us()),
                 self.probers_short(record.owner, host),
                 owned,
                 *attach != Attach::Live,
