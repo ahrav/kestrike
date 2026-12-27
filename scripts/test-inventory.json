@@ -4648,7 +4648,7 @@
             "host::supervise::sequence_tests::control_a_core_that_takes_an_end_sent_again_fails_the_reference_model",
             "host::supervise::sequence_tests::control_a_core_whose_backoff_never_doubles_fails_the_reference_model",
             "host::supervise::sequence_tests::each_start_carries_the_next_incarnation_of_the_last_one_and_the_tick",
-            "host::supervise::sequence_tests::generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every_step",
+            "host::supervise::sequence_tests::generated_runs_keep_the_seven_rules_and_agree_with_the_reference_model_at_every_step",
             "host::supervise::sequence_tests::no_tick_starts_an_incarnation_while_one_runs_or_its_hand_over_is_pending",
             "host::supervise::table_tests::a_death_by_signal_before_any_status_leaves_no_exit_label",
             "host::supervise::table_tests::a_hand_over_of_one_try_is_abandoned_at_its_first_refusal",
