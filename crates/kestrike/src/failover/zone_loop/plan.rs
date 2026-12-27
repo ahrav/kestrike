@@ -2764,7 +2764,8 @@ impl<'a> Zone<'a> {
         };
         let live = self.verdict(standby) == HostEvidence::Live;
         let deposes = |host| live && self.nominated(records, standby, host);
-        if volume.live(owner).is_some() && !deposes(owner) {
+        if volume.live(owner).is_some() && (!deposes(owner) || self.newly_serves(records, standby))
+        {
             return Vec::new();
         }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
@@ -2780,6 +2781,16 @@ impl<'a> Zone<'a> {
             .into_iter()
             .filter_map(|(host, deposes)| self.fence(records, (standby, host), deposes))
             .collect()
+    }
+
+    fn newly_serves(&self, records: &ShardRecords, standby: Host) -> bool {
+        let record = &records.record;
+        let (shard, target) = (record.shard, Target::of(record));
+        let advanced = |host: Host| self.hosts.get(&host).and_then(|view| view.advanced_us);
+        let read_us = advanced(record.owner).unwrap_or(self.now_us);
+        let since_us = self.exposure.served_us(shard, target, read_us);
+        Self::owner_entry(records).is_some_and(serving)
+            && advanced(standby).is_some_and(|at_us| at_us <= since_us)
     }
 
     fn awaits(&mut self, records: &ShardRecords) {
@@ -4780,12 +4791,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             plan.holds.operator = held.zone_hold();
         }
         if let Ok(view) = &observation.zone {
+            let advanced = |host: Host| {
+                let at = (view.hosts).binary_search_by_key(&host, |view| view.entry.host);
+                view.hosts[at.ok()?].advanced_us
+            };
             let read =
                 (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
-            for ShardRecords { record, .. } in read {
-                memory
-                    .exposure
-                    .own(record.shard, Target::of(record), now_us);
+            for records in read {
+                let record = &records.record;
+                let (shard, target) = (record.shard, Target::of(record));
+                memory.exposure.own(shard, target, now_us);
+                let serves = Zone::owner_entry(records).is_some_and(serving);
+                let read_us = advanced(record.owner).unwrap_or(now_us);
+                let serving = serves.then_some((target, read_us));
+                (memory.exposure).serve(shard, serving, record.standby.and_then(advanced));
             }
         }
         for (&shard, &withheld) in &plan.withholds {
