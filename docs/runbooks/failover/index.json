@@ -176,7 +176,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub(crate) fn run",
+     "symbol": "pub(crate) fn run_vetted",
      "sha256": null
     },
     {
@@ -1248,7 +1248,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub(crate) fn run",
+     "symbol": "pub(crate) fn run_vetted",
      "sha256": null
     },
     {
@@ -4001,7 +4001,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub(crate) fn run",
+     "symbol": "pub(crate) fn run_vetted",
      "sha256": null
     },
     {
