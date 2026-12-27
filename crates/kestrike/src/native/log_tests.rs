@@ -422,19 +422,24 @@ fn lines_past_the_queue_s_bound_are_dropped_and_their_count_stands_in_their_plac
 const AT_THE_WAIT: &str = "native::log_tests::a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_it";
 
 /// The count of a burst's dropped lines needs no later line to carry it:
-/// the next wait for the queue offers it by itself. One echo passes the
+/// the next wait for the queue offers it by itself, also where the queue's
+/// thread has written every line the queue took. One echo passes the
 /// queue's bound on the unread error stream. The reader then reads until
-/// it holds the burst's second line, which the queue's thread writes only
-/// behind taking it, so the queue has a slot free and the wait's first
-/// offer of the count is taken. The wait is called with nothing offered
-/// behind the burst, and the reader reads through it
-/// ([`read_through_the_wait`]). The text then accounts for every line
-/// offered, its lines in order, and ends with a count line.
+/// the stream is quiet, a drain on which no assertion rests. Where the
+/// host lets the queue's thread run, the queue is drained as the wait
+/// begins; where it holds that thread past the pause, lines are left in
+/// the queue and arrive through the wait. The wait is called with nothing
+/// offered behind the burst, and the reader reads through it
+/// ([`read_through_the_wait`]). Either way the text then accounts for
+/// every line offered, its lines in order, and ends with a count line.
 ///
-/// The case rejects a count that waits for a later line to carry it, as a
-/// wait that offers none leaves it: the text then ends with the last line
-/// the queue took, and the first assertion fails, since the text accounts
-/// for the taken lines alone.
+/// The case rejects two wrong forms, each at its first assertion, since
+/// the text then accounts for the taken lines alone. One is a count that
+/// waits for a later line to carry it, as a wait that offers none leaves
+/// it. The other is a wait that returns on a settled tally ahead of its
+/// offer of the count. The case rejects that one where the queue is
+/// drained as the wait begins, which a pause of the host can prevent, and
+/// no other case of this file rejects it.
 #[test]
 fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_it() {
     crate::exact_child::run(AT_THE_WAIT, CHILD, || {
@@ -444,7 +449,7 @@ fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_i
         let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
         super::env::echo(&burst);
         error.restored();
-        error.read_behind(full, |text| text.contains("line 1\n"));
+        error.read_until_quiet(full);
         let text = read_through_the_wait(&mut error, full, Duration::ZERO);
         let (at, dropped) = accounted(&text);
         assert_eq!(at, OFFERED, "every line offered is written or counted");
