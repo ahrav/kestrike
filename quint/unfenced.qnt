@@ -48,6 +48,7 @@ module unfenced {
   /// such a withdrawal; `barred`, a move holds the spare's host, `moved`, that move ended, and `waited`, a step
   /// that read the move ended ahead of its seal; `sealed`, a seal committed; `late`, a seal committed whose page
   /// read preceded a withdrawal's barrier; `blind`, a step went on to its seal from a page read under a move;
+  /// `spareless`, a step went on to its seal from a page read over a record with no spare;
   /// `holding`, a hold of the step's receipt wrote its page barrier and has not written the receipt; `outrun`, a
   /// seal wrote the receipt back behind that hold's read of it; and `held`, the hold committed. `bar` is the page
   /// version a withdrawal's barrier wrote.
@@ -430,8 +431,10 @@ module unfenced {
   val sealBehindBarrier = not(marked("late"))
   /// No step goes on to its seal from a page read that showed a move on the spare's host.
   val sealReadsNoMove = not(marked("blind"))
+  /// No step goes on to its seal from a page read over a record that names no spare.
+  val sealReadsSpare = not(marked("spareless"))
   /// The order of the step's seal against its detach, a withdrawal of its spare and a move on the spare's host.
-  val SealOrder = detachBehindSeal and sealBehindBarrier and sealReadsNoMove
+  val SealOrder = detachBehindSeal and sealBehindBarrier and sealReadsNoMove and sealReadsSpare
   /// Of a seal and a hold of the step's receipt, at most one commits. The statement refuses a seal that writes
   /// no receipt back and a hold that writes no page back.
   val SealOrHold = not(marked("sealed") and marked("held"))

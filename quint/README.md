@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,058 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -8793,21 +8793,21 @@ refuses one wrong order:
 | `ServesOwnVolume` | No owner serves from a volume that is detached or displaced; an owner on a volume that reads lost is excepted. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
 | `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
 | `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
-| `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`) | No step asks for the detach of the generation's volume ahead of a seal, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host. | A step that takes the loss road's detach where the active volume reads lost; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move` |
+| `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`, `sealReadsSpare`) | No step asks for the detach of the generation's volume ahead of a seal, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host or over a record that names no spare. | A step that takes the loss road's detach where the active volume reads lost; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip; a seal whose page read follows the spare's retirement. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move`, `seal-ignores-withdrawn-spare` |
 | `SealOrHold` | Of a seal and a hold of the step's receipt, at most one commits. | A seal that commits behind a hold it did not read; a hold that commits behind a seal it did not read. | `witnessHoldStopsSeal`, `witnessSealStopsHold` | `seal-writes-no-receipt-back`, `hold-writes-no-page-back` |
 
-A seal that commits behind a withdrawal's page write, ahead of the spare's
-retirement or behind it, stands over a record with no spare. The model
-admits that state, and `witnessSealedRespared` reaches the flip onto the
-next attempt's spare.
+A seal whose page read falls between a withdrawal's page write and the
+spare's retirement commits, ahead of that retirement or behind it, and
+stands over a record with no spare. The model admits that state, and
+`witnessSealedRespared` reaches the flip onto the next attempt's spare.
 
 The reconciler names the write-back of page 0 PAGE-BARRIER.
 `Reconciler::bar_seal` replaces a page 0 that reads unfenced with the value
 it read, by an exact-version write that raises the page's version, so a
 `Reconciler::seal` whose page read came ahead of that write fails its
 version condition. The barrier does that and no more: a seal whose page
-read follows it commits while the seal's own shard read names the spare
-its caller verified. Each write that holds a receipt of the exit
+read follows it commits where the seal's shard read, which follows its
+page read, names the spare its caller verified. Each write that holds a receipt of the exit
 (`Reconciler::latch`, the latch of `Reconciler::replacement` and of
 `Reconciler::create_replacement`, and the held next attempt of
 `Reconciler::abandon`) makes the same page write first, over a page that
@@ -8831,7 +8831,7 @@ volume the step displaces holds no acknowledged INVALIDATE and no fill.
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
-lists the module's 49 cases behind the loss model's own. The module
+lists the module's 50 cases behind the loss model's own. The module
 declares no constant, so a case's frame imports it whole and its `rooted`
 wrapper bounds the free turns. Twelve roots search `safety`, each a fixed
 prefix and every free action behind it, with the root's stand checked at
@@ -8865,7 +8865,7 @@ coverage and acknowledges one of its own; and
 lands between the step's second shard read and its flip, the flip is
 refused, and a second step finds the seal and flips.
 
-Fourteen mutations each break the statement the table names. Thirteen are
+Fifteen mutations each break the statement the table names. Fourteen are
 found by the search of their root, from a state that meets the root's stand.
 `step-skips-seal` is the step without the seal: it goes from its read of
 page 0 to the detach. From the `fencing` root the first owner's fence then
@@ -8880,6 +8880,9 @@ shows a fence below its session, and its second write commits.
 `step-ignores-fence` is the control of `HostLossCreatesNothing` for a host
 loss behind a fenced generation: from the `served` root the step seals and
 flips over a serving owner.
+`seal-ignores-withdrawn-spare` is the step that reads no spare's name at
+its page read: a withdrawal writes its page barrier and retires the spare,
+and the step goes on to its seal from a page read behind both.
 `seal-writes-no-receipt-back` is the step without its write-back: a hold
 writes its page barrier, the step reads the page behind it and seals, and
 the hold's receipt write then commits at the version it read.
@@ -8887,14 +8890,16 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The 49 cases took 662 case-seconds, the sum of the cases' own times, in
-one run of the whole loss family (267 cases, 6,230 case-seconds) at eight
-workers, one case at a time, on a 32-vCPU Graviton4 (Neoverse V2) host
-that also built and tested this tree during the run, under Quint 0.33.0
-and Apalache 0.62.1 with that host's aarch64 builds of Node.js v24.22.3
-and Temurin 21.0.12.1; `loss-unfenced-safety-replaced` took 74 seconds of
-them. The string Quint hands Apalache holds 19.9 million characters for
-the largest case, the run `refused-flip-retried` (19,886,083), against the
+The 50 cases took 658 case-seconds, the sum of the cases' own times, in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host that also built and tested this tree during the run,
+under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
+Node.js v24.22.3 and Temurin 21.0.12.1; `loss-unfenced-safety-replaced`
+took 73 seconds of them. The whole loss family, 267 cases, ran once ahead
+of the statement `sealReadsSpare` and its mutation, in 6,230 case-seconds;
+the cases of its other two modules read no text of this one. The string
+Quint hands Apalache holds 19.9 million characters for the largest case,
+the run `refused-flip-retried` (19,889,301), against the
 bound of 20,000,000 the loss model's section states,
 since each case carries both modules. These are finite checks at the
 stated bounds. They check the order of the step's requests against the
