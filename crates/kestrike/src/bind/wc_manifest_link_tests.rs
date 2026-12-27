@@ -12,7 +12,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, StandInType};
 use super::wc::{ManifestStep, WcError, WcManifest};
 
 /// What `WcManifest::read` answered for one manifest file under each of its names, with the premises
@@ -98,6 +98,7 @@ fn refused_as_a_link() -> Result<WcManifest, WcError> {
     Err(WcError::ManifestFile {
         step: ManifestStep::Open,
         kind: std::io::Error::from_raw_os_error(libc::ELOOP).kind(),
+        os_error: Some(libc::ELOOP),
     })
 }
 
@@ -174,27 +175,6 @@ fn unread(held: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs:
     }
 }
 
-/// Dropping `StandInType` clears the calling thread's stand-in type reader.
-#[must_use]
-struct StandInType(std::marker::PhantomData<*const ()>);
-
-impl StandInType {
-    fn set(reader: super::binder::TypeReader) -> Self {
-        assert!(
-            super::binder::STAND_IN_TYPE.get().is_none(),
-            "a thread holds one stand-in type reader at a time"
-        );
-        super::binder::STAND_IN_TYPE.set(Some(reader));
-        Self(std::marker::PhantomData)
-    }
-}
-
-impl Drop for StandInType {
-    fn drop(&mut self) {
-        let _cleared = super::binder::STAND_IN_TYPE.try_with(|reader| reader.set(None));
-    }
-}
-
 #[test]
 fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_of_its_owner_and_mode()
  {
@@ -202,6 +182,7 @@ fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_o
     let unread_step = WcError::ManifestFile {
         step: ManifestStep::Fstatfs,
         kind: unread_kind,
+        os_error: Some(libc::EIO),
     };
     let readers: [(&str, super::binder::TypeReader, WcError); 2] = [
         ("a served type", served, WcError::Manifest("file system")),
@@ -288,6 +269,7 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
         Err(WcError::ManifestFile {
             step: ManifestStep::Open,
             kind: std::io::ErrorKind::InvalidData,
+            os_error: None,
         })
     };
     assert_eq!(

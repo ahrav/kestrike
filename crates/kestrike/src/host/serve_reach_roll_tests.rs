@@ -23,6 +23,7 @@ use crate::host::serve::tests::{Wire, attachment, endpoint_on, inline};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished,
 };
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs, Rerun};
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{collect, sourced_client};
@@ -767,7 +768,7 @@ fn the_supervisor_starts_the_volume_again_behind_a_roll_whose_next_starts_fail()
         start_us: 40_000_000,
         tries: PUBLISH_TRIES,
     };
-    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let world = warm_world(Reach::Instance);
     let mut model = warm_model();

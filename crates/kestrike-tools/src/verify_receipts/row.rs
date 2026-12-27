@@ -8,8 +8,7 @@
 //! the lane's own recipe in a clean scratch copy of `HEAD`, through the read-only path of
 //! `credit` with the receipt the lane's receipt step saved there and the module the judge
 //! names, and decides a record from
-//! `credit`'s refusals alone. A stored run of the workspace lane or of the Quint lane is one
-//! that the lane's own evidence holds to the judged commit, by [`Arm::bound`]. A selection of exact tests it decides itself, behind those
+//! `credit`'s refusals alone. A selection of exact tests it decides itself, behind those
 //! refusals: each test has an `ok` outcome in the lane's receipt and under the judge's own
 //! target, which the lane's arm reads of the judged commit, by the names that the receipt's
 //! derivation reads from the run under each target.
@@ -51,7 +50,7 @@ use super::command::{Judged, admission_refusals, judged};
 use super::contract::{git_ended, untraced};
 use super::credit::Refused;
 use super::envelope::Executed;
-use super::evidence::named;
+use super::evidence::{named, recorded};
 use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
@@ -60,6 +59,7 @@ use super::pointer_links::{
     valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
+use super::receipt::{COMMIT_RECORD, other_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_loom::Loom;
@@ -227,20 +227,17 @@ pub(super) trait Arm {
         Vec::new()
     }
 
-    /// `bound` refuses the stored lane run at `evidence` that nothing of the lane's own
-    /// evidence holds to `commit`, the judged one, so that no receipt names that commit for
-    /// a run made at another. The lane's saved receipt is no such thing: its revision is the
-    /// word that the receipt step was given, and the receipt that the command derives from
-    /// the evidence names the judged commit whatever tree the lane ran in. So the workspace arm
-    /// and the Quint arm bind a stored run by what the lane wrote. The workspace arm compares the commit that the
-    /// lane records among its pins, a file that the lane's receipt binds. The Quint arm
-    /// requires the results in which the lane's runner states its revision, and its lane's
-    /// judge compares that revision for a run of every ending. The Loom arm and the TLC arm
-    /// read nothing that their lanes wrote of a tree and refuse none: a stored run of either
-    /// is held to the judged commit by its saved receipt's revision alone.
-    /// The command calls it behind the structural check of the evidence, so the tree it reads
-    /// holds directories and regular files alone, within that check's count of entries.
-    fn bound(&self, commit: &str, evidence: &Path) -> Result<(), Fault>;
+    /// `bound` holds the stored lane run at `evidence` to `commit`, the judged commit, through
+    /// [`ran_on`]. An arm whose lane states its revision in another file of the evidence
+    /// overrides it. The default `bound` returns the digest of the bytes [`ran_on`] compared
+    /// with `commit`.
+    ///
+    /// # Errors
+    ///
+    /// The default `bound` propagates errors from [`ran_on`].
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
+        ran_on(commit, evidence).map(Some)
+    }
 
     /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
     /// `refused`. [`verdict`] treats that refusal like [`PASSED_OVER`]; the run remains
@@ -303,6 +300,55 @@ pub(super) trait Arm {
 
 /// The arms, one a lane.
 const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
+
+/// `ran_on` holds a stored lane run to `commit`, the judged commit: the [`COMMIT_RECORD`] of
+/// `evidence` is that commit's id and one line feed. The lane writes the record ahead of its
+/// first build, so the receipt that binds it names the commit the lane's tests ran on.
+///
+/// # Errors
+///
+/// The record is absent, or its bytes differ from the commit's id and one line feed.
+pub(super) fn ran_on(commit: &str, evidence: &Path) -> Result<String, Fault> {
+    let Some(record) = recorded(evidence, COMMIT_RECORD)? else {
+        return Err(unbound(format!(
+            "its evidence holds no {COMMIT_RECORD}, which the lane writes ahead of its first build in a checkout at one commit"
+        )));
+    };
+    match other_commit(&record, commit.as_bytes()) {
+        None => Ok(hexdigest(&record)),
+        Some(stated) => Err(unbound(format!(
+            "its {COMMIT_RECORD} holds {stated}, and the judged commit is {commit}"
+        ))),
+    }
+}
+
+fn unbound(why: String) -> Fault {
+    refusal(format!(
+        "the stored lane run is held to no commit that its tests ran on: {why}"
+    ))
+}
+
+/// `binds` returns a `Fault` if `receipt.inputs[COMMIT_RECORD]` is missing or differs from
+/// `record`.
+fn binds(receipt: &Value, record: &str) -> Result<(), Fault> {
+    let inputs = match receipt {
+        Value::Object(receipt) => receipt.get("inputs"),
+        _ => None,
+    };
+    let bound = match inputs {
+        Some(Value::Object(inputs)) => text(inputs, COMMIT_RECORD),
+        _ => None,
+    };
+    match bound {
+        Some(bound) if bound == record => Ok(()),
+        Some(_) => Err(unbound(format!(
+            "the lane's receipt binds another digest of {COMMIT_RECORD} than the record that row read gives"
+        ))),
+        None => Err(unbound(format!(
+            "the lane's receipt binds no digest of {COMMIT_RECORD}, which the evidence held where row read it"
+        ))),
+    }
+}
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -772,10 +818,24 @@ fn searched(
     Ok(judged)
 }
 
+pub(super) fn weighed(
+    run: &Run<'_>,
+    arm: &dyn Arm,
+    lane: &Judged,
+    assumed: &[&str],
+    mutated: bool,
+    search: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Verdict, Fault> {
+    let live = searched(verdict(run, arm, lane, assumed, false)?, assumed, search)?;
+    match (mutated, live.outcome) {
+        (true, Outcome::Mismatch) => verdict(run, arm, lane, assumed, true),
+        _ => Ok(live),
+    }
+}
+
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
-/// `stored` names, where the arm binds it to a commit by [`Arm::bound`] behind the
-/// structural check of the evidence by [`open_evidence`], or a run of the lane's
+/// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
 /// own recipe in a clean scratch copy of the judged
 /// commit, which is removed behind the judgment. It hands `credit` the judge's module, so
 /// that `credit` holds the run's receipt to the module the row names. A recipe that a signal
@@ -789,33 +849,32 @@ fn live(
     assumed: &[&str],
     mutated: bool,
 ) -> Result<Verdict, Fault> {
-    let judged_from = |evidence: &Path, clean_tree: bool| {
+    let judged_from = |evidence: &Path, record: Option<String>, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        let judged = verdict(run, arm, &lane, assumed, mutated)?;
-        searched(judged, assumed, || {
+        let judged = weighed(run, arm, &lane, assumed, mutated, || {
             arm.search(evidence, &lane.receipt, clean_tree)
-        })
+        })?;
+        if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {
+            binds(&lane.receipt, &record)?;
+        }
+        Ok(judged)
     };
     if let Some(evidence) = stored {
-        // The arm reads the stored evidence by the names of its entries. The structural check
-        // that `credit` makes of the evidence stands ahead of that reading as well: a tree
-        // that holds a link or a special file, or more entries than the check walks, is
-        // refused before the arm lists a directory of it or looks an entry up.
         open_evidence(evidence, false)?;
-        arm.bound(run.commit, evidence)?;
-        return judged_from(evidence, false);
+        let record = arm.bound(run.commit, evidence)?;
+        return judged_from(evidence, record, false);
     }
     arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
             None => {
-                let judged = judged_from(&evidence, true);
+                let judged = judged_from(&evidence, None, true);
                 let failed = match &judged {
                     Ok(judged) => judged.outcome == Outcome::Failure,
                     Err(_) => true,

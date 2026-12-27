@@ -3,17 +3,21 @@
 //!
 //! DEVICE-GRANTS-SHAPE: [`AttachShape::admit_granted`] requires [`CommandTable::check_driver`] to accept a table
 //! of `table_depth` slots over the device. [`AttachShape::select`] returns a `buffer_bytes` at or below its
-//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] selects from the
-//! device's validated `max_transfer`. [`AttachShape::expected`] derives the pre-attach shape from the device kind
+//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] returns.
+//! `AttachShape::granted` uses the shape for `facts.kind` when `attach_facts()` returns `Some(facts)` and
+//! `max_transfer >= shape.buffer_bytes`; otherwise it calls `select(max_transfer, chunk)`.
+//! [`AttachShape::expected`] derives the pre-attach shape from the device kind
 //! and the record chunk length.
 
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
 use super::super::owner::Storage;
+use super::acceptance::serving_selected;
 use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
 use super::geometry::DeviceGeometry;
+use super::identify::AttachFacts;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
 
@@ -186,18 +190,31 @@ impl AttachShape {
         })
     }
 
+    /// When `attach_facts()` returns `None`, `granted` uses `select` after geometry validation. Volume attach returns
+    /// `AttachError::NoAttachFacts` if all earlier attach checks pass.
+    ///
     /// # Errors
     ///
     /// Invalid geometry yields `Table(Geometry(..))`. With valid geometry, [`select`](Self::select) can return
     /// [`ShapeRefusal::HeaderFit`].
     pub fn granted<D: Disk>(disk: &D, chunk: u32) -> Result<Self, ShapeRefusal> {
-        Self::granted_over(disk.geometry(), chunk)
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        Self::granted_over(disk.geometry(), kind, chunk)
     }
 
-    fn granted_over(geometry: DeviceGeometry, chunk: u32) -> Result<Self, ShapeRefusal> {
+    fn granted_over(
+        geometry: DeviceGeometry,
+        kind: Option<DeviceKind>,
+        chunk: u32,
+    ) -> Result<Self, ShapeRefusal> {
         let geometry = (geometry.validate())
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
-        Self::select(geometry.max_transfer(), chunk)
+        let granted = geometry.max_transfer();
+        let of_kind = kind.map(|kind| Self::expected(kind, chunk));
+        match of_kind.filter(|shape| granted >= shape.buffer_bytes) {
+            Some(shape) => Ok(shape),
+            None => Self::select(granted, chunk),
+        }
     }
 
     /// The grant is the largest usable transfer expected for `kind`, in bytes.
@@ -238,7 +255,8 @@ impl AttachShape {
             write_join: storage.write_join,
             chunk: storage.record.chunk_len(),
         };
-        Self::admit_granted_held(&held, disk.geometry(), depth)
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        Self::admit_granted_held(&held, disk.geometry(), kind, depth)
     }
 
     /// # Errors
@@ -247,9 +265,10 @@ impl AttachShape {
     pub(crate) fn admit_granted_held(
         held: &ShapeHeld,
         geometry: DeviceGeometry,
+        kind: Option<DeviceKind>,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        let shape = Self::granted_over(geometry, held.chunk)?;
+        let shape = Self::granted_over(geometry, kind, held.chunk)?;
         shape.admit(held, geometry, depth)?;
         Ok(shape)
     }
@@ -257,17 +276,28 @@ impl AttachShape {
     /// # Errors
     ///
     /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
-    /// or `DeviceKind::Hdd`, before shape validation. When attach facts report `DeviceKind::Ebs` or are absent,
-    /// it returns the refusals of [`admit_granted`](Self::admit_granted).
+    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation. For every other driver it
+    /// returns the refusals of [`admit_granted`](Self::admit_granted).
     pub fn admit_serving<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        match disk.attach_facts().map(|facts| facts.kind) {
-            Some(DeviceKind::Ebs) | None => Self::admit_granted(storage, arena, disk, depth),
-            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) => Err(ShapeRefusal::Kind(kind)),
+        Self::admit_kind(disk.attach_facts())?;
+        Self::admit_granted(storage, arena, disk, depth)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_kind` returns [`ShapeRefusal::Kind`] when `facts` report `DeviceKind::Nvme` or `DeviceKind::Hdd`
+    /// and `serving_selected(kind)` is `false`.
+    pub(crate) fn admit_kind(facts: Option<&AttachFacts>) -> Result<(), ShapeRefusal> {
+        match facts.map(|facts| facts.kind) {
+            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) if !serving_selected(kind) => {
+                Err(ShapeRefusal::Kind(kind))
+            }
+            Some(DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd) | None => Ok(()),
         }
     }
 }

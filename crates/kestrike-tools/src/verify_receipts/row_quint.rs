@@ -261,7 +261,7 @@ impl Arm for Quint {
     /// of its results does. A
     /// `shards` that lists no such entry is a join with no shard's results, which states none
     /// either, and a `shards` that cannot be listed is refused as well.
-    fn bound(&self, _commit: &str, evidence: &Path) -> Result<(), Fault> {
+    fn bound(&self, _commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
         let unstated = |place: &str| {
             refusal(format!(
                 "the stored lane run states no revision{place}: it holds no regular file {RESULTS} there, in which the lane's runner states its revision at its end, so no receipt names a commit for it; a run that was stopped ahead of its results leaves none"
@@ -270,7 +270,7 @@ impl Arm for Quint {
         let shards = evidence.join(SHARDS);
         if !shards.is_dir() {
             return match evidence.join(RESULTS).is_file() {
-                true => Ok(()),
+                true => Ok(None),
                 false => Err(unstated("")),
             };
         }
@@ -297,7 +297,7 @@ impl Arm for Quint {
             (false, _) => Err(refusal(format!(
                 "the stored lane run states no revision: its {SHARDS} lists no directory of a shard, so no {RESULTS} of the join states one and no receipt names a commit for it"
             ))),
-            (true, None) => Ok(()),
+            (true, None) => Ok(None),
             (true, Some(name)) => Err(unstated(&format!(
                 " in its shard {}",
                 name.to_string_lossy()

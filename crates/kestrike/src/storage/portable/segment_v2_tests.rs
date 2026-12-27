@@ -837,9 +837,11 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64() {
-    assert_eq!(
-        cause(production_reading_of_a_fresh_segment()),
-        Some(Untrusted::UnorderedWriter)
+    let cause = cause(production_reading_of_a_fresh_segment());
+    assert_eq!(cause, Some(Untrusted::UnorderedWriter));
+    println!(
+        "isa: writer-order read {:?}; aarch64 ordered=false",
+        cause.unwrap()
     );
 }
 
@@ -2749,6 +2751,7 @@ fn a_segment_made_anew_behind_a_restart_is_opened_again_at_the_next_admission() 
     for reader in [&mut reader, &mut fixed] {
         assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
         assert_eq!(reader.writer(), ClockWriter::Admitted);
+        assert_eq!(reader.writer_digest(), Some(LIVE_DIGEST));
     }
     live.publish(4);
     assert_eq!(reader.read().trust, Trust::Trusted);
@@ -3699,4 +3702,87 @@ fn a_held_reader_that_read_untrusted_more_than_a_second_ago_is_replaced_by_one_t
         assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
         assert_eq!(opens.get(), 2);
     }
+}
+
+fn soak_contract(max_uncertainty_ns: u64) -> super::contract::ClockContract {
+    super::contract::ClockContract {
+        scale: ClockScale::UtcSmeared,
+        max_uncertainty_ns,
+        rate_error_ppb: 200_000,
+        provenance: 1,
+    }
+}
+
+fn same_verdict(
+    contract: &super::contract::ClockContract,
+    sample: Option<u64>,
+    reading: &Reading,
+) -> (u8, String) {
+    let verdict =
+        super::recovery::Recovery::new(&contract.encode(), contract, reading, sample).verdict();
+    let (status, line) = super::owner_clock::line(contract, sample, reading, None);
+    assert_eq!(
+        status,
+        u8::from(verdict.is_err()),
+        "{line} against {verdict:?}"
+    );
+    (status, line)
+}
+
+#[test]
+fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
+    let wide = soak_contract(10_000_000);
+    let trusted = reader(SYNCED).read();
+    assert_eq!(trusted.trust, Trust::Trusted);
+    let (status, line) = same_verdict(&wide, Some(MONO), &trusted);
+    assert_eq!(status, 0, "{line}");
+    assert!(line.starts_with("trust=trusted reason=none "), "{line}");
+    assert!(
+        line.contains(&format!("earliest={}", trusted.earliest)),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!("latest={}", trusted.latest)),
+        "{line}"
+    );
+    assert!(line.contains("max_uncertainty_ns=10000000"), "{line}");
+    assert!(line.contains("sample=ahead"), "{line}");
+    assert!(line.ends_with("digest=absent"), "{line}");
+
+    let disrupted = Fields {
+        status: 3,
+        ..SYNCED
+    };
+    let untrusted = reader(disrupted).read();
+    assert_eq!(cause(untrusted), Some(Untrusted::Disrupted));
+    let (status, line) = same_verdict(&wide, Some(MONO), &untrusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("trust=untrusted"), "{line}");
+    assert!(line.contains("sub_reason=Disrupted"), "{line}");
+
+    let (status, line) = same_verdict(&wide, None, &trusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=MissingSample"), "{line}");
+    assert!(line.contains("sample=absent"), "{line}");
+
+    let narrow = soak_contract(1);
+    let (status, line) = same_verdict(&narrow, Some(MONO), &trusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=WidthExceeded"), "{line}");
+    assert!(line.contains("max_uncertainty_ns=1 "), "{line}");
+
+    let mut absent = Reader::new(Fake::default(), ClockScale::UtcSmeared, 3, LIMIT)
+        .expect("a reader over an absent segment");
+    let missing = absent.read();
+    assert_eq!(cause(missing), Some(Untrusted::Missing));
+    let (status, line) = same_verdict(&wide, Some(MONO), &missing);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=Missing"), "{line}");
+
+    let digest = [b'a'; 64];
+    let (_, named) = super::owner_clock::line(&wide, Some(MONO), &trusted, Some(&digest));
+    assert!(
+        named.ends_with(&format!("digest={}", "a".repeat(64))),
+        "{named}"
+    );
 }

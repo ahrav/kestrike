@@ -50,7 +50,7 @@ fn standing(dir: &Path, name: &str) -> io::Result<Option<(u64, u64)>> {
 ///
 /// The entry that stood ahead of the publication stays: the publication's rename alone replaces it, so the publication failed ahead of its rename and installed nothing. Any other entry is removed only where it is the publication's file, through the cell's [`state::remove_read`]. That opens the entry once, takes it aside while the name still holds the opened file, and unlinks it at the name aside only where the file's bytes, read through that one descriptor ahead of the move and behind it, are `line`; it moves every other file back. So a file that another writer renamed to the name stays, and so does an entry that takes the name while the removal runs. Where no entry stands at the name, or the entry there is another writer's and stays, `rolled_back` syncs the directory once and hands on the sync's error. It unlinks nothing by the record's name.
 ///
-/// The publication's file is known by its bytes. The cell's publication hands out no descriptor of the file it wrote where it fails behind its rename, so a file of the line's own bytes that another writer renamed to the name behind that rename is taken for the publication's.
+/// The publication's file is known by its bytes. [`published`] calls the cell's [`state::publish`], which drops the file it wrote, so the rollback knows the publication's file by its bytes alone, and a file of the line's own bytes that another writer renamed to the name behind the publication's rename is taken for the publication's.
 fn rolled_back(
     dir: &Path,
     name: &str,
