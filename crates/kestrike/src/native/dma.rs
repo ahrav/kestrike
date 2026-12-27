@@ -47,10 +47,17 @@ pub struct DmaPolicy {
 /// only an initialized environment reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaObserved {
-    /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
-    /// when the class cannot be read or a mount covers it.
+    /// Whether the kernel's IOMMU class lists a guest IOMMU unit:
+    /// `Some(false)` for an empty class and for an absent one, which is a
+    /// reading and no unreadable one; `None` when the class cannot be read
+    /// or a mount covers it.
     pub guest_iommu: Option<bool>,
-    /// VFIO's no-IOMMU mode as observed; `None` when it could not be read.
+    /// VFIO's no-IOMMU mode, the module's and so the host's, as DPDK reads
+    /// one byte of the module's parameter: `Some(true)` for `Y`, and
+    /// `Some(false)` for another byte and where the kernel has no such
+    /// parameter, which is a reading too; `None` when the parameter does not
+    /// open, other than as absent, or gives no byte. No mount is looked for
+    /// over the parameter.
     pub vfio_no_iommu: Option<bool>,
 }
 
