@@ -8,7 +8,7 @@ use super::super::device::sim::{
 };
 use super::super::device::{BlockWrite, BufferArena, DeviceStatus, Operation};
 use super::super::owner::Storage;
-use super::super::recovery::MetadataOutcome;
+use super::super::recovery::{FormatId, HeldBack, Labeled, MetadataOutcome, Slot, StoreLabel};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
     DEPTH, OneBlock, TestVolume, decoded_roots, facts_for, fixture_format,
@@ -368,6 +368,49 @@ fn a_crash_at_each_write_of_a_cold_reset_leaves_valid_roots_and_the_next_reset_c
     }
 }
 
+#[test]
+fn an_adoption_over_valid_roots_of_a_store_with_no_label_record_clears_the_whole_region_ahead_of_both_roots()
+ {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+        let under = |attempts| {
+            ServingAuthority::fixture_under(session_at(1, attempts))
+                .laid_out(SMALL)
+                .store_labeled(StoreLabel::Unrecorded)
+        };
+        let store = used_media(1 << 22);
+        {
+            let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+            let (disk, control) = device(&store, 16_384);
+            let mut volume = attach_with(&storage, &arena, disk, under(2));
+            let outcome = run(&mut volume, &control, 64);
+            assert_eq!(outcome, MetadataOutcome::Unformatted, "{write:?}");
+            volume
+                .format_from(fixture_format)
+                .expect("two invalid roots");
+            assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+        }
+        store.borrow_mut()[SMALL_AT as usize..40 * 4096].fill(USED);
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach_with(&storage, &arena, disk, under(3));
+        let outcome = run(&mut volume, &control, 64);
+        assert_eq!(outcome, MetadataOutcome::Bootstrapping, "{write:?}");
+        assert!(volume.adoption().is_some(), "{write:?}");
+        assert_eq!(written(&control), [], "{write:?}: ahead of the adoption");
+
+        volume.adopt();
+        let outcome = run(&mut volume, &control, 64);
+        assert_eq!(outcome, MetadataOutcome::Open, "{write:?}");
+        let mut expected = runs(SMALL_AT, 7, (16_384, 4_096));
+        expected.extend(ROOTS);
+        assert_eq!(written(&control), expected, "{write:?}");
+        holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
+        assert_eq!(generations(&store), [Some(volume.session()); 2]);
+    }
+}
+
 /// `faulted(i)` selects writes for I/O failure by zero-based submission index. `format_faulting` returns each write's start, length, and submitted bytes in submission order.
 fn format_faulting(
     volume: &mut TestVolume<'_, '_>,
@@ -394,6 +437,102 @@ fn format_faulting(
     }
     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
     written(control).into_iter().zip(sent).collect()
+}
+
+fn blank_slots() -> Media {
+    let store = used_media(1 << 22);
+    store.borrow_mut()[..2 * 4096].fill(0);
+    store
+}
+
+#[test]
+fn a_first_format_that_the_guard_holds_back_leaves_every_byte_of_the_delta_region_unwritten() {
+    const BTRFS: usize = 65_536 + 64;
+    assert!((SMALL_AT as usize..40 * 4096).contains(&BTRFS), "premise");
+    let labels = [Labeled::Unlabeled, Labeled::Pending(FormatId([0x42; 16]))];
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (label, signed) in labels.into_iter().flat_map(|l| [(l, false), (l, true)]) {
+            let case = format!("{write:?} {label:?}, a signature behind blank slots {signed}");
+            let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+            let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+            let store = if signed {
+                blank_slots()
+            } else {
+                used_media(1 << 22)
+            };
+            if signed {
+                store.borrow_mut()[BTRFS..][..8].copy_from_slice(b"_BHRfS_M");
+            }
+            let before = store.borrow().clone();
+            let (disk, control) = device(&store, 16_384);
+            let authority = ServingAuthority::fixture().laid_out(SMALL).labeled(label);
+            let mut volume = attach_with(&storage, &arena, disk, authority);
+            volume.guard_first_format();
+            let outcome = run(&mut volume, &control, 128);
+            assert_eq!(outcome, MetadataOutcome::Unformatted, "{case}");
+            let held = volume.first_format_held();
+            let expected = match held {
+                Some(HeldBack::Signature) => signed,
+                Some(HeldBack::Pattern { slot, block, .. }) => {
+                    !signed && (slot, block) == (Slot::A, 0)
+                }
+                _ => false,
+            };
+            assert!(expected, "{case}: {held:?}");
+            assert_eq!(
+                volume.format_from(fixture_format),
+                Err(MetadataOutcome::Unformatted),
+                "{case}"
+            );
+            for _ in 0..8 {
+                tick(&mut volume, &control);
+            }
+            assert_eq!(written(&control), [], "{case}");
+            assert!(*store.borrow() == before, "{case}: a byte changed");
+        }
+    }
+}
+
+#[test]
+fn a_guarded_first_format_reads_both_slots_twice_and_then_each_signature_place_ahead_of_its_first_write()
+ {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let store = blank_slots();
+        let (disk, control) = device(&store, 16_384);
+        let authority = ServingAuthority::fixture().laid_out(SMALL);
+        let authority = authority.labeled(Labeled::Unlabeled);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        volume.guard_first_format();
+        assert_eq!(
+            run(&mut volume, &control, 128),
+            MetadataOutcome::Unformatted,
+            "{write:?}"
+        );
+        assert_eq!(volume.first_format_held(), None, "{write:?}");
+        assert_eq!(written(&control), [], "{write:?}");
+        let reads = submitted(&control, Operation::Read);
+        let starts: Vec<u64> = reads.iter().map(|&(_, start)| start).collect();
+        let places: Vec<u64> = [16_384, 65_536]
+            .into_iter()
+            .chain((131_072..262_144).step_by(16_384))
+            .collect();
+        let (probes, looks) = starts.split_at(starts.len() - places.len());
+        assert_eq!(looks, places, "{write:?}: {starts:?}");
+        for slot in [0, 4096] {
+            let read = probes.iter().filter(|&&start| start == slot).count();
+            assert_eq!(read, 2, "{write:?}: {starts:?}");
+        }
+        volume
+            .format_from(fixture_format)
+            .expect("the look passed two invalid roots");
+        assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+        let mut expected = runs(SMALL_AT, 7, (16_384, 4_096));
+        expected.extend(ROOTS);
+        assert_eq!(written(&control), expected, "{write:?}");
+        assert_eq!(generations(&store), [Some(volume.session()); 2]);
+    }
 }
 
 #[test]

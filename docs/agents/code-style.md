@@ -36,3 +36,7 @@ Project conventions:
 - A test is named for the property it asserts, with no `test_` prefix, and
   asserts that property directly. [`REVIEW.md`](../../REVIEW.md#tests-and-evidence)
   states what a test must reject to count as evidence.
+- A new `#[test]` of the lab tests of `kestrike-owner` (`lab_tests.rs`, `run/tests.rs` and
+  `supervise_tests.rs` under `crates/kestrike-aws/src/bin/kestrike-owner/`) adds its name to
+  `LAB_CASES` of `scripts/rust-lane.sh` in the same change, at its place in the order of those files.
+  A case of `rust_lane_text` compares the two lists.

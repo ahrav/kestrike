@@ -297,9 +297,12 @@ pub(super) fn device_refused(run: &Run) -> bool {
 
 #[test]
 fn a_blank_device_under_no_label_enrolls_pending_ahead_of_its_format_and_commits_before_live() {
-    let device = media(MEDIA);
-    let run = bring_up_over(&device, None, &[]);
-    enrolled(&run);
+    for fill in crate::storage::device::sim::Fill::ALL {
+        let _fill = fill.hold();
+        let device = media(MEDIA);
+        let run = bring_up_over(&device, None, &[]);
+        enrolled(&run);
+    }
 }
 
 fn the_format_takes_the_pending_label_s_id() {

@@ -1390,7 +1390,7 @@ fn the_soak_s_attach_connects_each_nvme_row_that_attach_refuses_and_refuses_each
 fn the_soak_s_attach_of_an_nvme_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none()
 {
     use crate::failover::admission::AdmissionError;
-    let bdf = "0000:ae:00.0";
+    let bdf = "0000:ae:02.5";
     let recorded = &RECORDED[1];
     assert_eq!(recorded.kind, DeviceKind::Nvme, "premise: the nvme row");
     let setup = recorded_setup(recorded, bdf);
@@ -3465,32 +3465,55 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
 /// A mappings file rewritten with another boot between the restart's authority read and the connect's reread
 /// refuses `Stale` ahead of the device lock and every native call. The rewrite runs only behind a passed
 /// admission, so the authority read admitted the file, and the connect's reread compares it with the host's
-/// current IDs. The case holds the address's device lock across the run, so a comparison behind the device claim
-/// would refuse `DeviceLock`. A file that is stale at the authority read refuses there, as `Authority(Binding)`.
+/// current IDs. The first round holds the address's device lock across the run, so a comparison behind the device
+/// claim would refuse `DeviceLock`. The second leaves the lock free and reads its entry absent ahead of the run and
+/// behind it: the refused restart makes no entry, so it takes no device lock. The first round reads its own entry
+/// standing, so the path each round reads is the one the lock makes. The first round takes its lock, and each
+/// round reads its mappings, ahead of setting the step, so a panic of either leaves no step set. A file that is
+/// stale at the authority read refuses there, as `Authority(Binding)`.
 #[test]
 fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale() {
-    let bdf = "0000:ae:02.1";
-    let setup = recorded_attach(0, Live::Recorded, bdf);
     let boot = "6f2a9a1c-0000-4000-8000-0000000000ff";
-    let mut other = setup.lock.mappings().unwrap();
-    other.boot = boot.to_owned();
-    let path = setup.state.join("mappings");
-    BETWEEN_RESTART_READS.set(Some(Box::new(move || other.write(&path).unwrap())));
-    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    let held = DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run");
-    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Stale));
-    drop(held);
-    assert!(
-        BETWEEN_RESTART_READS.with_borrow(Option::is_none),
-        "the restart ran the rewrite behind its admission and ahead of the connect's reread"
-    );
+    let rounds = [("0000:ae:02.1", true), ("0000:ae:02.4", false)].map(|(bdf, hold)| {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+        let entry = locks.join(format!("{bdf}.lock"));
+        let held = hold.then(|| {
+            DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run")
+        });
+        let mut other = setup.lock.mappings().unwrap();
+        other.boot = boot.to_owned();
+        let path = setup.state.join("mappings");
+        let before = entry.exists();
+        BETWEEN_RESTART_READS.set(Some(Box::new(move || other.write(&path).unwrap())));
+        let refused = restart_refusal(&setup);
+        drop(held);
+        assert!(
+            BETWEEN_RESTART_READS.with_borrow(Option::is_none),
+            "the restart ran the rewrite behind its admission and ahead of the connect's reread"
+        );
+        assert_eq!(
+            setup.lock.mappings().unwrap().boot,
+            boot,
+            "the rewrite stands in the file the lock reads"
+        );
+        let entries = (before, entry.exists());
+        (refused, calls(), attached().contains(bdf), entries)
+    });
+    let refused = |entries| {
+        (
+            Some(SpdkAttachError::Stale),
+            Vec::<Call>::new(),
+            false,
+            entries,
+        )
+    };
     assert_eq!(
-        setup.lock.mappings().unwrap().boot,
-        boot,
-        "the rewrite stands in the file the lock reads"
+        rounds,
+        [refused((true, true)), refused((false, false))],
+        "the refusal, the controller's native calls, whether the address is attached, and whether the device \
+         lock's entry stands ahead of the run and behind it, under a held lock, then under a free one"
     );
-    assert_eq!(calls(), []);
-    assert!(!attached().contains(bdf));
 }
 
 /// A mount that covers the board asset tag's file or the boot ID's between the restart's authority read and the
@@ -3530,9 +3553,8 @@ fn a_restart_attach_refuses_stale_at_its_connect_where_a_mount_covers_the_host_s
 }
 
 /// A namespace whose format carries metadata bytes refuses `Limits(Formatted)` behind the restart's connect, at
-/// the namespace's facts. The Identify page's one format and the scripted facts carry the same eight bytes, and
-/// the page advertises the separate metadata buffer that format selects. The refusal detaches the controller,
-/// frees its address and releases the device lock.
+/// the namespace's facts. The Identify page's one format and the scripted facts carry the same eight bytes. The
+/// refusal detaches the controller, frees its address and releases the device lock.
 #[test]
 fn a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock() {
     let bdf = "0000:ae:02.2";
@@ -3545,7 +3567,6 @@ fn a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_
             "premise: the page lists one format, the one in use"
         );
         page.lbaf[0].set_ms(8);
-        page.mc.set_pointer(1);
         script.facts = Some(NamespaceFacts {
             metadata_size: 8,
             ..script.facts.unwrap()

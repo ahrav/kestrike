@@ -130,6 +130,7 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
         || {
             const CLEAN: &str = "0000:ab:10.0";
             const KEPT: &str = "0000:ab:11.0";
+            const UNWOUND: &str = "0000:ab:15.0";
             let failure = format!("attach: {}", SpdkAttachError::Capture);
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let registration = registration_tests::registered(&env, &arena);
@@ -143,25 +144,27 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
                 !attached().contains(CLEAN),
                 "the rollback's detach removed the address"
             );
-            let (holding, held) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-                let registration = registration_tests::registered(&env, &arena);
-                let attach = scripted(KEPT);
-                SCRIPT.with_borrow_mut(|script| {
-                    script.namespace_data = None;
-                    script.detach.push_back(-libc::ENOMEM);
-                });
-                connect::HELD.set(Some(Box::new(move |why: &str| {
-                    holding.send(why.to_owned()).unwrap();
-                })));
-                drop(readied(attach, registration, Refused::Stops(WITHIN)));
-            });
             let kept = format!(
                 "{failure}\nkestrike: the refused attach kept the controller attached behind a refused detach"
             );
-            assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept));
-            assert!(attached().contains(KEPT));
+            for (bdf, refused) in [(KEPT, Refused::Stops(WITHIN)), (UNWOUND, Refused::Unwinds)] {
+                let (holding, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let registration = registration_tests::registered(&env, &arena);
+                    let attach = scripted(bdf);
+                    SCRIPT.with_borrow_mut(|script| {
+                        script.namespace_data = None;
+                        script.detach.push_back(-libc::ENOMEM);
+                    });
+                    connect::HELD.set(Some(Box::new(move |why: &str| {
+                        holding.send(why.to_owned()).unwrap();
+                    })));
+                    drop(readied(attach, registration, refused));
+                });
+                assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept.clone()), "{bdf}");
+                assert!(attached().contains(bdf), "{bdf}");
+            }
         },
     );
 }

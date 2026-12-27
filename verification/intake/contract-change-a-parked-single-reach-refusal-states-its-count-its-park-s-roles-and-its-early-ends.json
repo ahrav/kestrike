@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-parked-single-reach-refusal-states-its-count-its-park-s-roles-and-its-early-ends",
+  "kind": "contract-change",
+  "changed": "Four clauses of the invariant of a-parked-single-reach-refusal-publishes-its-entry and one word of the invariant of fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses. The parked entry held \"one attempt\"; it holds \"the attempts the caller's status then counts\", which is one for a caller whose status counted none and two behind one attempt. The park that ends at its stop request was the one \"whose role reads return the role it waits in\"; it is the one whose role reads return \"the role it waits in or a retired role\". What ends the park as a changed role was \"a read of another role\"; it is \"a read of a standby role, of an unnamed role or of the other owner role\". The clause on the drops spoke of \"each end of begin ahead of a sequence\"; it speaks of \"each of thirteen early ends of begin\" and names them, the ends that the case drives. In the fleet oracle's record the tests and the lab composition of kestrike-owner \"call\" begin, where the text said that they \"reach\" it. No other word of the two invariants changes, and no production behavior changes with them.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-parked-single-reach-refusal-publishes-its-entry",
+    "reason": "Each clause says what the code does and what a case drives. RecoveryStatus counts the attempts of its caller, and host::incarnation::tests::single_reach::an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the_caller_s_status hands a status that counts one attempt and reads two. wait_seen in host/serve.rs keeps a park behind a read of the role it waits in or of a retired role, and ends it with Rerun::RoleChanged behind every other role. The same case holds the thirteen early ends, each with no drop that unwinds, with each one of the three unwinding and with all three; ends of begin that it does not drive, a role read that fails and a lookup that unwinds among them, are held by cases of their own and are no part of this clause. The lab composition refuses ahead of its call of begin on this tree, so it calls begin in its source and reaches it in no run."
+  }
+}
