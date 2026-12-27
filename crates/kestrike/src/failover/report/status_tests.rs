@@ -1703,7 +1703,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
 
 const TABLES: (u16, &str) = (
     10,
-    "32de1dbe98a39528015998d3b94eacd1a2c12f7acf814b458a0e50a9ce3ee585",
+    "e8be08e0b15d15b6717f8348d2fdb67adb4ac063b84cd3cba50eb3d6486822a9",
 );
 
 #[test]
