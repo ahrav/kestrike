@@ -213,8 +213,8 @@ Pull requests and pushes to `main` run, in dependency order:
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
-   `batch::judged::judged` and `batch::measure::measure`. The trees `io2`
-   and `io2_journal` beside them stay in the library's target and define no
+   `batch::judged::judged` and `batch::measure::measure`. The trees `io2`,
+   `io2_ceiling` and `io2_journal` beside them stay in the library's target and define no
    `unit_test!`. The baseline executor lays the files of `io2` alone over
    the start tree of the kind `io2`. A module that a command module declares above its own
    `unit_test!` takes the tree's macro, so its tests build in `cell_unit`

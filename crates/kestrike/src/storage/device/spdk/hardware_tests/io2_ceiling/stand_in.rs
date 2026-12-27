@@ -55,7 +55,7 @@ impl StandIn {
         device: "block",
     };
 
-    /// The stand-in's text, a shell script that takes the tools' words. `fio-run` writes the job text, the recorded output and a receipt of what it was handed. `fio` ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines otherwise.
+    /// The stand-in's text, a shell script that takes the tools' words. `fio-run` writes the job text, the recorded output and a receipt of what it was handed. `fio` ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines with their changed 90th percentile otherwise.
     fn script(self, dir: &Path) -> String {
         let dir = dir.to_str().expect("a path in UTF-8");
         let dir = dir.replace('\'', r"'\''");

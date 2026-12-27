@@ -30,11 +30,11 @@ Ahead of fio-run the entry cell-unstopped is written in the state directory with
 command that is given this directory and binds the volume is refused in this boot. The run removes it where it read
 the exit of fio-run as 0, and at a cut that it knows started no tool: one ahead of the tools' runner, or the
 runner's refusal of a late start. At every other end the entry stays, an error of the runner ahead of its start of
-fio-run among them. It stays as well where this command is killed, which prints no RECORD, and where its install
+fio-run among them. It can stay as well where this command is killed ahead of its RECORD, and where its install
 failed and could not be undone, which the refusal says.
-An entry that stands says that a fio can still write the volume: a kill of the tools at the limit ends no fio. A
-reboot of the host lifts the entry. Remove it by hand only where RECORD offers that under unstopped, and as it
-states there. The cell's pass that empties a state directory removes it too: run no such pass while a fio of the run
+Take an entry that stands as the sign that a fio can still write the volume: a kill of the tools at the limit ends
+no fio. A reboot of the host lifts the entry. Remove it by hand only where RECORD offers that under unstopped, and as
+it states there. The cell's pass that empties a state directory removes it too: run no such pass while a fio of the run
 can live. unstopped also states a mark that could not be written again, behind which this command keeps its lock and
 writes the mark until it stands, so leave it running, and a removal that did not complete.
 The run prints one MEASURE line for each id of its measure, with members.warm_install_run, and RECORD. A time stands

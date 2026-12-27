@@ -5630,7 +5630,10 @@ const LAID: [&str; 1] = ["storage/device/spdk/hardware_tests/io2"];
 
 /// `LIBRARY_BESIDE` lists the directories below `crates/kestrike/src` beside the trees of `cell_unit` whose
 /// tests build in the library's target.
-const LIBRARY_BESIDE: [&str; 1] = ["storage/device/spdk/hardware_tests/io2_journal"];
+const LIBRARY_BESIDE: [&str; 2] = [
+    "storage/device/spdk/hardware_tests/io2_ceiling",
+    "storage/device/spdk/hardware_tests/io2_journal",
+];
 
 /// [`laid_roots`] uses each directory list's paired string as the diagnostic suffix for that list.
 const LAID_TREES: [(&[&str], &str); 2] = [

@@ -8593,6 +8593,7 @@ fn a_root_macro_of_cell_unit_in_a_file_of_the_io2_trees_is_a_problem() {
         ("io2/mod.rs", "cell_unit_test", LAID),
         ("io2/measure.rs", "command_unit_test", LAID),
         ("io2/cell_form.start.rs", "command_unit_test", LAID),
+        ("io2_ceiling/driver.rs", "cell_unit_test", BESIDE),
         ("io2_journal/mod.rs", "cell_unit_test", BESIDE),
         ("io2_journal/ops_tests.rs", "cell_unit_test", BESIDE),
     ];

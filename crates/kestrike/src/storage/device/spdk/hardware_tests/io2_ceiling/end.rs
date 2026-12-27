@@ -1,6 +1,6 @@
 //! A run under the cell's mark of an unproven stop, and its end.
 //!
-//! - MARKED-WRITER: the mark stands in the locked directory from ahead of `fio-run` until the end of the volume's writer is proven, so a command given this state directory binds no volume that fio can still write.
+//! - MARKED-WRITER: the mark stands in the locked directory from ahead of `fio-run` until the end of the volume's writer is proven, so a command given this state directory binds no volume that fio can still write. Where the mark cannot be written again at an unproven end, the run keeps its owner lock until it stands.
 //! - LINES-ONLY-WHOLE: a run prints its lines only where both tools held, the limit did not pass, every row has its figure and the mark left.
 
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ pub(super) struct Stated<'s> {
     pub(super) load_start: Option<String>,
 }
 
-/// What becomes of the mark behind the two tool runs: `Ok(None)` where it left, `Ok(Some(_))` with what `RECORD` states of one that stays, and `Err` where its removal at a proven end did not complete, so the entry may or may not stand.
+/// What becomes of the mark behind the two tool runs: `Ok(None)` where it left, `Ok(Some(_))` with what `RECORD` states of one that stays or could not be written again, and `Err` where its removal at a proven end did not complete, so the entry may or may not stand.
 type Lift<'l> = &'l dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>;
 
 /// Whether the end of the run's writer is proven by what the two tool runs left.
