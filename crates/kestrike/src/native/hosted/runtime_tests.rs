@@ -4792,7 +4792,7 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_
                 times: Vec::new(),
             },
             format!(
-                "the stage Thread refused: the operating system gave no polling thread: {no_thread}; the release ran to its end"
+                "the stage Thread refused: the operating system refused the polling thread: {no_thread}; the release ran to its end"
             ),
         ),
     ];
@@ -4816,6 +4816,33 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_
         })
         .unzip();
     assert_eq!(read, held);
+}
+
+/// A start whose polling thread cannot block its three write signals prints the line of a refused polling thread: the thread's stage, the cause in the words that hold for a creation the operating system refused and for a block it refused alike, with the kind the start gives it, and a release that ran to its end. The refusal is the start's own, through the seam `UNBLOCKED`.
+///
+/// The case rejects a line that says the operating system gave no polling thread, which is false of a thread that ran and was refused its block, and a line that leaves out the kind.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_block_of_the_write_signals_reads_as_a_refused_polling_thread() {
+    let scene = Scripted::new();
+    UNBLOCKED.set(true);
+    let refused = match scene.start(config(), None, None) {
+        Err(refused) => refused,
+        other => panic!(
+            "a thread that cannot block the three refuses its start: {:?}",
+            other.map(drop)
+        ),
+    };
+    let kind = std::io::ErrorKind::Other;
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the stage Thread refused: the operating system refused the polling thread: {kind}; the release ran to its end"
+        )
+    );
 }
 
 /// A stop's report prints how its release ended, in the words a refused stage's line ends with: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, one held behind the undo, and a release that ran to its end under a report that holds no outcome.

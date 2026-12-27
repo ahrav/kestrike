@@ -141,7 +141,7 @@ impl fmt::Display for StageRefusal {
         write!(f, "the stage {:?} refused: ", self.stage)?;
         match &self.cause {
             Failure::Spawn(kind) => {
-                write!(f, "the operating system gave no polling thread: {kind}")
+                write!(f, "the operating system refused the polling thread: {kind}")
             }
             Failure::Dataplane(error) => write!(f, "{error:?}"),
             Failure::Budget(exceeded) => short_of(f, "the client's memory", exceeded),
