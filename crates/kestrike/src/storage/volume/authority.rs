@@ -159,6 +159,7 @@ pub struct ServingAuthority {
     /// admits no checkpoint unit and no suffix work.
     pub(super) layout: Option<Layout>,
     pub(super) label: crate::storage::recovery::Labeled,
+    pub(super) store_label: crate::storage::recovery::StoreLabel,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
@@ -483,6 +484,7 @@ impl ServingAuthority {
             warm: None,
             layout: None,
             label: crate::storage::recovery::Labeled::Shared,
+            store_label: crate::storage::recovery::StoreLabel::Unstated,
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
@@ -565,6 +567,13 @@ impl ServingAuthority {
 
     pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
         self.label
+    }
+
+    pub(crate) fn store_labeled(self, store_label: crate::storage::recovery::StoreLabel) -> Self {
+        Self {
+            store_label,
+            ..self
+        }
     }
 
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
