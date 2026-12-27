@@ -147,8 +147,9 @@ fn a_panic_after_a_marks_unlink_leaves_the_name_vacant_and_the_mark_uncounted() 
             String::new(),
             format!(
                 "host-stop-controller: refused: panic: a planted sync fault before roles.json \
-                 stood; {} is removed; nothing written\n",
-                case.evidence.join("injection").display()
+                 stood; {} is removed{}\n",
+                case.evidence.join("injection").display(),
+                super::spent_clause(&case)
             )
         )
     );

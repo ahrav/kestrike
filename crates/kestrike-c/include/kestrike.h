@@ -50,9 +50,11 @@
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
  * signals bind every write of the library to the error stream but the line
  * of a refused load and the
- * notices written through the hold, whose thread first blocks both: the
- * notice of a start that holds, and the notice of a containment, which the
- * hosted client writes where the port's stop stays unproven, where the
+ * notices written through the hold, whose thread first blocks both, and
+ * SIGTTOU with them, so that a notice of a process in the background of a
+ * terminal that has TOSTOP set goes to that terminal and stops no thread:
+ * the notice of a start that holds, and the notice of a containment, which
+ * the hosted client writes where the port's stop stays unproven, where the
  * teardown passes its deadline, and where a recovery of the port in place
  * passes its own. The first line of a containment's notice speaks of a stop
  * in each of the three, and the notice can come while the runtime serves: it
@@ -342,6 +344,12 @@ extern "C" {
  * frames the request sends, and the library tells no key from the
  * principal's credential, which has the same length: the credential is
  * never passed as a key.
+ *
+ * The first eight bytes of a key choose the one coverage page of its shard
+ * that holds the intervals of the key's invalidates, and a page that fills
+ * refuses every put of its keys from then on. A caller forms a key as a
+ * hash of its own name for the object, which spreads its keys over the
+ * pages.
  */
 #define KESTRIKE_OBJECT_KEY_LEN 32
 
@@ -810,10 +818,13 @@ uint32_t kestrike_version(void);
  * function may still reach memory: no stop of its port is proven, and the
  * clear of its bus mastering did not read back; custody stays held until
  * the host is contained`, in the same words where no clear was made. The
- * attempt is skipped where that thread cannot first block the two signals
- * such a write can raise whose default action would end the process there,
- * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
- * second attempt. The same attempt writes a second line behind the first,
+ * attempt is skipped where that thread cannot first block the three
+ * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
+ * action would end the process there, and SIGTTOU, whose default action
+ * would stop it where the line goes to a terminal that has TOSTOP set and
+ * the process runs in that terminal's background. A stream that does not
+ * take the line gets no second attempt. The same attempt writes a second
+ * line behind the first,
  * `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends
  * this custody, and none of them proves the device contained`. Ahead of the
  * attempt, and where the attempt is skipped, the thread sets the action of
@@ -1002,6 +1013,18 @@ typedef struct kestrike_lend_result {
  * time to live in milliseconds and is not zero. `intended_us` is the
  * caller's own instant, carried to the completion unread, and `deadline_us`
  * an instant on the runtime's clock behind the call.
+ *
+ * `version` is the cache version of the bytes: the number the caller's
+ * source gives the state of the object that the bytes were read from,
+ * taken in one snapshot with them. The caller counts a key's versions from
+ * 1 and raises the number with each change of the object. The owner holds
+ * a put's version against the intervals of the key's invalidates and
+ * compares it with no stored object: a put the owner publishes replaces
+ * the key's object whatever version that object carries, a higher one
+ * among them. A late put of bytes read earlier therefore replaces newer
+ * ones and ends KESTRIKE_OUTCOME_PUBLISHED. An invalidate alone keeps a
+ * version out, and a caller counts on it from that invalidate's
+ * KESTRIKE_OUTCOME_ACKNOWLEDGED on, as kestrike_invalidate states.
  */
 typedef struct kestrike_put {
 	const uint8_t *key;
@@ -1012,6 +1035,39 @@ typedef struct kestrike_put {
 	uint32_t body_len;
 	uint32_t ttl_ms;
 } kestrike_put;
+
+/*
+ * Each row pairs a completion's wire `status` number with its engine name.
+ *
+ *    1  Missing
+ *    2  Expired
+ *    3  Contended
+ *    4  LeasePressure
+ *    5  ObjectPressure
+ *    6  ReceivePressure
+ *    7  RequestPressure
+ *    8  RetransmissionPressure
+ *    9  StoragePressure
+ *   10  ReadOpsPressure
+ *   11  TooLarge
+ *   12  ClockUnavailable
+ *   13  Closed
+ *   14  DeviceError
+ *   15  Short
+ *   16  IntegrityError
+ *   17  TimedOut
+ *   18  Cancelled
+ *   19  OwnerUnavailable
+ *   20  SessionMismatch
+ *   21  ConflictingRequest
+ *   22  CounterExhausted
+ *   23  InvalidRequest
+ *   24  UnknownOutcome
+ *   25  InProgress
+ *   26  PermissionDenied
+ *   27  AttemptExhausted
+ *   28  ConflictingData
+ */
 
 /*
  * One request's completion: its one answer.
@@ -1114,6 +1170,19 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * Submits an invalidate of the cache versions `low` through `high` of the
  * object under the KESTRIKE_OBJECT_KEY_LEN bytes at `key`. A null `key` is
  * refused.
+ *
+ * An invalidate the owner newly holds removes the key's object whatever
+ * version it carries and fences the interval: the owner refuses each later
+ * put of the key at a version from `low` through `high`, and at version 0,
+ * and such a put ends KESTRIKE_OUTCOME_FAILED with wire status 3 where the
+ * refusal decides it ahead of its deadline. KESTRIKE_OUTCOME_ACKNOWLEDGED
+ * is the one outcome that shows the owner applied the invalidate, and an
+ * acknowledged interval stays fenced behind a restart of the owner and
+ * behind a takeover. A fenced interval stays fenced for good, so a caller
+ * invalidates no version above the one that a change of the object
+ * replaces. An interval whose `high` is UINT64_MAX fences every version
+ * from its `low` up: with a `low` of 0 or 1 it ends the caching of the key
+ * for good.
  */
 int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
 			    uint64_t low, uint64_t high, uint64_t intended_us,
@@ -1192,7 +1261,10 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
  * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome and a cancel of the
  * request wake it; behind a stop whose report holds no outcome, and while a
  * stop does not return, a pending wait lasts to its request's deadline. A
- * caller held to the product's latency polls kestrike_take.
+ * caller held to the product's latency polls kestrike_take up to the
+ * request's deadline, where the take writes the terminal: a get that ends
+ * there is one its own wait ended, which kestrike_cancel tells from a
+ * cancelled one.
  */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 		      kestrike_taken *taken);
@@ -1204,6 +1276,20 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
  * take follows a cancel. It says nothing of the request's effect at the
  * owner: a cancelled put may still publish or have published, and an
  * invalidate that was sent may have applied.
+ *
+ * The client reads silence of the owner from a get whose first frame was
+ * sent and that its own wait ends, at its deadline or at the end of its
+ * fetch ladder, and from a put that a send call was offered a frame of and
+ * that no reply of the owner settled, which ends KESTRIKE_OUTCOME_UNKNOWN
+ * or, at its deadline, KESTRIKE_OUTCOME_EXPIRED, each with zero datagrams
+ * of the owner accepted since its admission. That silence is what opens a
+ * session again behind a restart of the owner in place. A get that a
+ * cancel ends ahead of its wait is left out of that reading, also where a
+ * frame of it was sent. A program that cancels every get ahead of its wait
+ * can therefore stay on the session of the owner that left, for as long as
+ * it cancels so: its later gets draw no answer and its invalidates end
+ * KESTRIKE_OUTCOME_EXPIRED. A caller gives each get the deadline it is
+ * willing to wait and lets the get end there.
  */
 int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 			uint32_t *ended);
