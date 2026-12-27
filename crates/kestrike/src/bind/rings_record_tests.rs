@@ -717,14 +717,24 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
 /// end, shows a slot that may be cut, so it reads as unread on either
 /// kind of kernel and as no root: behind the space that follows a slot's
 /// colon, behind a `/` that begins its text, and inside the kernel's mark
-/// behind that `/`. The scan hands over the name of the whole slot ahead
+/// behind that `/`. A text with no `/`, as a kernel through Linux 6.13
+/// prints a name, is cut as well where no line feed ends it: inside the
+/// namespace's name, behind that name whole, and behind a carriage return
+/// that follows it. The scan hands over the name of the whole slot ahead
 /// of the cut one and no other. A slot of one component under a root is
 /// held to the carry as any last component is: one of [`CARRY`] bytes is
 /// handed over, and one a byte longer is passed over with no name, and
 /// the record reads whole either way.
 #[test]
 fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
-    for cut in ["    1: ", "    1: /", "    1: /\\040(del"] {
+    for cut in [
+        "    1: ",
+        "    1: /",
+        "    1: /\\040(del",
+        "    1: nvme1n",
+        "    1: nvme1n1",
+        "    1: nvme1n1\r",
+    ] {
         let record = format!("UserFiles:\t2\n    0: a\n{cut}");
         for release in RELEASES {
             assert_eq!(
