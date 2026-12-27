@@ -103,6 +103,7 @@ struct Row {
     /// With `owing` set, each turn of a tenure's duties owes a publication when `capture_due` returns
     /// `Some(true)`.
     owing: bool,
+    young: bool,
 }
 
 impl Row {
@@ -118,6 +119,7 @@ impl Row {
             moving: None,
             long_lived: false,
             owing: true,
+            young: false,
         }
     }
 }
@@ -185,7 +187,7 @@ pub(super) struct Tenured {
 
 pub(super) fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
     Tenured {
-        ends: serving.owner.certified().unwrap_or_default(),
+        ends: serving.raised(),
         ..reported(serving, outcome)
     }
 }
@@ -583,7 +585,7 @@ fn successor(
         tenured
     } else {
         let tenured = loaded(d, outcome);
-        let opened = d.open_certifying(&world.records, &tenured.ends);
+        let opened = d.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         tenured
     };
@@ -644,7 +646,7 @@ fn run(row: Row) -> Shown {
                 step: RESERVED,
                 ..suffix_bounds()
             };
-            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &seen.ends);
+            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds);
             assert!(opened, "premise: C's suffix opens");
             seen
         };
@@ -652,6 +654,7 @@ fn run(row: Row) -> Shown {
             assert!(c.fill(world, *n), "premise: C publishes fill {n}");
         }
         match &mut own {
+            Some(_) if row.young => {}
             Some(duties) => flushed(world, c, duties),
             None => {
                 c.capture_pass();
@@ -1045,6 +1048,9 @@ fn installs_no_fill_of_the_interval(acts: &'static [Act]) {
 
 #[test]
 fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recovery_reads_none() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "C's suffix refuses fill 10 at the reservation it recorded before any slot returned",
+    );
     const ACTS: [Act; 5] = [F9, Act::Seal, F10, Act::Seal, F11];
     let (name, shown) = seen(Row::of(&ACTS));
     assert_eq!(
@@ -1384,7 +1390,7 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
             &shown.history
         ),
         (
-            "clocked: 118 turns, exit Some(Deposed)",
+            "clocked: 129 turns, exit Some(Deposed)",
             (0, 1, 1),
             (Vec::new(), Vec::new()),
             &vec![9],
@@ -1392,6 +1398,36 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
         ),
         "the start C's time ceiling asks waits for a record view, that view ends C, and the recovery loads D's \
 checkpoint and serves what D served: {name}"
+    );
+}
+
+fn young_owner() -> Row {
+    Row {
+        young: true,
+        ..idle_owner()
+    }
+}
+
+#[test]
+fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_writes_no_slot_unit()
+{
+    let (name, shown) = seen(young_owner());
+    assert_eq!(
+        (shown.known, shown.named.map(|named| named.0)),
+        (Some(1), Some(0)),
+        "premise: C published once into slot 1, and D into slot 0, the lowest slot C's set holds free: {name}"
+    );
+    assert_eq!(
+        (
+            shown.acts[1].ends_with("exit Some(Deposed)"),
+            shown.changed,
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        (true, (0, 1, 1), (Vec::new(), Vec::new()), &vec![9], &Ok(4)),
+        "the start C's first time ceiling behind its publication asks waits for a record view, that view ends \
+         C, and the recovery loads D's checkpoint and serves what D served: {name}"
     );
 }
 

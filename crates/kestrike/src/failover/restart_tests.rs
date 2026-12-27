@@ -139,6 +139,23 @@ pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 
+pub(crate) fn rename(store: &Shared, named: Option<Shard>) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Write};
+    let key = Key::Volume(volume_id());
+    let held = store.0.borrow().current(&key).cloned().unwrap();
+    let renamed = VolumeRecord {
+        shard: named,
+        ..VolumeRecord::decode(&held.value).unwrap()
+    };
+    let write = Write::Exact {
+        expect: held.version,
+        value: renamed.encode(),
+    };
+    let written = store.clone().write(&key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
 pub(crate) fn restart() -> Restart<'static> {
     restart_of(shard(), restart_holder())
 }
@@ -210,6 +227,24 @@ pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> Shar
         checkpoint: later
             .checkpoint
             .map(|named| NamedCheckpoint { units, ..named }),
+        ..later
+    }
+}
+
+pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let later = named_later_at(record, slot);
+    let named = later.checkpoint.expect("the record names a checkpoint");
+    let start = end - 16;
+    let suffix = Suffix {
+        session: named.session,
+        start,
+        certified: end,
+        end,
+    };
+    ShardRecord {
+        cut: start,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
         ..later
     }
 }
@@ -569,6 +604,14 @@ fn step_one_rows() -> Vec<Case> {
                 0,
                 Check::Volume(Trigger::VolumeState),
             )
+        },
+        Case {
+            volume: VolumeRecord {
+                shard: None,
+                ..volume_record()
+            },
+            flip: Flip::None,
+            ..case("the volume record names no shard", 0, Check::Deposed)
         },
         Case {
             shard: ShardRecord {
@@ -1339,15 +1382,22 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());
-    let mut restarting = client(&store);
+    let log = MemLog::default();
+    let mark = || log.held().shard_mark(shard()).map(|(_, value)| value);
+    let mut restarting = Client::open(store.clone(), log.clone()).unwrap();
     assert_eq!(
         crate::host::recover::role(&mut restarting, shard(), &restart_holder()),
         Ok(crate::host::Role::Restart),
         "premise: the role read of the owned record at E > 0 selects the restart"
     );
+    let generation = shard_record(4).generation.get();
+    assert_eq!(
+        mark(),
+        Some((generation, 4)),
+        "premise: the role read left its mark in the client's log"
+    );
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
-        generation: crate::net::ownership::ShardGeneration::new(record.generation.get() + 1)
-            .unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(generation + 1).unwrap(),
         attempts: 0,
         ..record
     });
@@ -1372,6 +1422,11 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
     assert!(
         !restarting.withdrawn(),
         "the raised record stands above the mark the role read left"
+    );
+    assert_eq!(
+        mark(),
+        Some((generation + 1, 0)),
+        "the restart's read raised the mark in the client's log to the raised record"
     );
     assert_eq!(shard_now(&store), raised, "no store write");
     assert_eq!(

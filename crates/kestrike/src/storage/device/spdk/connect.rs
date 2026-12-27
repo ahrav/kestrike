@@ -171,6 +171,10 @@ impl FreshAdmission {
         self.authority.mapped()
     }
 
+    pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
+        self.authority.pair()
+    }
+
     #[cfg(test)]
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }
@@ -604,12 +608,13 @@ const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop tim
 /// attempts to write them before the notice.
 ///
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
-/// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
-/// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
-/// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
-/// refused write leaves pending is never delivered. A thread whose mask call fails skips the notice. A notice
-/// standard error
-/// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
+/// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
+/// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
+/// would end the process and the custody with it, and a notice written from a background group to a terminal
+/// that stops such writers would stop the process. The block stays on the thread, which parks for good, so a
+/// signal that a refused write leaves pending is never delivered. A thread whose mask call fails skips the
+/// notice. A notice standard error refuses is dropped: an unwind out of here would end the process with the
+/// custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
     let blocked = write_signals_blocked();
     crate::net::serving::ignore_terminal_signals();

@@ -190,6 +190,10 @@ pub(super) fn proc_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
+pub fn within(directory: &File) -> PathBuf {
+    proc_path(directory).join(".")
+}
+
 fn linkat(file: &File, directory: &File, name: &OsStr) -> io::Result<()> {
     let source = CString::new(proc_path(file).into_os_string().into_vec())?;
     let name = CString::new(name.as_bytes())?;

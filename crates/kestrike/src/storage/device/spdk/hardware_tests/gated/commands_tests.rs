@@ -242,7 +242,11 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     });
     unhooked();
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
-    assert!(held.killed.get(), "the kill's request reached the owner");
+    assert!(
+        held.killed.get(),
+        "the kill's request did not reach the owner in flight: the tenure ended {tenured:?} and the client's \
+         fill {filled:?}"
+    );
     let shard = super::owner_tests::shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
@@ -4096,6 +4100,21 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
             true,
             true,
         ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": 1}),
+            true,
+            true,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": null}),
+            true,
+            false,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": -1}),
+            false,
+            false,
+        ),
         (serde_json::json!({}), false, false),
         (
             serde_json::json!({"cause": "another", "turn_us": 1}),
@@ -4349,11 +4368,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         owner.contains("Given::read(&instant::crash_words(var))")
             && owner.contains("(records, &crash)")
     );
-    let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
+    let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
         "Given::read(&instant::crash_words(var))",
-        "Cased(binder, crash)",
+        "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
         "behind_launch(exit, exercise, &crash)",
@@ -4535,6 +4554,36 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
+}
+
+#[test]
+fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_the_limit() {
+    use super::hold::Armed;
+    use super::instant::Instant;
+    let default = 1_000_000;
+    for point in Instant::POINTS {
+        let slot = point.name().starts_with("checkpoint");
+        let ceiling = super::commands::ceiling(Armed::Pointed(point), 160);
+        let expected = if slot { 10_000_000_000 } else { default };
+        assert_eq!(ceiling, expected, "{}", point.name());
+        let later = super::commands::ceiling(Armed::Later(point, 1), 160);
+        assert_eq!(later, default, "{}: a later tenure", point.name());
+    }
+    let plain = super::commands::ceiling(Armed::First(Instant::SegmentWrite), 160);
+    assert_eq!(
+        (plain, super::commands::ceiling(Armed::Nothing, 160)),
+        (default, default)
+    );
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let passed = "ceiling_ns: ceiling(armed, base.limit_s),";
+    let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
+    assert_eq!(
+        counts,
+        [1, 1, 0],
+        "the start's tenure hands the owner its arming's ceiling"
+    );
 }
 
 #[test]

@@ -239,7 +239,7 @@ pub(in super::super) fn restart() {
     let behind = start_behind(
         || {
             let recorded = recorded_pair(&lock, &host)?;
-            enrolled(recorded.record().clone(), limits)
+            enrolled(recorded, limits)
         },
         || started(&mappings),
     );

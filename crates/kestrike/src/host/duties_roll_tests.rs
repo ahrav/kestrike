@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use super::capture::{Pass, nanos};
 use super::capture_tests::{CaptureDuties, shard_record};
@@ -13,15 +14,16 @@ use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
 use crate::host::Exit;
-use crate::host::serve::loop_tests::staged_over;
+use crate::host::serve::loop_tests::{TestOwner, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::net::PeerId;
-use crate::storage::NextStart;
 use crate::storage::checkpoint::{PlacementRefusal, ReserveRefusal, StageRefusal};
+use crate::storage::device::sim::Media;
 use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
+use crate::storage::{FillPublishError, InvalidateError, LoadedEnds, NextStart};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -826,6 +828,7 @@ fn roll_beside_a_queued_result_left(
         let storage = stage.storage;
         let (mut raised, mut held, mut left, mut resumed) = (false, 0_u32, false, false);
         let (mut before, mut started_at) = (None, None::<u64>);
+        let mut first = None;
         let mut left_serving = None;
         let (served, _) = stage.serve_until(
             |rounds, turn, _| {
@@ -865,6 +868,7 @@ fn roll_beside_a_queued_result_left(
                 let exit = duties.turn(owner, now);
                 if duties.roll_active() {
                     started_at.get_or_insert(now);
+                    first = first.or(STARTED.with(Cell::get));
                 }
                 let report = owner.authority_report();
                 if raised && left_serving.is_none() && report.state != State::Serving {
@@ -930,16 +934,16 @@ fn roll_beside_a_queued_result_left(
         if held == 0 {
             fail("the roll never held stage 1 beside the queued result".into());
         }
-        (served.exit, left_serving)
+        (served.exit, left_serving, first, resumed)
     });
-    let (exit, left_serving) = exit;
+    let (exit, left_serving, first, resumed) = exit;
     let started = STARTED.with(Cell::get);
     let last = ExitKind::Roll {
-        publish: publish && opens != Opens::AfterTheResume,
+        publish: publish && !resumed,
     };
-    if started != Some(last) {
+    if (first, started) != (Some(ExitKind::Roll { publish }), Some(last)) {
         fail(format!(
-            "the roll last started as {started:?}; a start behind a resume takes the first start's publication"
+            "the first roll started as {first:?}, the last as {started:?}"
         ));
     }
     if outcome.get() != Some(UploadOutcome::Published) {
@@ -1035,6 +1039,291 @@ fn control_a_roll_that_withdraws_at_the_deadline_abandons_the_queued_result() {
     }
 }
 
+/// The outcome of a capture pass that outlasts the deadline of the roll that started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LatePass {
+    /// The pass publishes below the log's bound. The record keeps the tenure's suffix.
+    Published,
+    /// The log stands at its bound when the roll starts. The pass's Publish cuts at the bound and drops the
+    /// tenure's suffix from the record.
+    PublishedAtTheBound,
+    StandingAtTheBound,
+    /// The store leaves the pass's `Publish` unanswered and uncommitted.
+    Unpublished,
+    /// A restart request starts the first planned exit's pass.
+    Requested,
+}
+
+type Filled = Result<(), FillPublishError>;
+type Removed = Result<bool, InvalidateError>;
+
+/// The observations of one tenure whose first planned exit runs under [`LATE_CAP_US`].
+struct RolledLate {
+    capture_named_at_start: Option<u32>,
+    /// The kind of each planned exit, in start order.
+    kinds: Vec<ExitKind>,
+    /// The first resume's reason and whether a pass was running that turn.
+    resumed: Option<(Resume, bool)>,
+    stages_from_first_exit: BTreeSet<(u32, u32)>,
+    /// The outcomes of the FILL and the INVALIDATE between the first resume and the next planned exit's start.
+    /// `Ok(true)` is an INVALIDATE that removed its object.
+    window: (Option<Filled>, Option<Removed>),
+    /// Whether the stored record held a suffix of the tenure when the last roll started.
+    suffixed: bool,
+    above: Vec<u64>,
+    exit: Exit,
+}
+
+/// The first roll's capture pass starts before this deadline and outlasts it.
+const LATE_CAP_US: u64 = 10 * crate::host::serve::loop_tests::ROUND_US;
+
+fn invalidated(owner: &mut TestOwner<'_>, n: u8) -> Removed {
+    let mut budget = crate::storage::WorkBudget::new(1 << 20);
+    let removal = owner.invalidate(&crate::storage::warm_sim::object_key(n), 4, &mut budget);
+    removal.map(|removal| removal.removed.is_some())
+}
+
+/// The tenure fills object `keys[0]` and invalidates object `keys[1]`, then starts its first planned exit under
+/// [`LATE_CAP_US`]: a restart request for [`LatePass::Requested`], and a roll otherwise. After the first resume
+/// and before the next planned exit, the tenure fills object `keys[2]` and then invalidates object `keys[3]`.
+/// `late` sets the outcome of the first exit's pass.
+fn late_tenure(
+    late: LatePass,
+    volume: (Shared, Media),
+    held: &mut Held,
+    keys: [u8; 4],
+) -> (RolledLate, (Shared, Media)) {
+    use super::capture_tests::Unanswered;
+    use super::step_tests::{Churn, STEP_US, fill, step_duties_on, tick_fills, versioned};
+    use super::transfer_tests::{key, sealed};
+    use crate::failover::planned::Kind;
+    use crate::failover::takeover::tests::designate;
+
+    let start = shard_record(&volume.0);
+    assert!(start.standby.is_some(), "the fixture names a standby");
+    let standby = start.standby;
+    designate(&volume.0, None);
+    reset();
+    let (exit, (kinds, resumed, stages, window, suffixed, above), volume) =
+        staged_over(volume, |mut stage| {
+            let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
+            let armed = std::rc::Rc::clone(&store.armed);
+            let short = Deadline::new(LATE_CAP_US).unwrap();
+            let mut duties =
+                step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US).rolling(short, 0);
+            if late == LatePass::Requested {
+                duties = duties.requesting(key(), short);
+            }
+            let (storage, shared) = (stage.storage, stage.store.clone());
+            let (mut churn, mut filling, mut earlier) = (Churn::new(), None, 0_u8);
+            let (mut kinds, mut resumed) = (Vec::new(), None);
+            let mut stages = BTreeSet::new();
+            let (mut filled, mut removed, mut suffixed) = (None, None, false);
+            let mut above = Vec::new();
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    tick_fills(storage, now);
+                    let opened = duties.open() == super::Open::Opened;
+                    match earlier {
+                        _ if !opened => {}
+                        0 => {
+                            let object = versioned(keys[0], 1);
+                            if let Some(filled) =
+                                fill(owner, storage, &mut filling, (keys[0], &object))
+                            {
+                                assert_eq!(filled, Ok(()), "the FILL ahead of the roll");
+                                held.insert(keys[0], object);
+                                earlier = 1;
+                            }
+                        }
+                        1 => {
+                            assert_eq!(invalidated(owner, keys[1]), Ok(true));
+                            held.remove(&keys[1]);
+                            earlier = 2;
+                        }
+                        2 if matches!(
+                            late,
+                            LatePass::PublishedAtTheBound | LatePass::StandingAtTheBound
+                        ) =>
+                        {
+                            churn.step(owner, storage, now);
+                            let ends = storage.with_suffix(|log| (log.head(), log.bound()));
+                            let full = matches!(ends, Ok((head, bound)) if head == bound);
+                            earlier += u8::from(churn.refusing >= 4 && full);
+                        }
+                        2 | 3 => {
+                            designate(&shared, standby);
+                            match late {
+                                LatePass::Requested => {
+                                    duties.deliver(&sealed(
+                                        &shard_record(&shared),
+                                        Kind::Restart,
+                                        1,
+                                    ));
+                                }
+                                _ => duties.roll_due = true,
+                            }
+                            earlier = 4;
+                        }
+                        _ => {}
+                    }
+                    if resumed.is_some() && kinds.len() == 1 {
+                        let object = versioned(keys[2], 2);
+                        if filled.is_none() {
+                            filled = fill(owner, storage, &mut filling, (keys[2], &object));
+                            if filled == Some(Ok(())) {
+                                held.insert(keys[2], object);
+                            }
+                        } else if removed.is_none() {
+                            removed = Some(invalidated(owner, keys[3]));
+                            if removed == Some(Ok(true)) {
+                                held.remove(&keys[3]);
+                            }
+                        }
+                        let pass = &duties.capture.as_ref().unwrap().pass;
+                        let proving = matches!(pass, Pass::Proving { .. });
+                        armed.set(late == LatePass::Unpublished && proving);
+                    }
+                    let head = storage.with_suffix(|log| log.head()).ok();
+                    let ahead = head.map(|head| head.saturating_sub(shard_record(&shared).cut));
+                    let exit = duties.turn(owner, now);
+                    if starts() as usize > kinds.len() {
+                        kinds.extend(started_kind());
+                        above.extend(ahead);
+                        let (record, session) = (shard_record(&shared), owner.tenure().get());
+                        let mut suffixes = record.ancestry.as_slice().iter();
+                        suffixed = suffixes.any(|suffix| suffix.session == session);
+                    }
+                    let pass = &duties.capture.as_ref().unwrap().pass;
+                    if let Pass::Writing {
+                        counter, staged, ..
+                    }
+                    | Pass::Proving { counter, staged } = pass
+                        && !kinds.is_empty()
+                    {
+                        stages.insert((*counter, staged.slot()));
+                    }
+                    let running = !matches!(pass, Pass::Idle);
+                    if resumed.is_none() {
+                        resumed = resumed_reason().map(|reason| (reason, running));
+                    }
+                    duties.roll_due |= resumed.is_some();
+                    exit
+                },
+            );
+            let volume = (stage.store.clone(), stage.media.clone());
+            let seen = (kinds, resumed, stages, (filled, removed), suffixed, above);
+            (served.exit, seen, volume)
+        });
+    let rolled = RolledLate {
+        capture_named_at_start: start.checkpoint.map(|named| named.capture),
+        kinds,
+        resumed,
+        stages_from_first_exit: stages,
+        window,
+        suffixed,
+        above,
+        exit,
+    };
+    (rolled, volume)
+}
+
+/// Returns [`late_tenure`]'s observations and the next tenure's check of every key against the acknowledged
+/// changes.
+fn rolled_behind_a_late_pass(late: LatePass) -> (RolledLate, Result<(), String>) {
+    use crate::host::serve::tests::warm_volume_holding;
+    crate::host::serve::tests::inline(|| {
+        let beyond = 2 * super::step_tests::wide().margin + 1;
+        let mut volume = match late {
+            LatePass::PublishedAtTheBound => {
+                let (store, media, _) =
+                    warm_volume_holding((0, beyond), false, |replace, _| vec![replace]);
+                (store, media)
+            }
+            _ => warm_volume_certified(0),
+        };
+        let (mut held, mut keys) = (warm_objects(), [5, 1, 6, 2]);
+        if late == LatePass::Unpublished {
+            (_, volume) = late_tenure(LatePass::Published, volume, &mut held, keys);
+            keys = [7, 3, 8, 4];
+        }
+        let (rolled, volume) = late_tenure(late, volume, &mut held, keys);
+        let (mut choices, mut reached) = (Choices::of(7), Reached::default());
+        let next = cycle(volume, &mut held, &mut choices, &mut reached).map(drop);
+        (rolled, next)
+    })
+}
+
+/// After a roll ends at its deadline, the next roll takes the earlier pass's checkpoint when the record names it.
+/// The tenure then starts one pass and holds one stage slot, and the next tenure serves each change that this
+/// tenure acknowledged.
+#[test]
+fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try() {
+    use FillPublishError::History as Unfilled;
+    use InvalidateError::History as Kept;
+    let [captures, takes] = [true, false].map(|publish| ExitKind::Roll { publish });
+    let margin = super::step_tests::wide().margin;
+    let late_resume = Some((Resume::Deadline, true));
+    let (taken, kept) = (Some(Ok(())), Some(Ok(true)));
+    for late in [
+        LatePass::Published,
+        LatePass::PublishedAtTheBound,
+        LatePass::StandingAtTheBound,
+        LatePass::Unpublished,
+        LatePass::Requested,
+    ] {
+        let (rolled, next) = rolled_behind_a_late_pass(late);
+        let (kinds, resumed, passes, window, suffixed) = match late {
+            LatePass::Published => (vec![captures, takes], late_resume, 1, (taken, kept), true),
+            LatePass::PublishedAtTheBound => {
+                let refused = (Some(Err(Unfilled)), Some(Err(Kept)));
+                (vec![captures, takes], late_resume, 1, refused, false)
+            }
+            LatePass::StandingAtTheBound => (vec![takes], None, 0, (None, None), true),
+            LatePass::Unpublished => {
+                let kinds = vec![captures, captures, takes];
+                (kinds, late_resume, 2, (taken, kept), true)
+            }
+            LatePass::Requested => {
+                let kinds = vec![ExitKind::Restart, takes];
+                (kinds, late_resume, 1, (taken, kept), true)
+            }
+        };
+        assert_eq!(rolled.resumed, resumed, "{late:?}: the first resume");
+        assert_eq!(rolled.kinds, kinds, "{late:?}: the rolls");
+        let stages = rolled.stages_from_first_exit.len();
+        assert_eq!(stages, passes, "{late:?}: the passes, a slot each");
+        assert_eq!(rolled.window, window, "{late:?}: the window");
+        assert_eq!(rolled.suffixed, suffixed, "{late:?}: the record's suffix");
+        assert_eq!(rolled.exit, Exit::Rerun(crate::host::Rerun::Planned));
+        assert_eq!(next, Ok(()), "{late:?}: the next tenure");
+        let above = rolled.above.as_slice();
+        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= 2 * margin);
+        match late {
+            LatePass::PublishedAtTheBound => assert!(
+                !stands(0) && above.get(1) == Some(&0),
+                "the publication the suffix asked lies beyond twice the margin of {margin}, and the roll's own \
+                 cuts at the bound: {above:?}"
+            ),
+            LatePass::StandingAtTheBound => assert!(
+                (1..=margin + 1).contains(&above[0]),
+                "the publication the suffix asked cuts at most the margin of {margin} below a capacity one \
+                 block below the bound: {above:?}"
+            ),
+            LatePass::Requested => assert!(
+                stands(1) && above[1] > 0,
+                "the roll starts the window's changes above the cut of the request's pass: {above:?}"
+            ),
+            LatePass::Published | LatePass::Unpublished => {}
+        }
+        if late == LatePass::Unpublished {
+            let late_pass = rolled.stages_from_first_exit.first().map(|stage| stage.0);
+            assert_eq!(rolled.capture_named_at_start, late_pass, "the premise");
+        }
+    }
+}
+
 /// A certify the store refuses as unavailable resumes the tenure in place: admission reopens, `E` and the sessions
 /// are unchanged, and the due roll starts again and ends the tenure.
 #[test]
@@ -1066,6 +1355,12 @@ fn a_certify_lost_to_a_store_outage_resumes_in_place_and_the_roll_runs_again() {
     });
     assert!(resumed.get(), "the outage resumed the roll");
     assert_eq!(RESUMED.with(Cell::get), Some(Resume::Store));
+    let again = Some(ExitKind::Roll { publish: false });
+    assert_eq!(
+        started_kind(),
+        again,
+        "the roll behind the outage takes the publication of the first try's pass: no change follows its cut"
+    );
     assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Planned));
 }
 
@@ -1677,7 +1972,9 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 
                 // A log that stayed closed since its open, with every predecessor suffix certified, rolls over a
                 // record that holds no suffix of the tenure and not over one that holds its own suffix.
-                let ends = std::mem::take(&mut duties.ends);
+                let tenure = (owner.tenure().shard(), owner.tenure().get());
+                let none = LoadedEnds::assumed(tenure, viewed.active, &[]);
+                let ends = duties.ends.replace(none);
                 duties.open_again = true;
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
@@ -1791,7 +2088,9 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                         "{reach:?}: at the least period's end"
                     );
 
-                    let ends = std::mem::take(&mut duties.ends);
+                    let tenure = (owner.tenure().shard(), owner.tenure().get());
+                    let none = LoadedEnds::assumed(tenure, closed.active, &[]);
+                    let ends = duties.ends.replace(none);
                     duties.open_again = true;
                     roll.viewed = Some(closed);
                     assert!(
@@ -2068,8 +2367,8 @@ const PINNED: [&str; 3] = [
     "rolling: seed 7 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
      placement 1; early 0; fills 16; removals 17; checks 36; identity 4593002f91fa6782",
     "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 24; removals 20; checks 36; identity abc7eb42bd1db7e1",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 40; removals 37; checks 72",
+     placement 1; early 0; fills 23; removals 21; checks 36; identity 1f63e7a9a7697501",
+    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 39; removals 38; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required

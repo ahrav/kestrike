@@ -67,7 +67,7 @@ fn stream(
         }
         if roll_tests::starts() as usize > started.len() {
             started.extend(roll_tests::started_kind());
-            round.device.set(device_rounds_from_first_exit);
+            round.pace.set(device_rounds_from_first_exit);
         }
         let resumed = roll_tests::resumes() > 0;
         let stream_ended =
