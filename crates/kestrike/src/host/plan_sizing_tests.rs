@@ -546,6 +546,58 @@ fn the_sizing_page_states_the_plan_s_figures() {
         four * 100 / wanted + 1
     ));
 
+    let pool = arena.pool(crate::storage::PoolKind::Maintenance);
+    let nvme = crate::storage::AttachShape::expected_grant(crate::bind::DeviceKind::Nvme);
+    let (long, short, unit) = (u64::from(pool.buffer_len), u64::from(nvme), IO_UNIT as u64);
+    let share = plan.storage.volume().recovery.io;
+    assert_eq!(
+        (pool.count, share.interval, share.owners),
+        (2, 1_000_000, 1)
+    );
+    page.states(&format!(
+        "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \
+         on an NVMe device, two outstanding at the most, under a recovery share of {} MiB a second",
+        grouped(long),
+        grouped(short),
+        share.bytes >> 20
+    ));
+    let burst = long + share.bytes / 64;
+    assert_eq!(burst / long, 5);
+    page.states(&format!(
+        "On an EBS volume the share admits a first burst of {} bytes, five commands.",
+        grouped(burst)
+    ));
+    let read = |objects: u64| {
+        let units = crate::failover::records::slot_units(objects);
+        let ahead = long / unit - crate::failover::records::FIRST_SLOT_UNIT;
+        let (bytes, commands) = (units * unit, 1 + (units - ahead).div_ceil(long / unit));
+        (bytes, commands, (bytes - burst) * 1_000 / share.bytes)
+    };
+    let most = u64::from(sized(volumes[0].0, keys[0], 4096).layout.entries);
+    let ((small, few, soon), (large, many, late)) = (read(131_072), read(most));
+    assert_eq!((few, soon, many, late), (51, 175, 700, 2_712));
+    page.states(&format!(
+        "so a checkpoint of 131,072 objects is {} bytes in {few} commands, which the share admits in 0.18 \
+         s, and one of {} objects, the most a plan admits, is {} bytes in {many} commands, which it admits \
+         in 2.7 s.",
+        grouped(small),
+        grouped(most),
+        grouped(large)
+    ));
+    assert_eq!(long * 1_000_000 / share.bytes, 3_906);
+    page.states(&format!(
+        "One command at a time keeps up with it on a device that answers {} bytes inside 3.9 ms, and two \
+         inside 7.8 ms.",
+        grouped(long)
+    ));
+    assert_eq!((delta * unit).div_ceil(long), 17);
+    page.states(&format!(
+        "The delta blocks add at most {} bytes in 17 commands of the same kind",
+        grouped(delta * unit)
+    ));
+    assert_eq!((long / unit, short / unit), (64, 32));
+    page.states("up to one command's units, 64 on an EBS volume and 32 on an NVMe device");
+
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
