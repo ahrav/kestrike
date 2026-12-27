@@ -36,10 +36,11 @@ use crate::storage::{
 /// for a shape with no record back 6 slots at that concurrency.
 pub(super) const RECORD: &str = r#"{"read_ops":16,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":16,"metadata_commands":1}"#;
 
-/// The time behind one pass's start at which the next one comes due. A start that is due waits for the running pass and
-/// for the lane, and a publication that the journal owes makes one due sooner. The ceiling spaces the starts and not
-/// the Publishes: the record view, which comes due every 50 ms, reads the newest named checkpoint, and two Publishes
-/// between two views leave the first one unreported.
+/// The time behind one pass's start at which the next one comes due, which in this tree asks a change since the
+/// tenure's last published pass as well. A start that is due waits for the running pass and for the lane, and a
+/// publication that the journal owes makes one due sooner. The ceiling spaces the starts and not the Publishes: the
+/// record view, which comes due every 50 ms, reads the newest named checkpoint, and two Publishes between two views
+/// leave the first one unreported.
 const TIME_CEILING_NS: u64 = 100_000_000;
 /// The least time between two unit writes of a pass.
 const PACED_UNIT_NS: u64 = 100_000;
