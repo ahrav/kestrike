@@ -66,7 +66,11 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         version::assert_answer("kestrike-client", &formats, &client(&args), &args);
     }
-    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+    for (words, reason) in [
+        (&["check", "version"][..], "version is no word of this step"),
+        (&["--Version"], STEPS),
+        (&["-v"], STEPS),
+    ] {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         let refused = client(&args);
         assert_eq!(refused.status.code(), Some(2), "{words:?}");
@@ -80,12 +84,10 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
             stderr.contains("\n       kestrike-client --version\n"),
             "{words:?}: {stderr}"
         );
-        assert!(
-            stderr.ends_with(
-                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
-            ),
-            "{words:?}: {stderr}"
+        let closed = format!(
+            "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\nkestrike-client: refused with 2: {reason}\n"
         );
+        assert!(stderr.ends_with(&closed), "{words:?}: {stderr}");
     }
     // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
     let root = scratch("version");
@@ -133,6 +135,9 @@ fn scratch(name: &str) -> PathBuf {
 const A: &str = "0f8fad5b-d9cb-469f-a165-70867728950a";
 const B: &str = "0f8fad5b-d9cb-469f-a165-70867728950b";
 const C: &str = "0f8fad5b-d9cb-469f-a165-70867728950c";
+
+/// The reason of a first word that names no step, as the program's two lines of it hold it.
+const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
 
 /// This process's user.
 fn user() -> u32 {
@@ -619,6 +624,12 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "{line:?}: {stderr}"
         );
         assert!(output.stdout.is_empty(), "{line:?}");
+        // The reason of the first line stands again in the last, behind the usage.
+        let reason = stderr.lines().next();
+        let reason = reason.and_then(|first| first.strip_prefix("kestrike-client: "));
+        let reason = reason.unwrap_or_else(|| panic!("{line:?}: {stderr}"));
+        let closed = format!("command\nkestrike-client: refused with 2: {reason}\n");
+        assert!(stderr.ends_with(&closed), "{line:?}: {stderr}");
         assert_eq!(entries(&dir), ["end", "ready"], "{line:?}");
         assert_eq!(files(&dir), stood, "{line:?}");
     }
@@ -648,6 +659,10 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
                 "kestrike-client: {name} does not take \"{value}\"\nusage: kestrike-client serve|start-fail"
             );
             assert!(stderr.starts_with(&named), "{row}");
+            let closed = format!(
+                "command\nkestrike-client: refused with 2: {name} does not take \"{value}\"\n"
+            );
+            assert!(stderr.ends_with(&closed), "{row}");
             assert!(output.stdout.is_empty(), "{row}");
             assert_eq!(entries(&dir), ["end", "ready"], "{row}");
             assert_eq!(files(&dir), stood, "{row}");
