@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 170 |
+| Revision | 171 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1323,7 +1323,8 @@ read untrusted more than a second ago. A reader that was opened earlier can go o
 of a daemon that stopped behind it, or the file of a path that was removed behind it, and its wait runs on
 between two requests; a reader opened now does none of the three. A kept reader also answers from that
 snapshot, for the same second, on a turn whose reads of the segment tear or fall short
-(`Reader::read`, module `storage::portable`), where a reader opened on that turn reads untrusted: the check
+(`Reader::read`, module `storage::portable`), where a reader opened on that turn reads untrusted, and, on
+AArch64, on a turn within 100 ms of its last sample, with no read of the segment: the check
 takes the kept reader's answer, and the next start's own reader meets the segment as it then stands.
 
 A refusal holds the restart and the tenure serves on. For a requested restart the owner's entry reads
@@ -1412,7 +1413,12 @@ the stage unread, the acts are these, in this order:
     serving owner's is refused under its own values, which this run did not take: each of them is a line of
     the configuration like any other, as the `load` row states.
 - A requested restart that resumed with a healthy store (`resumed-store`), or a wave that halted
-  `resumed-twice`: compare the next start's configuration with the
+  `resumed-twice`: read the `attempts:` and `generation:` lines of the shard's record first. At an attempt
+  counter of 2,147,483,646 (`ATTEMPTS_MAX`), or at a generation of 4,294,967,295, the record has no room for the
+  restart's bump and that is the cause: leave the owner's process running, end a
+  retry that halted the gate by
+  [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7 with no rollback, and
+  escalate to `{escalation_owner}` with the record. Below both, compare the next start's configuration with the
   serving configuration line by line. A rollback needs a differing line that evidence other than the probe
   shows refused: a line whose two values a row of the stage table below names as refused, or the stage where
   a deployment reads it. For such a line, put it back, end the retry that halted the gate by
