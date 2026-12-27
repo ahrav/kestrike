@@ -861,6 +861,11 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
 /// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
+    const ID: &str = "native::dataplane_tests::only_a_current_inventory_with_an_eni_attaches";
+    super::bringup_tests::also_under_a_refused_temporary_directory(ID, attached_by_inventory);
+}
+
+fn attached_by_inventory() {
     let (host, root) = host();
     // The scratch host is the test user's own: its root grants group and others nothing, and it is an entry of the checked scratch base, so no other user can rename the root or a directory on the path to it. No other user can replace the identity files a start is checked against.
     let mode = std::fs::metadata(&root).unwrap().mode();
