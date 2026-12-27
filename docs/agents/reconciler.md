@@ -1178,20 +1178,24 @@ A tick makes at most 16 second sends (`RESENDS_A_TICK` in
 reads, the restart read and the lookups among them. Behind the sixteenth,
 a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
-of 1,000 shards. Their time has a bound of its own. The loop charges each
-second send with its own time, the run's clock read ahead of that send
-and behind it, and tests the sum ahead of each second send, in every read
-of the tick: the census, the shards' records, the lookups, the count of
-unnamed volumes, the restart read and the disk sweep. A lost read that
+of 1,000 shards. Their time has a bound of its own. The loop tests the sum
+of that time ahead of each second send, in every read of the tick: the
+census, the shards' records, the lookups, the count of unnamed volumes,
+the restart read and the disk sweep. A second send that the store answers adds
+its own time to the sum, the run's clock read ahead of that send and
+behind it, and nothing of the first send, so a first send that ran to its
+deadline takes no second send from a later read. A read that is lost at
+its second send as well adds the time of both its sends. A lost read that
 finds the sum at half of `tick_us` or more fails at its first send
 (`Resends` in `crates/kestrike/src/storage/store/client.rs`,
 `ZoneLoop::resending` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`). Where each lost read
-runs to its deadline of 1 s at both sends, a tick of 10 s makes five
-second sends: they start with 0 s to 4 s of second sends behind them, and
-the sixth lost read finds 5 s, where the count alone allowed 16 s. The
-bound holds the second sends' own time: a first send, an answered read
-and a listing leave the sum as it is, so a tick whose first sends alone
+runs to its deadline of 1 s at both sends, a tick of 10 s makes three
+second sends, since the third such read brings the sum to 6 s, where the
+count alone allowed 16 s. Where six reads lose their first send at that
+deadline and each second send answers at once, the tick makes six second
+sends and the sum stays at 0 s. An answered read and a listing leave the
+sum as it is, so a tick whose first sends alone
 run long still runs over, and a run that gives no reading of its clock is
 bound by the count alone.
 The second sends run inside the tick: its duration, its overrun line and

@@ -39,6 +39,7 @@ struct Script {
     sends: Vec<Key>,
     took_us: u64,
     timed: BTreeMap<Key, u64>,
+    lost_us: Option<u64>,
     spent_us: u64,
     later: Option<(Key, usize, Fault)>,
 }
@@ -63,13 +64,15 @@ impl Store for Scripted {
                 .take_if(|later| due(later))
                 .map(|(.., fault)| fault);
             script.sends.push(*key);
-            let took_us = script.timed.get(key).copied().unwrap_or(script.took_us);
-            script.spent_us += took_us;
             let next = script.next.get_mut(key).and_then(VecDeque::pop_front);
             let every = (script.every.as_ref()).filter(|(admits, _)| admits(key));
-            later
+            let fault = later
                 .or(next)
-                .or_else(|| every.map(|(_, fault)| fault.clone()))
+                .or_else(|| every.map(|(_, fault)| fault.clone()));
+            let took_us = script.timed.get(key).copied().unwrap_or(script.took_us);
+            let lost_us = script.lost_us.filter(|_| fault.is_some());
+            script.spent_us += lost_us.unwrap_or(took_us);
+            fault
         };
         match fault {
             Some(fault) => Dynamo(Faulting(fault)).read_cause(key),
@@ -406,16 +409,11 @@ fn the_second_sends_of_a_tick_end_once_their_shards_reads_have_taken_half_a_tick
     assert!((0..SHARDS as usize).all(|at| failed(&observation, at) == Some(UNAVAILABLE)));
     assert_eq!(
         sends(&script),
-        lost_tick(1..=SHARDS, 5),
-        "each second send takes 1 s: those of shards 1 to 5 start with 0 s to 4 s of second sends behind them, and \
-         shard 6's read finds 5 s, half of a tick of 10 s"
+        lost_tick(1..=SHARDS, 3),
+        "each of shards 1 to 3 takes 2 s with its second send, and the third brings their sum to 6 s of a tick of 10 s"
     );
-    assert_eq!(zone.resent(), 5);
-    assert_eq!(
-        script.borrow().spent_us,
-        26 * S,
-        "the census, twenty first sends and five second sends, 1 s each"
-    );
+    assert_eq!(zone.resent(), 3);
+    assert_eq!(script.borrow().spent_us, 24 * S);
     drop(sources);
 
     let mut fixture = Fixture::new(2, SHARDS);
@@ -508,16 +506,16 @@ fn the_second_sends_of_the_lookups_of_unnamed_volumes_end_once_they_have_taken_h
         let observation = zone.observe(directory, &mut sources, START);
         assert_eq!(
             sends(&script),
-            slow_tick(&lookups, 5),
-            "erring {erring}: the second sends of the first five lookups start with 0 s to 4 s of second sends \
-             behind them, and the sixth lookup finds 5 s, half of a tick of 10 s; a loop that tests the sum \
-             between its passes alone sends all eight twice"
+            slow_tick(&lookups, 3),
+            "erring {erring}: each of the first three lookups takes 2 s with its second send, and the third \
+             brings their sum to 6 s of a tick of 10 s; a loop that tests the sum between its passes alone sends \
+             all eight twice"
         );
-        assert_eq!(zone.resent(), 5, "erring {erring}");
+        assert_eq!(zone.resent(), 3, "erring {erring}");
         assert_eq!(
             script.borrow().spent_us,
-            13 * S,
-            "erring {erring}: eight first sends and five second sends, 1 s each"
+            11 * S,
+            "erring {erring}: eight first sends and three second sends, 1 s each"
         );
         assert!(!observation.complete.store, "erring {erring}");
     }
@@ -538,16 +536,15 @@ fn the_second_sends_of_the_restart_pass_end_once_they_have_taken_half_a_tick() {
     assert!(survey.observation().complete.store);
     assert_eq!(
         sends(&script),
-        slow_tick(&due, 5),
-        "the second sends of the pass's first five reads start with 0 s to 4 s of second sends behind them, and \
-         the sixth read finds 5 s, half of a tick of 10 s; a loop that tests the sum ahead of the pass alone sends \
-         all eight twice"
+        slow_tick(&due, 3),
+        "each of the pass's first three reads takes 2 s with its second send, and the third brings their sum to \
+         6 s of a tick of 10 s; a loop that tests the sum ahead of the pass alone sends all eight twice"
     );
-    assert_eq!(zone.resent(), 5);
+    assert_eq!(zone.resent(), 3);
     assert_eq!(
         script.borrow().spent_us,
-        13 * S,
-        "eight first sends and five second sends, 1 s each"
+        11 * S,
+        "eight first sends and three second sends, 1 s each"
     );
 }
 
@@ -579,16 +576,46 @@ fn the_second_sends_of_the_disk_sweep_end_once_they_have_taken_half_a_tick() {
     assert!(survey.observation().complete.store);
     assert_eq!(
         sends(&script),
-        slow_tick(&disks, 5),
-        "the second sends of the sweep's first five reads start with 0 s to 4 s of second sends behind them, and \
-         the sixth read finds 5 s, half of a tick of 10 s; a loop that tests the sum outside the sweep alone \
-         sends all eight twice"
+        slow_tick(&disks, 3),
+        "each of the sweep's first three reads takes 2 s with its second send, and the third brings their sum to \
+         6 s of a tick of 10 s; a loop that tests the sum outside the sweep alone sends all eight twice"
     );
-    assert_eq!(zone.resent(), 5);
+    assert_eq!(zone.resent(), 3);
     assert_eq!(
         script.borrow().spent_us,
-        13 * S,
-        "eight first sends and five second sends, 1 s each"
+        11 * S,
+        "eight first sends and three second sends, 1 s each"
+    );
+}
+
+#[test]
+fn a_first_send_lost_at_its_deadline_leaves_the_sum_where_its_second_send_answers() {
+    const SHARDS: u32 = 6;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        zone.resent(),
+        6,
+        "each first send runs to its deadline of 1 s and each second send answers at once, so the sum stays at \
+         0 s; a loop that adds the first send's second finds half of a tick of 10 s behind five such reads and \
+         sends the sixth once"
+    );
+    assert!((0..SHARDS as usize).all(|at| failed(&observation, at).is_none()));
+    assert!(observation.complete.store);
+    assert_eq!(
+        script.borrow().spent_us,
+        6 * S,
+        "six lost first sends of 1 s each, and every other send at once"
     );
 }
 

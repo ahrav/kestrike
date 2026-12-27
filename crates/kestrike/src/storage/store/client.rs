@@ -1797,14 +1797,19 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, Unavailable> {
+        let first_us = resends.now_us();
         let mut read = self.store.read_cause(key);
         if read == Err(ReadFailure::Lost) && resends.take() {
             self.tally.add(key, Tallied::Unavailable);
-            let before_us = resends.now_us();
+            let second_us = resends.now_us();
             read = self.store.read_cause(key);
-            // When both clock readings are available, `took_us` accumulates the elapsed time around the second send.
-            if let Some((before_us, after_us)) = before_us.zip(resends.now_us()) {
-                let took_us = after_us.saturating_sub(before_us);
+            // A read lost at both sends adds the time of both to `took_us`; any other second send adds its own.
+            let from_us = match read {
+                Err(ReadFailure::Lost) => first_us,
+                _ => second_us,
+            };
+            if let Some((from_us, after_us)) = from_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(from_us);
                 resends.took_us = resends.took_us.saturating_add(took_us);
             }
         }
