@@ -1240,7 +1240,7 @@ impl Admitted {
             && !resumed(&self.action, observation)
             && !matches!(grade, Grade::Unhealthy(_))
             && record.is_some_and(|read| moved(read) && bumped(read) && standby(read))
-            && !parked_target(&self.action, observation)
+            && serving_target(&self.action, observation)
     }
 
     /// [`Gate::action_halt`] compares the total that `stood` returns with `bounds.progress_us` for an unverified row.
@@ -1845,6 +1845,7 @@ impl Gate {
         });
         match staged {
             Ok(((actions, restored), moves, kept)) => {
+                let presumes = self.seeded.is_none() && self.halt == Some(Reason::Halted);
                 let own = taken.map(|taken| std::mem::replace(self, taken));
                 if !restored.is_empty() || !moves.is_empty() {
                     self.moves.values_mut().for_each(Move::lapse);
@@ -1861,7 +1862,11 @@ impl Gate {
                 }
                 for admitted in &actions[self.actions.len()..] {
                     if target(&admitted.action).is_some() {
-                        self.dispatched.insert(admitted.action.id.bytes());
+                        let id = admitted.action.id.bytes();
+                        match presumes {
+                            true => self.presumed.insert(id),
+                            false => self.dispatched.insert(id),
+                        };
                     }
                 }
                 let abandoned = |(held, staged): (&Admitted, &Admitted)| {
@@ -2924,9 +2929,13 @@ impl Gate {
         let owned: Vec<bool> = (self.actions.iter())
             .map(|admitted| self.sent_to_owner(&admitted.action))
             .collect();
+        let sent: Vec<bool> = (self.actions.iter())
+            .map(|admitted| self.counted_sent(admitted.action.id))
+            .collect();
         let mut verified = Vec::new();
         let mut against = false;
-        for ((admitted, backed), owned) in self.actions.iter_mut().zip(backed).zip(owned) {
+        let rows = self.actions.iter_mut().zip(backed).zip(owned).zip(sent);
+        for (((admitted, backed), owned), sent) in rows {
             if !admitted.action.saved && named_ahead(&admitted.action, observation) {
                 admitted.action.saved = true;
             }
@@ -2957,7 +2966,8 @@ impl Gate {
                 let by_lineage = matches!(read.latched, Latched::Shown(shown) if shown.recovered || shown.labeled);
                 let waits = by_lineage
                     && shown == Grade::Inconclusive
-                    && admitted.clean()
+                    && read.clean()
+                    && sent
                     && parked_target(&admitted.action, observation);
                 if waits {
                     admitted.latched = read.latched;
@@ -3406,12 +3416,12 @@ impl Gate {
         (from, generation, attempts): (Host, ShardGeneration, u32),
         record: &ShardRecord,
     ) -> bool {
-        self.counted_sent(action.id)
-            && action.host == from
+        action.host == from
             && action.shard == (shard, generation, attempts)
             && record.generation == generation
             && record.attempts > attempts
             && target(action) == Some(record.owner)
+            && self.counted_sent(action.id)
     }
 
     fn stepped(
@@ -3508,6 +3518,7 @@ impl Gate {
                     };
                     return (Decision::Refused(reason), None);
                 };
+                let owned = self.sent_to_owner(&self.actions[at].action);
                 let admitted = &mut self.actions[at];
                 if admitted.progress == Progress::Unverified {
                     let ended = admitted.action.id;
@@ -3516,7 +3527,8 @@ impl Gate {
                     let spent = unsent || spent(&admitted.action, observation);
                     admitted.progress = Progress::Abandoned { past: false, spent };
                     out.retain(|action| action.id != ended);
-                    let (action, latched) = (admitted.action, admitted.latched);
+                    let action = admitted.action;
+                    let unproven = admitted.clean() && !admitted.latched.releases();
                     let (shard, generation, attempts) = action.shard;
                     let record = observation.shard(shard).and_then(|fact| fact.record);
                     let moved = record.is_some_and(|record| {
@@ -3524,8 +3536,9 @@ impl Gate {
                             && record.generation == generation
                             && record.attempts > attempts
                     });
-                    if self.presumed.remove(&ended.bytes()) && !latched.releases() && moved {
-                        self.changed = true;
+                    let presumed = self.presumed.remove(&ended.bytes());
+                    if presumed && unproven && (moved || owned) {
+                        self.refute();
                     }
                 }
                 Decision::Accepted
@@ -5449,15 +5462,20 @@ fn handled(mut exits: impl Iterator<Item = ShownExit>) -> bool {
     })
 }
 
+fn target_entry<'a>(action: &Action, observation: &'a Observation<'_>) -> Option<&'a VolumeEntry> {
+    let (shard, generation, _) = action.shard;
+    let to = target(action)?;
+    let named = |record: &&ShardRecord| record.owner == to && record.generation == generation;
+    let record = observation.shard(shard)?.record.filter(named)?;
+    entry_of(observation.report(to)?, record)
+}
+
 fn parked_target(action: &Action, observation: &Observation<'_>) -> bool {
-    let record = observation
-        .shard(action.shard.0)
-        .and_then(|fact| fact.record);
-    let report = target(action).and_then(|host| observation.report(host));
-    let entry = record
-        .zip(report)
-        .and_then(|(record, report)| entry_of(report, record));
-    entry.is_some_and(|entry| !entry.in_service())
+    target_entry(action, observation).is_some_and(|entry| !entry.in_service())
+}
+
+fn serving_target(action: &Action, observation: &Observation<'_>) -> bool {
+    target_entry(action, observation).is_some_and(|entry| entry.in_service())
 }
 
 fn refused(action: &Action, observation: &Observation<'_>) -> bool {

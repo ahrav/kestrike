@@ -451,12 +451,54 @@ fn a_presumed_gate_counts_an_unverified_transfer_of_the_record_it_took_as_sent()
         let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
         assert_eq!(resumed.decisions, [Decision::Accepted], "{name}");
         assert_eq!(gate.halt(), behind, "{name}");
+        if behind != Some(Reason::Takeover) {
+            continue;
+        }
+        for batched in [true, false] {
+            let (mut gate, mut world) = (gate.clone(), world.clone());
+            world.later(1);
+            let abandon = Command::Abandon { id: action.id };
+            let decided = match batched {
+                true => tick(&mut gate, &mut world, vec![abandon, Command::Resume]).decisions,
+                false => {
+                    let ended = tick(&mut gate, &mut world, vec![abandon]).decisions;
+                    world.later(1);
+                    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]).decisions;
+                    [ended, resumed].concat()
+                }
+            };
+            assert_eq!(
+                (decided, gate.halt()),
+                (vec![Decision::Accepted; 2], None),
+                "{name}, batched {batched}: the row's grade raised the takeover, and the abandon of its \
+                 presumed send states it no second time"
+            );
+        }
     }
 }
 
 #[test]
 fn an_abandon_of_a_transfer_that_a_presumed_gate_counted_as_sent_notes_its_target_s_ownership() {
-    for batched in [true, false] {
+    let rows = [
+        ("the record of the gate before it", true, false, true),
+        ("the log alone", false, false, true),
+        (
+            "the record of the gate before it, and the abandon's tick omits the shard",
+            true,
+            true,
+            true,
+        ),
+        (
+            "the record of the gate before it, and host 1 owns still",
+            true,
+            false,
+            false,
+        ),
+        ("the log alone, and host 1 owns still", false, false, false),
+    ];
+    let cases = (rows.into_iter()).flat_map(|row| [true, false].map(|batched| (row, batched)));
+    for ((name, recorded, omitted, moved), batched) in cases {
+        let name = format!("{name}, batched {batched}");
         let mut world = World::new();
         let mut earlier = gate();
         let command = handoff(&world, 1, 7);
@@ -464,14 +506,21 @@ fn an_abandon_of_a_transfer_that_a_presumed_gate_counted_as_sent_notes_its_targe
         let action = admitted.admitted[0];
         let mut gate = Gate::new(bounds());
         gate.presume();
-        let record = earlier.handover();
+        let record = recorded.then(|| earlier.handover());
         let rebuilt = gate.rebuild(earlier.logged(), [], record, world.now_us);
-        assert_eq!(rebuilt, Ok(()), "batched {batched}");
+        assert_eq!(rebuilt, Ok(()), "{name}");
         world.later(1);
         tick(&mut gate, &mut world, Vec::new());
-        take_over(&mut world, 1, 3);
-        world.records.get_mut(&shard(1)).unwrap().standby = None;
-        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        if moved {
+            take_over(&mut world, 1, 3);
+            world.records.get_mut(&shard(1)).unwrap().standby = None;
+            world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        }
+        if omitted {
+            world.later(1);
+            tick(&mut gate, &mut world, Vec::new());
+            world.omitted.push(shard(1));
+        }
         world.later(1);
         let abandon = Command::Abandon { id: action.id };
         let decided = match batched {
@@ -483,11 +532,15 @@ fn an_abandon_of_a_transfer_that_a_presumed_gate_counted_as_sent_notes_its_targe
                 [ended, resumed].concat()
             }
         };
-        assert_eq!(decided, [Decision::Accepted; 2], "batched {batched}");
+        assert_eq!(decided, [Decision::Accepted; 2], "{name}");
+        world.omitted.clear();
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             gate.halt(),
-            Some(Reason::Takeover),
-            "batched {batched}: host 3 owns the shard at the attempt behind the admitted one, and no report shows how"
+            moved.then_some(Reason::Takeover),
+            "{name}: where host 3 owns the shard at the attempt behind the admitted one, no report shows \
+             how, and the abandon of the presumed send leaves the takeover to latch"
         );
     }
 }
