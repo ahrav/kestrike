@@ -112,6 +112,7 @@ struct Plan {
     rebase: bool,
     periodic: bool,
     step: u64,
+    covered: u16,
 }
 
 impl Plan {
@@ -131,6 +132,7 @@ impl Plan {
             rebase: false,
             periodic: false,
             step: 8,
+            covered: 0,
         }
     }
 
@@ -159,6 +161,7 @@ struct Ran {
     turns: u64,
     torn_down: bool,
     warm: bool,
+    risen_writes: usize,
     rose: Option<State>,
     served: Served,
     odd: Vec<String>,
@@ -284,6 +287,7 @@ struct Mutations<'w> {
     here: BTreeSet<u8>,
     ended: bool,
     cover: bool,
+    covered: u16,
     covers: Vec<u8>,
     fills: [u64; 2],
     removals: [u64; 2],
@@ -299,6 +303,7 @@ impl<'w> Mutations<'w> {
             here: BTreeSet::new(),
             ended: false,
             cover: false,
+            covered: 0,
             covers: Vec::new(),
             fills: [0; 2],
             removals: [0; 2],
@@ -333,7 +338,8 @@ impl<'w> Mutations<'w> {
         let keys: Vec<u8> = KEYS.collect();
         if self.target.is_none() {
             let drawn = choices.next(keys.len() as u64) as usize;
-            let free = |n: &u8| Some(*n) != probed && !self.covers.contains(n);
+            let covered = |n: &u8| self.covered & (1 << *n) != 0;
+            let free = |n: &u8| Some(*n) != probed && !self.covers.contains(n) && !covered(n);
             let Some(n) = (0..keys.len())
                 .map(|step| keys[(drawn + step) % keys.len()])
                 .find(free)
@@ -469,8 +475,10 @@ fn tenure(
         let mut left = None;
         let mut mutations = Mutations::new();
         mutations.cover = plan.cover;
+        mutations.covered = plan.covered;
         let control: SimControl = stage.rounds.control.clone();
         let warm = (stage.owner.as_ref()).is_some_and(TestOwner::warm_committed);
+        let risen_writes = control.accepted(Operation::Write);
         let rose = stage.owner.as_ref().map(TestOwner::authority_state);
         let (mut probes, mut marks) = (BTreeMap::new(), Vec::new());
         let mut last = String::new();
@@ -710,6 +718,7 @@ fn tenure(
             turns: turn,
             torn_down: ending.teardown.is_ok(),
             warm,
+            risen_writes,
             rose,
             served,
             odd,
@@ -1438,7 +1447,7 @@ struct Risen {
     after: ShardRecord,
 }
 
-fn rise(volume: &(Shared, Media), registry: &Control, failing: Class) -> Risen {
+fn rise(volume: &(Shared, Media), registry: &Control, failing: Option<Class>) -> Risen {
     struct Unobserved;
     impl Drop for Unobserved {
         fn drop(&mut self) {
@@ -1451,6 +1460,9 @@ fn rise(volume: &(Shared, Media), registry: &Control, failing: Class) -> Risen {
     let counting = Rc::clone(&seen);
     ROUND_START.with(|observer| {
         observer.replace(Some(Box::new(move |_, control| {
+            if failing.is_none() {
+                control.set_read_only();
+            }
             let capture = control.capture();
             let mut seen = counting.borrow_mut();
             for event in &capture.events {
@@ -1466,7 +1478,7 @@ fn rise(volume: &(Shared, Media), registry: &Control, failing: Class) -> Risen {
                 let class = class_of(device.start());
                 *seen.0.entry(class).or_insert(0) += 1;
                 let status = Fault::Status(DeviceStatus::Kernel(-5));
-                if class == failing && control.try_fault(token, status).is_ok() {
+                if Some(class) == failing && control.try_fault(token, status).is_ok() {
                     seen.1 += 1;
                 }
             }
@@ -1503,7 +1515,7 @@ fn rise(volume: &(Shared, Media), registry: &Control, failing: Class) -> Risen {
 fn cold_volume(registry: &Control) -> (Shared, Media) {
     let (store, media, _) = warm_volume_with(true);
     let volume = (store, media);
-    let dropped = rise(&volume, registry, Class::Payload);
+    let dropped = rise(&volume, registry, Some(Class::Payload));
     assert!(
         matches!(dropped.held, Some((_, _, Fallback::Dropped(_)))),
         "{:?}",
@@ -1518,7 +1530,7 @@ fn a_warm_bring_up_behind_failing_journal_writes_reaches_live_with_no_write() {
     let (volume, registry) = (warm_volume_certified(0), own_holds());
     let start = shard_record(&volume.0);
     for incarnation in 1..=2_u32 {
-        let risen = rise(&volume, &registry, Class::Journal);
+        let risen = rise(&volume, &registry, Some(Class::Journal));
         assert_eq!(risen.short, None, "{incarnation}");
         assert_eq!(risen.writes, BTreeMap::new(), "{incarnation}");
         assert_eq!(risen.after.attempts, start.attempts + incarnation);
@@ -1534,23 +1546,32 @@ fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_spends_one_a
     let opens = rise(
         &(copied_store(&volume.0), copied_media(&volume.1)),
         &registry,
-        Class::Journal,
+        Some(Class::Journal),
     );
     assert_eq!(opens.short, None);
     assert_eq!(opens.writes, BTreeMap::from([(Class::Root, 2)]));
-    for incarnation in 1..=2_u32 {
-        let risen = rise(&volume, &registry, Class::Root);
-        assert_eq!(risen.after.attempts, start.attempts + incarnation);
+    let (mut attempts, media) = (start.attempts, volume.1.borrow().clone());
+    for failing in [Some(Class::Root), Some(Class::Root), None] {
+        let risen = rise(&volume, &registry, failing);
+        attempts += 1;
+        let row = format!("failing {failing:?}, attempt {attempts}");
+        assert_eq!(risen.after.attempts, attempts, "{row}");
         let held = Exit::Held {
             recovery: Target::of(&risen.after),
         };
         let short = Some((held, Some(MetadataOutcome::MetadataFailed)));
-        assert_eq!(risen.short, short, "{incarnation}");
-        assert_eq!((risen.failed, risen.writes.len()), (3, 1), "{incarnation}");
+        assert_eq!(risen.short, short, "{row}");
+        assert_eq!(risen.writes, BTreeMap::from([(Class::Root, 3)]), "{row}");
+        let faulted = failing.map_or(0, |_| 3);
+        assert_eq!(risen.failed, faulted, "{row}");
         let rerun = Some(Exit::Rerun(Rerun::Metadata));
         let seen = Some((State::Recovering, rerun, Fallback::Kept));
-        assert_eq!(risen.held, seen, "{incarnation}");
+        assert_eq!(risen.held, seen, "{row}");
     }
+    assert!(
+        *volume.1.borrow() == media,
+        "a refused root write moved a byte of the medium"
+    );
 }
 
 #[test]
@@ -1621,4 +1642,125 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         assert_eq!(keeper.end(&mut core, incarnation, now, held, None), wake);
         now += backoff;
     }
+}
+
+struct ReadOnly;
+
+impl ReadOnly {
+    fn planted() -> Self {
+        ROUND_START.with(|observer| {
+            observer.replace(Some(Box::new(|_, control| control.set_read_only())));
+        });
+        Self
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        ROUND_START.with(|observer| observer.replace(None));
+    }
+}
+
+#[test]
+fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends_no_tenure_on_a_failed_block_at_the_journal_s_bound()
+ {
+    let capturing = Plan {
+        cover: true,
+        rebase: true,
+        ..Plan::of(1_000, false, 3_000)
+    };
+    let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
+        (0_usize, 0_u64, 0_u64, 0_u64);
+    let mut classes = BTreeSet::new();
+    let rows = [false, true]
+        .into_iter()
+        .flat_map(|rolling| (1..=4_u64).map(move |seed| (rolling, seed)));
+    for (rolling, seed) in rows {
+        let mut world = World::seeded(seed);
+        let media = world.volume.1.borrow().clone();
+        let start = shard_record(&world.volume.0);
+        let _refusing = ReadOnly::planted();
+        let settled = match rolling {
+            true => Exit::Rerun(Rerun::Planned),
+            false => Exit::Stopped,
+        };
+        let mut covered = 0_u16;
+        let mut behind: Option<Ran> = None;
+        for incarnation in 1..=5_u32 {
+            let row = format!("rolling {rolling}, seed {seed}, incarnation {incarnation}");
+            let plan = Plan {
+                rolling,
+                covered,
+                ..capturing
+            };
+            let ran = world.run(Identity::owner(), plan);
+            assert_eq!(
+                (ran.warm, ran.rose, ran.risen_writes),
+                (true, Some(State::Serving), 0),
+                "{row}"
+            );
+            assert_eq!((&ran.odd, &ran.marks), (&Vec::new(), &Vec::new()), "{row}");
+            let opened = ran.served_set();
+            let owed = match behind.as_ref() {
+                None => warm_objects(),
+                Some(ended) => {
+                    let (acknowledged, pending) = ended.covers.split_at(ended.covers_acked);
+                    let mut owed = ended.served_set();
+                    owed.retain(|n, bytes| {
+                        let shown = opened.get(n) == Some(&*bytes);
+                        !acknowledged.contains(n) && (shown || !pending.contains(n))
+                    });
+                    owed
+                }
+            };
+            assert_eq!(opened, owed, "{row}");
+            assert_eq!((ran.fills, ran.publications), ([0, 0], 0), "{row}");
+            assert_eq!(ran.after.checkpoint, start.checkpoint, "{row}");
+            assert_eq!(ran.after.attempts, start.attempts + incarnation, "{row}");
+            if incarnation <= 2 {
+                assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{row}");
+                assert_eq!(ran.writes.get(&Class::Journal), Some(&3), "{row}");
+            } else {
+                assert_eq!((&ran.exit, ran.ended_at), (&settled, None), "{row}");
+                assert_eq!(ran.writes.get(&Class::Journal), None, "{row}");
+                assert_eq!(ran.removals, [0, 0], "{row}");
+                assert!(ran.state.contains("roll_due true"), "{row}: {}", ran.state);
+            }
+            if incarnation > 2 && !rolling {
+                assert!(ran.turns > 3_000, "{row}: {}", ran.turns);
+                let tickets = [("handoff-due", 1), ("publication-stuck", 1)];
+                assert_eq!(firing(&ran.entries), tickets, "{row}");
+                let last = ran.entries.last().expect("an entry of the tenure");
+                let due = (last.roll_due, last.publication_due);
+                assert_eq!(due, (Some(true), Some(true)), "{row}");
+                assert_eq!(last.captures.abandoned, Some(2), "{row}");
+                assert!(last.captures.refused > Some(0), "{row}");
+                let stands = (Some(Metadata::Open), Some(Readiness::Live));
+                assert_eq!((last.metadata, last.readiness), stands, "{row}");
+            }
+            let refused = |label: &str| ran.refusals.get(label).copied().unwrap_or(0);
+            refused_fills += refused("live fill write failed");
+            refused_removals += refused("live invalidate History");
+            hits += ran.probed("live restored hit");
+            classes.extend(ran.writes.keys().copied());
+            purges += ran.covers_acked;
+            for n in &ran.covers {
+                covered |= 1 << *n;
+            }
+            behind = Some(ran);
+        }
+        assert!(
+            *world.volume.1.borrow() == media,
+            "rolling {rolling}, seed {seed}: a write moved a byte of the medium"
+        );
+    }
+    assert_eq!(
+        classes,
+        BTreeSet::from([Class::Unit, Class::Journal, Class::Payload])
+    );
+    assert!(
+        purges >= 8 && hits >= 100 && refused_fills >= 1_000 && refused_removals >= 100,
+        "{purges} acknowledged purges, {hits} hits, {refused_fills} refused fills, \
+         {refused_removals} removals refused at the bound"
+    );
 }
