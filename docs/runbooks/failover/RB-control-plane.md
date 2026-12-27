@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1662,15 +1662,30 @@
     as the exit 1 branch runs that read, and then by the start rule above. A start that ends
     with the same words met the limit at its own opens, and no further start follows. A start that runs can
     end the same way at the name service's next silence while the limit stands.
+  - 4 with `No space left on device (os error 28)`, behind the name of a status file, as `status.json:`, or
+    behind ``the file `watermark`: ``: the file system under `{state_dir}` is full. A tick's publish found
+    no room for its staged file, or a start's reload found none: each start's reload replaces the watermark
+    whole, from a new file that it writes first
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)), so a start over a full file system
+    ends on the second form with the `watermark` as the last run left it, also where the run before it ended
+    on the first. The line shows no damage of the directory, and this branch owes none of the reads of the
+    branch below for a line that names the file `watermark`. Read `df -h {state_dir}` and
+    `df -i {state_dir}`, free space outside `{state_dir}`, and move or remove no entry of it, as the `Log`
+    branch above does for that error. Then start, by the start rule above. A start that ends with the same
+    words found the file system still full, and the Deviation holds it. Where nothing outside `{state_dir}`
+    can be freed, issue no start. In either case escalate to `{escalation_owner}` with the line and both
+    readings.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
     the directory the run opened, the `state` of `{config}`. A cause that opens with
-    ``the file `watermark`: `` and then holds an error of the operating system, as
+    ``the file `watermark`: `` and then holds an error of the operating system other than
+    `No space left on device (os error 28)`, as
     `Permission denied (os error 13)`, names the watermark file: the directory's owner and mode stay as they
     stand, and this step holds no repair of the file. Keep the unit stopped, read the entry's mount and link
     count as the `Log` branch above reads them and its owner, mode and type
     (`sudo stat -c '%U %G %a %F' -- {state_dir}/watermark`), and escalate to `{escalation_owner}` with the
     journal's line and the readings. The directory
-    failed a check, or a publish failed: repair the state directory as
+    failed a check, or a publish failed with an error other than
+    `No space left on device (os error 28)`: repair the state directory as
     [the reconciler guide](../../agents/reconciler.md#state-directory) states, then start. A repair of the
     directory's owner or mode, for the line
     `the directory must belong to this process's user and grant no group or other permission` or
