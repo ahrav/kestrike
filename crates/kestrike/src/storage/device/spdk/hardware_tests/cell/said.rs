@@ -1,4 +1,5 @@
-//! Cell commands can defer stderr output on a per-thread basis.
+//! Cell commands can defer stderr output on a per-thread basis. Dropping the [`Deferred`] that opened a thread's
+//! queue writes the queued lines, and so does dropping any [`Deferred`] of that thread during an unwind.
 //!
 //! A libtest harness that runs a selection of cases writes a case's name and its outcome to standard output in
 //! separate writes, and a write of another thread between the two splits that line for a reader of the stream. In
@@ -98,6 +99,8 @@ pub(crate) fn written(line: &dyn std::fmt::Display) {
     let _ = writeln!(err, "{line}").and_then(|()| err.flush());
 }
 
+/// Nested `Deferred` scopes share the outer scope's queue, which holds its lines in memory until the outer scope drops
+/// or a scope drops during an unwind.
 pub(crate) struct Deferred {
     outer: bool,
     _thread: PhantomData<*const ()>,

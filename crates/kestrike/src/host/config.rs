@@ -60,6 +60,9 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
+    /// A directory above the file, or an entry that the resolution of its path reads, fails the rule of
+    /// [`private_state_dir`]: another user than root and the caller's can write or retarget it, it stands on a
+    /// file system of another type than the rule accepts, or it cannot be read. The path is the entry that failed.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,

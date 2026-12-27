@@ -51,7 +51,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |
-| `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start form's writer carries no typed cause |
+| `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the directory sync failed behind a look that found the written file at the record's name or that failed as well | `false`: the start form's writer carries no typed cause |
 | `staged_record` | the record writer's reading of a staging name: the suffix `.tmp` in any ASCII case, past bytes outside ASCII and ahead of trailing periods | the literal suffix `.tmp`, the one staging name the start commit's writer makes |
 | `written` | the record writer's entry point that returns the written file beside the writer's answer behind its rename, so a publication of the cell hands its file back also behind an error that follows the rename | the harness's own writer, which takes the steps of the start commit's `write_kept` in that writer's order and with its mode and returns the written file beside the result of the directory's open and sync behind its rename, so the start form hands its file back behind such an error as well. It creates its staging file exclusively: an entry at the staging name refuses the write as a staging conflict and stays, so a file that an ended write left there refuses each later write of that name until it is removed, as under the head form. It reaches the step `TemporaryUnlink` for the script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that stands at the staging name ahead of the write is not removed. Behind a failure ahead of its rename it unlinks the staging name only while one look reads the file it created there, and behind its rename it unlinks nothing |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
@@ -486,10 +486,12 @@ libtest's crate `test`; that is named `bcmp`, `memcmp`, `__sanitizer_weak_hook_m
 libFuzzer's namespace `fuzzer`, local names, qualified members, thunks and thread-local wrappers included, or of the crate
 `libfuzzer_sys`; or that is of the crate `kestrike` or `kestrike_measure` through a module `tests` or `*_tests`
 other than the library's `storage::device::spdk::hardware_tests` and `storage::volume::warm::cycle_tests`, each
-read from the crate root through modules. It refuses a table that defines no `main` or no
-function of the two crates, where only an `STT_FUNC` row whose section index names an `SHT_PROGBITS` section header
+read from the crate root through modules. It refuses a table that defines no `main`, no
+function of the two crates or no function of them with local binding (`STB_LOCAL`), where only an `STT_FUNC` row whose section index names an `SHT_PROGBITS` section header
 with `SHF_EXECINSTR` counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
-takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
+takes them from the C library. A pass covers the rows of the three kinds alone: code that the compiler inlined has no
+row of its own in the table, and the tool skips the rows of every other type, `STT_OBJECT` and `STT_TLS` among them.
+It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
 bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`, whose last component
 before its hash it reads as the item. It reads a name that opens with `_ZN` as a legacy Rust name only where
 its last component, at the name's end or ahead of such a suffix, is a hash, `h` and 16 hex digits: a `_ZN`
@@ -1493,7 +1495,9 @@ full commit whose recipe ran; the pair file's two rows, the measure copy's SHA-2
 copy's, each ahead of two spaces and the copy's name in `$kind`; the count file's line, the measure copy's
 SHA-256, two spaces and `codegen-units=1`; and in a later build the symbols file's line, the measure copy's
 SHA-256, two spaces and `passed`. Whoever runs a publishing block keeps those lines, byte for
-byte, in a file outside the kind's directory.
+byte, in a file outside the kind's directory. In December 2026 publishing blocks of this recipe built the
+executables of six check runs and of ten closing runs of the kind `ebs`, and the receipts of those blocks are
+kept outside this repository.
 
 Whoever uses a pair (a measured run, the device-tests check of the cell stack) runs these commands first, as
 a command of its own, from the root of a checkout of the commit that holds this file, with `kind` set to the kind's directory, `trees` to the pair's two commits as

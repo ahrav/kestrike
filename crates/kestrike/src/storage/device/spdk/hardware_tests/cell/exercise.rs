@@ -556,9 +556,10 @@ for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
 device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the
-mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
-of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
-mark alone: a start that finds a bound volume and no identity record exits 2.
+mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the
+state directory goes between the two removals: without it a loss of power can bring the entry back with no mark
+beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot
+stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.
 Ahead of a one-link mark's removal, and where no mark stands, start lists the state directory, at most 16384
 entries, and exits 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark, an
 identity that a removal took from cell-identity and did not return, and where that listing fails or holds more
@@ -932,7 +933,7 @@ pub(crate) const START_RESERVE: usize = 64;
 /// staging name.
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`: the ledger, which `check` creates where none
-/// stands.
+/// stands, the report `cell-check.<ordinal>` and that report's staging name.
 pub(crate) const CHECK_RESERVE: usize = 8;
 /// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
 /// ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's
@@ -1950,7 +1951,8 @@ pub(crate) fn resolved(
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
 /// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
-/// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+/// version of its key's `issued` list whose content equals its bytes and keeps version 0 where none does. Where
+/// two issued versions equal the bytes, `judged` returns an error that names the key and both versions.
 #[cfg(test)]
 pub(crate) fn judged(
     scene: &Scene<'_>,
@@ -1964,8 +1966,11 @@ pub(crate) fn judged(
 
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 
-/// `judged_under` is `judged` under `arm`. It returns `UNREAD`, ahead of its first request, for a warm or cold open
-/// of `Composition::Cache` whose checkpoint note is unread.
+/// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
+/// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
+/// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
+/// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
+/// unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,

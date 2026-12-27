@@ -420,7 +420,8 @@ file was not published, the tools binary's recheck behind the judge failed, in a
 head form the state directory's path did not name the locked directory at the judge (the start commit's build
 makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed,
 it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it
-refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last
+refuses), or the record's publication failed (RECORD's unsynced names the first error's kind, WouldBlock where
+the command held no lock to seal under); no MEASURE line. The record's publication and the output follow the last
 reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that
 run ends with exit 0 where no other end of exit 1 stands. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
@@ -442,6 +443,10 @@ rule for the state directory, the device, the device's size, the identity record
 refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its
 cell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record
 leaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.
+Exit 2 also where, behind the admission, the command cannot open the admitted directory or an entry at
+cell-identity, cell-identity.tmp, cell-record or cell-samples in it. By then it has bound nothing, its
+cell-identity stands, and an earlier run's cell-record and cell-samples are removed where that removal did not
+fail. A verdict identity-unsynced of that admission is dropped: the refusal names the unread directory alone.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
@@ -451,10 +456,11 @@ While cell-identity.tmp holds a command's line under a second link, at cell-iden
 cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that run, cycle,
 size and device that reaches the mark is cut as identity-unsynced, until the cell's pass that empties the state
 directory, or the operator on the rig at rest, removes the entry of the mark's device and inode number at one of
-those two names and then the mark. A cell-identity of another device or inode number stays. Where a mappings
-record of this boot stands in the state directory, the operator removes the mark alone and leaves cell-identity:
-a command that finds a bound volume and no identity record refuses the state directory with exit 2. The next
-command that goes on to claim or admit removes a mark with one link.
+those two names and then the mark. A sync of the state directory goes between the two removals: without it a
+loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number
+stays. Where a mappings record of this boot stands in the state directory, the operator removes the mark alone
+and leaves cell-identity: a command that finds a bound volume and no identity record refuses the state directory
+with exit 2. The next command that goes on to claim or admit removes a mark with one link.
 Ahead of that removal, and where no mark stands, the command lists the state directory, at most 16384 entries,
 and refuses it with exit 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark:
 an identity that a removal took from cell-identity and did not return. A listing that fails or holds more

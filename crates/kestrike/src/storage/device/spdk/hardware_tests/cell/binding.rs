@@ -1084,6 +1084,10 @@ fn parsed(text: &str) -> Result<Mappings, MappingsError> {
 const EBS_PCI: &str = "1d0f:8061";
 const NO_VOLUME_ID: &str = "no-volume-id";
 
+/// A format 3 record states no kind, serial or PCI pair for its volume, and the format 4 reader requires all three.
+/// `format_4_of` supplies the kind `ebs`, `EBS_PCI` and the serial of the volume ID, so that reader decides whether
+/// a format 3 record reads whole. A volume line of another form takes the serial `NO_VOLUME_ID`, which `standing`
+/// refuses.
 fn format_4_of(text: &str) -> Option<String> {
     let format = text.lines().find(|line| *line == "format=3")?;
     let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
@@ -1118,6 +1122,10 @@ fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
     }
 }
 
+/// `stop_serial` returns the serial of the mappings record of `state` that reads whole, under any stored boot ID and
+/// instance ID. Where that record holds anything but one `ebs` volume bound from the driver `nvme`, `stop_serial`
+/// returns a refusal. Where no mappings file stands it reads the record at `DISCARD`, and where no record reads
+/// whole it returns `Ok(None)`.
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
     let Some(mappings) = unlocked(state, read_whole)? else {
         return Ok(None);
