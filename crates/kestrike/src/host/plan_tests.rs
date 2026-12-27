@@ -1339,8 +1339,8 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
 }
 
-fn slot_run<'a, D: Disk, T: crate::net::Datagrams<'a>>(
-    duties: &mut Duties<'_, Shared, MemLog, TestPlatform>,
+fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
     now: u64,
 ) -> Option<Exit> {

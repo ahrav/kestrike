@@ -211,11 +211,17 @@ pub(crate) enum SlotPass {
 /// When `duties.possible` is `Set::Here` and the pass is at `Unit::Write(0)` with `retries == 0`,
 /// `give = Some(units)` replaces the staged checkpoint with `units` units for the same slot. Each unit is a copy of
 /// the pass's unit 0 with the copy's zero-based index encoded in its final four bytes in little-endian order.
-pub(crate) fn slot_pass<'a, D: crate::storage::Disk, T: crate::net::Datagrams<'a>>(
-    duties: &mut Duties<'_, Shared, MemLog, TestPlatform>,
+pub(crate) fn slot_pass<'a, S, L, D, T>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
     owner: &crate::net::Owner<'_, 'a, '_, TestPlatform, D, T>,
     give: Option<u32>,
-) -> SlotPass {
+) -> SlotPass
+where
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+    D: crate::storage::Disk,
+    T: crate::net::Datagrams<'a>,
+{
     let here = matches!(duties.possible, super::Set::Here(_));
     let Some(capture) = duties.capture.as_ref() else {
         return SlotPass::Idle;
