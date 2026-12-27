@@ -470,7 +470,7 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
             (parked, vec![data(2), data(3)], (false, 0)),
             true
         ),
-        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at START and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
+        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the first send of the frame that opens the wait, START and then the first new fragment, which here goes out in the poll of the chunk that ends the wait and so at the chunk's time, and with no retry allowed the unanswered receipt ends the request one interval later"
     );
 }
 
@@ -497,7 +497,7 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
             (false, 0),
             true
         ),
-        "a chunk that ends the wait in the microsecond of the answer starts START's receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered START ends the request one interval behind the first chunk"
+        "START's first send starts its receipt interval of 1 ms, here in the poll of the chunk that ends the wait in the microsecond of the answer, and the read's next chunk half an interval later, whose fragments go out in its own poll beside the unacknowledged START, leaves that interval: with no retry allowed the unanswered START ends the request one interval behind its send, which is the first chunk's time here"
     );
 }
 

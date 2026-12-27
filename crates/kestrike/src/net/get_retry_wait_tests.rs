@@ -1,7 +1,8 @@
 //! The request's next retry time from its last progress: `retry_us` doubled once for each
 //! retry since then, up to `RETRY_DOUBLINGS` times. With a retry interval R of 1,000 microseconds and eight
 //! attempts on each end, a request without progress therefore retries after waits of R, 2R, 4R, 8R and 8R, and
-//! the first retry after progress comes one R after that progress.
+//! the first retry after progress comes one R after that progress. On the owner a wait that the first send of
+//! a frame opens counts from that send; the frames of these cases go out at 0.
 //!
 //! The tests read the retry times from behavior. Each run advances a clock in steps of 250 microseconds,
 //! calls the core's `tick` and `poll` at every step as an event loop does, and records the steps at which the
