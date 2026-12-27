@@ -8468,24 +8468,32 @@ fn a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_en
         Check::Lineage(Lineage::Preempt(Failed(None))),
     ];
     for check in checks {
-        let last = refused_final(&records[0], run(8), check);
-        let shape = last.entry.unwrap().held_shape();
         let fresh = [reporting_status(1), reporting_status(2)];
-        let mut agent = synced(&records, &fresh);
-        let inputs = Inputs {
-            statuses: &[last],
-            clock: clock(REPORT_US),
-            ..Inputs::NONE
-        };
-        let out = agent.turn(REPORT_US, inputs);
-        assert_eq!(out.seal_refused, None, "{shape:?}: the report seals");
-        let report = out.report.expect("a report is due");
-        let report = Reader::default().accept(&report, reader_key).unwrap();
-        let mut shapes: Vec<_> = (report.entries.iter())
-            .map(|entry| (entry.shard.get(), entry.held_shape()))
-            .collect();
-        shapes.sort_by_key(|&(shard, _)| shard);
-        assert_eq!(shapes, [(1, shape), (2, None)], "one entry a volume");
+        // The refusal of the fresh row's own run leaves that row beside the latch at the seal; the refusal of a
+        // later run leaves the latch as the volume's only entry at the seal.
+        for (of, kept) in [(fresh[0].run(), true), (run(8), false)] {
+            let last = refused_final(&records[0], of, check.clone());
+            let shape = last.entry.unwrap().held_shape();
+            let mut agent = synced(&records, &fresh);
+            let inputs = Inputs {
+                statuses: &[last],
+                clock: clock(REPORT_US),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(REPORT_US, inputs);
+            let row = (agent.statuses.iter()).find(|row| row.status.volume == records[0].active);
+            let beside = row.is_some_and(|row| row.status.entry.is_some());
+            assert_eq!(beside, kept, "{shape:?}: the row's entry beside the latch");
+            assert_eq!(agent.latched, [last], "{shape:?}");
+            assert_eq!(out.seal_refused, None, "{shape:?}: the report seals");
+            let report = out.report.expect("a report is due");
+            let report = Reader::default().accept(&report, reader_key).unwrap();
+            let mut shapes: Vec<_> = (report.entries.iter())
+                .map(|entry| (entry.shard.get(), entry.held_shape()))
+                .collect();
+            shapes.sort_by_key(|&(shard, _)| shard);
+            assert_eq!(shapes, [(1, shape), (2, None)], "one entry a volume");
+        }
     }
 }
 
