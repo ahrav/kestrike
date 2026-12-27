@@ -9443,7 +9443,11 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
 /// by a name that is not absolute is walked from the working directory: the same link read through it is
 /// refused with the record and reads without it. A link on the way that stands beside the base, in a directory
 /// of the root file system, is no place below the base and refuses nothing, also where a mount below the base
-/// stands at the link's own name: a place of the base's walk under no name of the base joins no judgment.
+/// stands at the link's own name: a place of the base's walk under no name of the base joins no judgment. A link
+/// below the base on that way that is a task's place link refuses every entry, as such a link on an entry's own
+/// way does: a base that is a link to `cwd` in a process's directory of the whole `proc`, itself a link back to
+/// the mount's root, is refused with no mount below the base, and the same text under a name that is no task's
+/// link reads.
 #[test]
 fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entry_below_it() {
     super::fixture::in_own_working_directory(|| {
@@ -9540,6 +9544,26 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
                 host.kernel_text(&boot).as_deref(),
                 Some(BOOT),
                 "a base that is a link to a link beside it, under {rows:?}"
+            );
+        }
+        let task = held.join("4242");
+        fs::create_dir(&task).unwrap();
+        for (name, read) in [("cwd", None), ("kept", Some(BOOT))] {
+            symlink("..", task.join(name)).unwrap();
+            fs::remove_file(&host.proc).unwrap();
+            symlink(task.join(name), &host.proc).unwrap();
+            table(whole);
+            let judged = host.kernel(&boot).map(drop).map_err(|error| error.kind());
+            assert_eq!(
+                judged.err(),
+                read.is_none().then_some(io::ErrorKind::Other),
+                "the judgment of a base that is a link to the link {name} in a process's directory below it"
+            );
+            assert_eq!(
+                host.kernel_text(&boot).as_deref(),
+                read,
+                "a base that is a link to the link {name} in a process's directory below it, under the whole \
+                 proc alone"
             );
         }
     });
