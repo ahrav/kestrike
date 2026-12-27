@@ -135,7 +135,7 @@ use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
@@ -864,7 +864,7 @@ pub(crate) trait Stages<P: Platform> {
     /// The environment's native log of initialization, taken once, where
     /// the stages kept it for their caller in place of its echo to the
     /// native libraries' log stream; `None` where they echoed it there or
-    /// made none.
+    /// made none, and where a sharer of their slot took it first.
     fn native_log(&mut self) -> Option<String> {
         None
     }
@@ -929,25 +929,67 @@ impl Custody {
     }
 }
 
+/// The environment's native log of one start, in the one slot the start's
+/// stages and its caller share: the environment's stage fills the slot,
+/// once a start, and whoever takes the log first has it, so a start's log
+/// goes out once. The slot does not close: a take leaves it empty until
+/// the next fill. The slot's
+/// lock is held for the fill and for the take alone, never across a write
+/// of the log.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KeptLog(Arc<Mutex<Option<String>>>);
+
+impl KeptLog {
+    /// Puts `log` in the slot, in place of what stood there. A nonempty
+    /// log that does not end with a line feed is given one here, where
+    /// the environment's stage fills the slot ahead of the port's attach:
+    /// each line of a kept log ends with its line feed, so a writer of the
+    /// log's lines writes them from the log itself and copies none.
+    pub(crate) fn keep(&self, mut log: String) {
+        if !log.is_empty() && !log.ends_with('\n') {
+            log.push('\n');
+        }
+        *self.slot() = Some(log);
+    }
+
+    /// Takes the log that stands in the slot out of it, so each kept log
+    /// goes to one taker: `None` for a slot that holds none or an empty
+    /// one, as it does behind a take until the next [`keep`](Self::keep).
+    pub(crate) fn take(&self) -> Option<String> {
+        self.slot().take().filter(|log| !log.is_empty())
+    }
+
+    /// The slot as it stands: a thread that unwound while it held the lock
+    /// changed nothing a reader misreads.
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The process's native calls, over the running host's sysfs.
 #[derive(Debug, Default)]
 pub(crate) struct Native {
     /// `Some` for a start that keeps the environment's native log to
-    /// itself: the environment's stage puts the log here and echoes none of
-    /// it to the native libraries' log stream.
-    log: Option<String>,
+    /// itself: the environment's stage puts the log in this slot and echoes
+    /// none of it to the native libraries' log stream. The slot stays with
+    /// the stages behind a take of the log, so they stay in the form that
+    /// keeps it.
+    log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
 }
 
 impl Native {
     /// The native calls for a start that writes the environment's native
-    /// log itself, behind its release, and takes it through
-    /// [`Stages::native_log`]: its environment stage echoes none of that
-    /// log, so the start's own rule for its lines decides where it stands.
+    /// log itself: its environment stage echoes none of that
+    /// log, so the start's own rule for its lines decides where it stands. The
+    /// log stands in one slot ([`KeptLog`]) and goes to one of two
+    /// takers: the start, which takes it behind its release through
+    /// [`Stages::native_log`], or a supervisor that shares the slot
+    /// ([`kept_log`](Self::kept_log)) and takes it ahead of a park.
     pub(crate) fn keeping_log() -> Self {
         Self {
-            log: Some(String::new()),
+            log: Some(KeptLog::default()),
             ..Self::default()
         }
     }
@@ -957,6 +999,13 @@ impl Native {
     #[cfg(test)]
     pub(crate) fn keeps_log(&self) -> bool {
         self.log.is_some()
+    }
+
+    /// The slot these calls keep the environment's native log in, for a
+    /// caller that shares it with them. Calls that keep no log give a slot
+    /// of the caller's own, which nothing fills.
+    pub(crate) fn kept_log(&self) -> KeptLog {
+        self.log.clone().unwrap_or_default()
     }
 }
 
@@ -987,8 +1036,13 @@ impl<P: Platform> Stages<P> for Native {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
-        let env = Environment::initialize_reserved(config, reservation, self.log.as_mut())?;
-        Ok(env)
+        // The log is kept whatever the initialization returned.
+        let mut kept = self.log.is_some().then(String::new);
+        let env = Environment::initialize_reserved(config, reservation, kept.as_mut());
+        if let (Some(slot), Some(log)) = (&self.log, kept) {
+            slot.keep(log);
+        }
+        env
     }
 
     fn register<'a>(
@@ -1203,7 +1257,7 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn native_log(&mut self) -> Option<String> {
-        self.log.take().filter(|log| !log.is_empty())
+        self.log.as_ref().and_then(KeptLog::take)
     }
 }
 

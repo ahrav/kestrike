@@ -44,6 +44,7 @@ use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 mod boot_mark;
 mod judged_directory;
+mod kept_log;
 mod two_mounts;
 mod unread_causes;
 
@@ -1625,8 +1626,9 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
     run_in_scratch(CONTAINED, DEADLINE, || {
         let state = scratch("contained");
         let (kind, words) = start_of("start-fail", &state, UNROUTED);
-        // The program's own supervisor, which parks the thread that asks it to contain.
-        let parking = super::hosted::native_bench(u32::MAX).supervisor;
+        // The program's own supervisor, which parks the thread that asks it to contain; the scripted stages share no slot with it, so it has no log to write.
+        let unread: Stream = Box::new(std::io::sink());
+        let parking = super::hosted::native_bench(u32::MAX, unread).supervisor;
         let scene = Arc::new(Scene::default());
         let function = Arc::new(OnceLock::new());
         let (told, parked) = mpsc::channel();
@@ -3942,7 +3944,10 @@ impl Client {
             panic!("a start that ends ahead of its first count reads none")
         });
         let swept = Box::new(std::io::sink());
-        let streams = Streams { out, err, swept };
+        let streams = (
+            Streams { out, err, swept },
+            Box::new(std::io::sink()) as Stream,
+        );
         let status = native(self.kind, &self.start, wait, None, &counts, streams);
         super::hosted::HEARD.set(None);
         let heard = heard.borrow().clone();
@@ -4599,9 +4604,11 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
 type Taken = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
 
 /// A stream of a guarded start that keeps what it is written. At the end
-/// line it raises SIGTERM on the writing thread: the guard stands until
-/// that line is written, so the signal sets the stop's flag again and ends
-/// no process.
+/// line it raises SIGTERM on the writing thread. Where that write is made
+/// inside the bound of the start's last lines the guard stands, and the
+/// signal sets the stop's flag again and ends no process; a later write
+/// can find the signal's default action, so a case whose end line can be
+/// late gives its start another output stream ([`fails_over`]).
 struct Kept {
     taken: Taken,
     /// The end record of the start the stream is given to.
@@ -4612,12 +4619,18 @@ impl Kept {
     /// A stream for the start over `state`, with what it will have taken.
     fn over(state: &Path) -> (Stream, Taken) {
         let taken = Taken::default();
-        let end = state.join("end");
+        (Self::beside(&taken, state), taken)
+    }
+
+    /// A second handle of the stream that fills `taken`, for the start
+    /// over `state`: what the program's supervisor holds of the error
+    /// stream beside the start's own handle.
+    fn beside(taken: &Taken, state: &Path) -> Stream {
         let kept = Self {
-            taken: Arc::clone(&taken),
-            end,
+            taken: Arc::clone(taken),
+            end: state.join("end"),
         };
-        (Box::new(kept), taken)
+        Box::new(kept)
     }
 }
 
@@ -4682,6 +4695,47 @@ fn serve_over(
     assert_eq!(scene.contained(), 0);
     assert!(!scene.kept(), "the scripted process ended with its start");
     status
+}
+
+/// A `start-fail` under its guard over fresh scripted stages that `prepare`
+/// scripts, in the state directory `state`, with `err` as its error
+/// stream: its status. The start fails at its stations and releases. Its
+/// output stream takes every line and raises no signal: the helper of the
+/// start's last lines can write the end line behind the end of the start's
+/// guard, as where the error stream ahead of it takes its lines late, and a
+/// stream that raised the stop's signal at that line would then end the
+/// process. The sweep of its locks reported no line. Each caller runs in a
+/// process of its own.
+fn fails_over(
+    state: &Path,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    err: Stream,
+) -> u8 {
+    let unswept = (Vec::new(), Box::new(std::io::sink()) as Stream);
+    fails_behind_a_sweep(state, prepare, err, unswept)
+}
+
+/// [`fails_over`] for a start whose locks' sweep reported `lines`, which
+/// the start writes on `swept`, the stream of its sweep's lines.
+fn fails_behind_a_sweep(
+    state: &Path,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    err: Stream,
+    (lines, swept): (Vec<String>, Stream),
+) -> u8 {
+    let (kind, start) = start_of("start-fail", state, UNROUTED);
+    let locked = Locked {
+        kind,
+        words: &start,
+        credential: &credential(),
+        run: RUN,
+        mappings: &mappings(false),
+        locks: (OwnerLock::acquire(state).unwrap(), None),
+        swept: lines,
+    };
+    let read = reader(scripted(&served_counts()));
+    let out: Stream = Box::new(std::io::sink());
+    hosted_guarded(locked, prepare, &read, None, Streams { out, err, swept })
 }
 
 /// What a guarded start over streams that keep their lines showed.
@@ -5952,7 +6006,8 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
 /// native log for it writes that log on the error stream behind its end
 /// record's publication, line by line and ahead of its own lines, and
 /// writes none of it before: here a `start-fail`, which also says which
-/// stage refused.
+/// stage refused. The case reads nothing of the output stream, which
+/// raises no signal at the end line ([`fails_over`]).
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -5967,21 +6022,10 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
             process.script.probe.set(Some(log));
             Hooks::default()
         };
-        let (kind, start) = start_of("start-fail", &state, UNROUTED);
-        let locked = Locked {
-            kind,
-            words: &start,
-            credential: &credential(),
-            run: RUN,
-            mappings: &mappings(false),
-            locks: (OwnerLock::acquire(&state).unwrap(), None),
-            swept: vec!["the state directory: a line of its sweep".to_owned()],
-        };
-        let read = reader(scripted(&served_counts()));
-        let ((out, _), (err, said)) = (Kept::over(&state), Kept::over(&state));
+        let (err, said) = Kept::over(&state);
         let (swept, reported) = Kept::over(&state);
-        let streams = Streams { out, err, swept };
-        let status = hosted_guarded(locked, prepare, &read, None, streams);
+        let lines = vec!["the state directory: a line of its sweep".to_owned()];
+        let status = fails_behind_a_sweep(&state, prepare, err, (lines, swept));
         assert_eq!(status, 0, "a start that failed at its stations and freed");
         let swept = "kestrike-client: the state directory: a line of its sweep";
         assert_eq!(
@@ -6073,7 +6117,10 @@ fn a_refused_start_gives_both_locks_back_ahead_of_the_lines_of_its_sweeps() {
     });
     let ((out, _), (err, _)) = (Kept::over(&client.state), Kept::over(&client.state));
     let swept = Box::new(std::io::sink());
-    let streams = Streams { out, err, swept };
+    let streams = (
+        Streams { out, err, swept },
+        Box::new(std::io::sink()) as Stream,
+    );
     let status = native(
         client.kind,
         &client.start,
@@ -6102,17 +6149,32 @@ fn a_refused_start_gives_both_locks_back_ahead_of_the_lines_of_its_sweeps() {
 /// keep the environment's native log: `native_stages` makes the value
 /// `native` passes on, and it reads as the kept form, where the plain
 /// form, whose environment stage writes the log to the error stream under
-/// the start's locks, does not.
+/// the start's locks, does not. A take of the kept log leaves the stages
+/// in that form: the log comes out of their slot, and the slot stays.
+///
+/// The case rejects stages that give their slot away with the log, whose
+/// next environment stage would write to the error stream.
 #[test]
 fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log() {
+    let mut stages = native_stages();
     assert!(
-        native_stages().keeps_log(),
+        stages.keeps_log(),
         "a hosted start's native stages keep the environment's native log"
     );
     assert!(
         !Native::default().keeps_log(),
         "the premise: the plain form keeps no log"
     );
+    stages.kept_log().keep("EAL: probe line one\n".to_owned());
+    let taken = Stages::<LinuxPlatform>::native_log(&mut stages);
+    let kept = Some("EAL: probe line one\n");
+    assert_eq!(taken.as_deref(), kept, "the premise: the log was taken");
+    assert!(
+        stages.keeps_log(),
+        "the stages keep the log behind its take"
+    );
+    let again = Stages::<LinuxPlatform>::native_log(&mut stages);
+    assert_eq!(again, None, "the log goes out once");
 }
 
 /// The program's start places its polling thread as the library's start
@@ -6151,7 +6213,8 @@ fn the_program_s_native_bench_binds_its_thread_below_the_limit_ahead_of_the_core
         let limit = u32::try_from(high).expect("a CPU number");
 
         bind(&[low, high]);
-        let mut bench = super::hosted::native_bench(limit);
+        let unread = || Box::new(std::io::sink()) as Stream;
+        let mut bench = super::hosted::native_bench(limit, unread());
         assert_eq!(bench.placed, Ok(()), "a CPU below the limit is allowed");
         assert_eq!(now(), [low], "bound to its one allowed CPU below the limit");
         let core = Stages::<LinuxPlatform>::core(&mut bench.stages);
@@ -6159,7 +6222,8 @@ fn the_program_s_native_bench_binds_its_thread_below_the_limit_ahead_of_the_core
         assert_eq!(read, Some(low), "the core the native stages read");
 
         bind(&[high]);
-        let Err(StartError::Stage(refusal)) = super::hosted::native_bench(limit).placed else {
+        let Err(StartError::Stage(refusal)) = super::hosted::native_bench(limit, unread()).placed
+        else {
             panic!("a thread with no allowed CPU below the limit is refused at a stage");
         };
         let core = Failure::Dataplane(super::bringup::StartError::Core);

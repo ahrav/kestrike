@@ -3674,6 +3674,7 @@
             "failover::zone_loop::tests::successor::an_owner_s_second_return_keeps_the_bound_of_the_standby_s_silence",
             "failover::zone_loop::tests::successor::a_lost_owner_s_live_standby_that_states_no_nomination_reads_stalled_past_the_bound",
             "failover::zone_loop::tests::successor::a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_wait_anew",
+            "failover::zone_loop::tests::successor::a_survey_that_leaves_the_shard_s_records_unread_ends_the_wait_by_its_hosts",
             "failover::zone_loop::tests::successor::an_ended_attach_of_the_owner_ends_the_wait",
             "failover::zone_loop::tests::successor::a_retired_owner_whose_host_still_reports_starts_no_wait",
             "failover::zone_loop::tests::successor::a_standby_slow_by_one_retry_states_its_nomination_inside_the_bound",
