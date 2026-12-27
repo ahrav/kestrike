@@ -1065,7 +1065,8 @@ impl<'c> Scan<'c> {
     }
 
     /// Reads the next `piece` of the record and hands `keep` the name of
-    /// each slot-shaped line that ends in it. Breaks where the record reads
+    /// each slot-shaped line that ends in it, and no name for a line whose
+    /// last component passed [`CARRY`] bytes. Breaks where the record reads
     /// as [`Table::Unread`] whatever follows, a root's line aside: the scan
     /// reads on behind it, and [`end`](Self::end) answers for it.
     fn feed(&mut self, piece: &[u8], mut keep: impl FnMut(&[u8])) -> ControlFlow<()> {
