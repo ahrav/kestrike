@@ -445,8 +445,15 @@ pub(super) fn asked_standby(
     };
     if laid {
         let layout = floor_layout().ok_or("the laid volume record's layout")?;
-        let written = (reconciler.provision(active, layout).map(drop))
-            .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
+        let written = (reconciler
+            .provision(
+                shard,
+                active,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .map(drop))
+        .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
         written.map_err(|error| shown("laid volume record", &error))?;
     }
     let standby = owner.get().checked_add(1);
@@ -456,6 +463,7 @@ pub(super) fn asked_standby(
         instance: InstanceId::new(successor).ok_or("the successor's instance ID")?,
         unbound: &[],
         listing: None,
+        stated: &[],
     };
     let bounds = Bounds::new(2, 1, 10_000_000, 10, 100_000, 0);
     let bounds = bounds.map_err(|error| shown("bounds", &error))?;

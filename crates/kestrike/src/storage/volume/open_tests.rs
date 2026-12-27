@@ -319,6 +319,7 @@ const ROWS: &[(&str, &str)] = &[
     ("IdentityError::Attribute", "an_unreadable_serial_on_any_controller_refuses_resolution"),
     ("IdentityError::InUse", "a_registered_node_that_was_unlinked_is_in_use"),
     ("IdentityError::Unverifiable", "an_unidentified_character_node_is_unverifiable"),
+    ("IdentityError::InotifyInstance", "a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error"),
     ("IdentityError::Substituted", "a_node_swapped_after_resolution_refuses_the_claim"),
     ("IdentityError::OpenFile", "an_open_file_no_table_shows_refuses_the_bind_before_any_driver_write"),
     ("SpdkAttachError::Config", "production_attach_refuses_keyless_and_invalid_config_without_publication"),
@@ -526,6 +527,7 @@ fn samples() -> [OpenReason; 21] {
         OpenReason::Clocked(
             LoadRefusal::Unrestorable,
             crate::storage::portable::ClockReason::WriterOrder,
+            None,
         ),
         OpenReason::Unfit,
         OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
@@ -757,6 +759,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         identity(IdentityError::Attribute("serial"), "IdentityError::Attribute attribute=\"serial\""),
         identity(IdentityError::InUse("nvme1n1".to_owned()), "IdentityError::InUse holder=\"nvme1n1\""),
         identity(IdentityError::Unverifiable("fstat"), "IdentityError::Unverifiable source=\"fstat\""),
+        identity(IdentityError::InotifyInstance(Some(24)), "IdentityError::InotifyInstance errno=Some(24)"),
         identity(IdentityError::Substituted("nvme1n1".to_owned()), "IdentityError::Substituted namespace=\"nvme1n1\""),
         identity(IdentityError::OpenFile("nvme1n1".to_owned()), "IdentityError::OpenFile namespace=\"nvme1n1\""),
         driver(SpdkAttachError::Authority(AdmissionError::Binding), "SpdkAttachError::Authority error=Binding"),
@@ -947,6 +950,46 @@ fn a_clock_reason_prints_behind_the_cause_clock_and_beside_no_other_cause() {
         assert_eq!(
             OpenReason::unloadable(LoadRefusal::Unrestorable, cause, reason).to_string(),
             printed
+        );
+    }
+}
+
+#[test]
+fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_keeps_it() {
+    use crate::storage::portable::{ClockInput, ClockReason};
+    let reason = ClockReason::MissingInput(ClockInput::Segment);
+    let (refusal, clock) = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
+    let both = OpenReason::refused(refusal, clock, Some(reason), Some(unread()));
+    assert_eq!(
+        both,
+        OpenReason::Clocked(refusal, reason, Some(unread())),
+        "the clock's reason stands ahead of an unread account"
+    );
+    assert_eq!(
+        both.to_string(),
+        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
+         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4"
+    );
+    assert_eq!(
+        OpenReason::refused(refusal, clock, Some(reason), None),
+        OpenReason::Clocked(refusal, reason, None),
+        "a clock reason of a load with no unread account prints alone"
+    );
+    assert_eq!(
+        OpenReason::refused(refusal, clock, None, Some(unread())),
+        OpenReason::Unread(refusal, clock, unread()),
+        "a clock cause with no reason keeps the unread account"
+    );
+    for cause in [None, Some(LoadCause::Saved), Some(LoadCause::Limit)] {
+        assert_eq!(
+            OpenReason::refused(refusal, cause, Some(reason), Some(unread())),
+            OpenReason::Unread(refusal, cause, unread()),
+            "{cause:?}: a reason beside another cause is no clock reason"
+        );
+        assert_eq!(
+            OpenReason::refused(refusal, cause, None, None),
+            OpenReason::unloadable(refusal, cause, None),
+            "{cause:?}: with no unread account the load's reason stands"
         );
     }
 }

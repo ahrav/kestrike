@@ -919,7 +919,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 let ended = write_withdrew(owner, &confirmed, now);
                 if self.open == Open::Opened {
-                    self.resettled(possible, confirmed);
+                    if self.resettled(possible, confirmed) {
+                        owner.replaced();
+                    }
                 } else {
                     self.returned(possible);
                     let confirmed = confirmed.map(|read| (read, false));
@@ -963,7 +965,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 let ended = matches!(&published, Err(WriteRefused::Store(error))
                     if client_withdrawn(owner, [error], now));
+                let committed = published.is_ok();
                 self.published(possible, staged, published);
+                if committed {
+                    owner.replaced();
+                }
                 if ended {
                     self.open = Open::Stopped;
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1364,11 +1370,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Verdict::Continue => {}
             Verdict::Unobserved => self.unobserved += 1,
             Verdict::Deposed => {
-                // A view read or a coverage page fence withdraws the owner before the poll returns `Deposed`.
-                debug_assert!(matches!(
-                    owner.authority_state(),
-                    State::Withdrawn | State::Closed
-                ));
+                if !matches!(owner.authority_state(), State::Withdrawn | State::Closed) {
+                    owner.authority_event(Event::Withdraw(Cause::Flipped), now);
+                }
                 if owner.has_successor() {
                     return Some(Exit::Deposed);
                 }
@@ -1635,24 +1639,32 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// served; the monotonic `abandoned` count of [`Duties::captures`] still includes the pass. Otherwise the
     /// publication stays due, and the next step samples the settled floor again. A store error drops the read, and
     /// the next view confirms its read of this tenure again; a tenure mismatch stops the duties' shard-record
-    /// writes.
+    /// writes. `resettled` returns whether the read names a checkpoint in the lost Publish's slot.
     fn resettled(
         &mut self,
         possible: PossiblyNamed,
         confirmed: Result<Read<ShardRecord>, WriteRefused>,
-    ) {
+    ) -> bool {
         self.writing = false;
         self.returned(possible);
         match confirmed {
             Ok(read) => {
                 let slot = read.value().checkpoint.map(|named| named.slot);
-                if slot.is_some() && slot == self.settling {
+                let committed = slot.is_some() && slot == self.settling;
+                if committed {
                     self.fulfilled();
                 }
                 (self.read, self.settling, self.unsettled) = (Some(read), None, None);
+                committed
             }
-            Err(WriteRefused::Tenure) => self.open = Open::Stopped,
-            Err(_) => self.read = None,
+            Err(WriteRefused::Tenure) => {
+                self.open = Open::Stopped;
+                false
+            }
+            Err(_) => {
+                self.read = None;
+                false
+            }
         }
     }
 

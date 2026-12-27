@@ -307,6 +307,9 @@ fn watermarked(
             low_units,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         })
     };
     config.volume.maintenance = marks(bare.placeable_ceiling());

@@ -4564,18 +4564,194 @@ fn each_point_holds_the_first_write_of_its_state_behind_a_publication() {
         let replayed = super::reading::replay(&record);
         let published = replayed.map(|replay| replay.published);
         assert_eq!(published, Ok(at.map(|(_, published)| published)), "{name}");
-        let other = [Instant::HeaderWrite, Instant::CheckpointWrite].contains(&instant);
-        if other && at.is_some() {
+        let relabels = [
+            (Instant::HeaderWrite, Instant::SegmentWrite),
+            (Instant::CheckpointWrite, Instant::SegmentWrite),
+            (Instant::SegmentWrite, Instant::HeaderWrite),
+        ];
+        let other = relabels.iter().find(|(held, _)| *held == instant);
+        if let Some((_, other)) = other.filter(|_| at.is_some()) {
             let relabeled = String::from_utf8(record).unwrap();
-            let relabeled = relabeled.replace(name, Instant::SegmentWrite.name());
+            let relabeled = relabeled.replace(name, other.name());
             let refused = super::reading::replay(relabeled.as_bytes()).err();
             let refused = refused.unwrap_or_default();
             assert!(
                 refused.contains("behind a publication"),
-                "{name}: {refused}"
+                "{name} as {}: {refused}",
+                other.name()
             );
         }
         case.stopped();
+    }
+}
+
+#[test]
+fn a_point_s_hold_replays_by_each_write_a_driver_took_and_each_completion_in_the_record_s_order() {
+    let behind = [8_u64, 0, 9, 40, 21, 44];
+    let header: Vec<u64> = behind.iter().copied().chain([36]).collect();
+    let suffix: Vec<u64> = behind.iter().copied().chain([22]).collect();
+    let slot = [8_u64, 0, 40, 21, 9, 13];
+    let (in_order, slot_first) = ([0_u64, 1, 2, 3, 4], [0_u64, 1, 2, 4, 3]);
+    // Each row holds the point, the units in submit order, the unit whose write stays pending on the
+    // device, the optional unit whose write completes before the pending write, and the write numbers of
+    // the `completed` lines in record order. The hold takes the last unit.
+    let rows = [
+        (Instant::HeaderWrite, &header[..], 44, None, in_order),
+        (Instant::HeaderLanded, &header[..], 44, None, in_order),
+        (Instant::SuffixWrite, &suffix[..], 44, None, in_order),
+        (Instant::SuffixLanded, &suffix[..], 44, None, in_order),
+        (Instant::CheckpointWrite, &slot[..], 21, Some(9), slot_first),
+        (
+            Instant::CheckpointLanded,
+            &slot[..],
+            21,
+            Some(9),
+            slot_first,
+        ),
+    ];
+    let arena = arena_with(4, header.len() as u32);
+    let buffers: Vec<_> = (0..header.len())
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1);
+            buffer
+        })
+        .collect();
+    for (instant, order, late, ahead, stated) in rows {
+        let name = instant.name();
+        let mut case = pointed(instant);
+        let mut waits = None;
+        for (number, (unit, buffer)) in order.iter().zip(&buffers).enumerate() {
+            let own = token(number as u64 + 1);
+            let memory = buffer.range(UNIT as u32).unwrap();
+            // SAFETY: The simulated device accesses a buffer only on this thread inside driver and control calls. Each write has its own buffer, and the buffers outlive the driver's proven stop.
+            let _ = unsafe { case.held.submit_write(own, units(*unit, 1), memory) };
+            if *unit == late {
+                case.control.hold(own);
+                waits = Some(own);
+                continue;
+            }
+            if Some(*unit) == ahead {
+                case.control.post(own);
+                case.control.release(waits.expect("a write that waits"));
+            }
+            let _ = case.picked();
+        }
+        let lines = case.lines();
+        let held = lines.last().and_then(|line| line["held"]["start"].as_u64());
+        let last = order.last().map(|unit| unit * UNIT);
+        assert_eq!(held, last, "{name}: the hold takes the last write");
+        let completed = lines.iter().filter_map(|line| line["completed"].as_u64());
+        let completed: Vec<u64> = completed.collect();
+        assert_eq!(completed, stated, "{name}: the `completed` lines");
+        let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+        let replayed = super::reading::replay(&record);
+        let published = replayed.map(|replay| replay.published);
+        assert_eq!(published, Ok(Some(1)), "{name}");
+        let text = String::from_utf8(record).unwrap();
+        let forged = if ahead.is_some() {
+            let mut lines: Vec<&str> = text.lines().collect();
+            let completed = |number: u64| {
+                let states = |line: &&str| {
+                    let line: Value = serde_json::from_str(line).unwrap();
+                    line["completed"] == json!(number)
+                };
+                lines.iter().position(states).expect("a `completed` line")
+            };
+            let (slot, block) = (completed(4), completed(3));
+            lines.swap(slot, block);
+            format!("{}\n", lines.join("\n"))
+        } else {
+            text.replace(name, &name.replace("header", "segment"))
+        };
+        if forged != text {
+            let refused = super::reading::replay(forged.as_bytes()).err();
+            let refused = refused.unwrap_or_default();
+            assert!(
+                refused.contains("behind a publication"),
+                "{name}, with the block's completion first or as a segment's hold: {refused}"
+            );
+        }
+        case.stopped();
+    }
+}
+
+#[test]
+fn a_block_s_completion_publishes_that_block_alone() {
+    enum Act {
+        Write(u64),
+        Wide(u64),
+        Pend(u64),
+        Land(u64),
+    }
+    use Act::{Land, Pend, Wide, Write};
+    let rows = [
+        (
+            "a block behind no payload write completes over a pending candidate of its unit",
+            vec![
+                Pend(21),
+                Write(40),
+                Pend(21),
+                Land(0),
+                Write(44),
+                Land(2),
+                Write(48),
+            ],
+            48_u64,
+        ),
+        (
+            "a two-unit write into the delta region stands between a payload write and a block",
+            vec![
+                Write(40),
+                Wide(22),
+                Write(21),
+                Write(44),
+                Write(23),
+                Write(48),
+            ],
+            48,
+        ),
+    ];
+    let arena = arena_with(4, 8);
+    let buffers: Vec<_> = (0..8_u8)
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].fill(number + 1);
+            buffer
+        })
+        .collect();
+    for (name, acts, held) in rows {
+        for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+            let mut case = pointed(instant);
+            let mut submitted = 0_u64;
+            for act in &acts {
+                match *act {
+                    Write(unit) | Wide(unit) | Pend(unit) => {
+                        let count = if matches!(act, Wide(_)) { 2 } else { 1 };
+                        let buffer = &buffers[submitted as usize];
+                        let memory = buffer.range((count * UNIT) as u32).unwrap();
+                        submitted += 1;
+                        let own = token(submitted);
+                        // SAFETY: The simulated device accesses a buffer only on this thread inside driver and control calls. Each write has its own buffer, and the buffers outlive the driver's proven stop.
+                        let _ = unsafe { case.held.submit_write(own, units(unit, count), memory) };
+                        if matches!(act, Pend(_)) {
+                            case.control.hold(own);
+                        }
+                    }
+                    Land(write) => case.control.release(token(write + 1)),
+                }
+                let _ = case.picked();
+            }
+            let lines = case.lines();
+            let start = lines.last().and_then(|line| line["held"]["start"].as_u64());
+            let point = instant.name();
+            assert_eq!(start, Some(held * UNIT), "{name}, {point}");
+            let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+            let replayed = super::reading::replay(&record);
+            let published = replayed.map(|replay| replay.published);
+            assert_eq!(published, Ok(Some(1)), "{name}, {point}");
+            case.stopped();
+        }
     }
 }
 

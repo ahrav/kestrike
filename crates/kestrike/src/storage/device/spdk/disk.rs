@@ -560,10 +560,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (Some(reservation_limits), None, None),
+            Rule::Serving,
         )
     }
 
-    /// `attach_mapped` supplies `mapped` as the expected binding for admission.
+    /// `attach_mapped` requires admission to match `mapped` and applies [`Rule::Soak`] to single-reach entries.
     pub fn attach_mapped(
         host: &Host,
         lock: &'l OwnerLock,
@@ -583,6 +584,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (reservation_limits, Some(mapped), claim),
+            Rule::Soak,
         )
     }
 
@@ -597,6 +599,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             Option<&NvmeBinding>,
             Option<DeviceClaim>,
         ),
+        rule: Rule,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
@@ -605,7 +608,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let limited = reservation_limits.is_some();
-        let authority = fresh_authority(host, lock, metadata, expected, limited)?;
+        let authority = fresh_authority(host, lock, metadata, expected, limited, rule)?;
         Self::connect_admitted(
             host,
             lock,
@@ -1329,6 +1332,7 @@ impl BoundClaim {
 /// a withheld attachment runs ahead of its authority: `OwnerLock::prepare_authority` authenticates the assignment,
 /// reads the local record the fresh path persisted and confirms the instance through `metadata`. `expected` is the
 /// mapped device entry the caller holds, where it holds one, and `limited` whether it holds reservation limits.
+/// `rule` governs admission for single-reach entries.
 ///
 /// # Errors
 ///
@@ -1341,6 +1345,7 @@ pub(super) fn fresh_authority(
     metadata: &dyn crate::bind::Metadata,
     expected: Option<&NvmeBinding>,
     limited: bool,
+    rule: Rule,
 ) -> Result<AttachAuthority, SpdkAttachError> {
     let authority = lock
         .prepare_authority(host, metadata)
@@ -1349,7 +1354,7 @@ pub(super) fn fresh_authority(
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     let mapped = authority.mapped();
-    served(mapped)?;
+    served(mapped, rule)?;
     if !limited && reserves(mapped.kind, mapped.pci) {
         return Err(SpdkAttachError::ReservationLimits);
     }
@@ -1381,7 +1386,7 @@ pub(super) fn restart_authority(
         }
         single_entry(built, reach)?;
     } else {
-        served(authority.mapped())?;
+        served(authority.mapped(), Rule::Serving)?;
     }
     Ok(authority)
 }
@@ -1399,14 +1404,24 @@ pub(super) fn single_entry(
     recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
+/// The rule [`served`] applies to a single-reach entry.
+#[derive(PartialEq, Eq)]
+pub(super) enum Rule {
+    /// The entry passes [`serves_kind`](crate::storage::device::serves_kind).
+    Serving,
+    /// The entry passes [`serves_kind`](crate::storage::device::serves_kind) or
+    /// [`soaks_kind`](crate::storage::device::soaks_kind).
+    Soak,
+}
+
 /// # Errors
 ///
-/// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that
-/// [`serves_kind`](crate::storage::device::serves_kind) refuses.
-fn served(mapped: &NvmeBinding) -> Result<(), SpdkAttachError> {
-    let shared = crate::bind::identity_reach(mapped.kind, mapped.pci)
-        == crate::failover::records::Reach::Shared;
-    if shared || crate::storage::device::serves_kind(mapped.kind, mapped.pci) {
+/// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that `rule` refuses.
+fn served(mapped: &NvmeBinding, rule: Rule) -> Result<(), SpdkAttachError> {
+    let (kind, pci) = (mapped.kind, mapped.pci);
+    let shared = crate::bind::identity_reach(kind, pci) == crate::failover::records::Reach::Shared;
+    let soaked = rule == Rule::Soak && crate::storage::device::soaks_kind(kind, pci);
+    if shared || crate::storage::device::serves_kind(kind, pci) || soaked {
         Ok(())
     } else {
         Err(SpdkAttachError::Authority(AdmissionError::Unattached))
