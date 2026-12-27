@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1324,7 +1324,26 @@
     reading of this branch counts. Classify the unit anew by step 1's Action.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
-    `Checkpoint` or `Namespace`: do not start; follow [RB-store-degraded](RB-store-degraded.md#store-restore).
+    `Checkpoint` or `Namespace`: do not start. First read the line
+    `store table "<table>" at <endpoint>: opened, TableId <id>` of the stopped run and of each run that the
+    journal holds ahead of it (`journalctl -u kestrike-reconciler | grep 'opened, TableId'`), and record them.
+    A run prints the line once, behind its line of the times in force, and it is the one read of the table that
+    run opened ([the reconciler guide](../../agents/reconciler.md#configuration-file)); a run whose line of the
+    times in force has no such line behind it is the run of a build that prints none, and its table is unread.
+    Where one of those lines names another `<table>` or `<endpoint>` than the others, the `table` or the
+    `region` word of `{config}` changed between two runs, and the run under the other words read another
+    table: it raised the watermark to each record of that table that passed the watermark's checks, also where
+    it withdrew at a later record ([the reconciler guide](../../agents/reconciler.md#state-directory)). A
+    `Regression` of a run over `{store_table}` behind it is then what those marks produce where a record of
+    `{store_table}` stands below one of them, and alone it shows no store that went back.
+    Keep the unit stopped, open no step of the store restore on that reading alone, and escalate to
+    `{escalation_owner}` with the lines and the `table` and `region` words of `{config}`: the watermark is the
+    service's own, raised by a run over another table, and neither this runbook nor step W1 of
+    [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), which restores a lost file
+    or one the service did not last write, holds an act for it. Where the lines name one `<table>` and
+    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs. In that case and
+    wherever the lines name one table and one `<id>`, follow
+    [RB-store-degraded](RB-store-degraded.md#store-restore).
     `Log`: first read the line `the watermark did not record: <error>` among the same lines. A run prints it
     once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
     which ends with the operating system's words where a system call failed.

@@ -78,6 +78,10 @@ const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 const PAUSED_TICK: usize = 3;
 const FAULTED_TICK: usize = 2;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
+/// The second line of a run names the fixture's table, the endpoint of the fixture's region and `NAMESPACE` as a
+/// DynamoDB `TableId`.
+const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
+                      opened, TableId 07070707-0707-0707-0707-070707070707";
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
 /// The format 2 fixture contains a watermark with marks.
@@ -2554,14 +2558,15 @@ mod runs {
         for chunk in [4096, 1] {
             while full.write(&vec![0; chunk]).is_ok() {}
         }
-        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `times.len()`
-        // bytes free in that buffer.
+        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
+        // free in that buffer, the two lines a run prints ahead of its first tick.
+        let room = times.len() + OPENED.len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
-        assert!(times.len() < page, "{} bytes", times.len());
+        assert!(room < page, "{room} bytes");
         held.read_exact(&mut vec![0; page]).unwrap();
-        full.write_all(&vec![0; page - times.len()]).unwrap();
-        assert!(full.write(&vec![0; times.len() + 1]).is_err());
+        full.write_all(&vec![0; page - room]).unwrap();
+        assert!(full.write(&vec![0; room + 1]).is_err());
         flags(0);
         let mut child = start_with(&scratch, "unlisted", Stdio::from(full));
         let state = scratch.path().join("state");
@@ -2610,6 +2615,8 @@ mod runs {
                          report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
+            assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
+            assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));
@@ -2673,7 +2680,7 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0));
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains(": store"))
+            .filter(|line| line.contains(": store:"))
             .collect();
         let failed = |tick: usize| {
             let shard = 2 - tick % 2;

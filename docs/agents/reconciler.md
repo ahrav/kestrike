@@ -1474,6 +1474,25 @@ milliseconds reads there as a thousandth of the time meant,
 neither does a run that ends at its state directory, its watermark or its
 store table.
 
+Behind that line `run` prints the table its store client opened: the
+`table` word, the endpoint of the `region` word and the `TableId` of the
+`DescribeTable` reply, which is the client's namespace for the run:
+
+```text
+kestrike-reconciler: store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com: opened, TableId 07070707-0707-0707-0707-070707070707
+```
+
+A run that opened its table names it in this line alone: the status
+lines, `status.json` and the `watermark` hold neither the `table` word nor
+the `TableId`. A run that ends ahead of the line of the times in force
+prints no such line, and a start whose table failed to open names the
+`table` word and the endpoint in its exit 1 line. Hold the line against
+the line of the run before it in the journal. Another `table` word or
+another endpoint is a change of the configuration file. Another `TableId`
+under the same word and endpoint is another table under that name, one
+made again ([State directory](#state-directory)) or restored
+([Deployment](#deployment)).
+
 ## Directory file
 
 One JSON object, `"format": 2` or `"format": 3`, private to the service's
@@ -2179,8 +2198,11 @@ first table marks. A later run that reads a marked record absent
 withdraws and exits 3 under `Regression`, the status that ends the
 run reads `ClientWithdrawn`, which `store-regression-reconciler` pages on,
 and `init` refuses the state directory, which holds a watermark. A run
-that keeps going has read no such record, and shows nothing of which
-table its watermark was made over. A new
+that keeps going has read no such record. The `watermark` holds no table:
+the line `store table ...: opened, TableId ...` that each run prints
+([Configuration file](#configuration-file)) names the table that run read,
+and a run over the table made again prints another `TableId` under the
+same word and endpoint than a run over the first table printed. A new
 state directory with an `init` of its own starts the service again, and it
 is sound only for a zone in which no tenure was ever taken, since a run
 over an empty watermark accepts a store at any version: for a zone that
@@ -2193,6 +2215,23 @@ removal; `status.json` holds the last tick alone, and `kestrike-record`
 reads the table that stands. This guide therefore gives no act for a table
 made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
+
+Nothing binds the watermark's marks to a table. The client holds a shard
+record to the opened table's `TableId` and each marked record to its mark.
+A `table` or `region` word that names another fleet's table, whose shard
+records name that table, passes the `Namespace` check. Where those records
+pass the watermark's checks of version, `(g, E)` and checkpoint, as every
+record does for a state directory's first run, the run goes on with its
+store client admitted and raises the marks to that table's records. A run
+that withdraws at one record keeps the marks that the records it read
+ahead of that one raised. With the words set right again, a start over
+the zone's own table exits 3 under `Regression` at the first record that
+reads below such a mark, and so does each start behind it. The `opened`
+line of each run ([Configuration file](#configuration-file)) tells this
+from a store that went back: a run whose line names another table than the
+zone's raised the marks.
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+holds that read.
 
 The mount is one of two premises under the bytes a crash leaves, and the
 disk under the mount is the other. A raise rewrites the 64-byte slots of its
@@ -3184,13 +3223,15 @@ nothing and names its failed sources, and behind them a refusal by
 succession, ahead of the run's exit. Every other
 line whose fact the run holds ahead of the tick's
 survey, or that names no read of the survey, is written where the run finds
-the fact, ahead of that publish. There are three: the line of the times in
-force, once, behind the table's open and ahead of the first tick;
+the fact, ahead of that publish. There are four: the line of the times in
+force and the line of the opened table
+([Configuration file](#configuration-file)), each once, behind the table's
+open and ahead of the first tick;
 the gap line, at the tick's start; and
 `the tick's status did not seal: <error>`, behind the tick's reads and
 ahead of its publish. The run writes each line in the loop's thread
 ([Tick timing](#tick-timing)), so a standard error that nothing drains
-holds the loop at the line it writes: at one of those three the tick's
+holds the loop at the line it writes: at one of those four the tick's
 status is not yet published, and at a line behind the publish the tick's
 files are in place. Under the unit the journal drains the stream.
 
