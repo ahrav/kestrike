@@ -242,7 +242,7 @@ coded!(MetadataOutcome:
     wraps Unfenced, Unloadable
 );
 coded!(SingleReachCheck:
-    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Fresh, Restart, Volume(trigger), AttachPending,
+    Records(error), Deposed, Reach(reach), PastLimit(past: fields), Window(window_us), Fresh, Restart, Volume(trigger), AttachPending,
     Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
     Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
@@ -273,7 +273,7 @@ coded!(takeover::Check = "takeover::Check":
     Unfenced, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),
-    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named
+    SecondUnparsed(refusal), Superseded, Coverage(refused), SuffixOnly, Named, Unvetted(reason: fields)
 );
 
 impl OpenReason {

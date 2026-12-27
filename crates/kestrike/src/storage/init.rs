@@ -407,6 +407,7 @@ impl<P: Platform> Transaction<P> {
                 table.keys.init(&self.root, |_| [0; 32]);
                 table.fingerprints.init(&self.root, |_| 0);
                 table.places.init(&self.root, |_| 0);
+                table.versions.init(&self.root, |_| 0);
                 table.rows.init(&self.root, |_| FillRow::new());
             }
         }
@@ -576,6 +577,52 @@ fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<L
     })
 }
 
+pub(crate) struct Admitted {
+    page_size: usize,
+    clock_resolution: u64,
+    placement: ValidatedPlacement,
+    layouts: Layouts,
+    engine: EngineBudget,
+    peak: EngineBudget,
+}
+
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedConfig,
+    index: Option<&ValidatedIndex>,
+    placement: &PlacementConfig,
+    platform: &P,
+) -> Result<Admitted, InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    if page_size != config.page_size() {
+        return Err(InitError::PageSizeMismatch {
+            configured: config.page_size(),
+            actual: page_size,
+        });
+    }
+    let clock_resolution = platform
+        .clock_resolution()
+        .map_err(InitError::ClockUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    let placement = placement
+        .validate(&config.volume().nodes, &topology)
+        .map_err(InitError::Placement)?;
+    let layouts = layouts(config, index)?;
+    let mut engine = config.engine_budget();
+    let peak = layouts.charges.charge(&mut engine)?;
+    Ok(Admitted {
+        page_size,
+        clock_resolution,
+        placement,
+        layouts,
+        engine,
+        peak,
+    })
+}
+
 /// Runs the transaction described in the module documentation.
 ///
 /// # Errors
@@ -592,32 +639,21 @@ pub(crate) fn initialize<P: Platform>(
     placement: &PlacementConfig,
     platform: P,
 ) -> Result<Storage<P>, InitFailure> {
-    let page_size = platform
-        .page_size()
-        .map_err(InitError::PageSizeUnavailable)?;
-    if page_size != config.page_size() {
-        return Err(InitError::PageSizeMismatch {
-            configured: config.page_size(),
-            actual: page_size,
-        }
-        .into());
-    }
-    let clock_resolution = platform
-        .clock_resolution()
-        .map_err(InitError::ClockUnavailable)?;
-    let topology = platform
-        .topology()
-        .map_err(InitError::TopologyUnavailable)?;
-    let placement = placement
-        .validate(&config.volume().nodes, &topology)
-        .map_err(InitError::Placement)?;
+    let Admitted {
+        page_size,
+        clock_resolution,
+        placement,
+        layouts,
+        engine,
+        peak,
+    } = admitted(config, index.as_ref(), placement, &platform)?;
     let Layouts {
         root_image,
         image,
         index_image,
         fill_records,
-        charges,
-    } = layouts(config, index.as_ref())?;
+        charges: _,
+    } = layouts;
     if let (Some(geometry), Some(image)) = (&index, &index_image) {
         let inventory = geometry.inventory();
         debug_assert_eq!(image.extent, inventory.mapping_bytes);
@@ -626,8 +662,6 @@ pub(crate) fn initialize<P: Platform>(
             inventory.run_bytes + inventory.image_bytes
         );
     }
-    let mut engine = config.engine_budget();
-    let peak = charges.charge(&mut engine)?;
     let pool = Pool {
         capture: std::sync::Mutex::new(super::recovery::Capture::default()),
         eligible: std::sync::atomic::AtomicUsize::new(0),
@@ -635,6 +669,7 @@ pub(crate) fn initialize<P: Platform>(
         insert_step: std::sync::atomic::AtomicU64::new(0),
         suffix_tail: std::sync::atomic::AtomicU64::new(0),
         suffix_due: std::sync::atomic::AtomicU64::new(u64::MAX),
+        suffix_stamp: std::sync::atomic::AtomicU64::new(0),
         capture_epoch: std::sync::atomic::AtomicU64::new(0),
         capture_lost: AtomicUsize::new(0),
         control: Mapping::empty(Region::Control),

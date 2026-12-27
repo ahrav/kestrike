@@ -109,6 +109,8 @@ const OTHER_ROOT_READS: usize = crate::failover::records::ROOT_UNITS as usize - 
 
 const _: () = assert!(OTHER_ROOT_READS == 6);
 
+const SECOND_NOMINAL_READS: usize = 2;
+
 /// The fixture makes a shard read due from poll `REOPENS - 1` of the warm wait, so poll `REOPENS` reopens the window.
 const REOPENS: usize = 24;
 
@@ -1009,7 +1011,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77 + OTHER_ROOT_READS,
+        86 + OTHER_ROOT_READS + SECOND_NOMINAL_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(

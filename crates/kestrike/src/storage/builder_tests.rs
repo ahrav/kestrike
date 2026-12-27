@@ -358,6 +358,30 @@ fn an_unfunded_block_allocation_restores_the_slot_and_spends_the_rest() {
     assert_eq!(direct(&storage, 1).id().slot().0, 0);
 }
 
+/// Closed storage returns `Reserve(Closed)` for a one-extent request and for a two-extent request that open
+/// storage accepts. Both refusals keep every step of the budget and leave the tables unchanged.
+#[test]
+fn a_promise_on_a_closed_storage_is_refused_closed_ahead_of_its_budget() {
+    let open = storage(1024);
+    assert!(promise(&open, TWO).is_ok(), "the open storage");
+    let storage = storage(1024);
+    let before = (counts(&storage), snapshot(&storage));
+    storage.close();
+    let mut funded = budget();
+    let whole = funded.remaining();
+    let refused = Some(PromiseError::Reserve(ReserveError::Closed));
+    assert_eq!(
+        storage.promise(Some(0), Some(1), &mut funded).err(),
+        refused
+    );
+    assert_eq!(
+        storage.promise(Some(0), Some(TWO), &mut funded).err(),
+        refused
+    );
+    assert_eq!(funded.remaining(), whole);
+    assert_eq!((counts(&storage), snapshot(&storage)), before);
+}
+
 /// A direct claim spends only units outside the escrow: with one builder's
 /// charge promised and nothing placed, a direct claim of the units left
 /// beyond the clean reserve succeeds and one more refuses.

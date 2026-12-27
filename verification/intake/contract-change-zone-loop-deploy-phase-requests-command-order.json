@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-zone-loop-deploy-phase-requests-command-order",
+  "kind": "contract-change",
+  "changed": "One clause joins the invariant of zone-loop-deploy-phase-requests in verification/obligations.json. ZoneLoop::command refuses, ahead of the queue and with no decision of the gate, a Start, a Rollback and a Resume whose order carries a started_s above the open phase's, with the refusal Ahead that names both numbers, where the loop queued every command of an open phase and the gate took any order above its highest: one command under a later number, the largest order among them, was decided, and every later command of that phase and of each phase that took its record read Overtaken. An order of the phase's own started_s is queued, and an order of an earlier phase reaches the gate, which answers it by its order rule. The clause also states the floor: an open that names its predecessor unread gives the opened gate the order of its started_s with the counter 0, with its presumed halt, a reopen gives none, and ZoneLoop::rebuild_deploy gives a gate whose first successful rebuild takes no record the order of the started_s of the loop's first open with the counter 0, with no halt added, where such a gate held no order and decided a copy of a command of an earlier loop as a new command. Two cases join the record's tests.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-deploy-phase-requests"
+  }
+}
