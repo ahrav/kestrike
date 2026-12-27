@@ -697,7 +697,7 @@
   {"case": "a_committed_runbook_uses_the_artifact_comparisons_that_the_gate_does_not_make",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Action"}],
-   "in": ["This step uses the earlier artifact's declared set and the reported digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The gate compares the listed sets with each other, and the earlier artifact's set with its own build in eight rows (`own_build` in `failover/rollout/gate.rs`: its build reads the artifact's shard record, volume record, report, coverage page and attachment era, and the artifact reads its build's shard record, volume record, request, takeover fence and wave grade), and reads no artifact."]},
+   "in": ["This step uses the earlier artifact's declared set and the reported digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The gate compares the listed sets with each other, and the earlier artifact's set with its own build in seven rows (`own_build` in `failover/rollout/gate.rs`: its build reads the artifact's shard record, volume record, report, coverage page and attachment era, and the artifact reads its build's shard record, volume record, request and takeover fence), and reads no artifact; it compares the wave grade at a `Start` alone."]},
   {"case": "a_committed_wave_reads_its_list_again_ahead_of_each_send",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "4", "field": "Action"}],

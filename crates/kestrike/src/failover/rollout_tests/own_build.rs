@@ -386,68 +386,98 @@ fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_1() {
     assert_eq!(rules.collect::<Vec<_>>(), [FENCE, GRADE]);
 }
 
+fn compared(family: Family, kind: &str) -> bool {
+    family != GRADE || kind == "start"
+}
+
 #[test]
 fn a_target_that_requires_a_later_rule_of_the_loop_is_refused_and_one_at_or_below_is_admitted() {
+    let current = FormatSet::current();
     for (family, own) in [(FENCE, 2), (GRADE, 1)] {
         let (below, above) = (rule(family, own - 1), rule(family, own + 1));
         for other in [below, above] {
-            let current = FormatSet::current();
             let pair = (compatible(&current, &other), compatible(&other, &current));
             assert_eq!(pair, (Ok(()), Ok(())), "two host builds: {family:?}");
         }
-        each_command_decides(vec![
-            ("the rule one above", above, writes(family)),
-            ("this build's rule", rule(family, own), None),
-            ("the rule one below", below, None),
-        ]);
-        for (name, target, detail) in [("above", above, writes(family)), ("below", below, None)] {
-            for (command, kind) in commands() {
-                let listed = vec![(OLD, FormatSet::current()), (NEW, target)];
-                let outcome = decided(command, listed);
-                assert_eq!(outcome.decisions, [refusal(detail)], "{kind}: {name}");
-                assert_eq!(outcome.details, [detail], "{kind}: {name}");
+        let targets = [(above, true), (rule(family, own), false), (below, false)];
+        for (target, later) in targets {
+            for present in [target, current] {
+                for (command, kind) in commands() {
+                    let name = format!("{kind}: {family:?}, later {later}");
+                    let detail = match later && compared(family, kind) {
+                        true => writes(family),
+                        false => None,
+                    };
+                    let outcome = decided(command, vec![(OLD, present), (NEW, target)]);
+                    assert_eq!(outcome.decisions, [refusal(detail)], "{name}");
+                    assert_eq!(outcome.details, [detail], "{name}");
+                    assert_eq!(outcome.admitted.is_empty(), detail.is_some(), "{name}");
+                }
             }
         }
     }
 }
 
+fn installed_above(family: Family) -> (Gate, World, Action, Release) {
+    let above = rule(family, FormatSet::current().versions(family).writes.1 + 1);
+    let mut later = release(1, NEW);
+    later.formats = vec![(OLD, above), (NEW, above)];
+    let (mut gate, mut world) = (gate(), solo());
+    let command = vec![start(A, later.clone())];
+    let first = with_plant(Plant::OwnRowOut(family), || {
+        tick(&mut gate, &mut world, command)
+    });
+    assert_eq!(first.decisions, [Decision::Accepted], "{family:?}");
+    assert_eq!(admitted_pairs(&first), [(1, 1)], "{family:?}");
+    (gate, world, first.admitted[0], later)
+}
+
 #[test]
-fn a_gate_that_holds_a_release_whose_target_requires_a_later_grade_reads_the_own_build_hold() {
-    for family in [GRADE, FENCE] {
-        let above = rule(family, FormatSet::current().versions(family).writes.1 + 1);
-        let later = || {
-            let mut release = release(1, NEW);
-            release.formats = vec![(OLD, above), (NEW, above)];
-            release
-        };
-        let (mut earlier, mut world) = (gate(), solo());
-        let command = vec![start(A, later())];
-        let first = with_plant(Plant::OwnRowOut(family), || {
-            tick(&mut earlier, &mut world, command)
-        });
-        assert_eq!(first.decisions, [Decision::Accepted], "{family:?}");
-        assert_eq!(admitted_pairs(&first), [(1, 1)], "{family:?}");
-        let action = first.admitted[0];
-        let mut gate = successor(&earlier, &world);
-        world.later(20);
-        let held = tick(&mut gate, &mut world, vec![renewal(A, later(), 1)]);
-        let refused = [Decision::Refused(Reason::Incompatible)];
-        assert_eq!(held.decisions, refused, "{family:?}");
-        assert_eq!(held.details, [writes(family)], "{family:?}");
-        assert_eq!((read(&held), admitted_pairs(&held)), (HELD, vec![]));
-        let delivery = gate.deliverable(action.id, &world.observation());
-        assert_eq!(delivery, Err(Reason::OwnBuild), "{family:?}");
-        let mut taken = successor(&earlier, &world);
-        let passed = with_plant(Plant::OwnRowOut(family), || {
-            let renewed = tick(&mut taken, &mut world, vec![renewal(A, later(), 1)]);
-            (read(&renewed), renewed.decisions)
-        });
-        let renewed = (
-            (State::Verifying, Some(Reason::Canary)),
-            vec![Decision::Accepted],
-        );
-        assert_eq!(passed, renewed, "{family:?}");
-    }
+fn a_gate_that_holds_a_release_whose_target_requires_a_later_fence_reads_the_own_build_hold() {
+    let (earlier, mut world, action, later) = installed_above(FENCE);
+    let mut gate = successor(&earlier, &world);
+    world.later(20);
+    let held = tick(&mut gate, &mut world, vec![renewal(A, later.clone(), 1)]);
+    assert_eq!(held.decisions, [Decision::Refused(Reason::Incompatible)]);
+    assert_eq!(held.details, [writes(FENCE)]);
+    assert_eq!((read(&held), admitted_pairs(&held)), (HELD, vec![]));
+    let delivery = gate.deliverable(action.id, &world.observation());
+    assert_eq!(delivery, Err(Reason::OwnBuild));
+    world.later(1);
+    let back = tick(&mut gate, &mut world, vec![rollback_of(later.clone())]);
+    assert_eq!(back.decisions, [Decision::Refused(Reason::Incompatible)]);
+    assert_eq!((read(&back), back.details), (HELD, vec![writes(FENCE)]));
+    let mut taken = successor(&earlier, &world);
+    let passed = with_plant(Plant::OwnRowOut(FENCE), || {
+        let renewed = tick(&mut taken, &mut world, vec![renewal(A, later, 2)]);
+        (read(&renewed), renewed.decisions)
+    });
+    let renewed = (
+        (State::Verifying, Some(Reason::Canary)),
+        vec![Decision::Accepted],
+    );
+    assert_eq!(passed, renewed);
+}
+
+#[test]
+fn a_wave_whose_target_requires_a_later_grade_is_renewed_by_a_rollback_and_by_no_start() {
+    let (earlier, mut world, action, later) = installed_above(GRADE);
+    let mut gate = successor(&earlier, &world);
+    world.later(20);
+    let refused = tick(&mut gate, &mut world, vec![renewal(A, later.clone(), 1)]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Incompatible)]);
+    assert_eq!(refused.details, [writes(GRADE)]);
+    assert_eq!(admitted_pairs(&refused), []);
+    let lapsed = (State::Held, Some(Reason::Authorization));
+    assert_eq!(read(&refused), lapsed, "the grade gives no hold");
+    world.later(1);
+    let back = tick(&mut gate, &mut world, vec![rollback_of(later)]);
+    assert_eq!(read(&back), (State::Verifying, Some(Reason::Canary)));
+    assert_eq!(
+        (back.decisions, back.details),
+        (vec![Decision::Accepted], vec![None])
+    );
+    assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
 }
 
 fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
@@ -509,12 +539,26 @@ const TAKEN: &str = "a target that one row of the gate's own comparison refuses 
 fn control_a_row_taken_out_admits_the_target_that_this_row_alone_refuses() {
     let rows = refused_by_one_row();
     let families: Vec<Family> = rows.iter().map(|row| row.0).collect();
-    let compared = |family: &Family| crate::failover::rollout::gate::own(*family) != (false, false);
-    let table: Vec<Family> = Family::ALL.into_iter().filter(compared).collect();
+    let own = crate::failover::rollout::gate::own;
+    let read = |family: &Family| own(*family, false) != (false, false);
+    let table: Vec<Family> = Family::ALL.into_iter().filter(read).collect();
     assert_eq!(families, table, "one refused target for each row");
+    let back: Vec<Family> = (table.iter().copied())
+        .filter(|family| own(*family, true) == (false, false))
+        .collect();
+    assert_eq!(back, [GRADE], "the rows that a Rollback leaves out");
     for (family, listed, detail) in rows {
         for (command, kind) in commands() {
             let failures = || row_failures(command, &listed, detail);
+            if !compared(family, kind) {
+                let outcome = decided(command, listed.clone());
+                assert_eq!(
+                    outcome.decisions,
+                    [Decision::Accepted],
+                    "{kind}: {family:?}"
+                );
+                continue;
+            }
             assert_eq!(failures(), Vec::<&str>::new(), "{kind}: {family:?}");
             let out = with_plant(Plant::OwnRowOut(family), failures);
             assert_eq!(

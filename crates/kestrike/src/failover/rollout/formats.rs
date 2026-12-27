@@ -14,7 +14,8 @@
 //! LOOP-RULES: a [`Family`] numbers a stored form or a rule between two processes. [`Family::TakeoverFence`] and
 //! [`Family::WaveGrade`] number rules between the zone's loop and a host. A build writes the version its loop
 //! keeps and reads that version and each later one. [`compatible`] compares two host builds and skips both
-//! families; the deploy gate requires the target to read the version its own build writes. The fence version rises
+//! families. The deploy gate requires the target to read the takeover fence version its own build writes. At a
+//! `Start`, the same requirement applies to the wave grade. The fence version rises
 //! when a takeover requires an additional mark on the volume record. The grade version rises when a healthy grade
 //! requires the report entry to satisfy a stricter condition or a halt reads an additional field.
 
