@@ -201,6 +201,16 @@ fn a_mapping_counts_only_when_shared_writable_and_of_the_segment_s_device_and_in
         !writable(&line("103:31"), HEX_DEV, 9_087_316),
         "minor 31 in decimal digits names minor 49"
     );
+    let whole = line("103:1f");
+    let cut = whole.split_once("316 ").unwrap().0;
+    assert!(
+        cut.ends_with(" 9087") && !writable(cut, HEX_DEV, 9_087),
+        "a line of inode 9087316 cut inside its inode is no mapping of inode 9087"
+    );
+    assert!(
+        !writable(whole.strip_suffix('\n').unwrap(), HEX_DEV, 9_087_316),
+        "a last line that no line feed ends"
+    );
 }
 
 /// In `HELD`, `fdinfo` encodes device number 66305 as hexadecimal major:minor `103:01`.

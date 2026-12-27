@@ -37,9 +37,13 @@ fn device(dev: u64) -> (u64, u64) {
     (major, minor)
 }
 
+/// `maps_writable` matches a line-feed-terminated line of a shared writable mapping by device and inode.
 pub(crate) fn maps_writable(maps: &[u8], dev: u64, ino: u64) -> bool {
     let (major, minor) = device(dev);
-    maps.split(|byte| *byte == b'\n').any(|line| {
+    let mut lines = maps
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_suffix(b"\n"));
+    lines.any(|line| {
         let mut fields = fields(line);
         let (Some(perms), Some(device), Some(inode)) =
             (fields.nth(1), fields.nth(1), fields.next())
