@@ -438,7 +438,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let Mode::Reserving { limits, .. } = self.mode else {
             return Err(Failed(None));
         };
-        if disk.reservation_limits() != Some(limits) {
+        if !limits.reported_by(disk.reservation_limits()) {
             return Err(Failed(None));
         }
         let depth = limits
