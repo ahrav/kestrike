@@ -9877,10 +9877,10 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// lookup was not checked. `ELOOP` refuses, and so does every other answer: an error outside the table, as a
 /// kernel or a system call policy with no `openat2` gives; an answer of 0, which is no descriptor of the call's
 /// and leaves descriptor 0 as it was; and an answer below -1, for which the call writes no error number, so
-/// the number an earlier call left, `ENOENT` or `ENOTDIR`, decides nothing. Each refusal is an error of a kind
-/// other than `NotFound`, so a caller that reads `NotFound` as absence reads none. The rule makes one `openat2`
-/// call for an entry under `proc` and none for the asset tag, which reads under each answer: an entry under
-/// `sys` is not opened.
+/// the number an earlier call left, `ENOENT` or `ENOTDIR`, decides nothing, also for a name that the plain
+/// lookup finds absent. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
+/// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry under `proc` and none for
+/// the asset tag, which reads under each answer: an entry under `sys` is not opened.
 #[test]
 fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered() {
     exact_child::run(
@@ -9974,21 +9974,22 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                 before,
                 "descriptor 0 behind the answer of 0, which the rule owns no descriptor by"
             );
-            for stale in [libc::ENOENT, libc::ENOTDIR] {
+            for (stale, entry) in [(libc::ENOENT, &absent), (libc::ENOTDIR, &below_a_file)] {
                 let probed = super::fixture::answered(
                     &filter,
                     || {
                         // SAFETY: `__errno_location` gives the address of the calling thread's own error
                         // number, which this thread alone reads and writes.
                         unsafe { *libc::__errno_location() = stale };
-                        Host::unheld(&boot).map_err(|refused| refused.kind())
+                        Host::unheld(entry).map_err(|refused| refused.kind())
                     },
                     |_call| Some(Ok(-4096)),
                 );
                 assert_eq!(
                     probed,
                     Err(io::ErrorKind::Other),
-                    "the probe answered a number below -1, with error number {stale} left by an earlier call"
+                    "the probe of a name the plain lookup finds absent, answered a number below -1, with \
+                     error number {stale} left by an earlier call"
                 );
             }
         },
