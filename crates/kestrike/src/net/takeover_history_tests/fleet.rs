@@ -160,6 +160,8 @@ pub(crate) mod zones;
 #[cfg(test)]
 mod alarm_tests;
 #[cfg(test)]
+mod count_outage_tests;
+#[cfg(test)]
 mod cut_standby_tests;
 #[cfg(test)]
 mod degraded_tests;
@@ -1593,7 +1595,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record";
+    b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1806,7 +1808,11 @@ pub(crate) struct ExitRecords {
     /// once set): a capture start found no free checkpoint slot, a stage was refused for placement, or the suffix
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
-    pub(crate) fenced: bool,
+    pub(crate) fenced: Option<u64>,
+    pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
+    /// Whether the exit's turn read the tenure's lapse verified (`Owner::lapse_verified`) while the duties named
+    /// no exit of their own in it: the exit is then the one the owner's state names for the verified lapse.
+    pub(crate) lapse_verified: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -3517,15 +3523,7 @@ impl Cell {
     }
 
     pub(super) fn fenced_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
-        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
-        let store = self.world.records.0.borrow();
-        let item = store.current(&Key::Volume(record.active));
-        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
-        let ended = volume
-            .as_ref()
-            .and_then(|volume| volume.latest_entry(record.owner));
-        own && ended
-            .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+        super::fenced_at(&self.world.records, tenure, record, None).is_some()
     }
 
     pub(super) fn marked_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
@@ -3569,11 +3567,13 @@ impl Cell {
             let record = self.record_read();
             let records = ExitRecords {
                 named: serving.exit_seen.map(|(named, ..)| named),
-                held_by_other: serving.exit_seen.is_some_and(|(_, other, _)| other),
-                version: serving.exit_seen.map(|(.., version)| version),
+                held_by_other: serving.exit_seen.is_some_and(|(_, other, ..)| other),
+                version: serving.exit_seen.map(|(_, _, version, ..)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
-                fenced: self.fenced_tenure(serving.tenure, &record),
+                fenced: serving.exit_seen.and_then(|(_, _, _, fenced, ..)| fenced),
+                withdrawal: (serving.exit_seen).and_then(|(_, _, _, _, withdrawal, _)| withdrawal),
+                lapse_verified: serving.exit_seen.is_some_and(|(.., lapse)| lapse),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));

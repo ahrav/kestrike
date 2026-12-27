@@ -23,7 +23,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::lane::Lane;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
 use crate::host::serve::loop_tests::{
     REFUSED, ROUND_START, Stage, TRUSTED, TestOwner, staged_reading_on, staged_restart_as,
@@ -108,6 +108,7 @@ struct Plan {
     cover: bool,
     meeting: Option<Meeting>,
     label: Option<Ended>,
+    incarnation: Option<Incarnation>,
     rebase: bool,
     periodic: bool,
     step: u64,
@@ -126,6 +127,7 @@ impl Plan {
             cover: false,
             meeting: None,
             label: None,
+            incarnation: None,
             rebase: false,
             periodic: false,
             step: 8,
@@ -269,7 +271,7 @@ fn duties_of<'w>(
     duties.period_only = plan.periodic;
     duties.linked(Linked {
         link,
-        run: crate::host::link::tests::run(42),
+        run: (plan.incarnation).map_or(crate::host::link::tests::run(42), |of| (42, of)),
         status_us: VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
         ended: plan.label,
@@ -1525,38 +1527,29 @@ fn a_warm_bring_up_behind_failing_journal_writes_reaches_live_with_no_write() {
 }
 
 #[test]
-fn a_cold_bring_up_whose_clear_or_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
+fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
     let registry = own_holds();
     let volume = cold_volume(&registry);
     let start = shard_record(&volume.0);
     let opens = rise(
         &(copied_store(&volume.0), copied_media(&volume.1)),
         &registry,
-        Class::Payload,
+        Class::Journal,
     );
     assert_eq!(opens.short, None);
-    assert_eq!(region(), 22, "the layout's delta region");
-    let cold = BTreeMap::from([(Class::Root, 2), (Class::Journal, 22)]);
-    assert_eq!(
-        opens.writes, cold,
-        "one clear command a unit, then both roots"
-    );
-    for (incarnation, (failing, classes)) in [(1_u32, (Class::Journal, 1)), (2, (Class::Root, 2))] {
-        let risen = rise(&volume, &registry, failing);
+    assert_eq!(opens.writes, BTreeMap::from([(Class::Root, 2)]));
+    for incarnation in 1..=2_u32 {
+        let risen = rise(&volume, &registry, Class::Root);
         assert_eq!(risen.after.attempts, start.attempts + incarnation);
         let held = Exit::Held {
             recovery: Target::of(&risen.after),
         };
         let short = Some((held, Some(MetadataOutcome::MetadataFailed)));
-        assert_eq!(risen.short, short, "{failing:?}");
-        assert_eq!(
-            (risen.failed, risen.writes.len()),
-            (3, classes),
-            "{failing:?}"
-        );
+        assert_eq!(risen.short, short, "{incarnation}");
+        assert_eq!((risen.failed, risen.writes.len()), (3, 1), "{incarnation}");
         let rerun = Some(Exit::Rerun(Rerun::Metadata));
         let seen = Some((State::Recovering, rerun, Fallback::Kept));
-        assert_eq!(risen.held, seen, "{failing:?}");
+        assert_eq!(risen.held, seen, "{incarnation}");
     }
 }
 
@@ -1586,17 +1579,18 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         assert_eq!(ended, label, "{restart}");
         let plan = Plan {
             label: ended,
+            incarnation: Some(incarnation),
             ..always
         };
         let ran = world.run(Identity::owner(), plan);
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{restart}");
         for status in &ran.statuses {
-            assert_eq!(status.ended, label, "{restart}");
-            let served = status.served();
-            let _ = core.step(Supervised::Status {
-                incarnation,
-                served,
-            });
+            assert_eq!(
+                (status.incarnation, status.ended),
+                (incarnation, label),
+                "{restart}"
+            );
+            let _ = core.step(Supervised::status(status));
         }
         now += S / 2;
         label = Some(Ended::from(&ran.exit));

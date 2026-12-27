@@ -111,6 +111,7 @@ fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
             Rerun::Withdrawn => "Exit::Rerun Withdrawn",
             Rerun::Planned => "Exit::Rerun Planned",
             Rerun::TimeNamespace => "Exit::Rerun TimeNamespace",
+            Rerun::Cleared => "Exit::Rerun Cleared",
         };
         let exit = Exit::Rerun(kind);
         let cause = Cause::Exit(exit.clone());
@@ -377,7 +378,7 @@ fn a_volume_record_replaced_behind_the_seed_with_another_host_s_attach_is_refuse
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let reason = tenured.reason.as_deref().unwrap_or_default();
     assert!(
-        reason.contains("seeded") && reason.contains(&format!("{unbound:?}")),
+        reason.contains("expected") && reason.contains(&format!("{unbound:?}")),
         "the refusal's own reason names the event the record holds: {tenured:?}"
     );
 }
