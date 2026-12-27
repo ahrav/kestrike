@@ -7637,9 +7637,10 @@ pull request that cites a mutation report, follow
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
   exports and which changes no code of a test binary (its other two exports,
-  `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, give the
-  codegen units that Cargo takes without them), and for its protocol
-  contract
+  `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, leave the
+  units built for the target from the workspace's own packages at the 256
+  codegen units that Cargo takes without them, and raise those of every other
+  package from 16), and for its protocol contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
