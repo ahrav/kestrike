@@ -4917,12 +4917,9 @@ fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
         ..Drive::plain()
     };
     let ran = incarnation(&world, link, drive);
-    // The count of the turn clock's readings up to the point where the driver took the short bring-up.
-    let rise = ran.order.iter().take_while(|&&point| point != "short");
-    let rose = rise.filter(|&&point| point == "clock").count() as u64;
-    assert!(rose > 1, "premise: the rise read the turn clock");
-    let ending = ran.ending.expect("a restart role runs its sequence");
     let record = shard_now(&world.store);
+    let entry = foreign_format_entry(&ran, &record);
+    let ending = ran.ending.expect("a restart role runs its sequence");
     let target = Target::of(&record);
     assert_eq!(ending.exit, Exit::Retire(target));
     assert_eq!(
@@ -4939,25 +4936,6 @@ fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
     );
     let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
     assert_eq!(at_stop.get(), Some(starting), "ahead of the park");
-    let epoch = ActivatedEpoch::new(2 * record.attempts).expect("the tenure's epoch");
-    let completed = Part {
-        kind: Some(RecoveryKind::Restart),
-        outcome: Some(RecoveryOutcome::Completed),
-        attempts: Some(1),
-        age_us: Some((rose - 1) * 100),
-        ..Part::UNAVAILABLE
-    };
-    let entry = VolumeEntry {
-        tenure: Some((record.generation, epoch)),
-        serving: Some(State::Recovering),
-        metadata: Some(Metadata::ForeignFormat),
-        recovery: completed,
-        ..early_end::early(Phase::Parked, Label::Retire)
-    };
-    assert!(
-        !entry.flip && entry.withdrawal.is_none(),
-        "premise: the entry written out holds no flip flag and no withdrawal"
-    );
     let parked = requested(target, entry);
     let turns_read = turns.borrow();
     assert_eq!(turns_read.len(), 8);
