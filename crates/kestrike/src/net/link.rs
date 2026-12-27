@@ -376,6 +376,12 @@ pub(crate) struct Net<'a> {
     deliveries_overflow: bool,
     /// The next send fails with no origin the harness can name.
     unattributed: bool,
+    /// The time model of the measured tree: the peer this link serves, the latest arrival toward the client since the last advance, and the last due time of each direction.
+    peer: usize,
+    echo: u64,
+    floor: [u64; 2],
+    /// The client side's own clock, zero while the client takes no time.
+    client_now: u64,
 }
 
 impl<'a> Net<'a> {
@@ -389,6 +395,26 @@ impl<'a> Net<'a> {
     /// Advances the network clock to `turn`; datagrams due by then become receivable, and device references due by then become returnable on their sender's next `reclaim`.
     pub(crate) fn advance(&mut self, turn: u64) {
         self.now = self.now.max(turn);
+        self.echo = 0;
+        if crate::probe::model() {
+            crate::probe::set_client_stamp(self.peer, self.now);
+        }
+    }
+
+    pub(crate) fn advance_client(&mut self, at: u64) {
+        self.client_now = self.client_now.max(at);
+    }
+
+    fn now_of(&self, side: usize) -> u64 {
+        if side == 0 && self.client_now != 0 {
+            self.client_now
+        } else {
+            self.now
+        }
+    }
+
+    pub(crate) fn set_peer(&mut self, peer: usize) {
+        self.peer = peer;
     }
 
     /// Sets the schedule by which delivered datagrams' device references return, and ends the premature return for the sends that follow.
@@ -692,6 +718,16 @@ impl<'a> Net<'a> {
     }
 
     /// The earliest turn after the network clock at which a queued datagram falls due, toward either end.
+    pub(crate) fn next_due_toward(&self, side: usize) -> Option<u64> {
+        let now = self.now_of(side);
+        self.directions[side]
+            .queue
+            .iter()
+            .map(|entry| entry.due)
+            .filter(|&due| due > now)
+            .min()
+    }
+
     pub(crate) fn next_arrival(&self) -> Option<u64> {
         let now = self.now;
         self.directions
@@ -735,6 +771,19 @@ impl<'a> Net<'a> {
         let [first, second] = &datagram.payload;
         let bytes = [datagram.header, first.bytes(), second.bytes()].concat();
         let message = Message::decode(self.actor, to, ordinal, &bytes);
+        if crate::probe::loss_armed()
+            && let Some(header) = message.header.as_ref()
+            && crate::probe::link_drop(
+                self.peer,
+                to,
+                header.kind as u8,
+                header.request,
+                u64::from(header.index),
+            )
+        {
+            self.outcome(to, Class::Injected, Reason::Lost);
+            return Ok(true);
+        }
         let key = message.header.as_ref().map(ResendKey::of);
         let keys = &mut self.directions[to].resend_keys;
         let resend =
@@ -894,6 +943,26 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
+        let due = if crate::probe::model() {
+            let stamp = if to == 0 {
+                crate::probe::vnow()
+            } else if crate::probe::client_timed() && crate::probe::client_active(self.peer) {
+                crate::probe::client_now()
+            } else if self.echo != 0 {
+                self.echo
+            } else {
+                self.now
+            };
+            if to == 1 {
+                crate::probe::set_client_stamp(self.peer, stamp);
+            }
+            let wire = sent.len() as u64 * crate::probe::wire_ps() / 1_000;
+            let at = (stamp + crate::probe::link_lag()).max(self.floor[to] + wire);
+            self.floor[to] = at;
+            at
+        } else {
+            due
+        };
         self.directions[to].queue.insert(
             at,
             Entry {
@@ -909,7 +978,7 @@ impl<'a> Net<'a> {
 
     /// The queue position of the first datagram due toward end `side`.
     fn first_due(&self, side: usize) -> Option<usize> {
-        let now = self.now;
+        let now = self.now_of(side);
         self.directions[side]
             .queue
             .iter()
@@ -937,6 +1006,10 @@ impl<'a> Net<'a> {
             "a ring posting completes through the pool that posted it"
         );
         let entry = self.directions[side].queue.remove(at);
+        if side == 0 && crate::probe::model() {
+            self.echo = self.echo.max(entry.due);
+            crate::probe::note_client_echo(self.peer, entry.due);
+        }
         // The device reads the held pieces now, before their references return.
         let read = entry.bytes();
         if read != entry.sent {
@@ -976,6 +1049,9 @@ impl<'a> Net<'a> {
             let room = posted.device_addr().add(layout.data_offset).as_ptr();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, kept);
             std::ptr::write_bytes(room.add(kept), 0, len - kept);
+            if side == 0 && crate::probe::client_cold() {
+                crate::probe::flush(room, len);
+            }
         }
         // SAFETY: this device finished writing the posted buffer above.
         let lease = unsafe { pool.received(posted, len) };
@@ -1119,6 +1195,10 @@ pub(crate) fn network_later<'a>(
         deliveries: Vec::new(),
         deliveries_overflow: false,
         unattributed: false,
+        peer: 0,
+        echo: 0,
+        floor: [0; 2],
+        client_now: 0,
     }));
     (
         LinkEnd {
@@ -1251,6 +1331,11 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        let _p = crate::probe::scope(if self.side == 0 {
+            crate::probe::CL_LINK
+        } else {
+            crate::probe::LINK
+        });
         if self.closed {
             return Err(DatagramError::Closed);
         }
@@ -1266,6 +1351,11 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        let _p = crate::probe::scope(if self.side == 0 {
+            crate::probe::CL_LINK
+        } else {
+            crate::probe::LINK
+        });
         crate::instrument::unmeasured(|| self.transmit(batch))
     }
 
@@ -1280,6 +1370,11 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
     }
 
     fn reclaim(&mut self) {
+        let _p = crate::probe::scope(if self.side == 0 {
+            crate::probe::CL_LINK
+        } else {
+            crate::probe::LINK
+        });
         let side = self.side;
         crate::instrument::unmeasured(|| {
             let mut net = self.net.borrow_mut();
@@ -1308,13 +1403,23 @@ impl<'a> LinkEnd<'a> {
     ) -> usize {
         self.refill(pool);
         let mut net = self.net.borrow_mut();
+        if self.side == 1 && crate::probe::model() {
+            net.now = net.now.max(crate::probe::vnow());
+        }
         let mut count = 0;
         for (slot, meta) in into.iter_mut().zip(meta.iter_mut()) {
             let Some(at) = net.first_due(self.side) else {
                 break;
             };
             let posted = if self.ring > 0 {
-                let Some(posted) = self.posted.pop() else {
+                let taken =
+                    if self.side == 0 && crate::probe::client_ring() > 0 && !self.posted.is_empty()
+                    {
+                        Some(self.posted.remove(0))
+                    } else {
+                        self.posted.pop()
+                    };
+                let Some(posted) = taken else {
                     net.miss(self.side, at);
                     continue;
                 };

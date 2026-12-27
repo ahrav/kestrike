@@ -130,8 +130,14 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         ))
     }
 
+    #[cfg(test)]
+    pub(in crate::net) fn pool(&self) -> &'m PacketPool<'m> {
+        self.pool
+    }
+
     /// The turn's one receive: at most one batch from the transport, filed by peer. Returns the datagrams the transport returned, strangers among them; a receive that failed returns none and is kept for the ports of this turn to report.
     pub(in crate::net) fn receive(&mut self) -> usize {
+        let _p = crate::probe::scope(crate::probe::DR_HUB);
         let Filing { items, meta, .. } = &mut self.filing;
         match self.transport.receive(self.pool, items, meta) {
             Ok(got) => {
@@ -193,6 +199,7 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        let _p = crate::probe::scope(crate::probe::DR_HUB);
         let mut hub = self.hub.borrow_mut();
         if let Some(error) = hub.failed {
             return Err(error);

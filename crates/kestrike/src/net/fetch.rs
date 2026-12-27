@@ -522,7 +522,11 @@ impl Fetch {
 
     /// Opens the gap at `now_us` when the request is in one and none is open, and closes an open gap once the base caught up with every held fragment.
     fn track_gap(&mut self, now_us: u64) {
-        if self.in_gap() {
+        if self.awaits_terminal() {
+            self.gap_us = Some(now_us);
+            self.gap_reported = false;
+            self.gap_ack_due = false;
+        } else if self.in_gap() {
             if self.gap_us.is_none() {
                 self.gap_us = Some(now_us);
             }
@@ -533,6 +537,15 @@ impl Fetch {
         }
     }
 
+    /// With `terminal_ack()` enabled, the gap timer stays active after the last fragment arrives while the request awaits COMPLETE.
+    fn awaits_terminal(&self) -> bool {
+        crate::probe::terminal_ack()
+            && self.outcome.is_none()
+            && self
+                .manifest
+                .is_some_and(|manifest| self.base == manifest.count())
+    }
+
     /// When the current gap next queues a gap ACK, or `None` outside a gap.
     fn gap_due(&self) -> Option<u64> {
         let wait = if self.gap_reported {
@@ -541,7 +554,7 @@ impl Fetch {
             GAP_WAIT_US
         };
         self.gap_us
-            .filter(|_| self.in_gap())
+            .filter(|_| self.in_gap() || self.awaits_terminal())
             .map(|since| since.saturating_add(wait))
     }
 
@@ -1129,6 +1142,12 @@ impl<'p> FetchCore<'p> {
         };
         let Some((id, fetch)) = routed else {
             self.report.dropped += 1;
+            if crate::probe::count_drop() {
+                eprintln!(
+                    "DROP unnamed index={} request={:#x} now={now_us}",
+                    header.index, header.request
+                );
+            }
             requests.answer(session, header);
             return;
         };
@@ -1148,6 +1167,19 @@ impl<'p> FetchCore<'p> {
             Hold::Held => {}
             Hold::Dropped => {
                 self.report.dropped += 1;
+                if crate::probe::count_drop() {
+                    eprintln!(
+                        "DROP unfit index={} base={} granted={} advertised={} handed={} filled={} outcome={:?} bound={} now={now_us}",
+                        header.index,
+                        fetch.base,
+                        fetch.granted,
+                        fetch.advertised,
+                        fetch.handed,
+                        fetch.filled,
+                        fetch.outcome,
+                        fetch.manifest.is_some()
+                    );
+                }
                 // A fragment below the base is a resend: the owner missed the ACK that covers it.
                 if header.index < fetch.base && fetch.outcome.is_none() {
                     fetch.ack_due = true;
@@ -1172,6 +1204,34 @@ impl<'p> FetchCore<'p> {
         if fetch.grant_due(fetch.granted) {
             fetch.ack_due = true;
             self.marked.set(id.slot());
+        }
+        if crate::probe::bind_at_data() && fetch.manifest.is_none() && !fetch.first_get_due() {
+            // When `bind_at_data()` binds a manifest within the request's metadata and body caps, the request discards held fragments for other manifests.
+            if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap {
+                self.finish(requests, id, Status::TooLarge, Decider::Cancel);
+                return;
+            }
+            fetch.manifest = Some(manifest);
+            fetch.get_due = false;
+            fetch.ack_due = true;
+            fetch.attempts = 0;
+            self.marked.set(id.slot());
+            let entries = &mut self.held[entries(id, window)];
+            let filled = fetch.filled;
+            for entry in entries.iter_mut() {
+                if entry.as_ref().is_some_and(|held| held.manifest != manifest) {
+                    *entry = None;
+                    fetch.filled -= 1;
+                    self.report.dropped += 1;
+                }
+            }
+            if fetch.filled < filled {
+                let width = entries.len() as u32;
+                fetch.seen_to = (fetch.base..fetch.seen_to)
+                    .rev()
+                    .find(|&index| entries[fetch.entry_of(index, width)].is_some())
+                    .map_or(fetch.base, |index| index + 1);
+            }
         }
         fetch.progress_us = now_us;
         // `filled - base` fragments are held at or above the base; when the base's own fragment is the only one, the base moves by one without a scan.

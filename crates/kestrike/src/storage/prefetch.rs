@@ -111,6 +111,9 @@ pub(crate) fn hint_read(address: *const u8) {
     READ_HINTS.with(|count| count.set(count.get() + 1));
     #[cfg(test)]
     log_hint(address, false);
+    if crate::probe::hints_off() {
+        return;
+    }
     // SAFETY: as for `hint`.
     unsafe {
         core::arch::asm!(

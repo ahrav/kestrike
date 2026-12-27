@@ -1192,9 +1192,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
         }
-        let right = registration
-            .lookup_right_prepared(prepared, retries, budget)
-            .map_err(KeyReadError::Lookup)?;
+        let right = {
+            let _p = crate::probe::scope(crate::probe::LOOKUP);
+            registration.lookup_right_prepared(prepared, retries, budget)
+        }
+        .map_err(KeyReadError::Lookup)?;
+        let _p = crate::probe::scope(crate::probe::SUBMIT);
         self.read_right(prepared.key(), right, holder, deadline)
             .map_err(KeyReadError::Read)
     }
@@ -1222,18 +1225,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
         }
-        let sought = registration
-            .lookup_right_or_join(prepared, max_observers, retries, retries, budget)
-            .map_err(|error| match error {
-                SoughtError::Missing => KeyReadError::Lookup(LookupError::Missing),
-                SoughtError::Lookup(error) => KeyReadError::Lookup(error),
-                SoughtError::Join(error) => KeyReadError::Join(error),
-            })?;
+        let sought = {
+            let _p = crate::probe::scope(crate::probe::LOOKUP);
+            registration.lookup_right_or_join(prepared, max_observers, retries, retries, budget)
+        }
+        .map_err(|error| match error {
+            SoughtError::Missing => KeyReadError::Lookup(LookupError::Missing),
+            SoughtError::Lookup(error) => KeyReadError::Lookup(error),
+            SoughtError::Join(error) => KeyReadError::Join(error),
+        })?;
         match sought {
-            Sought::Hit(right) => self
-                .read_right(prepared.key(), right, holder, deadline)
-                .map(KeyRead::Started)
-                .map_err(KeyReadError::Read),
+            Sought::Hit(right) => {
+                let _p = crate::probe::scope(crate::probe::SUBMIT);
+                self.read_right(prepared.key(), right, holder, deadline)
+                    .map(KeyRead::Started)
+                    .map_err(KeyReadError::Read)
+            }
             Sought::Joined(follower) => Ok(KeyRead::Joined(follower)),
         }
     }

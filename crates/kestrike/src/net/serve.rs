@@ -870,6 +870,9 @@ impl ServeCore {
         let slot = usize::from(id.slot());
         let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
         self.ready_count += u32::from(*word & bit == 0);
+        if *word & bit == 0 {
+            crate::probe::sh_mark(slot);
+        }
         *word |= bit;
         self.egress_need = 0;
     }
@@ -877,6 +880,7 @@ impl ServeCore {
     #[inline]
     fn unmark(&mut self, slot: u32) {
         let slot = slot as usize;
+        crate::probe::sh_unmark(slot);
         let (word, bit) = (&mut self.ready[slot / 64], 1 << (slot % 64));
         self.ready_count -= u32::from(*word & bit != 0);
         *word &= !bit;
@@ -895,10 +899,12 @@ impl ServeCore {
         let width = self.config.replies;
         let Some((head, len)) = self.reply_heads.get_mut(usize::from(reply.peer.0)) else {
             self.report.dropped_replies += 1;
+            crate::probe::count(crate::probe::C_DROPPED_REPLIES, 1);
             return false;
         };
         if *len == width {
             self.report.dropped_replies += 1;
+            crate::probe::count(crate::probe::C_DROPPED_REPLIES, 1);
             return false;
         }
         let mut tail = *head + *len;
@@ -1155,6 +1161,7 @@ impl ServeCore {
         now_us: u64,
     ) -> GetOutcome {
         self.report.duplicates += 1;
+        crate::probe::count(crate::probe::C_DUPLICATES, 1);
         if let Some(table) = active
             && let Some(serve) = requests.serve_mut(table)
             && !serve.ended
@@ -1190,6 +1197,7 @@ impl ServeCore {
                     return GetOutcome::Replayed;
                 }
                 self.report.replays += 1;
+                crate::probe::count(crate::probe::C_REPLAYS, 1);
                 self.queue_reply(Reply {
                     table: active,
                     peer: ask.session.peer,
@@ -1535,7 +1543,8 @@ impl ServeCore {
                 }
                 serve.manifest = Some(manifest);
                 serve.start_due = true;
-                if manifest.count() > 1 {
+                crate::probe::sh_bound(usize::from(id.slot()), manifest.count());
+                if manifest.count() > crate::probe::short_max().max(1) {
                     let slot = usize::from(id.slot());
                     self.long[slot / 64] |= 1 << (slot % 64);
                 }
@@ -1631,6 +1640,7 @@ impl ServeCore {
                 && header.index == manifest.count()
             {
                 self.report.replays += 1;
+                crate::probe::count(crate::probe::C_REPLAYS, 1);
                 self.queue_reply(Reply {
                     table: active,
                     peer: session.peer,
@@ -1981,6 +1991,7 @@ impl ServeCore {
                 serve.resend = serve.base;
                 serve.holes = 0;
                 self.report.retries += 1;
+                crate::probe::count(crate::probe::C_RETRIES, 1);
             }
             // A request waiting on nothing keeps its retry from its last progress in the due time until that passes, then disarms.
             let retry_at = serve.retry_from_progress(retry_us);
@@ -2038,6 +2049,7 @@ impl ServeCore {
                 let at = slot as usize;
                 self.ended[at / 64] &= !(1 << (at % 64));
                 self.long[at / 64] &= !(1 << (at % 64));
+                crate::probe::sh_released(at);
                 released += 1;
             }
         }
@@ -2107,6 +2119,9 @@ impl ServeCore {
             requests_wait
         };
         self.replies_first = !requests_wait;
+        if requests_wait {
+            crate::probe::sh_held_poll(self.staged.len() as u64);
+        }
         if self.staged.is_empty() {
             return 0;
         }
@@ -2269,7 +2284,12 @@ impl ServeCore {
             self.cursor = if slot + 1 == slots { 0 } else { slot + 1 };
             let long = self.long[slot as usize / 64] & (1 << (slot % 64)) != 0;
             let mut burst = resumed;
-            while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
+            let data_burst = match crate::probe::held_burst() {
+                0 => DATA_BURST,
+                most if self.shaper.rate() != Shaper::UNSHAPED => most,
+                _ => DATA_BURST,
+            };
+            while usize::from(burst) < data_burst && self.staged.len() < budget {
                 match self.stage_one(requests, slot, burst, now_us) {
                     Step::Sent => {
                         burst += 1;
@@ -2351,7 +2371,10 @@ impl ServeCore {
                     self.report.errors += 1;
                     self.report.errors_by_status[status as usize - 1] += 1;
                 }
-                Source::Data { hole: true, .. } => self.report.hole_resends += 1,
+                Source::Data { hole: true, .. } => {
+                    self.report.hole_resends += 1;
+                    crate::probe::count(crate::probe::C_HOLE_RESENDS, 1);
+                }
                 _ => {}
             }
         }
@@ -2586,6 +2609,7 @@ impl ServeCore {
                 }
             }
         };
+        crate::probe::sh_staged(slot as usize, bytes);
         self.stage(Staged {
             peer,
             epoch,
@@ -2899,8 +2923,10 @@ impl ServeCore {
             gets += 1;
             assert_eq!(
                 bit(&self.long, slot),
-                (serve.manifest)
-                    .is_some_and(|manifest| manifest.count() > 1 && serve.base < manifest.count()),
+                (serve.manifest).is_some_and(|manifest| {
+                    manifest.count() > crate::probe::short_max().max(1)
+                        && serve.base < manifest.count()
+                }),
                 "slot {slot}'s long bit"
             );
             peer_gets[usize::from(serve.peer.0)] += 1;

@@ -493,38 +493,38 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: SESSION_GETS + PEER_PUTS,
-            window: 16,
+            slots: crate::probe::session_slots_or(SESSION_GETS + PEER_PUTS),
+            window: crate::probe::session_window_or(16),
         },
         serve: ServeConfig {
-            retry_us: 2_000,
+            retry_us: crate::probe::owner_retry_or(2_000),
             attempts: 50,
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: SESSION_GETS + PEER_PUTS,
-            replies: 12,
+            slots: crate::probe::session_slots_or(SESSION_GETS + PEER_PUTS),
+            replies: crate::probe::replies_or(12),
             max_wait_us: 30_000_000,
         },
-        batch: 16,
+        batch: crate::probe::batch_or(16),
         lookup_retries: 3,
         lookup_work: 1024,
-        request_slots: REQUESTS,
-        peer_requests: peer_gets + PEER_PUTS,
+        request_slots: crate::probe::requests_or(REQUESTS),
+        peer_requests: crate::probe::session_slots_or(peer_gets + PEER_PUTS),
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: PEER_PUTS,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: PUTS,
-            peer_puts: PEER_PUTS,
+            puts: crate::probe::puts_or(PUTS),
+            peer_puts: crate::probe::peer_puts_or(PEER_PUTS),
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 16,
-            copy_bytes: 1 << 16,
+            window: crate::probe::put_window_or(16),
+            copy_bytes: crate::probe::put_copy_or(1 << 16),
             publish_tries: 4,
             publish_work: 1 << 12,
         },
@@ -562,7 +562,7 @@ fn watermarked(
     let retired = (u64::from(puts).checked_mul(2))
         .and_then(|victims| victims.checked_mul(largest))
         .and_then(|units| units.checked_add(1));
-    let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
+    let apart = (u64::from(crate::probe::requests_or(REQUESTS)) + 1).checked_mul(largest);
     let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
@@ -695,7 +695,11 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let shape = mapped.map_or(AttachShape::EBS, |entry| {
-            AttachShape::expected(entry.kind, CHUNK)
+            if crate::probe::old_shape() {
+                AttachShape::EBS
+            } else {
+                AttachShape::expected(entry.kind, CHUNK).widened()
+            }
         });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let sizing = refused(&SIZING);
@@ -762,8 +766,8 @@ impl Plan {
             engine_budget: ENGINE_BUDGET,
             body_cap: body,
             metadata_cap: Some(METADATA_CAP),
-            lease_limit: 2 * REQUESTS as usize + 16,
-            object_rights: (REQUESTS as usize + 1).max(8),
+            lease_limit: 2 * crate::probe::requests_or(REQUESTS) as usize + 16,
+            object_rights: (crate::probe::requests_or(REQUESTS) as usize + 1).max(8),
             reader_limit: 2,
             volume,
         };

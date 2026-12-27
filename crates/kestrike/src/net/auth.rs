@@ -792,6 +792,12 @@ impl KeyRing {
                     .and_then(|()| self.authenticate(second.0, second.1, endpoint, direction)),
             );
         };
+        let pair_ahead = crate::probe::ahead_pair();
+        if pair_ahead > 0 {
+            for line in second.0.raw_body().chunks(LINE).take(pair_ahead) {
+                crate::probe::hint_line(line.as_ptr());
+            }
+        }
         let mut digests = (
             self.frame_digest(first.0, first.1, endpoint, direction),
             self.frame_digest(second.0, second.1, endpoint, direction),
