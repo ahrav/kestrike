@@ -157,8 +157,9 @@
 //!   ahead of the listings' end, the reap of each `ip` it then kills,
 //!   for up to the tool runner's cleanup bound, a deadline that the
 //!   runner reads between its waits: behind it the bind leaves that
-//!   `ip` unreaped, a listing run of the system kernel's
-//!   `start_listing` that writes nothing and holds no file of the lock
+//!   `ip` unreaped, the first run of a settled listing run of the system
+//!   kernel's `start_settled_listing`, a listing run that writes nothing
+//!   and holds no file of the lock
 //!   (`Drop for Running` in `tool.rs`).
 //!   It keeps it through the read of the loaded
 //!   modules and the three driver writes of the move, which the kernel
