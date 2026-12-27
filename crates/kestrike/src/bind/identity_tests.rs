@@ -9460,7 +9460,10 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
 /// judgment. A link below the base on that way that is a task's place link refuses every entry, as such a link
 /// on an entry's own way does: a base that is a link to `cwd` in a process's directory of the whole `proc`,
 /// itself a link back to the mount's root, is refused with no mount below the base, and the same text under a
-/// name that is no task's link reads.
+/// name that is no task's link reads. Each judgment walks the base's names anew: on one table read once, the
+/// base through the link beside it reads, and the base then pointed through the `tmpfs` at the same directory
+/// is refused. Those two rows hold two judgments in a row and nothing of the time between a verdict and the
+/// caller's open.
 #[test]
 fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entry_below_it() {
     super::fixture::in_own_working_directory(|| {
@@ -9584,6 +9587,23 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
                  proc alone"
             );
         }
+        fs::remove_file(&host.proc).unwrap();
+        symlink(fixture.root.join("via"), &host.proc).unwrap();
+        table(&format!("{whole}{on_the_way}"));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host).unwrap();
+        assert!(
+            host.shown(&mounts, &boot).is_ok(),
+            "premise: the base through the link beside it reads under the table"
+        );
+        fs::remove_file(&host.proc).unwrap();
+        symlink(held.join("fs/base"), &host.proc).unwrap();
+        let judged = host.shown(&mounts, &boot).map(drop);
+        assert_eq!(
+            judged.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Other),
+            "the same table, read once, with the base now through the mount on its way"
+        );
     });
 }
 
