@@ -117,7 +117,9 @@ fn formats() -> [String; 9] {
 /// no set and ends 2. A word behind `format-set` other than `--version` and `-V`, which answer the version,
 /// is refused with status 2, no set and the program's one line for a word it does not take, which quotes
 /// that word, also where the line cannot be written, on a device that takes no byte and at the process's
-/// file size limit.
+/// file size limit. `format-set` takes precedence over `KESTRIKE_DEVICE_ACCEPTANCE=1`: the run prints the
+/// same set and exits 0 with an empty standard error. `build` ends 2 with an empty standard output and, on
+/// standard error, the line that quotes it.
 #[test]
 fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     let soak: &Path = env!("CARGO_BIN_EXE_kestrike-soak").as_ref();
@@ -135,6 +137,37 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
         refused_word("\"format-set\"")
+    );
+    let selected = Command::new(soak)
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+        .arg("format-set")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (
+            selected.status.code(),
+            String::from_utf8_lossy(&selected.stdout),
+            String::from_utf8_lossy(&selected.stderr)
+        ),
+        (Some(0), set.as_str().into(), "".into()),
+        "format-set beside KESTRIKE_DEVICE_ACCEPTANCE=1 prints the set of the empty environment; a selector \
+         read ahead of the word ends 2 on the acceptance mode's usage line"
+    );
+    let retired = Command::new(soak)
+        .env_clear()
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (
+            retired.status.code(),
+            String::from_utf8_lossy(&retired.stdout),
+            String::from_utf8_lossy(&retired.stderr)
+        ),
+        (Some(2), "".into(), refused_word("\"build\"").into()),
+        "build is refused by the line that quotes it; a selector that takes it as a second spelling of \
+         format-set prints the set"
     );
 }
 
