@@ -3730,8 +3730,12 @@ impl Gate {
                             && record.attempts > attempts
                     });
                     let presumed = self.presumed.remove(&ended.bytes());
-                    if presumed && unproven && (moved || owned) {
-                        self.refute();
+                    if presumed && unproven {
+                        if moved || owned {
+                            self.changed = true;
+                        } else if record.is_none() && self.owners.contains_key(&shard) {
+                            self.kept.entry(shard).or_insert(None);
+                        }
                     }
                 }
                 Decision::Accepted

@@ -1220,6 +1220,52 @@ fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_win
 }
 
 #[test]
+fn a_handoff_that_a_reopen_ended_completes_on_the_ended_exit_and_the_role_change_label_of_schema_10()
+ {
+    use super::ended::{kept, leave, serve, waiting};
+    use crate::failover::report::Ended;
+    let rows = [
+        (
+            "host 3's entry carries the end label of a role change",
+            Some(Ended::RoleChanged),
+            true,
+        ),
+        ("host 3's entry carries no end label", None, false),
+    ];
+    for (name, label, completes) in rows {
+        let (mut gate, mut world, action) = ended_handoff(10, false);
+        for hosted in world.hosts.values_mut() {
+            hosted.schema = 10;
+        }
+        let left = waiting(&world, Some(kept(&action, ExitStatus::Exited, 0)));
+        leave(&mut world, left);
+        serve(&mut world, action.shard.2, label);
+        world.later(1);
+        let first = tick(&mut gate, &mut world, Vec::new());
+        let marks = match completes {
+            true => vec![],
+            false => vec![1],
+        };
+        assert_eq!(
+            (read(&first), kept_shards(&gate)),
+            (ALARMED, marks),
+            "{name}: host 1's report shows no exit in progress and keeps the ended exit of the admitted \
+             tenure, and the first fitting tick behind the rebuild reads both"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (resumed.decisions, gate.halt()),
+            (
+                vec![Decision::Accepted],
+                (!completes).then_some(Reason::Takeover)
+            ),
+            "{name}: the ended exit releases the handoff beside the end label alone"
+        );
+    }
+}
+
+#[test]
 fn an_ended_handoff_completes_on_the_readings_its_row_latched_while_it_stood_unverified() {
     for above in [0, 1] {
         let (mut gate, mut world, _) = ended_handoff(10, true);
@@ -2122,6 +2168,15 @@ fn an_ended_handoff_whose_target_shows_no_present_service_completes_nothing_and_
                  completion and leaves on the tick behind them, and the mark stands",
                 at + 1
             );
+            if at + 1 < reads {
+                let owner = gate.kept().find(|kept| kept.shard == shard(1));
+                assert_eq!(
+                    owner.map(|kept| kept.owner),
+                    Some(host(3)),
+                    "{name}, tick {}: the tick on which the handoff waits records its target as the owner",
+                    at + 1
+                );
+            }
         }
         world.later(1);
         let resumed = tick(&mut gate, &mut world, vec![resumption()]);
