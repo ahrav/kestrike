@@ -5580,6 +5580,20 @@ impl<'c> Fleet<'c> {
             .all(|loss| !loss.lost.is_empty() && loss.lost.iter().zip(&loss.held).all(active))
     }
 
+    /// In `Scenario::Replace`, the host loop gives a serving tenure time to publish a checkpoint for the
+    /// replacement volume.
+    fn replacement_unpublished(&self, live: &Live<'_>) -> bool {
+        if !matches!(self.config.scenario, Scenario::Replace(_)) {
+            return false;
+        }
+        (0..self.cells.len()).any(|at| {
+            let capturing = live[at].as_ref().is_some_and(|serving| {
+                (serving.duties.as_ref()).is_some_and(|duties| duties.captures().refused.is_some())
+            });
+            self.record_now(at).checkpoint.is_none() && capturing && self.stepping(at)
+        })
+    }
+
     pub(super) fn run_hosts<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -5718,6 +5732,7 @@ impl<'c> Fleet<'c> {
                 && !self.stall_open()
                 && !self.ring_open()
                 && !self.ended_open()
+                && !self.replacement_unpublished(live)
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
