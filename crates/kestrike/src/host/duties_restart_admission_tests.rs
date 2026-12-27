@@ -344,6 +344,11 @@ fn a_refused_bound_roll_checks_again_a_view_period_apart_and_starts_in_the_same_
         );
     }
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert_eq!(
+        kept.begun.get(),
+        Some(0),
+        "a drain begun on the refusing turn"
+    );
     assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
 }
