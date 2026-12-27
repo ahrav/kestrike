@@ -4951,20 +4951,47 @@ enum Answer {
     Unwinds,
 }
 
+/// The warm volume whose own pair holds at the first Report and whose reservation the self preempt leaves under
+/// type 1, so the restart refuses its second Report, behind its bump, on a reservation that is no type-2 one.
+fn another_type_at_the_second_report() -> World {
+    let world = World::warm(false);
+    world.registry.borrow_mut().preempted_rtype = 1;
+    world
+}
+
 /// A restart that ends with a request to retire ahead of its tenure hands its caller the request and publishes
-/// nothing behind its `Starting` status. A registrant no record names stands in the reservation here, so the
-/// restart refuses behind its first report, with the request and no bump. The case notes what the cell holds and
-/// how many requests the intake holds at the caller's stop, at the intake's call and in each call of `park`: the
-/// intake is called once, behind the stop and ahead of the park's first period, with the cell holding the
-/// `Starting` status; the first period finds the request in the intake and takes that status from the cell, and
-/// the second finds the cell empty. The request names the host, the volume and the shard, the run, the exit's
-/// target, the `(g, owner, E)` of the record the role read returned, the refusal's check with no store class, the
-/// next step `flip` and the label `retire`. An intake that takes it leaves nothing in the incarnation's end; one
-/// that refuses it, and one that unwinds, leave the park and the cell as they are and the request in the end.
+/// nothing behind its `Starting` status. A registrant no record names stands in the reservation in the first
+/// three rows, so the restart refuses behind its first report, with the request and no bump. The case notes what
+/// the cell holds and how many requests the intake holds at the caller's stop, at the intake's call and in each
+/// call of `park`: the intake is called once, behind the stop and ahead of the park's first period, with the
+/// cell holding the `Starting` status; the first period finds the request in the intake and takes that status
+/// from the cell, and the second finds the cell empty. The request names the host, the volume and the shard, the
+/// run, the exit's target, the `(g, owner, E)` of the record the role read returned, the refusal's check with no
+/// store class, the next step `flip` and the label `retire`. An intake that takes it leaves nothing in the
+/// incarnation's end; one that refuses it, and one that unwinds, leave the park and the cell as they are and the
+/// request in the end.
+///
+/// In the last row the restart passes its first report, commits its bump and refuses at its second report, behind
+/// its self preempt, on a reservation of another type. The request's target is then the record's
+/// `(g, owner, E)` behind the bump, and what the role read returned is the record's ahead of it: the two differ
+/// in `E`, so the row tells the one field from the other.
 #[test]
 fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
-    for answer in [Answer::Takes, Answer::Refuses, Answer::Unwinds] {
-        let world = unheld_park::unrecorded_registrant();
+    let ahead = unheld_park::unrecorded_registrant;
+    // Each row's world, its intake's answer, the refusal's check and the bumps the restart commits.
+    let rows: [(fn() -> World, Answer, RecoveryCheck, u32); 4] = [
+        (ahead, Answer::Takes, RecoveryCheck::NotHolding, 0),
+        (ahead, Answer::Refuses, RecoveryCheck::NotHolding, 0),
+        (ahead, Answer::Unwinds, RecoveryCheck::NotHolding, 0),
+        (
+            another_type_at_the_second_report,
+            Answer::Takes,
+            RecoveryCheck::NotSole,
+            1,
+        ),
+    ];
+    for (at, (world, answer, check, bumps)) in rows.into_iter().enumerate() {
+        let world = world();
         let link: &'static Link = Box::leak(Box::default());
         let (shard, holder) = (inputs().shard(), *inputs().holder());
         let read = Target::of(&shard_now(&world.store));
@@ -4999,21 +5026,28 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
         };
         let ran = incarnation(&world, link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
-        assert_eq!(ending.exit, Exit::Retire(read), "{answer:?}");
-        assert_eq!(shard_now(&world.store).attempts, 4, "{answer:?}: no bump");
+        // The record behind the incarnation: the step-1 read's `(g, owner, E)` where the restart refused ahead
+        // of its bump, and one attempt on where its bump committed.
+        let target = Target::of(&shard_now(&world.store));
+        assert_eq!(
+            (target.attempts, read.attempts),
+            (4 + bumps, 4),
+            "row {at}: premise: the bump"
+        );
+        assert_eq!(ending.exit, Exit::Retire(target), "row {at}");
         let retiring = Retiring {
             host: holder.host,
             volume: holder.volume,
             shard,
             run: run(2),
-            target: read,
+            target,
             observed: read,
-            check: Some(RecoveryCheck::NotHolding),
+            check: Some(check),
             store: None,
             next: Some(RecoveryNext::Flip),
             ended: Label::Retire,
         };
-        assert_eq!(*held.borrow(), [retiring], "{answer:?}: the one request");
+        assert_eq!(*held.borrow(), [retiring], "row {at}: the one request");
         let starting = Some(Phase::Starting);
         assert_eq!(
             *trace.borrow(),
@@ -5023,16 +5057,16 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
                 ("park", starting, 1),
                 ("park", None, 1),
             ],
-            "{answer:?}: what the cell and the intake held at each call"
+            "row {at}: what the cell and the intake held at each call"
         );
         let kept = (answer != Answer::Takes).then_some(retiring);
-        assert_eq!(ending.unreceived.as_deref(), kept.as_ref(), "{answer:?}");
+        assert_eq!(ending.unreceived.as_deref(), kept.as_ref(), "row {at}");
         assert_eq!(
             (&ran.events[..], ending.left),
             (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
-            "{answer:?}: the park runs to its stop request"
+            "row {at}: the park runs to its stop request"
         );
-        assert!(ending.unpublished.is_none(), "{answer:?}");
+        assert!(ending.unpublished.is_none(), "row {at}");
     }
 }
 
