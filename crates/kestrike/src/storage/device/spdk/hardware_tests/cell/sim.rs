@@ -12,7 +12,7 @@ use crate::storage::device::sim::{
 };
 use crate::storage::recovery::session_at;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
+use crate::storage::volume_fixture::{TICK, config_for, facts_for};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
@@ -193,7 +193,7 @@ impl<'a> Rig<'a> for Sim<'a> {
             reach.failed = Some(format!("{failure:?}"));
             let _ = volume.close();
         }
-        step(
+        clocked(
             volume,
             self.control.as_ref().expect("an attached disk"),
             out,
@@ -359,4 +359,14 @@ impl<'a> Bench<'a> for Sim<'a> {
     fn draw(&mut self, _: usize) -> Result<(), Cut> {
         Ok(())
     }
+}
+
+/// Scratch harness of the pair of ticket 4875, for no landing: `volume_fixture::step` at the clock that the plan's recovery I/O share counts in, as the live rig of the same patch polls.
+fn clocked<'a>(
+    volume: &mut RigVolume<'_, 'a, Capped<SimDisk>>,
+    control: &SimControl,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    control.tick(64);
+    let _ = volume.poll_storage(super::measure::clock_us().unwrap_or(0), out);
 }

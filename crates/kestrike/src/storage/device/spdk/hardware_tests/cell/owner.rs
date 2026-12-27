@@ -370,25 +370,16 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         volume.block_roots = self.roots()?;
-        const GUARDED: usize = 2;
-        let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
-        (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-        // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
-        // requires the recovery limits to hold one window's input and output.
-        let recovery = &mut volume.recovery;
-        let window =
-            (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
-        let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
-        recovery.input_bytes = recovery.input_bytes.max(window);
-        recovery.output_bytes = recovery.output_bytes.max(output);
+        // Scratch harness of the pair of ticket 4875, for no landing: the recovery limits are those of `host::plan`, whole.
+        let cpus = volume.recovery.cpus;
+        volume.recovery = crate::host::plan::measured_recovery(
+            cpus,
+            slots,
+            payload / IO_UNIT,
+            values.buffer_bytes,
+        )?;
         if warm {
-            // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
-            let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            let reads = values.warm_reads() as usize;
-            let guards = GUARDED.saturating_mul(guard);
-            let input = window.saturating_mul(reads).saturating_add(guards);
-            recovery.input_bytes = recovery.input_bytes.max(input);
-            recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
+            self.guard()?.ok_or("bytes: the warm load's guard")?;
         }
         let config = StorageConfig {
             page_size: 4096,

@@ -926,7 +926,8 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
             self.failed = Some(format!("{failure:?}"));
             let _ = volume.close();
         }
-        let _ = volume.poll_storage(0, out);
+        // Scratch harness of the pair of ticket 4875, for no landing: the plan's recovery I/O share drains over ticks of a microsecond, and at a clock that stands it would hold a load behind its first MiB.
+        let _ = volume.poll_storage(super::measure::clock_us().unwrap_or(0), out);
     }
 
     fn read_failure(&self) -> Option<String> {

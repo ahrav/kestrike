@@ -67,6 +67,8 @@ mod returned_tests;
 pub(super) mod rules;
 #[cfg(test)]
 mod rules_tests;
+#[cfg(test)]
+mod s4875_tests;
 pub(super) mod said;
 pub(super) mod samples;
 pub(super) mod shape;

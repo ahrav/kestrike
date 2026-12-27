@@ -936,13 +936,21 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
         let span_s = Some(plan.restart_span_s);
         let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
+        // Scratch harness of the pair of ticket 4875, for no landing: one line of output behind the restart.
+        let opened_us = (self.clock)();
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?;
-        stop(rig, tenure)
+        let pool = (rig.arena().config()).pool(crate::storage::PoolKind::Maintenance);
+        let opened = opened_us.and_then(|at| at.checked_sub(command_us));
+        let report = tenure.volume().recovery_report();
+        let line = restart_line(&plan.shape, (pool.count, pool.buffer_len), &report, opened);
+        let stopped = stop(rig, tenure);
+        eprintln!("{line}");
+        stopped
     }
 
     fn refilled<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
@@ -975,6 +983,38 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             Stretch::Refill => self.refilled(rig),
         }
     }
+}
+
+/// Scratch harness of the pair of ticket 4875, for no landing: `restart-line` and one JSON object of the pool and the limits that the restart ran under, the warm load's most outstanding reads and its time, `load_us` by the volume's own report and `open_us` from the attach to the end of the open.
+pub(crate) fn restart_line(
+    shape: &Shape,
+    (buffers, bytes): (u32, u32),
+    report: &crate::storage::RecoveryReport,
+    open_us: Option<u64>,
+) -> String {
+    let limits = (shape.plan(true).ok()).map(|(_, storage, _)| storage.volume().recovery);
+    let window = u64::from(bytes).min(crate::storage::checkpoint::READ_LEN) as usize;
+    let windows = (limits.as_ref()).map(|limits| {
+        (limits.input_bytes / window).min(limits.output_bytes / (24 * window))
+    });
+    let load = report.phase(crate::storage::RecoveryPhase::Initialization);
+    let load_us = (load.end.zip(load.start)).map(|(end, start)| end.saturating_sub(start));
+    let line = serde_json::json!({
+        "maintenance_buffers": buffers,
+        "maintenance_bytes": bytes,
+        "limit_windows": windows,
+        "input_bytes": limits.as_ref().map(|limits| limits.input_bytes),
+        "output_bytes": limits.as_ref().map(|limits| limits.output_bytes),
+        "io_share": limits.as_ref().map(|limits| [limits.io.bytes, limits.io.interval]),
+        "table_depth": shape.values().table_depth,
+        "warm_reads_peak": report.warm_reads_peak,
+        "load_us": load_us,
+        "open_us": open_us,
+        "installed": report.warm.installed,
+        "io_peak_bytes": report.io_peak_bytes,
+        "io_saturated_windows": report.io_saturated_windows,
+    });
+    format!("restart-line {line}")
 }
 
 fn after(from: u64, seconds: u64) -> Result<u64, Cut> {
