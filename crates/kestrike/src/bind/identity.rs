@@ -4667,8 +4667,10 @@ pub(super) struct Accepted<'a>(Kept<'a>);
 impl Accepted<'_> {
     /// Opens the accepted file for reading through its pin, by the pin's
     /// path under `/proc/thread-self/fd`, and holds the opened file to the
-    /// pin's place. The entry's name is not looked up again. The open does
-    /// not block on a FIFO and makes no terminal the controlling one.
+    /// pin's place. The entry's name is not looked up again: it names the
+    /// file in an error, by its last name, as the bind module's reopen of
+    /// a regular file does. The open does not block on a FIFO and makes
+    /// no terminal the controlling one.
     ///
     /// # Errors
     ///
@@ -4677,7 +4679,9 @@ impl Accepted<'_> {
     /// error where `/proc` of the tool's own namespace does not give the
     /// pinned file back.
     pub(super) fn read(self) -> io::Result<File> {
-        reopened(self.0.entry.as_os_str(), &self.0.pin, false)
+        let entry = self.0.entry;
+        let name = entry.file_name().unwrap_or(entry.as_os_str());
+        reopened(name, &self.0.pin, false)
     }
 }
 

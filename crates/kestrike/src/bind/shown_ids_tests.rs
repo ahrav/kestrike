@@ -86,3 +86,27 @@ fn the_running_host_s_ids_read_as_the_plain_read_where_the_mount_table_passes_th
         super::fixture::not_run("a mount covers an ID file of this host, or the file is absent");
     }
 }
+
+#[test]
+fn the_soak_s_line_for_an_id_file_whose_reopen_cannot_be_compared_names_its_path_once() {
+    use super::held_directory::UNCOMPARED;
+    let fixture = Fixture::new(512);
+    let entry = fixture.root.join(IDS[0]);
+    UNCOMPARED.set(Some(libc::EIO));
+    let line = fixture.host.read_instance_and_boot();
+    assert_eq!(
+        UNCOMPARED.take(),
+        None,
+        "premise: the read reached the comparison of the reopened file with its pin"
+    );
+    assert_eq!(
+        line,
+        Err(format!(
+            "{}: the mount of the file board_asset_tag or of its directory could not be read: \
+             Input/output error (os error 5)",
+            entry.display()
+        )),
+        "the line's text by hand: the entry's path, which the reader puts first, and the reopen's error, \
+         which names the file by its last name"
+    );
+}
