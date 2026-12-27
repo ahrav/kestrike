@@ -21,7 +21,7 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler marks /var/lib/kestrike-reconciler/watermark
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --prior /etc/kestrike-reconciler/directory/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
-kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory/directory.json
+kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --sha256 <the digest check printed> --lock /var/lib/kestrike-directory-lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory/directory.json
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
@@ -1568,9 +1568,11 @@ A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
 holds, and in `owner` its six: a file that lacks one of them is refused
 with `missing field` and the field's name. `region`, `table`, `writer`,
-`zone` and `name` are the site's, and `owner` repeats the bounds that the
-zone's owner processes run with, so the example's values pass the checks
-and are no values of a deployment. Its `pages` is the table's rule for a
+`zone` and `name` are the site's, `report_period_us` is the sealing period
+that the zone's host report producers run with, and `owner` repeats the
+bounds that the zone's owner processes run with, so the example's values
+pass the checks and are no values of a deployment. Its `pages` is the
+table's rule for a
 zone of up to 800 volumes.
 
 ```json
@@ -1848,7 +1850,12 @@ later file a higher one, so the example starts at 1. It states `format`
 ```
 
 The example's keys are digits that pass the check and no keys of a
-deployment. Over this file as the candidate, with no file at the
+deployment, and its layouts and its `host_roles_max` are no values of one
+either: a deployment takes each shard's `layout` from its owner's plan and
+`host_roles_max` from its hosts, as the two paragraphs ahead of the
+example state. Neither `check` nor `install` reads the store, so a layout
+copied from the example passes both. Over this file as the candidate,
+with no file at the
 configured path, `check` exits 0 and prints, behind `candidate <path>: `,
 a line that opens
 `no directory file stands at /etc/kestrike-reconciler/directory/directory.json, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10;`
@@ -3915,6 +3922,21 @@ evaluator's reader. The same entry stands ahead of each later install of
 another file at that path, an upgrade or a rollback of the executable among
 them.
 
+A host that has never run the service holds no user of the unit's name.
+Make the user and its group ahead of every act below, since the unit names
+both and each command below that runs as the service's user names it:
+`useradd --system --user-group --no-create-home --shell /sbin/nologin kestrike-reconciler`.
+Then provision the unit's hold file as
+[the runbooks' parameters](../runbooks/failover/README.md#parameters) state
+it, since the install below takes the unit's lock on that file.
+
+That `useradd` line was not run as root over a host's account files. Run
+under `--prefix`, over the four account files of an empty tree, `useradd`
+of shadow-utils 4.9 exits 0 on it and writes one line into each of
+`passwd`, `group`, `shadow` and `gshadow`: a system user and a group of
+the one name, the shell `/sbin/nologin`, a locked password, and no home
+directory made.
+
 On a host that takes a zone over from another host, two acts come ahead of
 the install. First stop and disable the unit on that host, or show that host
 gone: the state directory's lock holds one process to one directory, and it
@@ -4213,21 +4235,6 @@ or no copy of its `watermark` is shown to hold every mark its runs raised, start
 take step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which keeps
 the service stopped until a copy is proved and two persons agree.
 
-A host that has never run the service holds no user of the unit's name.
-Make the user and its group ahead of every act below, since the unit names
-both and each command below that runs as the service's user names it:
-`useradd --system --user-group --no-create-home --shell /sbin/nologin kestrike-reconciler`.
-Then provision the unit's hold file as
-[the runbooks' parameters](../runbooks/failover/README.md#parameters) state
-it, since the install below takes the unit's lock on that file.
-
-That `useradd` line was not run as root over a host's account files. Run
-under `--prefix`, over the four account files of an empty tree, `useradd`
-of shadow-utils 4.9 exits 0 on it and writes one line into each of
-`passwd`, `group`, `shadow` and `gshadow`: a system user and a group of
-the one name, the shell `/sbin/nologin`, a locked password, and no home
-directory made.
-
 Then install the executable as `/usr/local/bin/kestrike-reconciler`, the
 path the unit's `ExecStart=` names, and the unit file as
 `/etc/systemd/system/kestrike-reconciler.service`, by
@@ -4262,57 +4269,74 @@ user reads it, and a file that this user cannot read ends `check`,
 `verdict`, `init` and `run` at exit 2 with
 `configuration file: the reopen of the checked file through /proc/thread-self/fd: Permission denied (os error 13)`.
 The status key file takes its owner and its mode from the command that
-makes it, so that the key stands at no moment in a file that another user
-can read:
+makes it, so that the key stands at that path at no moment in a file that
+another user can read:
 `install -o kestrike-reconciler -g kestrike-reconciler -m 0600 <the file that holds the key> <the path that status_key names>`.
-The zone's first directory file then goes in place by
-[its own rule](../runbooks/failover/README.md#the-zones-first-file), whose
-parts start the installed executable.
+The file that holds the key is the shell's own. Write it under
+`umask 077`, so that it is a file of its user alone from its first byte,
+and remove it behind the `install`.
 
 [Configuration file](#configuration-file) and
 [Directory file](#directory-file) each hold one whole example of their
 file, with this section's paths and the status key file at
 `/etc/kestrike-reconciler/status.key`.
 
-The directory lock file, `/run/lock/kestrike-directory.lock` in this
-guide's commands, is the operators' file: the service opens it at no
-point. Part 1 of
+The directory lock file is the operators' file: the service opens it at
+no point. Part 1 of
 [the edit](../runbooks/failover/README.md#editing-the-directory-file)
 opens it for append in the operator's shell, and `install` takes the lock
 through that descriptor, which part 5 hands it as standard input, so the
-service's user needs no permission on the file. Make it ahead of the
-zone's first file, as a file of the user whose shell runs the edits, with
-mode 0600 and in a directory that
+service's user needs no permission on the file. The file stands in a
+directory of its own, `/var/lib/kestrike-directory-lock` in this guide's
+commands, which root makes for the operators' group:
+`install -d -o root -g <the operators' group> -m 2775 /var/lib/kestrike-directory-lock`.
+Root and that group's members alone make or replace an entry there, and
+the path of the configuration file does not pass it, as
 [the lock's rule](../runbooks/failover/README.md#the-lock-and-the-names)
-admits: `install -m 0600 /dev/null /run/lock/kestrike-directory.lock` in
-that shell. The command was run at another path, as a user other than
-root, and not as root. Over the file it made, an `install` that was
-handed the descriptor ended at exit 0, and so did one over a lock file of
-mode 0200. An `install` that was not handed the descriptor opens the file
-for reading:
-over a file it cannot read it ends at exit 2 with
+asks. Every other user searches it, the service's user among them:
+`install` reads the lock's name there, also where it is handed the
+descriptor, and in a directory that its user cannot search it ends at
+exit 2 with
+`the lock file <path>: Permission denied (os error 13); nothing was put in place`.
+The directory stands on a file system that a boot keeps: under `/run`,
+which systemd mounts in memory, a boot removes it, and part 1 of each
+edit behind that boot fails until root makes it again. An operator of
+that group then makes the file, ahead of the zone's first file:
+
+```sh
+( umask 007; set -o noclobber; : > /var/lib/kestrike-directory-lock/kestrike-directory.lock )
+```
+
+The file takes mode 0660 and, by the directory's set-group-ID bit, the
+directory's group, so part 1 of each operator's edit opens it. Run again,
+the command fails with `cannot overwrite existing file`, exits 1 and
+leaves the file as it stands, so a lock that a shell holds on it still
+holds the next shell out. The `install -d` line was not run as root:
+both commands ran in a scratch directory as a user other than root whose
+one group owned that directory, the first without `-o` and `-g`, the
+second twice with the lock held between its runs. Over the file they
+made, an `install` that was handed the descriptor ended at exit 0, and so
+did one over a lock file of mode 0200. An `install` that was not handed
+the descriptor opens the file for reading: over a file it cannot read it
+ends at exit 2 with
 `the lock file <path>: the reopen of the checked file through /proc/thread-self/fd: Permission denied (os error 13); nothing was put in place`,
 and over one it can read, while the shell holds the lock, at exit 6.
-Where `/run` is a memory file system, as systemd mounts it, a boot
-removes the file, and part 1 of the next edit makes it again, under its
-shell's umask.
+
+The zone's first directory file then goes in place by
+[its own rule](../runbooks/failover/README.md#the-zones-first-file), whose
+parts start the installed executable.
 
 For the first
 reconciler that the zone has had, create the state directory and run `init`
 once as the service's user; an upgrade or a rollback of the executable runs
 no `init`, and neither does a host that takes the zone over from another
-host:
+host. The directory comes first:
 
 ```sh
 install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler
-sudo -u kestrike-reconciler /usr/local/bin/kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 ```
 
-The `init` line names the executable by its whole path, the file the
-unit's `ExecStart=` names, so the command runs the installed file
-whatever `PATH` the `sudo` policy gives it.
-
-Between the two lines of that block, read the mount that holds the new
+Then, ahead of `init`, read the mount that holds the new
 directory: `init` writes the first `watermark` there.
 `findmnt -n -o SOURCE,FSTYPE,OPTIONS -T /var/lib/kestrike-reconciler`
 prints one line of three words, as on a host whose `/var/lib` stands on
@@ -4332,6 +4356,23 @@ or of its provider, and its words on two points, that a power loss leaves
 a 512-byte sector written whole or not at all, and that a flush which
 returned holds what it wrote. Where no statement stands for a layer,
 write that, and the premise as unverified.
+
+Then run `init`:
+
+```sh
+sudo -u kestrike-reconciler /usr/local/bin/kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
+```
+
+The `init` line names the executable by its whole path, the file the
+unit's `ExecStart=` names, so the command runs the installed file
+whatever `PATH` the `sudo` policy gives it.
+
+Two things outside the host stand ahead of the enable: the store table,
+made as the row of `table` under
+[Configuration file](#configuration-file) states it, and the instance
+role with the five actions that this section lists below. Without the
+table, or under a role that lacks `dynamodb:DescribeTable`, each start
+exits 1 and the service manager starts the unit again 75 s later.
 
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:

@@ -1591,7 +1591,8 @@ mod check {
         assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
         let first = format!(
             "kestrike-reconciler: candidate {}: no directory file stands at {}, so the candidate is compared \
-             with no earlier directory and passes the directory file's checks: ",
+             with no earlier directory and passes the directory file's checks: version 1; zone_hold false; \
+             host_roles_max 10;",
             candidate.display(),
             configured.display()
         );
@@ -2219,6 +2220,62 @@ mod install {
         assert!(
             matches!(probe.try_lock(), Err(fs::TryLockError::WouldBlock)),
             "the caller's lock outlasts the install"
+        );
+    }
+
+    const GUIDE_LOCK: &str = "/var/lib/kestrike-directory-lock/kestrike-directory.lock";
+
+    #[test]
+    fn the_guide_s_command_for_the_lock_file_run_again_leaves_a_held_lock_file_in_place() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = fs::read_to_string(root.join("docs/agents/reconciler.md")).unwrap();
+        let makes = |line: &&str| {
+            line.contains(GUIDE_LOCK) && !line.contains("kestrike-reconciler install ")
+        };
+        let lines: Vec<&str> = guide.lines().filter(makes).collect();
+        let [line] = lines.as_slice() else {
+            panic!(
+                "the guide holds {} lines that name {GUIDE_LOCK} outside the usage of `install`, and the \
+                 command that makes the file is one",
+                lines.len()
+            );
+        };
+        let scratch = Scratch::new("guide-lock");
+        let lock = scratch.path().join("kestrike-directory.lock");
+        let made = line.replace(GUIDE_LOCK, "\"$1\"");
+        let run = || {
+            let mut shell = Command::new("bash");
+            shell
+                .env("LC_ALL", "C")
+                .args(["-c", &made, "bash"])
+                .arg(&lock);
+            shell.output().unwrap()
+        };
+
+        let first = run();
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let file = fs::metadata(&lock).unwrap();
+        assert!(file.is_file() && file.len() == 0, "{file:?}");
+        assert_eq!(file.mode() & 0o7777, 0o660);
+
+        let held = fs::OpenOptions::new().append(true).open(&lock).unwrap();
+        held.try_lock().unwrap();
+        let again = run();
+        assert_eq!(again.status.code(), Some(1), "{}", stderr(&again));
+        assert!(
+            stderr(&again).contains("cannot overwrite existing file"),
+            "{}",
+            stderr(&again)
+        );
+        assert_eq!(
+            fs::metadata(&lock).unwrap().ino(),
+            file.ino(),
+            "the second run put another file at the lock's name"
+        );
+        let next = fs::OpenOptions::new().append(true).open(&lock).unwrap();
+        assert!(
+            matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            "the next open of the lock's name took the lock beside the one held"
         );
     }
 
