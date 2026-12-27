@@ -98,7 +98,7 @@ fn mapped(reach: Reach) -> NvmeBinding {
 
 pub(crate) struct Ran {
     pub(crate) exit: Exit,
-    pub(crate) left: Option<Exit>,
+    left: Option<Exit>,
     pub(crate) open: Opening,
     connects: u32,
     admits: u32,
