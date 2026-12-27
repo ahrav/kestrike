@@ -13,8 +13,8 @@ use crate::failover::reconcile::{
 use crate::failover::records::Host;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EventKind, Layout, LayoutRefusal,
-    Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix, VolumeId,
-    VolumeRecord, VolumeState,
+    Lineage, Modification, NamedCheckpoint, Reach, Record, RecordedPair, ShardRecord, Suffix,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::sim::{host, layout};
@@ -225,7 +225,7 @@ fn world() -> Shared {
 }
 
 fn create_first(store: &Shared, record: ShardRecord) -> Result<Read<ShardRecord>, ReconcileError> {
-    provisioner(store).create_first(record, layout(), ERA)
+    provisioner(store).create_first(record, layout(), ERA, None)
 }
 
 fn unnamed_world() -> Shared {
@@ -2473,7 +2473,14 @@ fn principal_restrictions() {
     let first = vol("vol-0d");
     assert_eq!(
         provisioner
-            .provision_first(sid(), first, layout(), host(OWNER), ERA)
+            .provision_first(
+                sid(),
+                first,
+                layout(),
+                (host(OWNER), ERA),
+                Reach::Shared,
+                None
+            )
             .map(drop),
         Ok(()),
         "the provisioning principal's conditional create of a volume record"
@@ -10402,7 +10409,14 @@ fn the_operator_s_naming_names_an_unnamed_active_volume_under_the_one_shard_that
 fn the_record_a_cut_create_left_retires_under_the_shard_it_names_and_is_taken_by_no_create() {
     let store = Shared::new();
     let left = vol("vol-0c");
-    let cut = provisioner(&store).provision_first(sid(), left, layout(), host(OWNER), ERA);
+    let cut = provisioner(&store).provision_first(
+        sid(),
+        left,
+        layout(),
+        (host(OWNER), ERA),
+        Reach::Shared,
+        None,
+    );
     assert_eq!(cut.map(drop), Ok(()), "the cut create's volume record");
     assert_eq!(
         reconciler(&store).retire(sid(), left).map(drop),
@@ -10429,7 +10443,14 @@ fn the_record_a_cut_create_left_retires_under_the_shard_it_names_and_is_taken_by
     };
     assert_eq!(stored_volume(&store, left), retired);
     for shard in [sid(), other] {
-        let taken = provisioner(&store).provision_first(shard, left, layout(), host(OWNER), ERA);
+        let taken = provisioner(&store).provision_first(
+            shard,
+            left,
+            layout(),
+            (host(OWNER), ERA),
+            Reach::Shared,
+            None,
+        );
         assert_eq!(taken.map(drop), Err(ReconcileError::Conflict), "{shard:?}");
     }
     assert_eq!(stored_volume(&store, left), retired);
@@ -17124,6 +17145,54 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
         let store = world(named);
         let released = release(&store, &shows, Err(Unlisted));
         assert_eq!(released, (Ok(()), 0, 1, true), "the record names {named:?}");
+    }
+}
+
+#[test]
+fn a_release_keeps_the_slot_of_a_host_whose_exit_under_another_shard_s_name_has_not_reached_its_gone_mark()
+ {
+    use EventKind::{Attach, Ended, Gone};
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let third = host(SPARE);
+    let rows = [
+        (another_shard(), Beside::Exit, Attach, true),
+        (another_shard(), Beside::Exit, Ended, true),
+        (another_shard(), Beside::OtherStandby, Ended, true),
+        (another_shard(), Beside::OtherAbsent, Ended, true),
+        (another_shard(), Beside::Exit, Gone, false),
+        (another_shard(), Beside::Pinned, Attach, false),
+        (another_shard(), Beside::Unbound, Ended, false),
+        (Some(sid()), Beside::Exit, Attach, false),
+        (None, Beside::Exit, Ended, false),
+    ];
+    for (named, row, state, kept) in rows {
+        let enrolled: &[u64] = if row == Beside::Pinned { &[SPARE] } else { &[] };
+        let store = standby_world(&[SPARE], enrolled);
+        if state != Attach {
+            let seq = latest_seq(&store, SPARE);
+            (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
+        }
+        if state == Gone {
+            detach_and_release(&store, SPARE);
+        }
+        stand_beside(&store, row);
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut held = held.clone();
+            held.shard = named;
+            let latest = held.events.iter_mut().rfind(|event| event.host == third);
+            let latest = latest.unwrap();
+            assert_eq!(latest.kind, state);
+            latest.instance = latest.instance.filter(|_| row != Beside::Unbound);
+            held
+        });
+        let slot = slot_held(&store);
+        assert_ne!(slot.target, Target::of(&shard_held(&store)));
+        let released = reconciler(&store).release(gate, ZONE, sid(), slot, |_, _, _| true);
+        let left = census_held(&store).slot(sid());
+        let expected = (Ok(kept), kept.then_some(slot));
+        assert_eq!((released, left), expected, "{named:?} {row:?} {state:?}");
     }
 }
 

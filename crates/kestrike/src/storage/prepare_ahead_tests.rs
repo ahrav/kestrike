@@ -82,7 +82,7 @@ fn since(before: Step) -> Step {
 /// storage and the preparation end with this call; the caller asserts on the plain values returned.
 fn run(lanes: Lanes) -> Observed {
     let keys = window();
-    let mut storage = storage(32, &index_config(&[16usize, 16], (1, 1), 1));
+    let mut storage = storage(32, &index_config(&[32usize, 32], (1, 1), 1));
     storage.install_hasher(
         KeyHasher::with_key_pair(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908).with_lanes(lanes),
     );

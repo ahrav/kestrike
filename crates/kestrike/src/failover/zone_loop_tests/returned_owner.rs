@@ -432,3 +432,109 @@ fn an_owner_s_end_whose_own_reads_outlast_its_tick_or_its_nomination_writes_noth
         assert_eq!(past, (Verdict::Wait(reason), None), "{reason:?}");
     }
 }
+
+fn ended_at(
+    (cell, owner, standby): (&mut Cell, Host, Host),
+    ticks: usize,
+    ahead: impl Fn(&mut Cell, usize),
+) -> Option<usize> {
+    for tick in 0..ticks {
+        ahead(cell, tick);
+        let (survey, outcomes) = nominated_tick(cell, standby, Some(WINDOW));
+        let ends = plans_end(&survey, owner);
+        assert_eq!(
+            outcomes.iter().any(advanced_end(owner)),
+            ends,
+            "tick {tick}"
+        );
+        if ends {
+            return Some(tick);
+        }
+    }
+    None
+}
+
+#[test]
+fn an_owner_first_read_serving_beside_a_nomination_keeps_its_attach_where_the_next_report_ends_it()
+{
+    for returned in [false, true] {
+        let (mut cell, owner, standby) = cell();
+        let seq = cell.volume(1).live(owner).unwrap();
+        if returned {
+            raise(&cell);
+            cell.tick();
+            cell.fixture.owners_serve = false;
+            cell.tick();
+            cell.fixture.owners_serve = true;
+        }
+        raise(&cell);
+        for tick in 0..8 {
+            let row = format!("returned {returned}, tick {tick}");
+            let age_us = (tick == 0).then_some(WINDOW);
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, age_us);
+            assert_eq!(verdict_of(&survey, standby), HostEvidence::Live, "{row}");
+            assert!(!plans_end(&survey, owner), "{row}: an End");
+            assert!(!outcomes.iter().any(owner_step(owner)), "{row}");
+        }
+        assert_eq!(cell.volume(1).live(owner), Some(seq));
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_nomination_that_stands_in_the_next_report_ends_an_owner_first_read_serving_beside_it() {
+    for quiet in 0..3 {
+        let (mut cell, owner, standby) = cell();
+        raise(&cell);
+        let (survey, _) = nominated_tick(&mut cell, standby, Some(WINDOW));
+        assert!(!plans_end(&survey, owner));
+        cell.silent.push(standby.get());
+        for tick in 0..quiet {
+            let (survey, _) = cell.tick();
+            assert!(!plans_end(&survey, owner), "quiet tick {tick} of {quiet}");
+        }
+        cell.silent.clear();
+        let nominated = (&mut cell, owner, standby);
+        let ended = ended_at(nominated, 3, |_, _| {});
+        let unmeasured = usize::from(quiet > 1);
+        assert_eq!(ended, Some(unmeasured), "behind {quiet} quiet ticks");
+        cell.clean();
+    }
+}
+
+#[test]
+fn an_owner_that_served_through_one_report_of_the_standby_is_ended_on_the_nomination_s_tick() {
+    for served in 1..4 {
+        let (mut cell, owner, standby) = cell();
+        raise(&cell);
+        for _ in 0..served {
+            cell.tick();
+        }
+        let ended = ended_at((&mut cell, owner, standby), 3, |_, _| {});
+        assert_eq!(ended, Some(0), "served for {served} ticks");
+        cell.clean();
+    }
+}
+
+#[test]
+fn an_owner_that_starts_a_tenure_in_every_report_is_ended_on_the_second_nomination() {
+    let (mut cell, owner, standby) = cell();
+    let ended = ended_at((&mut cell, owner, standby), 8, |cell, _| raise(cell));
+    assert_eq!(ended, Some(1));
+    cell.clean();
+}
+
+#[test]
+fn a_new_loop_ends_a_serving_owner_on_the_first_tick_behind_its_warm_up() {
+    let (mut cell, owner, standby) = cell();
+    cell.restart();
+    let ticks: Vec<(bool, bool)> = (0..4)
+        .map(|_| {
+            let (survey, _) = nominated_tick(&mut cell, standby, Some(WINDOW));
+            (survey.status().holds.warm_up, plans_end(&survey, owner))
+        })
+        .collect();
+    let warms = (true, false);
+    assert_eq!(ticks, [warms, warms, warms, (false, true)]);
+    cell.clean();
+}

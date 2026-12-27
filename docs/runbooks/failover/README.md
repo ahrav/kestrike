@@ -640,13 +640,13 @@ the file whole.
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq .
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '.shards[] | select(.shard == <shard>)'
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
-sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, part}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, status_schema, invocation: .run.invocation, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
 The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
 `observed_at_us`; below format 4 its list is empty. The fourth line prints the zone part with the same four
-members; below format 5 its `part` reads `null`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+members, `status_schema` and, as `invocation`, the document's `run.invocation`: the run that wrote the document, which is no reading of the unit's present `InvocationID`. Below format 5 its `part` reads `null`, below format 8 its `invocation` and below format 13 its `status_schema`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
 A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
@@ -678,7 +678,14 @@ no standby past their target, each with its `class`, `standby` and
 `age_us`, with `part.omitted` for the shards the rows leave out. A document
 carries `part` from `"format": 5` on: between an upgrade and the new run's
 first publish the document of a lower format stands, so read `format` first
-and take the next tick's document for a field of `part`. `part` carries no
+and take the next tick's document for a field of `part`. From
+`"format": 13` on the document names the schema of its `part` as
+`status_schema`, and a count of `part.receipts` is read by that schema:
+under schema 11 a held receipt counts under `held` alone, and under an
+earlier schema under its phase as well. A document of a lower format names
+no schema: record `status_schema` as unread and read the schema as
+[the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)
+states. `part` carries no
 tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
 `part` does not mean its condition ended. Three rules bound what a member
@@ -751,8 +758,17 @@ for a shard record, `volume#<volume id>` for a volume record,
 the standby census and `page#<shard>#<page>` for a coverage page. The item holds
 the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
-(`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
-of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+(`--query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]'`),
+so the version printed is the version of the bytes decoded. The request asks
+for the consumed capacity, and the query takes the table's name from it as
+the reply's first field, so a reply that holds no item still opens with that
+name, and an output that opens with another field is no reply. The query
+takes the item's `pk` behind that name, and the commands hold it to the key
+entered: an item that stands under the key holds its `pk` whatever else it
+holds, so a reply with none of the four is an absent item, and a reply with
+the `pk` and none of the three is an item that cannot be read. The request
+names the table by `{store_table}`, the table's name, and the reply carries
+the name as the request gave it. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
 has three parts, in this order: the decoder's build, one decode of a record
 this tree tracks, and the commands, the bash block that reads the store.
@@ -900,10 +916,15 @@ escalation owner.
   echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-      --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-      --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
+      --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
+      --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
+      --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
+  [ "${reply%%$'\t'*}" = '{store_table}' ] || { echo 'item unreadable'; exit 2; }
+  reply=${reply#*$'\t'}
+  [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
+  [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
+  reply=${reply#*$'\t'}
   row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
   row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
   [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
@@ -965,9 +986,11 @@ host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
 the read; a read that
-fails prints `read failed`; a reply that is not the one line of a
+fails prints `read failed`; a reply that does not open with the table's name,
+or that is not, behind that name, the one line of the key entered, a
 version, a value and a 16-byte write ID the store writes prints
-`item unreadable`; a value that names another shard, volume or zone than the key
+`item unreadable`, an item that holds its key and none of the three among
+them; a value that names another shard, volume or zone than the key
 exits 1 and names both keys; a value that does not decode as the key's kind
 exits 1 and names the decoder's refusal. None of them prints a field, and
 where the decoder refuses a value the commands print the item's `val` in a
@@ -989,16 +1012,22 @@ message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
 deadline. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
-escalation owner with the printed lines. A reply that holds no item prints
+escalation owner with the printed lines. A reply that holds its consumed
+capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
 written. A step that states a rule for that absence follows it, and every
-other step takes the reply as it takes a record that cannot be read. The read
+other step takes the reply as it takes a record that cannot be read. On an
+HTTP 200 whose body is cut short, is empty or is a page of a party on the
+path, the AWS CLI ends with status 0 and prints `None` for each field of the
+query: the commands print `item unreadable` for that output, and it shows
+nothing of the key. The read
 ignores the endpoint URLs that the shell's environment and the profile's
 configuration set, so it goes to the own endpoint of `{region}`; that selects
-the endpoint and authenticates no table. The commands check the item's `ver`,
-`val` and `wid` as the store client reads them: a `wid` that does not decode to
-16 bytes prints `item unreadable`. They convert the value twice, once into
+the endpoint and authenticates no table. The commands check the item's `pk`,
+`ver`, `val` and `wid` as the store client reads them: a `pk` that is not the
+key entered and a `wid` that does not decode to
+16 bytes print `item unreadable`. They convert the value twice, once into
 `/dev/null`, which shows that the whole value converts, and once into the
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
@@ -1266,7 +1295,7 @@ step that needs one stops.
 | `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
 | `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
 | `{config}` | The reconciler's configuration file ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
-| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the name of the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
@@ -1281,7 +1310,7 @@ step that needs one stops.
 | `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
-| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` at or above the fit of four checks and three waits for the largest process table of its hosts, which the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states. | site |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
@@ -1314,7 +1343,10 @@ that holds its first lines alone. The `ln -T` fails over a `{hold_file}`
 that exists and leaves it as it stands, and the `noclobber` option makes
 the write fail over a new name that an earlier try left. Behind either,
 remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
-make the command again only where `{hold_file}` is absent. The
+make the command again only where `{hold_file}` is absent. Where
+`{hold_file}` stands behind a cut try, write its entry out,
+`sync {hold_file} && sync "$(dirname {hold_file})"`, whose exit 0 stands
+in the command's place. The
 two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
 behind that command's exit 0. On a host whose unit ran before the file

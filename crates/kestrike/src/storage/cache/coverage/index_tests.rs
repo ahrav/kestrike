@@ -57,7 +57,7 @@ fn mark(key: &[u8; 32]) -> u32 {
 
 fn fenced(client: &mut Client<Shared, MemLog>, record: &ShardRecord, intervals: usize) -> Fencing {
     let mut fencing = Fencing::new(record, &session_at(3, 0), intervals).unwrap();
-    fencing.coverage.seeds = SEEDS;
+    std::sync::Arc::make_mut(&mut fencing.coverage).seeds = SEEDS;
     for _ in 0..4 {
         if fencing.fence_all(client) == Ok(Progress::Done) {
             return fencing;

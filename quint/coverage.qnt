@@ -189,13 +189,14 @@ module coverage {
     }
   }
   /// A repeat of INVALIDATE(k, v) that the tenure answers with no store request. The page value the tenure holds is
-  /// the value of its own coverage write whose success it learned from the reply, and that value blocks `(k, v)`.
-  /// The acknowledgment names that write. An answer with no such write names request 0, which no reply names.
+  /// the value of its own write, a fence, a confirm or a coverage write, whose success it learned from the reply,
+  /// and that value blocks `(k, v)`. The acknowledgment names that write. An answer with no such write names
+  /// request 0, which no reply names.
   action repeat(t: int, k: int, v: int): bool = {
     val p = pageOf(k)
     val pg = known.get(t).get(p)
-    val wrote = succeeded.filter(i => results.get(i).ok and results.get(i).t == t and results.get(i).kind == "cover"
-      and results.get(i).p == p and results.get(i).page == pg)
+    val wrote = succeeded.filter(i => results.get(i).ok and results.get(i).t == t and results.get(i).p == p
+      and results.get(i).page == pg)
     val answers = blocked(p, pg).contains((k, v))
     all {
       live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,
@@ -277,15 +278,15 @@ module coverage {
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }
 
-  /// Every acknowledged INVALIDATE rests on the tenure's own coverage write, whose success the host learned from its
-  /// reply, that committed with the tenure's fence while every page of the tenure was fenced, and whose page value
-  /// blocks the entry; and every coverage write in flight or awaiting its reply belongs to a tenure that fenced
-  /// every page.
+  /// Every acknowledged INVALIDATE rests on a write of the tenure's own, whose success the host learned from its
+  /// reply, that committed with the tenure's fence and whose page value blocks the entry, and the tenure fenced
+  /// every page: a reply acknowledges on its coverage write, and a repeat on the fence, confirm or coverage write
+  /// whose value the tenure holds; and every coverage write in flight or awaiting its reply belongs to a tenure
+  /// that fenced every page.
   val NoAckBeforeAuthoritative = acks.forall(a => succeeded.contains(a.id) and fenced.get(a.t) == PAGES
     and results.keys().contains(a.id) and {
       val res = results.get(a.id)
-      res.ok and res.t == a.t and res.kind == "cover" and res.page.fence == a.t
-        and blocked(res.p, res.page).contains((a.k, a.v))
+      res.ok and res.t == a.t and res.page.fence == a.t and blocked(res.p, res.page).contains((a.k, a.v))
     })
     and inflight.union(pending).forall(r => r.kind != "cover" or fenced.get(r.t) == PAGES)
   /// No page's fence or blocked set shrinks across its committed writes, ordered by version, and no tenure's covered

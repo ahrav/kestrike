@@ -544,6 +544,7 @@ pub(crate) fn id_at(records: &Records, commit: &str, patch: &str) -> Text {
         &Text::from(commit),
         &Text::from(patch),
         None,
+        None,
     )
     .expect("the id's parts are UTF-8")
 }

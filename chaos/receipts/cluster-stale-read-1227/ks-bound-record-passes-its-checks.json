@@ -1,0 +1,38 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-invariant",
+      "ks-bound-record-passes-its-checks"
+    ],
+    "defect": "cluster-stale-read",
+    "detail": "the control cluster-stale-read has no caught run under the row's rule \"a bound slot's record fails its header or chunk checks\" (obligation 1); it was caught under ['a GET returned a version older than one collected or removed before it']",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "32a89e1886c6bc4a957a645b721f14b91bda01f81c93e5bf14cba6fe2556279c",
+      "run.json": "b30e29e1cc264a462caa7f6de401a3dc39c4c5bf7e0ab82b76ed7332119a167b",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "8c53525854d540840c5e38e15e81247e97388300ee455bb6fd18d344fa5a1332"
+    },
+    "harness": {
+      "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
+    },
+    "judge": {
+      "chaos-judge-invariant": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
+    },
+    "mode": "control",
+    "outcome": "invalid",
+    "row": "ks-bound-record-passes-its-checks",
+    "rows": {
+      "ks-bound-record-passes-its-checks": "1fc98d1b374abceee2ed545236a6a5d0b759dc39f48843fbf27d2916b92f8824",
+      "ks-cluster-link-faults": "d9111e356750f14b3e93def1b735e8a8361c3729fecff5ad7222eed78dd59b5f"
+    },
+    "scenario": "ks-cluster-link-faults",
+    "system_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c"
+  },
+  "run": {
+    "interpreter": "chaos-judge-invariant 0.1.0",
+    "judged": "2026-12-27T12:45:04Z",
+    "run_id": "cluster-stale-read-1227",
+    "started": "2026-12-27T12:42:58Z"
+  }
+}

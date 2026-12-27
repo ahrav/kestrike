@@ -175,11 +175,11 @@ impl Identity {
         }
     }
 
-    pub(super) fn differs(
+    pub(super) fn differs<E>(
         &self,
         stated: &Stated,
-        digest: impl FnOnce(u64) -> io::Result<Sha256Value>,
-    ) -> io::Result<Option<Differs>> {
+        digest: impl FnOnce(u64) -> Result<Sha256Value, E>,
+    ) -> Result<Option<Differs>, E> {
         Ok(match (self, &stated.0) {
             (Self::File { .. }, Value::Serial(_)) => Some(Differs::SerialOfFile),
             (Self::Device { .. }, Value::Sha256(_)) => Some(Differs::DigestOfDevice),
@@ -250,7 +250,14 @@ impl Opened {
         &self.identity
     }
 
-    pub fn differs(&self, stated: &Stated) -> io::Result<Option<Differs>> {
+    /// How the opened image differs from `stated`, `None` where it is the stated one. A stated digest of a
+    /// regular file is held to the SHA-256 of the file's bytes up to its length at the open, read through
+    /// the opened descriptor; a block device differs from a stated digest with no read of it.
+    ///
+    /// # Errors
+    ///
+    /// The read of the digest that failed, as its offset and its length, and the error that stopped it.
+    pub fn differs(&self, stated: &Stated) -> Result<Option<Differs>, ((u64, usize), io::Error)> {
         self.identity.differs(stated, |len| digest(&self.file, len))
     }
 
@@ -303,13 +310,14 @@ impl fmt::Display for Identity {
     }
 }
 
-fn digest(file: &File, len: u64) -> io::Result<Sha256Value> {
+fn digest(file: &File, len: u64) -> Result<Sha256Value, ((u64, usize), io::Error)> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; DIGEST_READ];
     let mut offset = 0;
     while offset < len {
         let room = usize::try_from(len - offset).map_or(DIGEST_READ, |left| left.min(DIGEST_READ));
-        file.read_exact_at(&mut buffer[..room], offset)?;
+        file.read_exact_at(&mut buffer[..room], offset)
+            .map_err(|error| ((offset, room), error))?;
         hash.update(&buffer[..room]);
         offset += room as u64;
     }

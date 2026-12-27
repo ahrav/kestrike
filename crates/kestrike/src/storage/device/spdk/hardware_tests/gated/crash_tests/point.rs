@@ -57,6 +57,7 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            serving_clock: &Paced::open,
             ceiling_ns,
             ..Run::of(ordinal)
         };

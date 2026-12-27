@@ -132,6 +132,10 @@ fn fence_in(
         seen.live += usize::from(view.verdict == HostEvidence::Live);
         let alarmed = |outcome: &&Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
         seen.alarms += outcomes.iter().filter(alarmed).count();
+        for outcome in outcomes.iter().filter(alarmed) {
+            let fence = Verdict::Alarm(Reason::Fence);
+            assert_eq!(outcome.verdict, fence, "survey {at}: {:?}", outcome.step);
+        }
         let fence = end_alarmed(owner, Reason::Fence);
         seen.fences += outcomes.iter().filter(|outcome| fence(outcome)).count();
         note(&mut seen.fenced, at, outcomes.iter().any(&fence));

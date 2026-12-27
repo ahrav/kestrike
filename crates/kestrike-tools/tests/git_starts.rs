@@ -127,6 +127,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
     ("src/tools/measure_trace/linux/trace.rs", "traced"),
+    (
+        "src/tools/no_python/tree.rs",
+        "a_refused_copy_of_a_line_of_the_second_read_is_the_cause_of_a_commit_s_lists",
+    ),
     ("src/verify_receipts/starts.rs", "run"),
 ];
 

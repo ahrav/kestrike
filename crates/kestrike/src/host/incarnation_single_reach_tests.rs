@@ -104,8 +104,13 @@ pub(crate) struct Ran {
     admits: u32,
     requests: Vec<Request>,
     pub(crate) fetched: Vec<(Fetched, Vec<u8>)>,
-    served: Option<VolumeEntry>,
+    /// The first status with an entry that the owner published behind the device's failure.
+    served: Option<Status>,
+    /// The reads that the device delivered behind its failure, each with an error.
+    failed_reads: usize,
     writes_at_fetch: usize,
+    /// The device write count behind the incarnation's end.
+    writes: usize,
     /// `at_the_end` captures the device write count and shard record on the turn that stops or drops the tenure.
     pub(crate) at_the_end: Option<(usize, ShardRecord)>,
     pub(crate) custody: Option<&'static str>,
@@ -316,7 +321,8 @@ pub(crate) trait Rig<D> {
         unimplemented!("a rig under Drive::Fails counts the reads its device delivers")
     }
 
-    /// `fail` ends each command the device holds ready with an error.
+    /// `fail` marks each command the device holds ready, and the rig's next `tick` ends the marked commands with an
+    /// error.
     fn fail(&self) {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
     }
@@ -495,10 +501,13 @@ where
         let done = match step {
             None => {
                 if failing.get() {
-                    served.set(link.status.take().and_then(|status| status.entry));
+                    let status = link.status.take();
+                    served.set(status.filter(|status| status.entry.is_some()));
                 }
                 let told = !failing.get() || served.get().is_some();
-                ends.set(Some((rig.writes(), shard_now(store))));
+                if told && ends.get().is_none() {
+                    ends.set(Some((rig.writes(), shard_now(store))));
+                }
                 stop.store(told, Ordering::Release);
                 false
             }
@@ -530,6 +539,9 @@ where
                             "premise: the read ends ahead of the answer"
                         );
                         failing.set(true);
+                        read_ahead.set(rig.reads());
+                        // A status taken from here on was published behind the failure.
+                        let _ = link.status.take();
                     }
                     Some(_) => {}
                 }
@@ -570,6 +582,7 @@ where
     };
     let mut parks = 0;
     let park = |_: u64| {
+        assert!(parks < calls, "the park outlived its stop");
         watch();
         parks += 1;
         stop.store(parks == calls, Ordering::Release);
@@ -598,7 +611,12 @@ where
         requests: recorder.take(),
         fetched: fetched.into_inner(),
         served: served.get(),
+        failed_reads: match failing.get() {
+            true => rig.reads() - read_ahead.get(),
+            false => 0,
+        },
         writes_at_fetch: writes_at_fetch.get(),
+        writes: rig.writes(),
         at_the_end: ends.get(),
         custody: custody.get(),
         told_ahead: told_ahead.get(),
@@ -606,7 +624,7 @@ where
         reported: sealed(&turns),
         fired: fired(&turns),
         took: turns.take().into_iter().map(|turn| turn.took).collect(),
-        last: link.status.take(),
+        last: std::iter::from_fn(|| link.status.take()).last(),
         recovery: status,
     }
 }
@@ -1809,12 +1827,17 @@ fn an_owner_beside_a_failed_volume_still_answers_so_the_volume_s_error_alone_is_
         ],
         "object 2 was read ahead of the error, and the index alone answers for object 3"
     );
-    assert!(
-        !matches!(ran.fetched[2].0, Fetched::Complete | Fetched::Missing),
-        "premise: a read behind the error fails: {:?}",
-        ran.fetched[2]
-    );
-    let entry = ran.served.expect("the serving owner's entry");
+    let failed = Fetched::Failed(crate::net::Status::DeviceError);
+    assert_eq!(ran.fetched[2], (failed, Vec::new()));
+    assert!(ran.failed_reads > 0, "premise: the device failed a read");
+    let status = ran.served.expect("the serving owner's status");
+    assert_eq!((status.phase, status.ended), (Phase::Serving, None));
+    // The host's agent seals the entry with the status's phase and end.
+    let entry = VolumeEntry {
+        phase: Some(status.phase),
+        ended: status.ended,
+        ..status.entry.expect("the serving owner's entry")
+    };
     assert_eq!(
         entry.serving,
         Some(crate::failover::serving::State::Serving)
@@ -1872,10 +1895,8 @@ fn parks_on_the_device(
         (1, Some("driver"), false),
         "{arm}: the park holds no device, and its entry stands behind the release"
     );
-    assert!(
-        *device.borrow() == untouched,
-        "{arm}: no write to the device"
-    );
+    assert_eq!(ran.writes, 0, "{arm}: no write to the device");
+    assert!(*device.borrow() == untouched, "{arm}: the device's bytes");
     let parked = device_parked(outcome, tenure);
     assert_eq!(
         ran.took,

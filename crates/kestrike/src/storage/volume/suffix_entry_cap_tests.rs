@@ -103,7 +103,7 @@ use crate::storage::checkpoint::tests::{open_loaded, open_suffix, suffix_step};
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, WriteRefused, publish,
 };
-use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::device::sim::{Media, media};
 use crate::storage::ledger::EngineBudget;
 use crate::storage::lookup::LookupError;
@@ -111,11 +111,11 @@ use crate::storage::lookup_tests::lookup;
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::publication_tests::{publish as fill, reserved};
 use crate::storage::publish_tests::key;
-use crate::storage::record::Crc32c;
+use crate::storage::record::{Crc32c, RecordIdentity, claim_header};
 use crate::storage::recovery::LSN_SHIFT;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
-use crate::storage::recovery::delta_replay_tests::open_tail;
+use crate::storage::recovery::delta_replay_tests::with_open_tail;
 use crate::storage::recovery::{session_at, session_over};
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::{Arm, Shared};
@@ -395,17 +395,32 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
     }
 }
 
+/// [`publish_pass_on`] for the volume and the control of `dev`.
+pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    set: (&mut Client<S, L>, &mut PossiblyNamed),
+    record: (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
+    pass: (u64, u32),
+) -> Read<ShardRecord> {
+    publish_pass_on(storage, (&mut dev.volume, &dev.control), set, record, pass)
+}
+
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
-/// ends the pass. Returns the committed record.
+/// ends the pass. Returns the committed record. The volume stands over any disk, as a successor's volume over its
+/// reserving driver does.
 ///
 /// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
 /// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
 /// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
 /// verdict; under another the unit write refuses.
-pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
+pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
-    dev: &mut Device<'s, '_>,
+    (volume, control): (
+        &mut crate::storage::Volume<'s, '_, TestPlatform, D>,
+        &SimControl,
+    ),
     (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
     (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
     (session, counter): (u64, u32),
@@ -428,12 +443,12 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     )
     .expect("premise: the checkpoint stages");
     for unit in 0..stage.units().len() as u32 {
-        dev.volume
+        volume
             .stage_unit_write(possible, &mut stage, unit)
             .expect("premise: the unit write stages");
         let done = (0..64).find_map(|_| {
-            tick(&mut dev.volume, &dev.control);
-            dev.volume.take_unit()
+            tick(volume, control);
+            volume.take_unit()
         });
         let slot = stage.slot();
         assert_eq!(
@@ -445,12 +460,12 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
             }),
             "premise: the unit is written"
         );
-        dev.volume
+        volume
             .stage_unit_read(possible, (slot, unit))
             .expect("premise: the read-back stages");
         let done = (0..64).find_map(|_| {
-            tick(&mut dev.volume, &dev.control);
-            dev.volume.take_unit_for(&mut stage)
+            tick(volume, control);
+            volume.take_unit_for(&mut stage)
         });
         assert_eq!(
             done,
@@ -734,18 +749,17 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 }
 
 /// What a warm tenure does: the fault of its load, and its steps once the load ended `Open` and its keys were read.
-/// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
 struct Warm {
-    /// The storage [`warm_tenure`] builds: a pool of the slot count the field names, whose two index shards hold
-    /// at most the two key counts beside it, one count for each shard, or the fixture's 64 slots of two 32-key
-    /// shards when `None`. The field chooses the storage in `warm_tenure` alone: [`warm_tenure_on`] runs its
-    /// caller's storage, whatever its pool, under a plan that names none.
+    /// The storage [`warm_tenure`] builds. `Some((slots, limits))` gives the pool `slots` slots and limits shard
+    /// `i` to `limits[i]` keys. `None` selects 64 slots and a limit of 61 keys per shard.
+    /// [`warm_tenure_on`] uses the storage its caller supplies.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
     /// `Fault::CorruptSuccess` applies to both reads of each selected block, so each command reports success with
     /// other bytes and the media keep the written bytes.
     misread: u32,
+    early: Option<(u8, Then)>,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
@@ -779,6 +793,7 @@ struct Tenure {
     removed: bool,
     published: bool,
     acknowledged: Vec<u8>,
+    early: Option<Result<(), FillPublishError>>,
     /// The read commands the tenure's device accepted until its load ended, each listed once as its first device
     /// unit and its count of units.
     reads: Vec<(u32, u32)>,
@@ -789,6 +804,12 @@ impl Tenure {
         let covers = |(start, units): &&(u32, u32)| *start <= unit && unit - start < *units;
         self.reads.iter().filter(covers).count()
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    EndTheTenure,
+    OpenTheSuffix,
 }
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
@@ -947,6 +968,7 @@ fn warm_tenure_on(
         removed: false,
         published: false,
         acknowledged: Vec::new(),
+        early: None,
         reads: reads.into_values().collect(),
     };
     if outcome != MetadataOutcome::Open {
@@ -978,13 +1000,18 @@ fn warm_tenure_on(
         }
     }
     drop(reader);
+    let mut dev = Device { volume, control };
+    let opens = plan.early.is_some_and(|(n, then)| {
+        tenure.early = Some(attempted(storage, &mut dev, n));
+        then == Then::OpenTheSuffix
+    });
     let idle = plan.remove.is_none() && plan.fill.is_none() && plan.alone.is_none();
-    if !plan.checkpoint && !plan.foreign_step && idle {
+    if !plan.checkpoint && !plan.foreign_step && idle && !opens {
         return tenure;
     }
     let named = (read.value().checkpoint).expect("premise: the record names a checkpoint");
-    let ends = (volume.certified()).expect("premise: the attach committed");
-    let session = volume.authority.session().get();
+    let ends = (dev.volume.certified()).expect("premise: the attach committed");
+    let session = dev.volume.authority.session().get();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named));
     let own = Own::of(read.value());
     let (read, opened) = open_loaded(
@@ -997,7 +1024,6 @@ fn warm_tenure_on(
     .0
     .expect("premise: the successor's suffix is recorded");
     assert!(opened, "premise: the successor's suffix log opens");
-    let mut dev = Device { volume, control };
     if plan.checkpoint {
         let counter = start_pass(storage);
         let committed = publish_pass(
@@ -1539,6 +1565,168 @@ fn a_successor_that_misreads_a_suffix_block_and_fills_nothing_is_served_after_ho
     );
 }
 
+struct Early {
+    second: Tenure,
+    third: Tenure,
+    behind_first: Option<RecordIdentity>,
+    behind_second: Option<RecordIdentity>,
+}
+
+fn header_on(
+    storage: &Storage<TestPlatform>,
+    medium: &Media,
+    held: &Located,
+) -> Option<RecordIdentity> {
+    use crate::storage::IO_UNIT;
+    let media = medium.borrow();
+    let extent = held.units.start as usize * IO_UNIT..held.units.end as usize * IO_UNIT;
+    let claimed = claim_header(Crc32c::detect(), &storage.record, &media[extent]);
+    claimed.ok().map(|claimed| claimed.identity)
+}
+
+fn fill_ahead_of_the_open(new: u8, then: Then) -> Early {
+    let before = layout().entries as u8 - 1;
+    let dropped = before + 1;
+    let first = storage(1);
+    let plan = First {
+        after: 1,
+        ..First::default()
+    };
+    let (records, medium, kept) = first_tenure_on(&first, before, plan);
+    assert!(
+        kept.contains(&dropped),
+        "premise: the first tenure's fill through its suffix is acknowledged"
+    );
+    let held = located(&first, dropped).expect("premise: the first tenure holds its suffix fill");
+    let behind_first = header_on(&first, &medium, &held);
+    let judged: Vec<u8> = (1..=before).collect();
+    let plan = Warm {
+        misread: 1,
+        early: Some((new, then)),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, &[]), &judged, plan);
+    let behind_second = header_on(&first, &medium, &held);
+    let mut asked: Vec<u8> = (1..=dropped).collect();
+    asked.extend((new != dropped).then_some(new));
+    let third = warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default());
+    Early {
+        second,
+        third,
+        behind_first,
+        behind_second,
+    }
+}
+
+const EARLY: u8 = 50;
+
+#[test]
+fn a_fill_refused_ahead_of_the_open_leaves_its_record_on_a_dropped_entry_s_unit_and_the_entry_s_read_hands_out_no_byte()
+ {
+    use crate::storage::HeaderMismatch;
+    let cap = layout().entries as u8;
+    let (before, dropped) = (cap - 1, cap);
+    let sessions = [session_at(3, 3).get(), session_at(3, 4).get()];
+    let other_session = HeaderMismatch::Session {
+        expected: sessions[0],
+        found: sessions[1],
+    };
+    let arms = [
+        (EARLY, HeaderMismatch::Key, vec![EARLY]),
+        (dropped, other_session, Vec::new()),
+    ];
+    for (new, status, missing) in arms {
+        let Early {
+            second,
+            third,
+            behind_first,
+            behind_second,
+        } = fill_ahead_of_the_open(new, Then::EndTheTenure);
+        assert_eq!(
+            (
+                second.outcome,
+                &second.lost,
+                second.report.installed,
+                second.report.suffix_tails
+            ),
+            (MetadataOutcome::Open, &Vec::new(), u64::from(before), 1),
+            "premise, key {new}: the second load takes the misread block for the tail, restores the \
+             checkpoint's entries and serves them"
+        );
+        assert_eq!(
+            second.early,
+            Some(Err(FillPublishError::History)),
+            "key {new}: the fill ahead of the open is refused at its publication"
+        );
+        let named =
+            |header: Option<RecordIdentity>| header.map(|header| (header.key, header.session));
+        assert_eq!(
+            [named(behind_first), named(behind_second)],
+            [
+                Some((key(dropped), sessions[0])),
+                Some((key(new), sessions[1]))
+            ],
+            "key {new}: (the key and the session of the record on the dropped entry's unit behind the first \
+             tenure, and behind the second)"
+        );
+        assert_eq!(
+            (
+                third.outcome,
+                third.report.suffix_closed,
+                third.report.installed
+            ),
+            (MetadataOutcome::Open, 0, u64::from(cap)),
+            "key {new}: the third load closes no suffix, applies the block and installs the dropped entry"
+        );
+        let [(n, ended, delivered)] = third.refused.as_slice() else {
+            panic!(
+                "key {new}: one read ends short of complete: {:?}",
+                third.refused
+            );
+        };
+        assert!(
+            (*n, *delivered) == (dropped, 0) && *ended == ReadStatus::HeaderMismatch(status),
+            "key {new}: the dropped entry's read ends {status:?} with no byte delivered: {:?}",
+            third.refused
+        );
+        let lost: Vec<u8> = [dropped].into_iter().chain(missing.clone()).collect();
+        assert_eq!(
+            (&third.lost, &third.missing),
+            (&lost, &missing),
+            "key {new}: the refused fill's key answers missing where it is another key than the dropped \
+             entry's, and every other object serves its bytes"
+        );
+    }
+}
+
+#[test]
+fn control_a_suffix_opened_behind_the_refused_fill_closes_the_predecessor_s_and_the_dropped_entry_stays_out()
+ {
+    let cap = layout().entries as u8;
+    let (before, dropped) = (cap - 1, cap);
+    let Early { second, third, .. } = fill_ahead_of_the_open(EARLY, Then::OpenTheSuffix);
+    assert_eq!(
+        second.early,
+        Some(Err(FillPublishError::History)),
+        "premise: the fill ahead of the open is refused at its publication"
+    );
+    assert_eq!(
+        (
+            third.outcome,
+            third.report.suffix_closed,
+            third.report.installed
+        ),
+        (MetadataOutcome::Open, 1, u64::from(before)),
+        "the third load closes the first tenure's suffix and installs the checkpoint's entries alone"
+    );
+    assert_eq!(
+        (&third.lost, &third.missing, third.refused.len()),
+        (&vec![dropped, EARLY], &vec![dropped, EARLY], 0),
+        "the dropped entry's lookup and the refused fill's find no entry, and every other object serves its \
+         bytes"
+    );
+}
+
 #[test]
 fn every_fill_a_successor_acknowledges_behind_a_misread_removal_is_served_after_host_loss() {
     let cap = layout().entries as u8;
@@ -1630,15 +1818,6 @@ fn keys(narrow: usize) -> Keys {
         held: held.expect("premise: a held key"),
         new: new.expect("premise: a new key"),
     }
-}
-
-/// The keys of `keys` that each of the storage's two index shards holds.
-fn routed(storage: &Storage<TestPlatform>, keys: &[u8]) -> [usize; 2] {
-    let mut shards = [0; 2];
-    for &n in keys {
-        shards[placed(storage, n).0] += 1;
-    }
-    shards
 }
 
 /// A first tenure over a pool of 64 slots: it fills the checkpoint keys of `keys`, publishes a checkpoint of them
@@ -1755,7 +1934,7 @@ fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let mut held = judged.clone();
     held.push(keys.new);
     let plan = Warm {
-        slots: Some((narrow, routed(&storage(1), &held))),
+        slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
         misread: 1,
         alone: fills.then_some(keys.new),
         ..Warm::default()
@@ -1772,7 +1951,7 @@ fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let plan = match fills {
         true => Warm::default(),
         false => Warm {
-            slots: Some((narrow, routed(&storage(1), &judged))),
+            slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
             damaged: 1,
             ..Warm::default()
         },
@@ -2400,7 +2579,7 @@ fn narrower_reader(tail: Tail) -> (usize, Tenure) {
     let mut loaded = keys.checkpoint.clone();
     loaded.push(keys.tail);
     let plan = Warm {
-        slots: Some((narrow, routed(&storage(1), &loaded))),
+        slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
         damaged: u32::from(tail == Tail::Suffix),
         ..Warm::default()
     };
@@ -2820,14 +2999,18 @@ fn negative_control_a_changed_row_of_the_named_checkpoint_fails_its_premise_ahea
     judge_served(&seen, (49, 1));
 }
 
-#[test]
-fn a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served() {
+fn misread_at_the_unit_capacity() -> Capacity {
     let first = First {
         hole: true,
         after: 1,
         ..First::default()
     };
-    let seen = capacity_history((48, first), (&[], 1), 49, None);
+    capacity_history((48, first), (&[], 1), 49, None)
+}
+
+#[test]
+fn a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served() {
+    let seen = misread_at_the_unit_capacity();
     let load = seen.second.report;
     assert_eq!(
         (
@@ -3160,21 +3343,24 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
     }
 }
 
+fn behind_an_open_tail<R>(history: impl FnOnce() -> R) -> R {
+    with_open_tail(|| super::super::sim_tests::inline(history))
+}
+
 #[test]
 fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply() {
-    let (_, _, evicted) = evicting_first_tenure(Reuse::AnotherKey);
-    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
-    let witness = an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    let applied = format!("left: ([{evicted}], [{evicted}], [])");
-    let ended = "the read of the evicted object ends as a key mismatch at its first extent with no byte delivered";
-    assert!(
-        failed.contains(&format!("failed: the third tenure: {ended}"))
-            && failed.contains("(Plant::OpenTail fails here)")
-            && failed.contains(&applied),
+    let (evicted, _, third) = behind_an_open_tail(|| behind_an_eviction(Reuse::AnotherKey));
+    assert_eq!(
+        (third.outcome, third.report.suffix_closed),
+        (MetadataOutcome::Open, 0)
+    );
+    let gone = vec![evicted];
+    assert_eq!(
+        (&third.lost, &third.missing, &third.refused),
+        (&gone, &gone, &vec![]),
         "under the replay's plant OpenTail the third tenure's load applies the eviction's REMOVE and the \
          INSERT of the fill behind it: the evicted key alone answers missing, and no read ends short of \
-         complete: {applied}: {failed}"
+         complete"
     );
 }
 
@@ -3215,14 +3401,18 @@ fn a_fill_beside_a_covered_entry_whose_removal_stands_in_a_closed_block_is_serve
 #[test]
 fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_opens_at_the_unit_capacity()
  {
-    let witness = a_fill_beside_a_covered_entry_whose_removal_stands_in_a_closed_block_is_served_at_the_unit_capacity;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    assert!(
-        failed.contains(
-            "suffix at its certified end, below the REMOVE, and its conversion omits the covered entry again"
-        ) && failed.contains("left: (Open, 0, 49, 0)"),
+    let third = behind_an_open_tail(removal_in_the_misread_block).third;
+    let load = third.report;
+    assert_eq!(
+        (
+            third.outcome,
+            load.suffix_closed,
+            load.installed,
+            load.omitted
+        ),
+        (MetadataOutcome::Open, 0, 49, 0),
         "under the replay's plant OpenTail the third tenure's load reads the first tenure's suffix to its end, applies \
-         the REMOVE, opens with 49 entries at the unit capacity and omits none: {failed}"
+         the REMOVE, opens with 49 entries at the unit capacity and omits none"
     );
 }
 
@@ -3232,12 +3422,24 @@ fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_ope
 /// fill and refuses `Entries`, and the history fails its retention assertion.
 #[test]
 fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_misread_block_adds() {
-    let witness = every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
+    let cap = layout().entries as usize;
+    let Narrowed {
+        published,
+        judged,
+        third,
+        ..
+    } = behind_an_open_tail(|| narrowed_successor(cap, true));
     assert!(
-        failed.contains("a retained entry outside every damage set was lost on host loss")
-            && failed.contains("with no fault, ended Unloadable(Entries) and keys ["),
-        "under the replay's plant OpenTail the third tenure's load refuses `Entries`: {failed}"
+        published,
+        "premise: the second tenure acknowledges its fill"
+    );
+    assert_eq!(
+        (third.outcome, &third.lost),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Entries),
+            &judged
+        ),
+        "under the replay's plant OpenTail the third tenure's load refuses `Entries`"
     );
 }
 
@@ -3246,13 +3448,17 @@ fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_mi
 /// entry beside the wide fill's and refuses `Units`, and the history fails its judgment of the third load.
 #[test]
 fn control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds() {
-    let witness = a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    assert!(
-        failed.contains(
-            "the third tenure loads warm at the unit capacity and serves every judged key"
-        ) && failed.contains("left: (Unloadable(Units), 0, 0, ["),
-        "under the replay's plant OpenTail the third tenure's load refuses `Units`: {failed}"
+    let seen = behind_an_open_tail(misread_at_the_unit_capacity);
+    judge_acknowledged(&seen);
+    let third = &seen.third;
+    assert_eq!(
+        (third.outcome, third.report.installed, third.report.omitted),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
+            0,
+            0
+        ),
+        "under the replay's plant OpenTail the third tenure's load refuses `Units`"
     );
 }
 
@@ -3763,13 +3969,27 @@ fn an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_w
 #[test]
 fn control_with_the_closed_suffix_read_the_eviction_applies_and_the_load_under_the_wider_reading_opens()
  {
-    let witness = an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_wider_reading_and_refuses_units;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    assert!(
-        failed.contains("refuses the units past the capacity")
-            && failed.contains("left: (Open, None, (2, (0, 0), 2), [])"),
+    let kind = Omitted::Widened {
+        over: false,
+        evicted: true,
+    };
+    let third = behind_an_open_tail(|| omitted_entry(kind)).third;
+    let load = third.report;
+    assert_eq!(
+        (third.outcome, load.cause, &third.lost),
+        (MetadataOutcome::Open, None, &vec![])
+    );
+    let counts = (
+        load.installed,
+        load.omitted,
+        load.expired,
+        load.slot_superseded,
+    );
+    assert_eq!(
+        counts,
+        (2, 0, 0, 2),
         "under the replay's plant OpenTail the third load applies the eviction's REMOVE, so it opens under the wider \
-         reading with both fills and omits no entry: {failed}"
+         reading with both fills and omits no entry"
     );
 }
 
