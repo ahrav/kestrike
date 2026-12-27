@@ -1784,9 +1784,11 @@ pub(super) fn shape_refusal(
         ShapeRefusal::HeaderFit { granted, chunk } => format!(
             "the driver's largest usable transfer of {granted} bytes selects a buffer below the record chunk of {chunk} bytes; "
         ),
-        ShapeRefusal::Kind(_) | ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => {
-            String::new()
-        }
+        ShapeRefusal::Kind(_)
+        | ShapeRefusal::Departs { .. }
+        | ShapeRefusal::Table(_)
+        | ShapeRefusal::ReportBound { .. }
+        | ShapeRefusal::BelowToday { .. } => String::new(),
     };
     format!("attach shape: {words}{refusal:?} of {shape:?}; {SHAPE_ACT}")
 }

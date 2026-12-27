@@ -1,6 +1,10 @@
+use super::shape::{Follows, KindFacts};
 use super::sim::{Mode, SCRIPT, SimConfig, SimDisk, StatusForm, media, sim_attached, sim_over};
-use super::{AttachShape, ShapeRefusal};
+use super::{
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+};
 use crate::bind::DeviceKind;
+use crate::storage::seeded::SplitMix64;
 use crate::storage::volume_fixture::{MEDIA, facts};
 
 const CHUNK: u32 = 8192;
@@ -114,4 +118,372 @@ fn a_grant_below_the_record_chunk_is_refused_on_every_kind() {
         let granted = AttachShape::granted(&device(Some(kind), 4096), CHUNK);
         assert_eq!(granted, Err(refusal), "{kind:?}");
     }
+}
+
+const MIB: u64 = 1 << 20;
+
+/// A device with Reports: two reservation commands and a Report deadline of 100 ms.
+const REPORT: Option<ReportShare> = Some(ReportShare {
+    commands: 2,
+    deadline_us: 100_000,
+});
+
+/// 64 MiB of read buffers and 24 MiB of write buffers for an owner of two clients, over a volume of the stated
+/// operations and bytes a second.
+fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
+    HostGrant {
+        read_bytes: 64 * MIB,
+        write_bytes: 24 * MIB,
+        operations,
+        bytes,
+        clients: 2,
+    }
+}
+
+fn driver(queue: u32, transfer: u32, report: Option<ReportShare>) -> DriverGrant {
+    DriverGrant {
+        queue,
+        transfer,
+        report,
+    }
+}
+
+/// The table, the read commands, the write commands, the read-ahead, the GETs and the PUTs of a result.
+fn row(shaped: &Shaped) -> [u32; 6] {
+    let shape = shaped.shape;
+    [
+        u32::from(shape.table_depth),
+        shape.read_commands,
+        shaped.write_commands,
+        u32::from(shape.read_ahead),
+        shaped.gets,
+        shaped.puts,
+    ]
+}
+
+/// The row of `kind` as it stands once the kind follows its grants.
+fn following(kind: DeviceKind) -> KindFacts {
+    KindFacts {
+        follows: Follows::Always,
+        ..AttachShape::facts(kind)
+    }
+}
+
+fn ebs(queue: u32, host: &HostGrant) -> Result<Shaped, ShapeRefusal> {
+    let driver = driver(queue, 262_144, REPORT);
+    AttachShape::derive(Some(DeviceKind::Ebs), &driver, CHUNK, host)
+}
+
+/// Each row is worked by hand from the rule's text. An io2 volume of 16,000 operations a second ends 800 commands
+/// in half of 100 ms and one of 256,000 ends 12,800, so the queue of 192 binds both: 189 slots beside the
+/// metadata command and the two reservation commands, of which the writes keep 189 / 4 = 47; the 256 read buffers
+/// back 128 GETs of one command each, under the 142 the writes leave; 61 slots are left, 32 PUTs take 32 of the
+/// 96 write buffers and the writes all 61. A gp3 volume of 3,000 operations and 125 MiB a second ends
+/// 131,072,000 / 262,144 = 500 commands a second, 25 in half the deadline: 22 slots, 5 for the writes, 17 for
+/// the reads, 5 PUTs. By its operations alone the same volume would hold 150.
+#[test]
+fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() {
+    for operations in [16_000, 256_000] {
+        let shaped = ebs(192, &host(Some(operations), None)).expect("an io2 volume");
+        assert_eq!(row(&shaped), [192, 128, 61, 0, 128, 32], "{operations}");
+        assert_eq!((shaped.read_buffers, shaped.write_buffers), (256, 96));
+        assert_eq!(shaped.shape.read_ops, 128);
+        assert_eq!(
+            (shaped.shape.buffer_bytes, shaped.shape.metadata_commands),
+            (262_144, 1)
+        );
+    }
+    let gp3 = ebs(192, &host(Some(3_000), Some(125 * MIB))).expect("a gp3 volume");
+    assert_eq!(row(&gp3), [25, 17, 5, 0, 17, 5]);
+    let by_operations = ebs(192, &host(Some(3_000), None)).expect("its operations alone");
+    assert_eq!(row(&by_operations), [150, 111, 36, 0, 111, 32]);
+    let by_bytes = ebs(192, &host(None, Some(125 * MIB))).expect("its bytes alone");
+    assert_eq!(by_bytes, gp3);
+}
+
+/// What the rule gives `nvme` and `hdd` once their rows follow their grants, each worked by hand, beside what it
+/// gives them while they do not. A local drive has no Reports, so its queue is its table. With commands of
+/// 131,072 bytes an extent has two, so a read holds one ahead and three of the 512 read buffers back a GET: 170.
+/// A queue of 192 leaves 191 slots beside the metadata command, 47 for the writes and 144 for the reads, a GET
+/// for each. A queue of 896, a qpair of 1,024 entries less its headroom of 128, leaves 895: the 170 GETs hold
+/// 340 read commands, and of the 555 left the writes take the 160 write buffers that 32 PUTs leave of 192, so
+/// the table is 340 + 1 + 160 = 501. A rotating disk with commands of 262,144 bytes takes 128 GETs of one
+/// command each and 63 writes.
+#[test]
+fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_they_follow() {
+    let unstated = host(None, None);
+    let by = |kind, queue: u32| {
+        let (facts, driver) = (following(kind), driver(queue, 262_144, None));
+        AttachShape::derive_by(Some(&facts), Some(kind), &driver, CHUNK, &unstated)
+    };
+    let nvme = |queue| by(DeviceKind::Nvme, queue).expect("an nvme drive that follows");
+    assert_eq!(row(&nvme(192)), [192, 144, 47, 1, 144, 32]);
+    assert_eq!(row(&nvme(896)), [501, 340, 160, 1, 170, 32]);
+    assert_eq!(nvme(896).shape.buffer_bytes, 131_072);
+    let hdd = by(DeviceKind::Hdd, 192).expect("a rotating disk that follows");
+    assert_eq!(row(&hdd), [192, 128, 63, 0, 128, 32]);
+    for (kind, shape) in [(DeviceKind::Nvme, NVME), (DeviceKind::Hdd, EBS)] {
+        for queue in [192, 896] {
+            let kept =
+                AttachShape::derive(Some(kind), &driver(queue, 262_144, None), CHUNK, &unstated);
+            assert_eq!(
+                kept.map(|shaped| shaped.shape),
+                Ok(shape),
+                "{kind} at {queue}"
+            );
+        }
+    }
+}
+
+/// Three queues give three tables under one rate that binds none of them: 64 commands leave 61 slots, 15 for
+/// the writes and 46 for the reads; 896 leave 893, of which the 128 backed GETs take 128 and the writes the 64
+/// write buffers that 32 PUTs leave of 96, so the table is 128 + 3 + 64 = 195. A constant raised to any one
+/// table gives that table at each queue.
+#[test]
+fn driver_queues_of_64_192_and_896_commands_give_three_tables() {
+    let io2 = host(Some(256_000), None);
+    let rows = [64, 192, 896].map(|queue| row(&ebs(queue, &io2).expect("an io2 volume")));
+    assert_eq!(
+        rows,
+        [
+            [64, 46, 15, 0, 46, 15],
+            [192, 128, 61, 0, 128, 32],
+            [195, 128, 64, 0, 128, 32],
+        ]
+    );
+}
+
+/// A volume of 100 operations a second ends 5 commands in half of 100 ms, under the 16 of the `ebs` shape: the
+/// rule refuses with both numbers and raises nothing to 16. The other grants are refused by the first member
+/// they hold under that shape's.
+#[test]
+fn a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_numbers() {
+    assert_eq!(
+        ebs(192, &host(Some(100), None)),
+        Err(ShapeRefusal::ReportBound {
+            bound: 5,
+            today: 16
+        })
+    );
+    assert_eq!(
+        row(&ebs(192, &host(Some(320), None)).expect("16 commands")),
+        [16, 8, 5, 0, 8, 5]
+    );
+    let io2 = host(Some(16_000), None);
+    let below = |member, derived, today| {
+        Err(ShapeRefusal::BelowToday {
+            member,
+            derived,
+            today,
+        })
+    };
+    assert_eq!(ebs(15, &io2), below(ShapeMember::TableDepth, 15, 16));
+    let reads = HostGrant {
+        read_bytes: 63 * 262_144,
+        ..io2
+    };
+    assert_eq!(ebs(192, &reads), below(ShapeMember::ReadBuffers, 63, 64));
+    let writes = HostGrant {
+        write_bytes: 7 * 262_144,
+        ..io2
+    };
+    assert_eq!(ebs(192, &writes), below(ShapeMember::WriteBuffers, 7, 8));
+    // Eight write buffers back four PUTs and four write commands, one under the shape's five.
+    let least = HostGrant {
+        write_bytes: 8 * 262_144,
+        ..io2
+    };
+    assert_eq!(ebs(192, &least), below(ShapeMember::WriteCommands, 4, 5));
+    // 187 clients keep 187 of the 189 slots for their writes and leave the reads two.
+    let crowded = HostGrant {
+        clients: 187,
+        ..io2
+    };
+    assert_eq!(ebs(192, &crowded), below(ShapeMember::ReadOps, 2, 8));
+}
+
+/// With no rate stated the rule returns, at every queue and every byte grant, the shape each kind is granted
+/// today and the counts that stand beside it: 64 read buffers, 8 write buffers, a GET for each read operation
+/// and 4 PUTs, with the write share the table leaves. The `ebs` shape is compared member for member with the
+/// literal of this file.
+#[test]
+fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant() {
+    let grants = [262_144, 258_048, 131_072, 126_976, 32_768, 16_384];
+    let hosts = [HostGrant::UNSTATED, host(None, None)];
+    for kind in [
+        Some(DeviceKind::Ebs),
+        Some(DeviceKind::Hdd),
+        Some(DeviceKind::Nvme),
+        None,
+    ] {
+        for (transfer, report) in grants
+            .into_iter()
+            .flat_map(|grant| [(grant, REPORT), (grant, None)])
+        {
+            let shape = AttachShape::granted(&device(kind, transfer), CHUNK).expect("a shape");
+            let reserved = report.map_or(0, |report| report.commands);
+            for (queue, host) in [1, 16, 192, 896]
+                .into_iter()
+                .flat_map(|queue| hosts.map(|host| (queue, host)))
+            {
+                let derived =
+                    AttachShape::derive(kind, &driver(queue, transfer, report), CHUNK, &host);
+                let today = Shaped {
+                    shape,
+                    write_commands: u32::from(shape.table_depth)
+                        - shape.read_commands
+                        - 1
+                        - reserved,
+                    read_buffers: 64,
+                    write_buffers: 8,
+                    gets: 8,
+                    puts: 4,
+                };
+                assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");
+            }
+        }
+    }
+    let unstated = ebs(192, &HostGrant::UNSTATED).expect("the ebs shape");
+    assert_eq!((unstated.shape, unstated.write_commands), (EBS, 5));
+    assert_eq!(unstated.shape, AttachShape::EBS);
+}
+
+/// Over seeded grants of every kind's row, with and without Reports: a result's shares sum to its table, which
+/// fits the queue and the Report bound; the writes hold a command for each client, as far as the write buffers
+/// back one; the read buffers back each GET
+/// with two buffers and one for each command ahead; each PUT has a write command and a write buffer beside the
+/// commands' own; the PUTs stop at 32; and no member stands under the shape the kind is granted today. A refusal
+/// names a bound or a member that is under that shape's.
+#[test]
+fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_below_today() {
+    let mut stream = SplitMix64::new(0x5EED_0F5A_4B1E);
+    let (mut derived, mut refused) = (0_u32, 0_u32);
+    for _ in 0..200_000 {
+        let kind = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd][stream.below(3) as usize];
+        let transfer = [262_144, 131_072, 65_536, 16_384][stream.below(4) as usize];
+        let deadline_us = 1 + stream.below(2_000_000);
+        let report = (stream.below(2) == 0).then_some(ReportShare {
+            commands: 2 + stream.below(3) as u32,
+            deadline_us,
+        });
+        let driver = driver(stream.below(1_100) as u32, transfer, report);
+        let host = HostGrant {
+            read_bytes: stream.below(256 * MIB),
+            write_bytes: stream.below(64 * MIB),
+            operations: (stream.below(4) > 0).then(|| 1 + stream.below(300_000)),
+            bytes: (stream.below(4) == 0).then(|| 1 + stream.below(8_000 * MIB)),
+            clients: stream.below(40) as u16,
+        };
+        let today =
+            AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
+        let result =
+            AttachShape::derive_by(Some(&following(kind)), Some(kind), &driver, CHUNK, &host);
+        let stated = host.operations.is_some() || host.bytes.is_some();
+        let shaped = match result {
+            Ok(shaped) if report.is_some() && !stated => {
+                assert_eq!(shaped, today, "{driver:?} {host:?}");
+                continue;
+            }
+            Ok(shaped) => shaped,
+            Err(ShapeRefusal::ReportBound {
+                bound,
+                today: floor,
+            }) => {
+                assert!(bound < floor && floor == u32::from(today.shape.table_depth));
+                refused += 1;
+                continue;
+            }
+            Err(ShapeRefusal::BelowToday {
+                derived,
+                today: floor,
+                ..
+            }) => {
+                assert!(derived < floor, "{driver:?} {host:?}");
+                refused += 1;
+                continue;
+            }
+            Err(other) => panic!("{other:?} for {driver:?} {host:?}"),
+        };
+        derived += 1;
+        let (shape, context) = (shaped.shape, format!("{shaped:?} of {driver:?} {host:?}"));
+        let reserved = report.map_or(0, |report| report.commands);
+        let table = u32::from(shape.table_depth);
+        assert_eq!(
+            shape.read_commands + shape.metadata_commands + reserved + shaped.write_commands,
+            table,
+            "{context}"
+        );
+        assert!(table <= driver.queue, "{context}");
+        if let (Some(report), Some(operations)) = (report, host.operations) {
+            assert!(
+                u64::from(table) * 2_000_000 <= report.deadline_us * operations,
+                "{context}"
+            );
+        }
+        if let (Some(report), Some(bytes)) = (report, host.bytes) {
+            let ended = u128::from(report.deadline_us) * u128::from(bytes);
+            assert!(
+                u128::from(table) * u128::from(shape.buffer_bytes) * 2_000_000 <= ended,
+                "{context}"
+            );
+        }
+        let backed = shaped.write_buffers - shaped.puts;
+        assert!(
+            shaped.write_commands >= u32::from(host.clients).min(backed).max(1),
+            "{context}"
+        );
+        assert_eq!(shaped.gets, shape.read_ops, "{context}");
+        assert!(
+            shaped.gets * (2 + u32::from(shape.read_ahead)) <= shaped.read_buffers,
+            "{context}"
+        );
+        assert_eq!(
+            crate::net::read_backed(shape.read_ops, shaped.read_buffers, shape.read_ahead),
+            shaped.gets
+        );
+        assert!(shaped.gets <= shape.read_commands, "{context}");
+        assert!(
+            shape.read_commands <= shaped.gets * (1 + u32::from(shape.read_ahead)),
+            "{context}"
+        );
+        assert!(
+            shaped.puts <= PUTS_MAX.min(shaped.write_commands),
+            "{context}"
+        );
+        assert!(
+            shaped.write_commands + shaped.puts <= shaped.write_buffers,
+            "{context}"
+        );
+        assert!(u64::from(shaped.read_buffers) * u64::from(shape.buffer_bytes) <= host.read_bytes);
+        assert!(
+            u64::from(shaped.write_buffers) * u64::from(shape.buffer_bytes) <= host.write_bytes
+        );
+        let floor = today.shape;
+        assert_eq!(
+            (
+                shape.buffer_bytes,
+                shape.metadata_commands,
+                shape.write_join
+            ),
+            (floor.buffer_bytes, 1, 0)
+        );
+        let members = [
+            (shape.read_ops, floor.read_ops),
+            (shape.read_commands, floor.read_commands),
+            (u32::from(shape.read_ahead), u32::from(floor.read_ahead)),
+            (table, u32::from(floor.table_depth)),
+            (shaped.write_commands, today.write_commands),
+            (shaped.read_buffers, today.read_buffers),
+            (shaped.write_buffers, today.write_buffers),
+            (shaped.puts, today.puts),
+        ];
+        assert!(
+            members.iter().all(|(derived, floor)| derived >= floor),
+            "{context} under {today:?}"
+        );
+    }
+    assert!(
+        derived > 10_000 && refused > 10_000,
+        "{derived} derived and {refused} refused"
+    );
 }
