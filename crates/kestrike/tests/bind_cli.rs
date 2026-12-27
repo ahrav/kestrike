@@ -913,16 +913,11 @@ mod format_set {
     /// would work on that directory and on no other. The word `build`, which an earlier form of the binder
     /// answered with its set, is an unknown argument as well, with status 2 and no set: a binder that kept the
     /// word beside `format-set` would print one.
-    /// The case's premise is an effective user that is not root, since root passes the privilege check:
-    /// where it runs as root it judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set.
+    /// One proof needs an effective user that is not root, since root passes the privilege check: that the
+    /// word is answered ahead of that check. As root the case holds every other end above and does not run
+    /// that proof: it says so, and it fails where `KESTRIKE_REQUIRE_BODY` is set.
     #[test]
     fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it() {
-        // SAFETY: `geteuid` has no caller-side safety preconditions.
-        if unsafe { libc::geteuid() } == 0 {
-            return format_set_word::not_run(
-                "the effective user is root, which passes the privilege check",
-            );
-        }
         let binder: &Path = env!("CARGO_BIN_EXE_kestrike-bind").as_ref();
         let set = format_set_word::printed_set(binder, "kestrike-bind");
         format_set_word::read_by_format_compare(
@@ -959,6 +954,12 @@ mod format_set {
             "{retired:?}"
         );
         let _ = fs::remove_dir_all(&dir);
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            format_set_word::not_run(
+                "the effective user is root, which passes the privilege check, so the set's run shows no answer ahead of that check",
+            );
+        }
     }
 
     /// `kestrike-bind format-set` reads its digest through `/proc/self/exe`, which still refers to the
