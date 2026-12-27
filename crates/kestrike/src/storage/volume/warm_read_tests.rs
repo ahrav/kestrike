@@ -864,17 +864,16 @@ struct Paced {
     writes: usize,
 }
 
-/// The wide tenure opened over `maintenance` buffers under a recovery I/O share of two units an interval of
-/// `2 * drain` ticks, on a device that holds each slot read `hold` ticks. The volume polls with a clock that
-/// advances one tick a poll.
-fn paced_open(maintenance: u32, (drain, hold): (u64, u64)) -> Paced {
+/// `paced_open` opens the wide tenure with `maintenance` buffers. The device holds each slot read for `hold` ticks.
+/// Each owner's recovery I/O budget is `2 * IO_UNIT` bytes per `2 * drain` ticks.
+fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced {
     use super::super::super::device::sim::SimConfig;
     let (store, named, suffix, _) = wide_tenure();
     let storage = wide(|limits| {
         limits.io = super::super::super::recovery::HostShare {
-            bytes: 2 * IO_UNIT as u64,
+            bytes: u64::from(owners) * 2 * IO_UNIT as u64,
             interval: 2 * drain,
-            owners: 1,
+            owners,
         };
     });
     assert!(
@@ -961,7 +960,7 @@ fn a_warm_open_under_a_pacing_recovery_io_share_spaces_its_reads_and_holds_its_b
     let (_, named, _, _) = wide_tenure();
     let reads = named.units as usize + WIDE_BLOCKS as usize;
     let kept = WIDE - WIDE_BLOCKS as usize;
-    let paced = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1));
+    let paced = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1), 2);
     assert_eq!(
         paced,
         Paced {
@@ -975,12 +974,34 @@ fn a_warm_open_under_a_pacing_recovery_io_share_spaces_its_reads_and_holds_its_b
         "the share spaces the reads one drain apart, and the buffers bound the reads outstanding"
     );
     IGNORE.with(|plant| plant.set(true));
-    let ignored = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1));
+    let ignored = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1), 2);
     IGNORE.with(|plant| plant.set(false));
     assert_eq!(
         (ignored.spacing, ignored.held, ignored.reads),
         (Some(0), (BUFFERS as usize, BUFFERS), reads),
         "control: an ignored share submits two reads in one tick"
+    );
+}
+
+#[test]
+fn a_warm_open_under_a_recovery_io_share_of_one_owner_submits_two_reads_in_one_tick() {
+    const DRAIN: u64 = 5;
+    const BUFFERS: u32 = 3;
+    let (_, named, _, _) = wide_tenure();
+    let reads = named.units as usize + WIDE_BLOCKS as usize;
+    let kept = WIDE - WIDE_BLOCKS as usize;
+    let whole = paced_open(BUFFERS, (DRAIN, 3 * DRAIN + 1), 1);
+    assert_eq!(
+        whole,
+        Paced {
+            spacing: Some(0),
+            held: (BUFFERS as usize, BUFFERS),
+            reads,
+            installed: kept as u64,
+            resident: kept,
+            writes: 0,
+        },
+        "the one owner's part of two units an interval spaces no read of its load"
     );
 }
 
@@ -3327,9 +3348,9 @@ fn a_warm_load_above_the_recovery_io_share_defers_its_slot_reads_and_installs_ev
             volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
             volume.recovery.adopt = volume.recovery.jobs;
             volume.recovery.io = super::super::super::recovery::HostShare {
-                bytes: 2 * IO_UNIT as u64,
+                bytes: 4 * IO_UNIT as u64,
                 interval: INTERVAL,
-                owners: 1,
+                owners: 2,
             };
         });
         let source = |session: &crate::storage::Session| {
@@ -3436,9 +3457,9 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
         volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
         volume.recovery.adopt = volume.recovery.jobs;
         volume.recovery.io = super::super::super::recovery::HostShare {
-            bytes: 2 * IO_UNIT as u64,
+            bytes: 4 * IO_UNIT as u64,
             interval: INTERVAL,
-            owners: 1,
+            owners: 2,
         };
     });
     let source = |session: &crate::storage::Session| {
@@ -6267,9 +6288,10 @@ fn an_atomic_warm_attach_under_a_committed_label_charges_each_later_root_block_o
         (MetadataOutcome::Open, blocks),
         "the gate's two probes run outside the share, each of the root area's six later blocks charges its 4096 bytes, and the attach whose own roots pass the gate goes on to open"
     );
-    assert!(
-        peak > 6 * 4096,
-        "the load's reads charge the share beyond the six root blocks: {peak}"
+    assert_eq!(
+        peak,
+        6 * 4096,
+        "the share of one owner charges the six root blocks and no read of the load"
     );
 }
 

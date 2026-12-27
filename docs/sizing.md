@@ -218,26 +218,30 @@ promises a client no time to service.
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
 of the attach shape's length, 262,144 bytes on an EBS volume and a rotating
-disk and 131,072 on an NVMe device, two outstanding at the most, under a
-recovery share of 64 MiB a second (`WARM_READS`, `pools` and `recovery` in
-`crates/kestrike/src/host/plan.rs`). On an EBS volume the share admits a
-first burst of 1,310,720 bytes, five commands. A slot holds 41 entries in
-each unit of 4 KiB behind its first unit, so a checkpoint of 131,072 objects
-is 13,099,008 bytes in 51 commands, which the share admits in 0.18 s, and one
-of 1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
-commands, which it admits in 2.7 s.
+disk and 131,072 on an NVMe device, two outstanding at the most
+(`WARM_READS`, `pools` and `recovery` in
+`crates/kestrike/src/host/plan.rs`). The plan's recovery share of 64 MiB a
+second is its one owner's, and these reads run outside a share of one owner
+(`IoShare::charges_load` in
+`crates/kestrike/src/storage/recovery/io_share.rs`): the owner serves its
+first request behind its load, so the read takes the device's time. The
+share goes on pacing the serving owner's capture pass and journal blocks. A
+slot holds 41 entries in each unit of 4 KiB behind its first unit, so a
+checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
+1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
+commands.
 
-The share bounds the read from below on every device. One command at a time
-keeps up with it on a device that answers 262,144 bytes inside 3.9 ms, and
-two inside 7.8 ms. On a slower device that serves two commands side by side
-the read takes the count of commands times the answer time, over two. The
+On a device that serves two commands side by side the read takes the count
+of commands times the answer time, over two. The
 delta blocks add at most 4,206,592 bytes in 17 commands of the same kind,
 and the commands at and behind the journal's first unwritten block are
 issued a second time.
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
-holds the commands' count, the two outstanding and the read's time for
-131,072 objects on a simulated device that holds each command 1 ms and
-10 ms. No run on a device stands behind these figures, and the stages behind
+holds the commands' count and the two outstanding for 131,072 objects on a
+simulated device that holds each command 1 ms and 10 ms, and
+`host::plan::tests::a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device`
+holds that the read ends inside the time its commands take one behind
+another at 1 ms each. No run on a device stands behind these figures, and the stages behind
 the read, which convert, install and publish the entries, are not in them.
 
 A command of that length also sets what one unreadable unit can cost. A
