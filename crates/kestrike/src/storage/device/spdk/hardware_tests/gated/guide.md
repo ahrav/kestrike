@@ -386,13 +386,16 @@ alone, a cut or empty one as well, and its absence shows nothing. The list is no
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
 list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
-open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read; and its
+open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
+the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
+lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
 `reuse`, the gated steps `mark`, `refused` and `probe`, the gated check of a covered fill (`covered_as` of
 `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
-the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; and by the
-gated `replace` step. The
+the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
+gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
+readers named below. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each
 kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
 neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
