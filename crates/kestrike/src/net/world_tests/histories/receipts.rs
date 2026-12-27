@@ -70,7 +70,7 @@ fn judge_receipt(world: &mut Mixed<'_, '_, '_>, reported: Option<UploadOutcome>)
     let marked = mark(world, RECEIPT);
     let accepted = world.scene.clients[0].put_results();
     if unbacked(reported, accepted, captured(world, Kind::PutResult, false)) {
-        return fail(world, Obligation::History, UNBACKED);
+        return fail(world, Obligation::History, rule!(UNBACKED));
     }
     marked
 }
@@ -117,7 +117,7 @@ fn judge_outcome(
     accepted: u64,
 ) -> u64 {
     if unbacked(outcome, accepted, captured(world, Kind::PutResult, false)) {
-        return fail(world, Obligation::History, UNBACKED);
+        return fail(world, Obligation::History, rule!(UNBACKED));
     }
     if captured(world, Kind::PutResult, true) > 0 {
         mark(world, LOST);

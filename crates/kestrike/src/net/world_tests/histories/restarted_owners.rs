@@ -191,7 +191,7 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, sent: bool) -> u64 {
         let _ = world.scene.clients[CLIENT].retire(id);
     }
     if sent {
-        return fail(world, Obligation::Isolation, SENT);
+        return fail(world, Obligation::Isolation, rule!(SENT));
     }
     mark(world, UNSENT)
 }

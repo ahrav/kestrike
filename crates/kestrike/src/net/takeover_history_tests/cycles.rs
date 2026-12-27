@@ -3486,9 +3486,10 @@ pub(crate) fn volume_loss_control(recorded: bool) -> ([Verdict; 2], [usize; 2]) 
 fn owned(world: &World) -> Verdict {
     match world.ownership() {
         Ok(()) => Verdict::Pass,
-        Err(Judged::Violation(violation)) => {
-            Verdict::Fail(violation.rule, format!("ownership step {}", violation.op.0))
-        }
+        Err(Judged::Violation(violation)) => Verdict::Fail(
+            violation.rule.text(),
+            format!("ownership step {}", violation.op.0),
+        ),
         Err(_) => Verdict::Inconclusive("the ownership judgment was inconclusive"),
     }
 }
