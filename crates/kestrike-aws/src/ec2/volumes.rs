@@ -87,11 +87,13 @@
 //!   as a `Refusal` (`Volumes::refused`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
 use kestrike::failover::loss::ListedLayout;
 use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
+use kestrike::failover::takeover::LISTING_BOUND_US;
 use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use kestrike::storage::IO_UNIT;
@@ -175,9 +177,17 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
     }
 }
 
-impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
+impl<W: Wire, C: Clock> ControlPlane for Volumes<W, C> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        one_volume(&mut self.client, volume, held_entries)
+        let deadline = Instant::now() + Duration::from_micros(LISTING_BOUND_US);
+        one_volume(&mut self.client, volume, deadline, held_entries)
+    }
+}
+
+impl<W: Wire, C: Clock> ControlPlane for Volumes<W, C, ZoneListing> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let deadline = self.client.deadline_from_now();
+        one_volume(&mut self.client, volume, deadline, held_entries)
     }
 }
 
@@ -323,10 +333,10 @@ fn sorted(entries: &[String]) -> Vec<&String> {
 pub(crate) fn one_volume<W: Wire, C: Clock, T>(
     client: &mut Client<W, C>,
     volume: &VolumeId,
+    deadline: Instant,
     read: impl FnOnce(&Element) -> Result<T, Unlisted>,
 ) -> Result<T, Unlisted> {
     let params = [("VolumeId.1", volume.as_str())];
-    let deadline = client.deadline_from_now();
     let document = query::exchange(client, DESCRIBE_VOLUMES, &params, deadline)?;
     if next_token(&document)?.is_some() {
         return Err(Unlisted);
