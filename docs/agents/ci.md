@@ -4910,7 +4910,10 @@ install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
 pinned toolchain, `bash scripts/rust-lane.sh workspace` with
 `CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
 `bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
-which saves the receipt there. Make no edit,
+which saves the receipt there. The install stands under a prefix that no
+other program of the host writes to: the build watches that prefix whole, so
+a file rewritten there makes the lane's test listing compile again and pass
+its deadline. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
 directory, so those rows cost one lane run.
