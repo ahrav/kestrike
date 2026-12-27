@@ -1562,6 +1562,61 @@ fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     reread_of_a_planted_page_withdraws("rejected", &record(), limit, lower, regressed());
 }
 
+/// A re-read under the tenure's own fence that lacks an interval the tenure's acknowledged write stored is a store
+/// regression, on the re-read behind a failed condition and on the one ahead of the saturated write. The reply shows
+/// it to [`Fencing::shown`] ahead of the step's end. The tenure keeps its known value and withdraws, and the stored
+/// page stands as the other writer left it.
+#[test]
+fn a_reread_that_lacks_an_acknowledged_interval_withdraws_as_a_regression() {
+    for (row, limit) in [
+        ("behind a failed condition", None),
+        ("ahead of the saturated write", Some(page_len(1))),
+    ] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut fencing = fenced(&mut client, &earlier());
+        let stored = fencing.cover_page(&mut client, &[entry(0, 1, 2)]);
+        assert_eq!(stored, Ok(Progress::Done), "{row}");
+        let known = fencing.known(0).cloned().unwrap();
+        let weaker = CoveragePage {
+            entries: Vec::new(),
+            ..known.value().clone()
+        };
+        assert_eq!(weaker.fence, earlier().get(), "premise: the own fence");
+        let write = Write::Exact {
+            expect: known.version(),
+            value: weaker.encode(),
+        };
+        let written = store.clone().write(&Key::Page(shard(), 0), &write);
+        assert!(matches!(written, Outcome::Committed(_)), "{row}");
+        if let Some(limit) = limit {
+            store.0.borrow_mut().limit = limit;
+        }
+        let before = commits(&store, 0);
+        let mut lane = process(&store, &MemLog::default());
+        let request = fencing.cover_begin(&[entry(0, 5, 9)]).unwrap().unwrap();
+        let reply = request.run(&mut lane);
+        assert_eq!(fencing.shown(&reply), None, "{row}: the refused write");
+        let Ok(Cover::Next(reread)) = fencing.cover_end(reply) else {
+            panic!("{row}: the refused write re-reads its page");
+        };
+        let reply = reread.run(&mut lane);
+        assert_eq!(fencing.shown(&reply), Some(regressed()), "{row}");
+        let ended = fencing.cover_end(reply);
+        assert!(
+            matches!(ended, Err(answer) if answer == regressed()),
+            "{row}: {ended:?}"
+        );
+        assert_eq!(fencing.known(0), Some(&known), "{row}");
+        assert!(fencing.coverage().is_none(), "{row}: the answer latches");
+        assert_eq!(
+            (commits(&store, 0), page(&store, 0)),
+            (before, weaker),
+            "{row}"
+        );
+    }
+}
+
 /// The re-read behind a coverage write that failed its condition refuses a page that reads saturated and holds
 /// entries, as the fence of a tenure's start does: the tenure withdraws as malformed, keeps the page's known value,
 /// adopts nothing of the page and commits no write. The page is planted under the tenure's own fence and read through

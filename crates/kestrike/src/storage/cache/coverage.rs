@@ -61,7 +61,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::super::store::{
     AT_ONCE, Client, Key, Read, Refusal, Regression, Store, StoreError, Version, WatermarkLog,
 };
-use crate::failover::records::{CoveragePage, ShardRecord};
+use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::net::ownership::Shard;
 use crate::storage::{CacheVersion, Session};
 
@@ -2380,7 +2380,8 @@ impl Fencing {
 
     /// `shown` reports `StoreError::Regression` from any write or re-read reply, regardless of the awaited step.
     /// For the awaited re-read of its page it reports a fence above the tenure's session as
-    /// [`Withdraw::NewerFence`] and a fence below the tenure's session as `StoreError::Regression`.
+    /// [`Withdraw::NewerFence`], and as `StoreError::Regression` a fence below the tenure's session and a page that
+    /// [`Fencing::regressed`] names.
     pub fn shown(&self, reply: &PageReply) -> Option<Withdraw> {
         let read = match &reply.answer {
             Answer::Written {
@@ -2403,12 +2404,19 @@ impl Fencing {
         let (page, fence) = (reply.page, read.value().fence);
         match fence.cmp(&self.own) {
             std::cmp::Ordering::Greater => Some(Withdraw::NewerFence { page, fence }),
-            std::cmp::Ordering::Less => {
+            std::cmp::Ordering::Equal if !self.regressed(page, read.value()) => None,
+            std::cmp::Ordering::Less | std::cmp::Ordering::Equal => {
                 let regression = Regression::Value(Key::Page(self.shard, page));
                 Some(Withdraw::Store(StoreError::Regression(regression)))
             }
-            std::cmp::Ordering::Equal => None,
         }
+    }
+
+    /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression: the page is
+    /// well formed and [`weakened`](Fencing::weakened).
+    fn regressed(&self, page: u16, value: &CoveragePage) -> bool {
+        let (pages, limits) = (self.coverage.pages, self.coverage.limits);
+        well_formed(value, page, pages, limits) && self.weakened(page, value)
     }
 
     /// Issues the next coverage request, on page `page`, as the one request the fencing awaits. The request carries
@@ -2534,11 +2542,19 @@ impl Fencing {
         }
     }
 
+    /// Whether `value`, a page the tenure re-read, breaks the successor rule over the page's known value.
+    fn weakened(&self, page: u16, value: &CoveragePage) -> bool {
+        self.known(page)
+            .is_some_and(|known| value.succeeds(known.value()).is_err())
+    }
+
     /// Applies a re-read of page `page`, which the tenure fenced; an unavailable read keeps the known value. Fences
     /// never decrease and a newer one withdraws; a read that shows a fence below the tenure's session on a page the
     /// tenure fenced fails to show the tenure's fence write, a regression. The fence is tested ahead of the page's
     /// form: a read page below the tenure's session answers the regression whatever else it holds, and every other
-    /// read takes the form check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence. After a
+    /// read takes the form check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence. A read
+    /// that breaks the successor rule over the page's known value, one that admits a version the known value blocks
+    /// among them, is a regression as well: the tenure keeps the known value and withdraws. After a
     /// failed condition the read becomes the known value and its blocked set enters the coverage. After a size
     /// rejection (`saturate`) an accepted read becomes the known value as well, and in place of its blocked set the
     /// saturation, which blocks every pair on the page, enters the coverage, and the saturated write on the known
@@ -2557,6 +2573,10 @@ impl Fencing {
             return Err(Withdraw::Store(StoreError::Regression(regression)));
         }
         let read = self.checked(page, read)?;
+        if (read.as_ref()).is_some_and(|read| self.weakened(page, read.value())) {
+            let regression = Regression::Value(Key::Page(self.shard, page));
+            return Err(Withdraw::Store(StoreError::Regression(regression)));
+        }
         if !saturate {
             let Some(read) = read else {
                 return Ok(Cover::Unresolved);
