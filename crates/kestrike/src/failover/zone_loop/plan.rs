@@ -3495,17 +3495,6 @@ impl<'a> Zone<'a> {
     /// Whether the plan releases the census entry of `records`' shard: [`Census::releases`] under the survey's loss
     /// evidence and each host's entries of the active volume. A host that reads `Lost` or meets
     /// [`standbys::own_entry_closed`] releases the entry; every other host keeps it.
-    ///
-    /// HOLD-UNDER-NAMED-SHARD: a host whose entry is on the exit of `Zone::exits` keeps the census entry from the
-    /// plan that ends the attach entry until that entry reads gone. The exit's detach and its gone mark prove
-    /// the entry by the shard's slot on the host, so a slot released behind the end would leave the ended entry
-    /// and its attachment with no step. The exit takes an entry that binds its instance alone, so the hold stands
-    /// for such an entry alone, live or ended: an entry that binds no instance takes no step of the exit, and the
-    /// ordinary rule decides its host's census entry. The hold stands wherever the survey does not refute the
-    /// exit: a survey whose read of the named shard failed shows no exit and plans no step of the entry, and it
-    /// keeps the slot for the survey that reads that shard again. Behind the gone mark the ordinary rule decides,
-    /// under which a host that does not read `Lost` and holds no ended entry keeps its census entry: that entry is
-    /// what proves the detach of an instance that lists again behind the gone entry (`Zone::unwinds`).
     fn releasing(&self, records: &ShardRecords) -> bool {
         let (active, shard) = (&records.active, records.record.shard);
         let stays = |host| {
