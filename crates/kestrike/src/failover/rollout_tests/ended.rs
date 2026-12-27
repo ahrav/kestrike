@@ -278,6 +278,28 @@ fn a_refused_transfer_is_read_from_the_ended_exit_of_the_admitted_tenure() {
 }
 
 #[test]
+fn a_refused_handoff_whose_target_reports_a_takeover_halts_takeover_behind_each_resume() {
+    let (mut world, mut gate, action) = admitted();
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    let mut owned = world.entries[&shard(1)];
+    owned.ended_exit = Some(kept(&action, refused, 0));
+    world.entries.insert(shard(1), owned);
+    assert_eq!(read(&mut gate, &mut world), (None, 1));
+    world.later(20);
+    serve_at(&mut world, action.shard.2 + 1, RecoveryKind::Takeover, None);
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+    for (later, bound) in [(1, "inside the progress bound"), (10_001, "past it")] {
+        world.later(later);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (resumed.decisions, gate.halt(), gate.unreleased().count()),
+            (vec![Decision::Accepted], Some(Reason::Takeover), 1),
+            "{bound}: the grade is read ahead of the age"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_omitted_count_grades_the_load_damaged_and_a_count_of_zero_does_not() {
     let rows = [
         (Some(0), None),
