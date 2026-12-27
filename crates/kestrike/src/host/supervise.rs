@@ -103,9 +103,12 @@ pub struct Terms {
     pub cap_us: u64,
     /// The longest time from the host agent's last receipt, at or before an incarnation's end, of a status of
     /// that incarnation that the agent kept, to that end, over the ends whose last kept status reads `Starting`,
-    /// `Recovering`, `Standby`, `Serving` or `Withdrawn`. A status that was replaced untaken in the cell, or that
-    /// the agent dropped, is no such receipt, and an end whose last kept status reads `Parked` or `Closing`, and
-    /// a held end, are outside the bound (GRACE-SUM).
+    /// `Recovering`, `Standby`, `Serving` or `Withdrawn`, or is the parked status of a restart refused for want of
+    /// a holder or on a shard record that no host can complete on, which the agent counts toward silence as it
+    /// counts those (HOST-HEALTH): behind such a park the time runs through its last park call and the role read
+    /// behind it. A status that was replaced untaken in the cell, or that the agent dropped, is no such receipt,
+    /// and an end whose last kept status is any other `Parked` status or reads `Closing`, and a held end, are
+    /// outside the bound (GRACE-SUM).
     pub run_behind_us: u64,
     /// The longest time from the reading of the tick that an [`Output::Start`] answers to the host agent's
     /// receipt of that incarnation's first status, the caller's launch of the child included.

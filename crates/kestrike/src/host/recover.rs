@@ -1516,8 +1516,10 @@ pub(super) fn uncompletable(exit: &Exit) -> bool {
 /// incarnation that ended with `exit`: kind `restart`, outcome `refused`, the label of the refused check (`named`
 /// or `coverage`) and its next step (`stop` for the named checkpoint, `hold` for the page cap, whose refusal
 /// names its read tenure as the recovery hint), with no age, since the park publishes this one status for its
-/// life. The agent's silence rule exempts this status: its phase is `Parked` and its entry's check is not `unheld`
-/// (`Agent::healthy`), and the entry gives a report the check the restart refused. `None` for every other exit.
+/// life. The agent's silence rule counts this status as it counts an unparked one (`Agent::refused_park`): the
+/// process reads silent once the agent's last receipt of the status is older than the restart grace, an age
+/// that a park which stands and publishes every status period does not reach. The entry gives a report the
+/// check the restart refused. `None` for every other exit.
 pub(super) fn uncompletable_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,

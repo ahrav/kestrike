@@ -14,7 +14,8 @@
 //!   nomination only outside self-suspicion and returns the tick's repair demand during it.
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
-//!   silent past the restart grace after a status other than parked or closing, or has no status in the agent's
+//!   silent past the restart grace after a status other than parked or closing or after the parked status of a
+//!   refused restart that `Agent::refused_park` identifies, or has no status in the agent's
 //!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
 //!   silence rules judge it by its phase and its receipt time.
@@ -1224,7 +1225,7 @@ impl Agent {
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
     /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
     /// set another.
-    /// `healthy` applies the silence check to a parked status that [`Agent::unheld_park`] identifies.
+    /// `healthy` applies the silence check to a parked status that [`Agent::refused_park`] identifies.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1235,7 +1236,7 @@ impl Agent {
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
             let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
-                && !Self::unheld_park(status);
+                && !Self::refused_park(status);
             let silent = now.saturating_sub(kept.at) > grace && !exempt;
             held || silent
         };
@@ -1252,16 +1253,28 @@ impl Agent {
         self.grace_us
     }
 
-    fn unheld_park(status: &Status) -> bool {
-        let unheld = |entry: VolumeEntry| {
+    /// Whether `status` is a parked status that counts toward silence as an unparked one does: the status of a
+    /// restart that parked ahead of any served tenure on a refusal for want of a holder (`recover::unheld_status`)
+    /// or of a shard record that no host can complete on (`recover::uncompletable_status`). It reads `Parked` with
+    /// the label `refused`, and its own entry holds the role `Owner`, no tenure and a refused recovery whose check
+    /// is `unheld`, `named` or `coverage`. A park that stands publishes the status every status period, so the
+    /// agent's last receipt of it grows older than the restart grace only where the process hangs, is suspended
+    /// or has ended, or where one park call and the role read behind it together outlast the grace. The agent
+    /// cannot tell these apart, and it reads no record for a repair. A parked refusal of any other check stays
+    /// outside the silence rule.
+    fn refused_park(status: &Status) -> bool {
+        let refused = |entry: VolumeEntry| {
             entry.tenure.is_none()
                 && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                && entry.recovery.check == Some(RecoveryCheck::Unheld)
+                && matches!(
+                    entry.recovery.check,
+                    Some(RecoveryCheck::Unheld | RecoveryCheck::Named | RecoveryCheck::Coverage)
+                )
                 && entry.role == Some(RecordedRole::Owner)
         };
         status.phase == Phase::Parked
             && status.ended == Some(Ended::Refused)
-            && Self::own_entry(status).is_some_and(unheld)
+            && Self::own_entry(status).is_some_and(refused)
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
@@ -1273,7 +1286,7 @@ impl Agent {
     /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
     /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
     /// while it is still fresh.
-    /// [`Agent::healthy`] applies the silence check to a parked status that [`Agent::unheld_park`] identifies.
+    /// [`Agent::healthy`] applies the silence check to a parked status that [`Agent::refused_park`] identifies.
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;
