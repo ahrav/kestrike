@@ -10,7 +10,8 @@
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section, where the lock's word tells it of work in the table, and for its last, where it has a report to publish, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them and, where it could have changed one, each endpoint's row, in one report, before it publishes what the driver decided; a turn that could have changed no row keeps the rows the report holds, which are then its own. So a caller that holds a completion the driver decided reads counters and rows that hold its turn, and never those of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
 //! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
-//! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, the loop makes the second, the service that reads a reset and recovers the port; the first, the cleanup that returns what the device finished, each poll's ask still makes at once, so a buffer returns between the poll's sends and the turn's offers, as it did when the poll made the whole reclaim. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the burst set aside then is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
+//! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, each poll's ask makes the cleanup half at once: the burst services its device there, which reads a reset, and then makes the cleanup that returns what the device finished, so a buffer returns between the poll's sends and the turn's offers. The loop makes the recovery half. On the turn whose service reads a reset the burst makes no cleanup and refuses each send behind that reading, so the turn's offers send nothing into a port whose reset the service has read. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame that stands set aside behind that last reclaim is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
+//! - NO RECOVERY BEHIND A CLOSED ADMISSION: where the call that the loop makes behind a turn finds a recovery due, behind a reset that the turn's poll read or a frame set aside, it asks whether admission is closed, and where it reads it closed, by a stop inside that turn or since, it begins none. A stop that closes admission behind that read meets a recovery that has begun. The port then goes back as it stands: the stop waits for no restart of the port, a frame set aside is settled where the burst hands its port back, behind a proven stop of the port alone, and a pending reset ends at the ordered release's stop of the port. A turn that owes no recovery asks nothing, and while admission is open the recovery follows the turn's publication, as the invariant above states. The word is one section of the table's lock, taken and given back ahead of the recovery's first step, so no recovery runs under that lock, and the loan it is asked through is the polling thread's own cell, on which no other thread waits.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases over the scripted stages lend it, since their port has no device behind it.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
@@ -25,7 +26,7 @@
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 //! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left at its pickup, behind its starts and ahead of the driver's turn, and a turn that took one reads the clock there: where no read was made yet, or [`PORT_READ_INTERVAL_US`] lie between the instant of the last read and that reading, the turn asks a read, and the same reading dates it; any other note is dropped, and no timer keeps it. A note left behind a turn's pickup, during the driver's turn among them, waits for the next turn that reaches its own pickup. A turn whose drain finds admission closed returns ahead of its pickup, so a close seen at a turn's drain prevents that turn's pickup, and a close that comes behind the drain does not: that turn still takes a note. A stop begins with that close, and behind a stop that has ended no turn runs to take one. The body's loop makes the loan's look at its port once a turn, directly behind the reclaim it makes behind the turn's publication, and a look that finds the port valid makes the read a turn asked, once, with neither the table's lock nor the report's held and with no answer of the turn waiting behind it. The read's six counts and its instant reach the handles in one write under the lock of the turn's report, ahead of the thread's wait, so a snapshot taken behind that look's write holds them; a caller that a completion of the same turn woke can take its snapshot ahead of that write. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out through [`PortBoard`], which hands them to the shell.
-//! - A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds a recovery of the port begun, whether or not it left the link up, or the link other than up, writes all seven members of the port absent, in one write, over the numbers a read gave, and from then on no look reads the port, for the runtime's life. The look stands directly behind the service that runs a recovery, so it sees the recovery of its own turn, and no device call for a read is made while the link is not up. A snapshot taken behind that look's write reads the seven absent, and one a caller takes ahead of it, on a completion of the same turn, can still hold a read's numbers.
+//! - A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds a recovery of the port begun, whether or not it left the link up, or the link other than up, writes all seven members of the port absent, in one write, over the numbers a read gave, and from then on no look reads the port, for the runtime's life. The look stands directly behind the recovery half, which runs a recovery, so it sees the recovery of its own turn, and no device call for a read is made while the link is not up. A snapshot taken behind that look's write reads the seven absent, and one a caller takes ahead of it, on a completion of the same turn, can still hold a read's numbers.
 //! - THE LOOK THAT JUDGES THE PORT COUNTS ITS RECOVERIES: each look takes one copy of the transport's report, judges the port by its link and by that copy's count of recoveries begun, and hands the copy's two counts, the recoveries begun and the ones that left the link up, to the shell in the look's one write: with the seven where the look reads the port or ends its counts, and by themselves where they alone changed. The first look writes them whether or not its turn asked a read of the port: the copy of the transport's report makes no device call and waits for no note. Where that turn did ask a read and the port stands valid, the same look reads the port and writes the seven with them. A look that writes no seven and finds the two as the board last wrote them writes nothing and takes no lock. So the snapshot of the look that ends the seven counts the recovery that ended them, the two rise while the seven are absent, and no snapshot counts a recovery that has not returned.
 
 use std::cell::{Cell, RefCell};
@@ -974,12 +975,12 @@ impl<P: Platform> CallerStage<P> for Timed {
     }
 }
 
-/// A transport's reclaim in its two halves: the cleanup that returns what the device finished, and the service with the recovery.
-type Halves<D> = (fn(&mut D), fn(&mut D));
+/// A transport's reclaim in its two halves: the cleanup half, which returns what the device finished, and the recovery half, which takes its caller's word, asked where a recovery is due, on whether the recovery is held back.
+type Halves<D> = (fn(&mut D), fn(&mut D, &dyn Fn() -> bool));
 
 /// A transport on loan to the driver. The driver takes its transport by value and drops it where its build refuses, and the bring-up's release needs the port back whatever that build answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
 ///
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication. Where the transport's reclaim comes in two halves, the poll's ask makes the first at once, the cleanup that returns what the device finished, and the body makes the second, the service that can recover the port.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication. Where the transport's reclaim comes in two halves, the poll's ask makes the cleanup half at once, which returns what the device finished, and the body makes the recovery half, which can recover the port. NO RECOVERY BEHIND A CLOSED ADMISSION: the recovery half begins no recovery once admission reads closed.
 ///
 /// A SEND REPORTS WHAT THE DEVICE MAY HOLD: where the transport's send set aside, as one its device may have taken, the frame behind the prefix it reports, the loan reports that frame to the driver as taken. Such a frame is not the driver's to send again: the engine reads a frame no send took as one to offer again, and for an invalidate under a new request number, so the owner could apply one ticket's purge twice. The request behind a frame reported so waits for the owner's reply, and ends at its deadline where the device never sent it.
 pub(crate) struct OnLoan<'t, D> {
@@ -989,7 +990,7 @@ pub(crate) struct OnLoan<'t, D> {
     set_aside: fn(&D) -> bool,
     /// Whether a poll asked for a reclaim that the body has not made.
     owed: Cell<bool>,
-    /// The transport's reclaim in its two halves, where it has them: the cleanup that returns what the device finished, which each poll's ask makes at once, and the service with the recovery, which the body makes behind the turn. A transport with none has its whole reclaim made behind the turn.
+    /// The transport's reclaim in its two halves, where it has them: the cleanup half, which each poll's ask makes at once, and the recovery half, which the body makes behind the turn with its word on whether admission is closed. A transport with none has its whole reclaim made behind the turn.
     halves: Option<Halves<D>>,
     /// The loan's second word, on the transport's port: it tells the board whether the port's link is up and which recoveries the transport's report counts, and reads the port's counts where the board asks. A transport with no port has no such word, and the runtime's body makes no board for it.
     port: Option<fn(&D, &PortBoard<'_>)>,
@@ -1020,21 +1021,27 @@ impl<'t, D> OnLoan<'t, D> {
         }
     }
 
-    /// This loan for a transport whose reclaim comes in two halves: `returns`, the cleanup that returns what the device finished, and `service`, the service with the recovery.
-    pub(crate) fn halved(self, returns: fn(&mut D), service: fn(&mut D)) -> Self {
-        let halves = Some((returns, service));
+    /// This loan for a transport whose reclaim comes in two halves: `returns`, the cleanup half, which returns what the device finished, and `recovery`, the recovery half, which holds the recovery back where the word it is handed, asked where a recovery is due, answers that admission is closed.
+    pub(crate) fn halved(
+        self,
+        returns: fn(&mut D),
+        recovery: fn(&mut D, &dyn Fn() -> bool),
+    ) -> Self {
+        let halves = Some((returns, recovery));
         Self { halves, ..self }
     }
 
-    /// Makes one reclaim of the transport where a poll of the driver asked for it since the last call, whatever the count of polls that asked, and returns at once where none asked: the service alone where the reclaim comes in two halves, since each poll's ask made the cleanup, and the whole reclaim where it does not. The body calls it between two turns, where no call of the driver borrows the transport.
-    pub(crate) fn reclaim_owed<'a>(&self)
+    /// Makes one reclaim of the transport where a poll of the driver asked for it since the last call, whatever the count of polls that asked, and returns at once where none asked: the recovery half alone where the reclaim comes in two halves, since each poll's ask made the cleanup half, and the whole reclaim where it does not. The body calls it between two turns, where no call of the driver borrows the transport.
+    ///
+    /// NO RECOVERY BEHIND A CLOSED ADMISSION: `closed` answers whether admission is closed. The recovery half asks it where a recovery is due, and nowhere else, and begins no recovery where it answers that it is. A transport whose reclaim comes whole is never asked.
+    pub(crate) fn reclaim_owed<'a>(&self, closed: impl Fn() -> bool)
     where
         D: Datagrams<'a>,
     {
         if self.owed.replace(false) {
             let mut transport = self.transport.borrow_mut();
             match self.halves {
-                Some((_, service)) => service(&mut transport),
+                Some((_, recovery)) => recovery(&mut transport, &closed),
                 None => transport.reclaim(),
             }
         }
@@ -1042,10 +1049,10 @@ impl<'t, D> OnLoan<'t, D> {
 }
 
 impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
-    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn. Its second word tells the board whether the burst's link is up and, from one copy of the burst's report, which recoveries that report counts, and reads the port's own counts where the board asks.
+    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the cleanup half, the service of the device with the transmit cleanup, which each poll's ask makes, and the recovery half, the recovery where that service read a reset or a frame stands set aside, which the body makes behind the turn and holds back once admission reads closed. Its second word tells the board whether the burst's link is up and, from one copy of the burst's report, which recoveries that report counts, and reads the port's own counts where the board asks.
     pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
-        let loan = Self::new(burst, Burst::poisoned).halved(Burst::tx_returns, |burst| {
-            burst.service();
+        let loan = Self::new(burst, Burst::poisoned).halved(Burst::tx_returns, |burst, closed| {
+            burst.recover_owed(closed);
         });
         Self {
             port: Some(|burst, board| {
@@ -1158,7 +1165,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         self.transport.borrow().rx_drawn()
     }
 
-    /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
+    /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup half of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
     fn reclaim(&mut self) {
         self.owed.set(true);
         if let Some((returns, _)) = self.halves {
@@ -1396,7 +1403,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     if planted(Plant::AwaitsReady) {
         // The planted wait's turns make their reclaims as the loop's do.
         let mut between = |until_us| {
-            transport.reclaim_owed();
+            transport.reclaim_owed(|| shell.lock.closed());
             if let Some(board) = &board {
                 transport.look(board);
             }
@@ -1406,8 +1413,8 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     }
     lent();
     while let Some(until_us) = polling.turn(&mut driver, shell, board.as_ref()) {
-        // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait.
-        transport.reclaim_owed();
+        // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait. NO RECOVERY BEHIND A CLOSED ADMISSION: the call reads admission where a recovery is due, and begins none where it reads admission closed.
+        transport.reclaim_owed(|| shell.lock.closed());
         // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the loan's look stands directly behind the reclaim, where a recovery of the port runs, so it sees this turn's recovery, reads no port whose link is not up, and holds no answer of the turn behind a read.
         if let Some(board) = &board {
             transport.look(board);

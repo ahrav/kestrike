@@ -674,6 +674,11 @@ impl<T: Timer> Shared<T> {
         drop(table);
     }
 
+    /// Whether admission is closed, read in a section of its own. The polling thread asks it between two turns, where a recovery of its port falls due, and nowhere on a turn that owes none.
+    pub(crate) fn closed(&self) -> bool {
+        self.lock().closed()
+    }
+
     /// Closes admission, as [`Table::close`] does, and wakes the polling thread where it is parked. AN EMPTY TURN TAKES NO LOCK: the storage clock's barrier stands directly behind the close's store of the word, with the table still locked, so the store is complete on every processor ahead of the section's release, as far as [`serialize_before_sample`]'s own text records for the target, and a turn whose second read missed it sampled its time ahead of that release.
     pub(crate) fn close(&self) {
         let mut table = self.lock();

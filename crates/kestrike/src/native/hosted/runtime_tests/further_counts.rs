@@ -167,7 +167,7 @@ fn recovered_beside_stood(plant: Option<Plant>) {
     );
 }
 
-/// A recovery of the client's port shows in the snapshot. Over the mock port one run's port announces a reset, which the second turn's service recovers with the link left up, and the other run's port stands throughout. Neither run calls the counters ahead of the look compared, so neither reads the port and both read its seven members absent: a run that had read the port would differ from the recovered one in those seven, whatever else the snapshot carries. The two snapshots differ: a snapshot that reads the same in both hides from a service that its port was reset.
+/// A recovery of the client's port shows in the snapshot. Over the mock port one run's port announces a reset, which the second turn's recovery half recovers with the link left up, and the other run's port stands throughout. Neither run calls the counters ahead of the look compared, so neither reads the port and both read its seven members absent: a run that had read the port would differ from the recovered one in those seven, whatever else the snapshot carries. The two snapshots differ: a snapshot that reads the same in both hides from a service that its port was reset.
 ///
 /// They differ in the port's two counts and in no other member: one recovery begun and one that left the link up, beside none of either. The port's two read zero and not absent in the run that stood, which made no call of the counters ahead of the look and no read of the port: the first look hands them on, and waits for neither.
 #[cfg_attr(
@@ -272,9 +272,9 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
 ///
 /// - Ahead of the first turn all four read absent. That call leaves a note.
 /// - The first turn's look reads the port for the note and writes the seven and the two in one write: the six counts as the mock port gives them with the scripted instant, no recovery begun and none that left the link up. The second turn's look writes nothing: the note the first step left asks no read inside the interval between two reads.
-/// - The port announces a reset, which the third turn's service recovers with the link left up. That look's snapshot reads all seven absent, the six counts and the instant of their read alike, and one recovery begun and one that left the link up: the write that ends the seven counts the recovery that ended them. The fourth turn's look writes nothing.
+/// - The port announces a reset, which the third turn's recovery half recovers with the link left up. That look's snapshot reads all seven absent, the six counts and the instant of their read alike, and one recovery begun and one that left the link up: the write that ends the seven counts the recovery that ended them. The fourth turn's look writes nothing.
 /// - A second reset is recovered in the fifth turn: the two read two and two, by a write of the two alone.
-/// - A third reset meets a stop that is not proven, in the sixth turn: three begun and two that left the link up, one less, and no failed poll yet, since that turn's poll ran ahead of its service. A fourth reset is announced on the lost link: the seventh turn begins no recovery, its poll fails on the closed transport with no number, and the port's two stay.
+/// - A third reset meets a stop that is not proven, in the sixth turn: three begun and two that left the link up, one less, and no failed poll yet, since that turn's poll ran ahead of its recovery half. A fourth reset is announced on the lost link: the seventh turn begins no recovery, its poll fails on the closed transport with no number, and the port's two stay.
 /// - Behind the body's end the handle reads the four as the seventh turn left them, and the port's report reads that it took a frame of the client and handed in none: no owner answered.
 ///
 /// The case rejects a shell that takes the port's two from another copy of the transport's report than the look's that judges the seven, or that writes them a turn behind the seven once a first write stands: the third turn's snapshot then reads all seven absent beside no recovery begun. It rejects an end of the seven that clears the instant and keeps the six counts, whose third turn reads the six; a look that hands the two on only where it writes the seven, whose fifth turn reads one and one; a count of recoveries that left the link up taken from the link's state, whose sixth turn reads none; a board that writes ahead of the first turn; and a look that writes in every turn, which makes more writes than the case counts.
@@ -334,7 +334,7 @@ fn a_look_writes_the_port_s_two_with_the_seven_or_where_they_changed_and_else_wr
 /// One row of the table of recoveries that do not leave the link up: the link the recovery leaves, its script, the watch it runs under, and whether that watch refused it.
 type Row = (Link, Recovery, fn() -> RecoveryWatch, bool);
 
-/// A recovery that does not leave the link up raises the count of recoveries begun alone, and each later finished turn then fails its poll. Over the mock port the port announces a reset behind the first turn, and the second turn's service runs a recovery that ends with the link down, by a restart that fails behind a proven stop; with the link lost, by a stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the second turn's snapshot reads one recovery begun and none that left the link up, and no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two stay as the recovery left them.
+/// A recovery that does not leave the link up raises the count of recoveries begun alone, and each later finished turn then fails its poll. Over the mock port the port announces a reset behind the first turn, and the second turn's recovery half runs a recovery that ends with the link down, by a restart that fails behind a proven stop; with the link lost, by a stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the second turn's snapshot reads one recovery begun and none that left the link up, and no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two stay as the recovery left them.
 ///
 /// The case rejects a count of recoveries begun that leaves out a recovery its watchdog refused, and one that counts each begun recovery as one that left the link up.
 #[cfg_attr(
@@ -439,7 +439,7 @@ fn the_port_s_two_read_absent_and_the_driver_s_two_stand_where_no_datagram_cross
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose service runs the recovery, whether a call ahead of the first turn asks a read of the port, and the four as a call reads them inside that recovery's restart.
+/// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose recovery half runs the recovery, whether a call ahead of the first turn asks a read of the port, and the four as a call reads them inside that recovery's restart.
 type Inside = (Recovery, u32, bool, Four);
 
 /// A snapshot taken while a recovery of the port runs holds the turn's report beside the port's two and the port's seven as the look before left them, and the recovery shows behind the look that follows it. Over the mock port a call reads the counters while the polling thread stands inside the restart stage of a recovery, behind its turn's publication and ahead of its look. The call is made on a thread of its own, as a service's is, and the restart waits for its snapshot within the cases' bound:
@@ -450,7 +450,7 @@ type Inside = (Recovery, u32, bool, Four);
 ///
 /// In every row the seven read inside the recovery as the snapshot ahead of the recovery's turn read them. Behind the look of the recovery's turn the port's two read one and one and all seven read absent. The burst's report tells of each row that the port refused one prepare for each failed poll the row expects.
 ///
-/// The case rejects an end of the seven written ahead of the port's service or inside the recovery, whose third row reads the seven absent inside the recovery; a report written behind the port's service, whose first and third rows read inside the recovery the driver's two of the turn before; a look made ahead of the port's service, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart; a shell that holds the lock of the turn's report across the port's service, under which the call does not return and the restart's wait fails the case at its bound; and a refused prepare whose number of zero is lost on its way to the snapshot, whose third row reads another last failure.
+/// The case rejects an end of the seven written ahead of the port's recovery half or inside the recovery, whose third row reads the seven absent inside the recovery; a report written behind the port's recovery half, whose first and third rows read inside the recovery the driver's two of the turn before; a look made ahead of the port's recovery half, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart; a shell that holds the lock of the turn's report across the port's recovery half, under which the call does not return and the restart's wait fails the case at its bound; and a refused prepare whose number of zero is lost on its way to the snapshot, whose third row reads another last failure.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -478,7 +478,7 @@ fn a_snapshot_inside_a_recovery_holds_the_turn_s_report_beside_the_port_s_two_of
         let (held, seen) = (Rc::clone(&kept), Rc::clone(&inside));
         let port = move |port: &mut MockPort| {
             recovery(port);
-            // The restart stage of a recovery: the polling thread stands inside the port's service.
+            // The restart stage of a recovery: the polling thread stands inside the port's recovery half.
             port.before_restart = Some(Box::new(move || {
                 let Some(handle) = held.get().cloned() else {
                     return;

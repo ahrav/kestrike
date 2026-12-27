@@ -66,6 +66,18 @@ pub(super) fn over_watched_mock_port(
     port: impl FnOnce(&mut MockPort),
     watch: RecoveryWatch,
     lent: impl FnOnce(&Handle),
+    step: impl FnMut(&Counted, &Handle, u32) -> bool,
+) -> (Link, BurstReport) {
+    over_armed_mock_port(counts, port, watch, |_, _| {}, lent, step)
+}
+
+/// [`over_watched_mock_port`] with `armed` run on the port's script and the runtime's shell once both stand, ahead of the body: a case arms there what its port does inside a turn, where no step runs.
+fn over_armed_mock_port(
+    counts: PortCounts,
+    port: impl FnOnce(&mut MockPort),
+    watch: RecoveryWatch,
+    armed: impl FnOnce(&Counted, &Arc<Shell>),
+    lent: impl FnOnce(&Handle),
     mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
 ) -> (Link, BurstReport) {
     const RING: u32 = 8;
@@ -96,6 +108,7 @@ pub(super) fn over_watched_mock_port(
     let releases = &*Box::leak(Box::new(releases.expect("the release board")));
     let script = Rc::new(Counted::default());
     script.counts.set(counts);
+    armed(&script, &shell);
     let mut mock_port = MockPort {
         ring: RING,
         receive: Some(receive.state),
@@ -342,7 +355,7 @@ fn a_note_posted_behind_a_turn_s_drain_is_judged_by_the_clock_at_its_pickup() {
     );
 }
 
-/// A recovery ends the port's counts, with or without a note. A read gives the six their numbers; the port then announces a reset in a step that makes no call of the counters, so the turn whose poll recovers it takes no note. From that turn on, with the link left up, every snapshot reads all seven absent, the instant among them, over the numbers the read gave.
+/// A recovery ends the port's counts, with or without a note. A read gives the six their numbers; the port then announces a reset in a step that makes no call of the counters, so the turn whose recovery half recovers it takes no note. From that turn on, with the link left up, every snapshot reads all seven absent, the instant among them, over the numbers the read gave.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -378,7 +391,60 @@ fn a_recovery_that_leaves_the_link_up_writes_all_seven_absent_over_a_read_s_numb
 /// How a case scripts the recovery its mock port runs.
 pub(super) type Recovery = fn(&mut MockPort);
 
-/// No read is made in the turn of a recovery or behind it. The first look leaves a note, and no read was made yet, so the next turn would read a valid port at once: that turn's poll recovers the port instead, with the link left up, down or lost, and the turn reads nothing though it holds the due note. Each later look leaves a note of its own, no turn reads the port, and every snapshot reads all seven absent.
+/// NO RECOVERY BEHIND A CLOSED ADMISSION, with a read due. The first step's call leaves a note and the port announces a reset, so the next turn takes the note, which is due a read, and its poll's service reads the reset. Admission closes inside that service, as a stop closes it inside a turn. The recovery half behind that turn reads admission closed and begins no recovery, so the look behind it finds the port valid and makes the one read the turn asked: the snapshot holds the read's six numbers with the instant of the note, and counts no recovery begun and none that left the link up.
+///
+/// The case rejects a loop that recovers the port behind a closed admission: its look then ends the port's counts with no read made, and the snapshot counts one recovery.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_reset_read_in_a_turn_that_a_stop_closes_begins_no_recovery_and_the_look_makes_the_turn_s_read()
+{
+    /// The caller's instant ahead of the turn that takes its note.
+    const CALLED_US: u64 = 7_000_000;
+    let closes = |script: &Counted, shell: &Arc<Shell>| {
+        let shell = Arc::clone(shell);
+        script
+            .at_reset
+            .set(Some(Box::new(move || shell.lock.close())));
+    };
+    let step = |script: &Counted, handle: &Handle, turn: u32| {
+        if turn == 1 {
+            clock(CALLED_US);
+            let counters = handle.counters();
+            assert_eq!(seven(&counters), [None; 7], "no read was made yet");
+            script.reset.set(true);
+            return true;
+        }
+        assert!(
+            !script.reset.get(),
+            "the premise: the turn's poll read the reset"
+        );
+        assert_eq!(
+            script.reads.get(),
+            1,
+            "the reads of the port behind the turn that read the reset with admission closed"
+        );
+        let counters = handle.counters();
+        assert_eq!(
+            (counters.port_resets, counters.port_recoveries),
+            (Some(0), Some(0)),
+            "the recoveries begun and the ones that left the link up"
+        );
+        assert_eq!(seven(&counters)[..6], six(SIX));
+        assert_eq!(counters.port_read_us, Some(CALLED_US));
+        false
+    };
+    let (link, report) = over_armed_mock_port(SIX, |_| {}, mock::watch(), closes, |_| {}, step);
+    assert_eq!(
+        (link, report.resets),
+        (Link::Up, 0),
+        "the port went back with its link up and no recovery begun"
+    );
+}
+
+/// No read is made in the turn of a recovery or behind it. The first look leaves a note, and no read was made yet, so the next turn would read a valid port at once: that turn's recovery half recovers the port instead, with the link left up, down or lost, and the turn reads nothing though it holds the due note. Each later look leaves a note of its own, no turn reads the port, and every snapshot reads all seven absent.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
