@@ -11,7 +11,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::panic;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -19,7 +19,10 @@ use std::time::Duration;
 use ureq::Timeout;
 use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport, time};
 
-use super::{Drained, KEPT, LOOKUPS, Lookup, RENEW, Whole, keep, lock, mark, unsent_step};
+use super::{
+    Drained, IDLE, KEPT, LOOKUPS, Lookup, PROBING, REACHED, RENEW, Whole, keep, lock, mark,
+    unsent_step,
+};
 use crate::loopback::Hand;
 use crate::wire::Step;
 use kept_threads::Workers;
@@ -730,35 +733,35 @@ impl Transport for Scripted {
     }
 }
 
-fn drained(scripted: Scripted, probing: &Arc<AtomicBool>) -> Drained<Scripted> {
+fn drained(scripted: Scripted, probe: &Arc<AtomicU8>) -> Drained<Scripted> {
     Drained {
         transport: scripted,
-        probing: Arc::clone(probing),
+        probe: Arc::clone(probe),
     }
 }
 
 #[test]
 fn a_tcp_buffer_that_holds_bytes_reads_as_closed_over_an_open_socket() {
-    let probing = Arc::default();
-    let mut drained = drained(Scripted::new(64, [b"behind"], true), &probing);
+    let probe = Arc::default();
+    let mut drained = drained(Scripted::new(64, [b"behind"], true), &probe);
     assert!(drained.is_open());
     assert!(drained.await_input(within(WAIT)).unwrap());
     assert_eq!(drained.buffers().input(), b"behind");
     assert!(!drained.is_open());
     drained.buffers().input_consume(6);
     assert!(drained.is_open());
-    assert!(!self::drained(Scripted::new(64, [], false), &probing).is_open());
+    assert!(!self::drained(Scripted::new(64, [], false), &probe).is_open());
 }
 
 #[test]
 fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
-    let probing = Arc::new(AtomicBool::new(false));
+    let probe = Arc::default();
     let mut whole = Whole {
-        transport: drained(Scripted::new(64, [b"reply"], true), &probing),
-        probing,
+        transport: drained(Scripted::new(64, [b"reply"], true), &probe),
+        probe,
     };
     assert!(whole.is_open());
-    assert!(!whole.probing.load(Ordering::SeqCst));
+    assert_eq!(whole.probe.load(Ordering::SeqCst), IDLE);
     assert!(whole.buffers().input().is_empty());
     assert!(whole.await_input(within(WAIT)).unwrap());
     assert_eq!(whole.buffers().input(), b"reply");
@@ -768,26 +771,29 @@ fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
 }
 
 #[test]
-fn under_a_probe_the_tcp_side_ends_a_read_and_a_write_itself() {
-    let probing = Arc::new(AtomicBool::new(true));
-    let mut drained = drained(Scripted::new(64, [b"reply"], true), &probing);
+fn under_a_probe_the_tcp_side_ends_each_read_and_each_write_itself() {
+    let probe = Arc::new(AtomicU8::new(PROBING));
+    let mut drained = drained(Scripted::new(64, [b"reply"], true), &probe);
     let kind = |ended: Result<bool, ureq::Error>| match ended {
         Err(ureq::Error::Io(error)) => error.kind(),
         other => panic!("a probe's read and write end in an I/O error: {other:?}"),
     };
-    let wrote = drained.transmit_output(1, within(WAIT)).map(|()| true);
-    assert_eq!(kind(wrote), io::ErrorKind::ConnectionAborted);
-    assert!(probing.load(Ordering::SeqCst));
-    assert_eq!(
-        kind(drained.await_input(within(WAIT))),
-        io::ErrorKind::WouldBlock
-    );
-    assert!(!probing.load(Ordering::SeqCst));
     let touched = |drained: &Drained<Scripted>| {
         let below = &drained.transport;
         (below.writes, below.reads.len())
     };
+    for reached in [PROBING, REACHED, REACHED] {
+        let wrote = drained.transmit_output(1, within(WAIT)).map(|()| true);
+        assert_eq!(kind(wrote), io::ErrorKind::ConnectionAborted);
+        assert_eq!(probe.load(Ordering::SeqCst), reached);
+        assert_eq!(
+            kind(drained.await_input(within(WAIT))),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(probe.load(Ordering::SeqCst), REACHED);
+    }
     assert_eq!(touched(&drained), (0, 1));
+    probe.store(IDLE, Ordering::SeqCst);
     drained.transmit_output(1, within(WAIT)).unwrap();
     assert_eq!(touched(&drained), (1, 1));
 }
@@ -798,6 +804,7 @@ enum Held {
     Input(&'static [u8]),
     /// rustls sends a write it owes ahead of its read.
     Write,
+    Twice,
 }
 
 #[derive(Debug)]
@@ -822,6 +829,10 @@ impl Transport for Holding {
                 self.below.transmit_output(1, timeout)?;
                 return self.below.await_input(timeout);
             }
+            Some(Held::Twice) => {
+                let _ = self.below.await_input(timeout);
+                return self.below.await_input(timeout);
+            }
             Some(Held::Input(held)) => held,
         };
         let buffers = self.below.buffers();
@@ -844,21 +855,37 @@ fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
         let row = format!("{answer:?}");
         let held = match answer {
             Held::Input(held) => held,
-            Held::Write => b"",
+            _ => b"",
         };
-        let probing = Arc::new(AtomicBool::new(false));
+        let probe = Arc::default();
         let transport = Holding {
-            below: drained(Scripted::new(64, [], true), &probing),
+            below: drained(Scripted::new(64, [], true), &probe),
             answer: Some(answer),
         };
-        let mut whole = Whole { transport, probing };
+        let mut whole = Whole { transport, probe };
         assert!(!whole.is_open(), "{row}");
-        assert!(!whole.probing.load(Ordering::SeqCst));
+        assert_eq!(whole.probe.load(Ordering::SeqCst), IDLE);
         assert_eq!(whole.transport.below.transport.writes, 0, "{row}");
         assert_eq!(whole.buffers().input(), held);
         whole.buffers().input_consume(held.len());
         assert!(whole.is_open(), "{row}");
     }
+}
+
+#[test]
+fn a_layer_that_asks_for_input_twice_inside_one_probe_reads_nothing_from_the_socket() {
+    let probe = Arc::default();
+    let transport = Holding {
+        below: drained(Scripted::new(64, [b"reply"], true), &probe),
+        answer: Some(Held::Twice),
+    };
+    let mut whole = Whole { transport, probe };
+    assert!(whole.is_open());
+    assert_eq!(whole.probe.load(Ordering::SeqCst), IDLE);
+    assert_eq!(whole.transport.below.transport.reads.len(), 1);
+    assert!(whole.buffers().input().is_empty());
+    assert!(whole.await_input(within(WAIT)).unwrap());
+    assert_eq!(whole.buffers().input(), b"reply");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use std::error;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -156,13 +156,14 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
     }
 }
 
-/// `Drained` is the TCP side of a kept connection. While `probing` is set,
-/// its read returns `WouldBlock` and clears the mark, and its write returns
-/// `ConnectionAborted` and keeps the mark.
+const IDLE: u8 = 0;
+const PROBING: u8 = 1;
+const REACHED: u8 = 2;
+
 #[derive(Debug)]
 struct Drained<T> {
     transport: T,
-    probing: Arc<AtomicBool>,
+    probe: Arc<AtomicU8>,
 }
 
 impl<T: Transport> Transport for Drained<T> {
@@ -171,14 +172,15 @@ impl<T: Transport> Transport for Drained<T> {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
-        if self.probing.load(Ordering::Relaxed) {
+        if self.probe.load(Ordering::Relaxed) != IDLE {
             return Err(ureq::Error::Io(io::ErrorKind::ConnectionAborted.into()));
         }
         self.transport.transmit_output(amount, timeout)
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        if self.probing.swap(false, Ordering::Relaxed) {
+        if self.probe.load(Ordering::Relaxed) != IDLE {
+            self.probe.store(REACHED, Ordering::Relaxed);
             return Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()));
         }
         self.transport.await_input(timeout)
@@ -196,7 +198,7 @@ impl<T: Transport> Transport for Drained<T> {
 #[derive(Debug)]
 struct Whole<T> {
     transport: T,
-    probing: Arc<AtomicBool>,
+    probe: Arc<AtomicU8>,
 }
 
 impl<T: Transport> Transport for Whole<T> {
@@ -216,15 +218,14 @@ impl<T: Transport> Transport for Whole<T> {
         if !self.transport.is_open() {
             return false;
         }
-        let probe = NextTimeout {
+        let no_time = NextTimeout {
             after: time::Duration::Exact(Duration::ZERO),
             reason: ureq::Timeout::Global,
             ..NextTimeout::default()
         };
-        self.probing.store(true, Ordering::Relaxed);
-        let _ = self.transport.await_input(probe);
-        let stopped_short_of_a_tcp_read = self.probing.swap(false, Ordering::Relaxed);
-        !stopped_short_of_a_tcp_read
+        self.probe.store(PROBING, Ordering::Relaxed);
+        let _ = self.transport.await_input(no_time);
+        self.probe.swap(IDLE, Ordering::Relaxed) == REACHED
     }
 
     fn is_tls(&self) -> bool {
@@ -253,21 +254,21 @@ impl Connector<()> for Dial {
         if details.timeout.after.is_zero() {
             return Err(unsent(Step::Connect, io::ErrorKind::TimedOut));
         }
-        let probing = Arc::new(AtomicBool::new(false));
+        let probe = Arc::new(AtomicU8::new(IDLE));
         let tcp = self
             .tcp
             .connect(details, chained)
             .map_err(|error| mark(Step::Connect, error))?
             .map(|transport| Drained {
                 transport,
-                probing: Arc::clone(&probing),
+                probe: Arc::clone(&probe),
             });
         let tls = self
             .tls
             .connect(details, tcp)
             .map_err(|error| mark(Step::Handshake, error))?;
         Ok(tls.map(|transport| {
-            let whole = Whole { transport, probing };
+            let whole = Whole { transport, probe };
             Box::new(whole) as Self::Out
         }))
     }
