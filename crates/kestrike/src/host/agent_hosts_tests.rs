@@ -5,6 +5,7 @@ use super::agent::tests::{keys, record, reporting};
 use super::agent::{Agent, HostSample, Inputs, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
+use super::time_namespace::Source;
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::WatchBounds;
@@ -165,7 +166,7 @@ fn agent_of(own: Host, boots: u8, peers: &[Host]) -> Agent {
         .filter(|peer| *peer != own)
         .collect();
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, u64::from(boots) * 1_000),
         watch_bounds(),
         keys(own, &peers),
