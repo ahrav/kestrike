@@ -629,6 +629,64 @@ fn gets_given_up_at_5_ms_one_behind_the_other_behind_a_power_cut_ask_nothing() {
     });
 }
 
+/// The observation window ends 10 ms before the silence floor. The tuple gives the elapsed rounds from the cut to the driver's second session (`None` if unobserved), the driver's total question count, and the number of HELLOs sent after the cut.
+fn gets_cancelled_at_12_ms_one_behind_the_other_behind_a_power_cut() -> (Option<u64>, u64, usize) {
+    let mut read = None;
+    scene_of(0x0A67, slot_zero, &[], SHIPPED, 1, |mut scene| {
+        scene.open(1);
+        scene.cut();
+        let (cut, hellos) = (scene.turn, scene.hellos.len());
+        let inside = SHIPPED.policy.silence_floor_us / ROUND_US - 100;
+        let (mut out, mut second) = (None, None);
+        while scene.turn < cut + inside {
+            let behind = scene.turn - cut;
+            if behind == CUT.bring_up_rounds {
+                scene.launch();
+            }
+            if behind == CUT.bring_up_rounds + VIEW {
+                scene.observe();
+            }
+            let (id, from) = *out.get_or_insert_with(|| (get(&mut scene), scene.turn));
+            if scene.turn == from + 120 {
+                scene.cancel(id);
+            }
+            scene.round();
+            if let Taken::Done(_) = scene.take(id) {
+                out = None;
+            }
+            if second.is_none() && scene.driver.session_generation(0) == 2 {
+                second = Some(scene.turn - cut);
+            }
+        }
+        let hellos = scene.hellos.len() - hellos;
+        read = Some((second, scene.driver.questions(), hellos));
+    });
+    read.expect("the scene ran")
+}
+
+#[test]
+fn gets_cancelled_at_12_ms_behind_a_power_cut_open_a_session_ahead_of_the_floor_by_a_later_tenure_s_holder()
+ {
+    let (second, questions, hellos) =
+        gets_cancelled_at_12_ms_one_behind_the_other_behind_a_power_cut();
+    assert_eq!(
+        (second, questions, hellos),
+        (Some(337), 2, 1),
+        "the first get's question finds no owner, the question interval of 24 ms holds the second get's, and the third get's question draws the successor's HOLDER of a later tenure: the second session stands 33.7 ms behind the cut, inside the floor of 150 ms"
+    );
+}
+
+#[test]
+fn negative_control_with_no_question_gets_cancelled_at_12_ms_behind_a_power_cut_open_no_session_inside_the_floor()
+ {
+    let _planted = plant(Plant::NoQuestion);
+    assert_eq!(
+        gets_cancelled_at_12_ms_one_behind_the_other_behind_a_power_cut(),
+        (None, 0, 0),
+        "a cancel sooner than the floor shows no silence, so no HELLO leaves through 140 ms"
+    );
+}
+
 #[test]
 fn a_put_alone_at_the_holder_opens_one_silence_floor_behind_its_admission() {
     scene_of(0x0A65, slot_zero, &[], SHIPPED, 1, |mut scene| {
