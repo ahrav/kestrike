@@ -56,6 +56,8 @@ pub(crate) use silent::UNCOUNTED;
 mod slot;
 #[cfg(test)]
 pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
+#[cfg(test)]
+pub(crate) use slot::UNSHOWN;
 pub mod sources;
 pub mod status;
 mod unserved;
