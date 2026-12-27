@@ -115,7 +115,7 @@ use crate::storage::record::{Crc32c, RecordIdentity, claim_header};
 use crate::storage::recovery::LSN_SHIFT;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
-use crate::storage::recovery::delta_replay_tests::open_tail;
+use crate::storage::recovery::delta_replay_tests::with_open_tail;
 use crate::storage::recovery::{session_at, session_over};
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::{Arm, Shared};
@@ -2994,14 +2994,18 @@ fn negative_control_a_changed_row_of_the_named_checkpoint_fails_its_premise_ahea
     judge_served(&seen, (49, 1));
 }
 
-#[test]
-fn a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served() {
+fn misread_at_the_unit_capacity() -> Capacity {
     let first = First {
         hole: true,
         after: 1,
         ..First::default()
     };
-    let seen = capacity_history((48, first), (&[], 1), 49, None);
+    capacity_history((48, first), (&[], 1), 49, None)
+}
+
+#[test]
+fn a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served() {
+    let seen = misread_at_the_unit_capacity();
     let load = seen.second.report;
     assert_eq!(
         (
@@ -3334,21 +3338,24 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
     }
 }
 
+fn behind_an_open_tail<R>(history: impl FnOnce() -> R) -> R {
+    with_open_tail(|| super::super::sim_tests::inline(history))
+}
+
 #[test]
 fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply() {
-    let (_, _, evicted) = evicting_first_tenure(Reuse::AnotherKey);
-    ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
-    let witness = an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    let applied = format!("left: ([{evicted}], [{evicted}], [])");
-    let ended = "the read of the evicted object ends as a key mismatch at its first extent with no byte delivered";
-    assert!(
-        failed.contains(&format!("failed: the third tenure: {ended}"))
-            && failed.contains("(Plant::OpenTail fails here)")
-            && failed.contains(&applied),
+    let (evicted, _, third) = behind_an_open_tail(|| behind_an_eviction(Reuse::AnotherKey));
+    assert_eq!(
+        (third.outcome, third.report.suffix_closed),
+        (MetadataOutcome::Open, 0)
+    );
+    let gone = vec![evicted];
+    assert_eq!(
+        (&third.lost, &third.missing, &third.refused),
+        (&gone, &gone, &vec![]),
         "under the replay's plant OpenTail the third tenure's load applies the eviction's REMOVE and the \
          INSERT of the fill behind it: the evicted key alone answers missing, and no read ends short of \
-         complete: {applied}: {failed}"
+         complete"
     );
 }
 
@@ -3389,14 +3396,18 @@ fn a_fill_beside_a_covered_entry_whose_removal_stands_in_a_closed_block_is_serve
 #[test]
 fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_opens_at_the_unit_capacity()
  {
-    let witness = a_fill_beside_a_covered_entry_whose_removal_stands_in_a_closed_block_is_served_at_the_unit_capacity;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    assert!(
-        failed.contains(
-            "suffix at its certified end, below the REMOVE, and its conversion omits the covered entry again"
-        ) && failed.contains("left: (Open, 0, 49, 0)"),
+    let third = behind_an_open_tail(removal_in_the_misread_block).third;
+    let load = third.report;
+    assert_eq!(
+        (
+            third.outcome,
+            load.suffix_closed,
+            load.installed,
+            load.omitted
+        ),
+        (MetadataOutcome::Open, 0, 49, 0),
         "under the replay's plant OpenTail the third tenure's load reads the first tenure's suffix to its end, applies \
-         the REMOVE, opens with 49 entries at the unit capacity and omits none: {failed}"
+         the REMOVE, opens with 49 entries at the unit capacity and omits none"
     );
 }
 
@@ -3406,12 +3417,24 @@ fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_ope
 /// fill and refuses `Entries`, and the history fails its retention assertion.
 #[test]
 fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_misread_block_adds() {
-    let witness = every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
+    let cap = layout().entries as usize;
+    let Narrowed {
+        published,
+        judged,
+        third,
+        ..
+    } = behind_an_open_tail(|| narrowed_successor(cap, true));
     assert!(
-        failed.contains("a retained entry outside every damage set was lost on host loss")
-            && failed.contains("with no fault, ended Unloadable(Entries) and keys ["),
-        "under the replay's plant OpenTail the third tenure's load refuses `Entries`: {failed}"
+        published,
+        "premise: the second tenure acknowledges its fill"
+    );
+    assert_eq!(
+        (third.outcome, &third.lost),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Entries),
+            &judged
+        ),
+        "under the replay's plant OpenTail the third tenure's load refuses `Entries`"
     );
 }
 
@@ -3420,13 +3443,17 @@ fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_mi
 /// entry beside the wide fill's and refuses `Units`, and the history fails its judgment of the third load.
 #[test]
 fn control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds() {
-    let witness = a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    assert!(
-        failed.contains(
-            "the third tenure loads warm at the unit capacity and serves every judged key"
-        ) && failed.contains("left: (Unloadable(Units), 0, 0, ["),
-        "under the replay's plant OpenTail the third tenure's load refuses `Units`: {failed}"
+    let seen = behind_an_open_tail(misread_at_the_unit_capacity);
+    judge_acknowledged(&seen);
+    let third = &seen.third;
+    assert_eq!(
+        (third.outcome, third.report.installed, third.report.omitted),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
+            0,
+            0
+        ),
+        "under the replay's plant OpenTail the third tenure's load refuses `Units`"
     );
 }
 
@@ -3937,13 +3964,27 @@ fn an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_w
 #[test]
 fn control_with_the_closed_suffix_read_the_eviction_applies_and_the_load_under_the_wider_reading_opens()
  {
-    let witness = an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_wider_reading_and_refuses_units;
-    let failed = open_tail(|| super::super::sim_tests::inline(witness));
-    assert!(
-        failed.contains("refuses the units past the capacity")
-            && failed.contains("left: (Open, None, (2, (0, 0), 2), [])"),
+    let kind = Omitted::Widened {
+        over: false,
+        evicted: true,
+    };
+    let third = behind_an_open_tail(|| omitted_entry(kind)).third;
+    let load = third.report;
+    assert_eq!(
+        (third.outcome, load.cause, &third.lost),
+        (MetadataOutcome::Open, None, &vec![])
+    );
+    let counts = (
+        load.installed,
+        load.omitted,
+        load.expired,
+        load.slot_superseded,
+    );
+    assert_eq!(
+        counts,
+        (2, 0, 0, 2),
         "under the replay's plant OpenTail the third load applies the eviction's REMOVE, so it opens under the wider \
-         reading with both fills and omits no entry: {failed}"
+         reading with both fills and omits no entry"
     );
 }
 
