@@ -20,6 +20,7 @@ mod contract_provider_tests;
 mod expiry;
 #[cfg(test)]
 mod expiry_tests;
+pub(crate) mod owner_clock;
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;

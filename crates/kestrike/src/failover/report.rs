@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 7 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-7 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the field set of [`SCHEMA`] and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -72,8 +72,8 @@
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
 //! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `306 + 518·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold; `MAX_LEN` is 66,610 bytes, within one sixth of the
+//!   `336 + 518·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
+//!   report covers every volume a host can hold; `MAX_LEN` is 66,640 bytes, within one sixth of the
 //!   store's item limit, as a compile-time assertion checks. A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
@@ -102,9 +102,9 @@
 //!   encodes without loss, so an encoding the decoder accepts decodes to the value encoded, and [`Writer::seal`]
 //!   refuses with [`SealError::Field`] exactly the encodings the decoder refuses, which keeps their bytes off the
 //!   wire.
-//! - NO-KEY-MATERIAL: a report holds no key, reservation key, host attachment identifier, request identifier or
-//!   instance identifier, and the writer's `Debug` omits its key. The volume name and the exit's operation identity
-//!   are fields, never labels.
+//! - NO-KEY-MATERIAL: report producers withhold keys, reservation keys, host attachment identifiers and request identifiers from report consumers.
+//!   [`HostState::instance`] is the one instance identifier a report carries.
+//!   The writer keeps its key private in `Debug` output.
 //! - NO-INVENTED-VALUES: a field the producer has no source for is [`Gauge::Unavailable`],
 //!   [`Enumeration::Unavailable`], [`Watermark::Unavailable`] or `None`, and no report type implements `Default`.
 //! - WRITER-SEQUENCE: a writer is a fleet host and a boot nonce, its sequence rises by one per sealed report from
@@ -135,6 +135,7 @@ use subtle::ConstantTimeEq;
 
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::assignment::hmac;
+use crate::failover::attachments::{INSTANCE_FIELD, InstanceId};
 use crate::failover::evidence::NotSole;
 use crate::failover::records::{
     self, CHECKPOINT, CodecError, Host, NamedCheckpoint, Reader as Bytes, STATES, ShardRecord,
@@ -154,13 +155,13 @@ mod observed;
 mod recovery;
 pub use headroom::{
     DeviceCounts, DeviceSample, HeadroomInputs, attached, host_recovery_io, producer_missing,
-    recovering,
+    recovering, shown_instance,
 };
 pub use observed::{Observed, absent_pairs, read_defects};
-pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
+pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 7;
+pub const SCHEMA: u16 = 9;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -182,8 +183,8 @@ const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
 /// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), zero byte (1).
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
-/// two flagged values, the producer gauge and the host recovery I/O gauge.
-const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE;
+/// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
+const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -201,7 +202,7 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 518 && HOST_LEN == 226 && MAX_LEN == 66_610);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 518 && HOST_LEN == 256 && MAX_LEN == 66_640);
 const _: () =
     assert!(MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6 && MAX_ENTRIES <= u8::MAX as usize);
 
@@ -254,6 +255,9 @@ pub struct HostState {
     /// no fresh entry, and when the host share gives an owner no usable part: a zero interval, no owners, more than
     /// 128 owners, or bytes per owner below one delta block.
     pub recovery_io: Gauge,
+    pub instance: Option<InstanceId>,
+    /// The number of entries refused at this seal.
+    pub entries_refused: Option<u64>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -268,6 +272,7 @@ pub struct Detector {
     pub self_suspect_us: Option<u64>,
     /// Nominations the detector published since the writer's boot.
     pub nominations: Option<u64>,
+    pub clock: Option<ClockTrust>,
 }
 
 /// The binary era this build records in attachment events, [`records::ERA`], and the SHA-256 of its executable,
@@ -468,6 +473,8 @@ labels! {
     /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
     /// ([`NotSole::Unreadable`]). Any other refusal inside the arm, a Report #2 refused on what it shows included,
     /// reads as a same-host restart.
+    /// An incarnation that refuses a single-reach record ahead of its sequence labels the attempt `Restart` or `Fresh`
+    /// by its role.
     RecoveryKind, KINDS, [Restart, Takeover, Fresh, Lineage]
 }
 
@@ -527,6 +534,11 @@ labels! {
 labels! {
     /// The host-wide health bit a heartbeat carries.
     Health, HEALTH, [Healthy, Unhealthy]
+}
+
+labels! {
+    /// The detector's clock trust status at the seal.
+    ClockTrust, CLOCK_TRUST, [Trusted, Untrusted]
 }
 
 /// Capture refusals and abandonments in the entry's tenure, each `None` without a counter.
@@ -740,8 +752,9 @@ pub struct VolumeEntry {
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
-    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, or its suffix
-    /// reservation was refused and its log stays closed until one commits; bit 3.
+    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
+    /// reservation was refused and its log stays closed until one commits, or it opened cold, over a record that
+    /// names no checkpoint, and owes its first; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
@@ -931,6 +944,15 @@ impl Recovery {
         attempts: None,
         age_us: None,
     };
+
+    /// The recovery part of the entry a waiting process publishes while its check of the host-local record refuses.
+    pub const LOCAL_REFUSED: Self = Self {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Local),
+        next: Some(RecoveryNext::Stop),
+        ..Self::UNAVAILABLE
+    };
 }
 
 impl RecoveryTimes {
@@ -978,6 +1000,7 @@ impl Detector {
         peers: Members::Unavailable,
         self_suspect_us: None,
         nominations: None,
+        clock: None,
     };
 }
 
@@ -1025,7 +1048,7 @@ impl From<CodecError> for ReportError {
             CodecError::Length => Self::Length,
             CodecError::Magic => Self::Magic,
             CodecError::Flag | CodecError::Version => Self::Flag,
-            CodecError::Field | CodecError::Checksum => Self::Field,
+            CodecError::Field | CodecError::Checksum | CodecError::Coverage { .. } => Self::Field,
         }
     }
 }
@@ -1171,19 +1194,8 @@ impl Headroom {
 
 /// Bytes in use, `MemTotal - MemAvailable`, out of `MemTotal`.
 fn ram(meminfo: &str) -> Gauge {
-    let kib = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            let value = line.strip_prefix(name)?.strip_prefix(':')?;
-            value
-                .trim()
-                .strip_suffix("kB")?
-                .trim()
-                .parse::<u64>()
-                .ok()?
-                .checked_mul(1024)
-        })
-    };
-    match (kib("MemTotal"), kib("MemAvailable")) {
+    let bytes = |name| crate::bind::Host::meminfo_bytes(meminfo, name);
+    match (bytes("MemTotal"), bytes("MemAvailable")) {
         (Some(total), Some(available)) if available <= total => {
             Gauge::known(total - available, total)
         }
@@ -1577,6 +1589,16 @@ impl VolumeEntry {
         (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
     }
 
+    /// Whether this is the entry a waiting process publishes while its check of the host-local record refuses
+    /// (`standing` in `host::recover`): role `Unrecorded`, unset tenure and serving state, and
+    /// [`Recovery::LOCAL_REFUSED`].
+    pub fn local_refused(&self) -> bool {
+        self.role == Some(RecordedRole::Unrecorded)
+            && self.tenure.is_none()
+            && self.serving.is_none()
+            && self.recovery == Recovery::LOCAL_REFUSED
+    }
+
     /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
     pub fn waiting_takeover(&self) -> bool {
         let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
@@ -1956,13 +1978,19 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
         recovery: f.gauge()?,
     };
     let health = f.label(HEALTH)?;
-    let detector = Detector {
-        peers: f.members()?,
-        self_suspect_us: f.count()?,
-        nominations: f.count()?,
-    };
+    let (peers, self_suspect_us, nominations) = (f.members()?, f.count()?, f.count()?);
     let producer_missing = f.members()?;
     let recovery_io = f.gauge()?;
+    let stated = f.bytes::<INSTANCE_FIELD>();
+    let instance = InstanceId::from_field(&stated);
+    field(instance.is_some() || stated == [0; INSTANCE_FIELD])?;
+    let detector = Detector {
+        peers,
+        self_suspect_us,
+        nominations,
+        clock: f.label(CLOCK_TRUST)?,
+    };
+    let entries_refused = f.count()?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
     Ok(HostReport {
         writer,
@@ -1975,6 +2003,8 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
             detector,
             producer_missing,
             recovery_io,
+            instance,
+            entries_refused,
         },
         entries: Vec::new(),
     })
@@ -2574,6 +2604,9 @@ impl Writer {
         w.count(d.nominations);
         w.members(host.producer_missing);
         w.gauge(host.recovery_io);
+        w.put(host.instance.map_or([0; INSTANCE_FIELD], |id| id.field()));
+        w.label(CLOCK_TRUST, d.clock);
+        w.count(host.entries_refused);
         debug_assert!(
             w.at == HEADER_LEN + HOST_LEN,
             "the fields cover the host part"

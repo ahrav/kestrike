@@ -26,6 +26,8 @@ pub trait ReportSource {
     /// An implementation returns at most `report::MAX_LEN + 1` bytes, so the caller tells an oversized publication
     /// from one of exactly `report::MAX_LEN` bytes.
     ///
+    /// `ReportSource::latest` uses the host's publication order.
+    ///
     /// # Errors
     ///
     /// [`Unreachable`] when the medium gave no answer.
@@ -131,10 +133,6 @@ pub enum AttachReply {
     Refused(AttachRefusal),
     /// The control plane may have attached the volume.
     Unknown,
-}
-
-pub trait LoopClock {
-    fn read_us(&mut self) -> Option<u64>;
 }
 
 /// The loop relies on the provider to create at most one attachment per volume and instance pair across repeated or

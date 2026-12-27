@@ -39,6 +39,7 @@ mod verification {
         BACKOFF_CAP_US, Core, Event, Output, Policy, PolicyError, State, Terms, Wait,
     };
     use crate::host::supervise_rules::{Judge, LABELS, PHASES};
+    use crate::host::time_namespace::Source;
 
     /// The events of one sequence.
     const EVENTS: usize = 6;
@@ -85,6 +86,7 @@ mod verification {
                 incarnation: incarnation(),
                 now_us: kani::any(),
                 label: any_of(&LABELS),
+                planned: kani::any(),
                 unpublished: kani::any::<bool>().then(incarnation),
             },
             3 => Event::Published {
@@ -104,7 +106,7 @@ mod verification {
         kani::assume(policy.is_ok());
         let policy = policy.unwrap();
         let last = kani::any::<bool>().then(incarnation);
-        let mut core = Core::new(policy, last);
+        let mut core = Core::new(policy, last, &Source::INITIAL).unwrap();
         let mut judge = Judge::new(&policy, last);
         let (mut starts, mut tries, mut exits) = (0u8, 0u8, 0u8);
         let (mut forwarded, mut published, mut abandoned, mut doubled) =
