@@ -48,7 +48,9 @@
 //! - OWNER-HOLD: the survey names one blocker a shard, and `Zone::assess` answers these ahead of the owner's hold,
 //!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
 //!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `OwnerNotReady`, the device hold of another attached
-//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. The gate reads a transfer by its target's
+//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. While the owner's attach is live, a survey that finds no
+//!   slot for an owed mark reports `AttachClosed` with `closed` `EntryCap` on the `Protected` row. `AttachClosed`
+//!   takes precedence over the owner's hold and the standby's `SelfSuspect`. The gate reads a transfer by its target's
 //!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
 //!   of a transfer's outgoing owner. The phase therefore gives a shard on which the gate can watch an action this
 //!   tick ([`Gate::watchable`]) and whose records show the owner's hold (`plan::owner_hold`: a
@@ -89,6 +91,11 @@
 //!   Roles granted by a loop under [`Controller::Absent`] before the refused open remain valid.
 //!   A successor in a new process under that configuration reads the known empty set until `open_deploy` reaches it.
 //!   A zone therefore leaves [`Controller::Serves`] only while the controller's record holds no standing move.
+//! - PREDECESSOR: `Predecessor::Read` means the caller read the preceding gate after its last deploy phase, or
+//!   the opened phase is the zone's first. With `Predecessor::Unread`, a first open halts the opened gate
+//!   ([`Gate::presume`]). After rebuild, `ZoneLoop::moving` reports the hosts holding moves even while the gate
+//!   is halted.
+//!   A reopen takes its gate from [`Gate::succeeding`], which keeps the halt of the open phase's gate.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
@@ -112,8 +119,8 @@ use std::num::NonZeroU32;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{ExitStatus, HostReport, VolumeEntry};
-use crate::failover::rollout::grade::{target, transfer_entries};
+use crate::failover::report::{HostReport, VolumeEntry};
+use crate::failover::rollout::grade::{in_progress, target, transfer_entries};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
@@ -166,6 +173,17 @@ pub enum OpenRefusal {
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
     Unfit(Reason),
+    /// A queued `Handoff`, `Start` or `Rollback` blocks reopening while the open phase's gate is unhalted.
+    Queued,
+}
+
+/// The caller's reading of the preceding gate (PREDECESSOR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Predecessor {
+    /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
+    Read,
+    /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
+    Unread,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,10 +279,9 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let Some(report) = read.and_then(|host| host.report.as_deref()) else {
         return false;
     };
+    let record = |shard| records(view, shard).map(|records| &records.record);
     let exits = |entry: &VolumeEntry| {
-        entry.exit.is_some_and(|exit| {
-            exit.operation == action.id && !matches!(exit.status, ExitStatus::Resumed(_))
-        })
+        in_progress(entry, action.host, record).is_some_and(|exit| exit.operation == action.id)
     };
     let mut entries = transfer_entries(report, action, Some(active)).peekable();
     entries.peek().is_some() && !entries.any(exits)
@@ -302,7 +319,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Life`] when `bounds.authorization_us()`
     /// is at most the loop's tick. [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
-    /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
+    /// ([`Gate::fits`]). [`OpenRefusal::Queued`] when the open phase's gate is unhalted and a `Handoff`, a `Start`
+    /// or a `Rollback` waits in the queue. A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
@@ -310,6 +328,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         bounds: Bounds,
         deadline_us: NonZeroU32,
         started_s: u32,
+        predecessor: Predecessor,
     ) -> Result<(), OpenRefusal> {
         if self.bounds.config().controller == Controller::Absent {
             self.unserved = true;
@@ -333,13 +352,29 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
         }
-        let (gate, commands) = match self.deploy.take() {
+        let decides = |command: &Command| {
+            matches!(
+                command,
+                Command::Handoff { .. } | Command::Start { .. } | Command::Rollback { .. }
+            )
+        };
+        let queued = (self.deploy.as_ref()).is_some_and(|deploy| {
+            deploy.gate.halt().is_none() && deploy.commands.iter().any(decides)
+        });
+        if queued {
+            return Err(OpenRefusal::Queued);
+        }
+        let first = self.deploy.is_none();
+        let (mut gate, commands) = match self.deploy.take() {
             Some(reopened) => {
                 self.survey.revoke();
                 (Gate::succeeding(bounds, &reopened.gate), reopened.commands)
             }
             None => (Gate::new(bounds), Vec::new()),
         };
+        if first && predecessor == Predecessor::Unread {
+            gate.presume();
+        }
         self.deploy = Some(Deploy {
             gate,
             started_s,
@@ -424,6 +459,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// action's first copy once it is deliverable.
     pub fn deployed(&self) -> Option<&TickOutcome> {
         self.deploy.as_ref()?.last.as_ref()
+    }
+
+    /// `unreleased` returns the unreleased actions of the open phase's gate, oldest first, each under its logged
+    /// admission time ([`Gate::logged`]).
+    /// `unreleased` returns `None` while the phase is closed.
+    /// A caller reads the set after a survey replaces a phase's outcome and before the next [`ZoneLoop::actuate`].
+    /// A later deploy phase can verify an action, and a verified action leaves the set.
+    /// The set holds each action that the replaced outcome admitted and that the gate holds unverified.
+    pub fn unreleased(&self) -> Option<Vec<Action>> {
+        let deploy = self.deploy.as_ref()?;
+        Some(deploy.gate.logged())
     }
 
     /// The open deploy phase's gate. The fleet model reads the gate's unreleased actions through it to judge a
@@ -595,6 +641,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         _ => row.blocker,
                     },
                     enrolled,
+                    capped: row.state == ShardState::Protected && row.closed.is_some(),
                 })
             })
             .collect();
@@ -820,11 +867,12 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
         (view.hosts.iter())
             .any(|view| view.entry.host == host && view.verdict == HostEvidence::Lost)
     };
+    let read = |shard| records(view, shard).map(|records| &records.record);
     let exiting = (view.hosts.iter())
         .filter(|host| {
-            host.report
-                .as_deref()
-                .is_some_and(crate::failover::rollout::grade::exiting)
+            host.report.as_deref().is_some_and(|report| {
+                crate::failover::rollout::grade::exiting(report, host.entry.host, read)
+            })
         })
         .map(|host| host.entry.host);
     let owned = |host| {

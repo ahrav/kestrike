@@ -49,6 +49,9 @@ pub static INSTANCE: LazyLock<Regex> = LazyLock::new(|| compiled(r"\Ai-[0-9a-z]{
 /// An ISO time `YYYY-MM-DDTHH:MM:SSZ` with seconds 00 to 59.
 pub static ISO: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z\z"));
+pub static EVIDENCE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\A[0-9A-Za-z][0-9A-Za-z._-]{0,63}\z"));
+pub const SPENT: &str = ".spent";
 /// A stop's transition reason, capturing its second `YYYY-MM-DD HH:MM:SS`.
 pub static USER_STOP: LazyLock<Regex> = LazyLock::new(|| {
     compiled(

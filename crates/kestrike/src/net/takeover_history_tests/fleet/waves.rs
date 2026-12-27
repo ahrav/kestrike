@@ -30,6 +30,7 @@ use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
     Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
 };
+use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
@@ -38,6 +39,7 @@ use crate::net::ownership::Shard;
 use crate::storage::EngineBudget;
 
 use super::super::{ROUND_US, Serving};
+use super::hosts::Scenario;
 use super::reconcile::loop_now;
 use super::{Fleet, FleetDuties, Live};
 
@@ -65,6 +67,11 @@ pub(crate) const RETRIED: usize = 0;
 const STARTED_S: u32 = 1;
 /// The `Reason` labels of a hold for a shard with no ready standby.
 pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
+/// For [`Scenario::HandoffWave`], `behind_due` uses this many rounds as the minimum age of a released transfer in
+/// the reconciler's zone.
+pub(crate) const BEHIND_ROUNDS: u64 = 300;
+/// A host of [`Scenario::HandoffWave`] sets its agent's staleness bound to this many rounds.
+pub(crate) const STALE_ROUNDS: u64 = 3;
 
 /// The gate's bounds at simulation scale: `hosts` hosts and one handoff in flight per zone, an observation window
 /// of four report periods, a progress bound of 600 rounds, a hold alarm after 400 rounds, a retry backoff of 40 rounds
@@ -147,7 +154,8 @@ pub(crate) fn handoff_id() -> crate::failover::report::ExitOperation {
 fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us: u32) {
     let gate = crate::failover::reconcile::StandbyGate::qualified();
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
-    let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
+    let opened =
+        zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S, Predecessor::Read);
     opened.expect("the deploy phase opens");
     let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), None, now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
@@ -579,9 +587,10 @@ impl<'c> Fleet<'c> {
         let member = self.cells[at].holder;
         let host = self.topology.members[member].host;
         let now_us = serving.turn * ROUND_US;
-        // A tenure that opens once its zone's wave has started takes the policy whose first pass is due at its open,
-        // so the record names a checkpoint of its own tenure. One that opened before the wave publishes only for
-        // its planned exit.
+        // A tenure that opens once its zone's wave has started takes the policy whose time ceiling is due at its
+        // open, so the record names a checkpoint of its own tenure. One that opened before the wave over a named
+        // checkpoint publishes only for its planned exit. A cold tenure owes its first publication from its open
+        // under either policy (`Duties::settle`).
         let zone = self.cells[at].placement.zone.0;
         let waving = (self.waves.controllers.get(&zone)).is_some_and(|c| c.started.is_some());
         let policy = match waving {
@@ -605,7 +614,7 @@ impl<'c> Fleet<'c> {
                 ended: self.behind(member, at, run.1),
             })
             .requesting(key, cap)
-            .rolling(cap)
+            .rolling(cap, 0)
     }
 
     /// Sets each live tenure's storage clock to the round's time, in a scenario whose duties take planned requests.
@@ -711,7 +720,9 @@ impl<'c> Fleet<'c> {
         use super::hosts::WaveCase;
         if self.config.scenario.hands_off().is_some() {
             self.control_handoff(r);
-            return;
+            if !self.behind_due(r) {
+                return;
+            }
         }
         let Some((hosts, case)) = self.config.scenario.wave() else {
             return;
@@ -737,8 +748,10 @@ impl<'c> Fleet<'c> {
             && (self.reconcilers[r].zone_loop.as_ref())
                 .and_then(|zone_loop| zone_loop.deployed())
                 .is_some_and(|outcome| outcome.state == State::Done);
-        let swept = !(self.flights.iter())
-            .any(|flight| flight.at == APART && matches!(flight.purpose, super::Purpose::Sweep));
+        let swept = self.restart_in_sweep
+            || !(self.flights.iter()).any(|flight| {
+                flight.at == APART && matches!(flight.purpose, super::Purpose::Sweep)
+            });
         let risen = !self.rising_at(APART) && swept;
         if apart && first_done && !self.controller(zone).injected && risen {
             self.inject(APART);
@@ -786,12 +799,24 @@ impl<'c> Fleet<'c> {
         (self.waves.log.borrow_mut().colors).push((round, zone.0, COLORS[next].0));
     }
 
+    /// `behind_due` returns true only for [`Scenario::HandoffWave`], and only when a released transfer in reconciler
+    /// `r`'s zone is at least [`BEHIND_ROUNDS`] rounds old.
+    fn behind_due(&self, r: usize) -> bool {
+        let zone = self.reconcilers[r].zone.0;
+        let round = self.round - self.host_start;
+        let behind = matches!(self.config.scenario, Scenario::HandoffWave { .. });
+        let log = self.waves.log.borrow();
+        let mut released = log.released.iter().filter(|row| row.zone == zone);
+        behind && released.any(|row| round >= row.round + BEHIND_ROUNDS)
+    }
+
     /// The planned handoff's controller before reconciler `r`'s actuation: once every owner has acknowledged its
     /// workload and every zone has left its warm-up, it queues a `Handoff` of
     /// [`HANDED`](super::hosts::HANDED) at its record's tenure on each tick until the gate's outcome admits it.
     fn control_handoff(&mut self, r: usize) {
         use crate::failover::rollout::{Decision, Reason};
-        let fault = self.config.scenario.handoff_fault();
+        let scenario = self.config.scenario;
+        let fault = scenario.handoff_fault();
         let zone = self.reconcilers[r].zone;
         let booted = self.booted_all() && self.cells.iter().all(|cell| cell.acknowledged);
         let record = self.record_now(super::hosts::HANDED);
@@ -815,7 +840,9 @@ impl<'c> Fleet<'c> {
             let abandoned = zone_loop.command(Command::Abandon { id: handoff_id() });
             abandoned.expect("the deploy phase queues the abandon");
         }
-        if controller.handed || !booted {
+        let since = self.round - self.host_start;
+        let early = matches!(scenario, Scenario::HandoffWave { round } if since < u64::from(round));
+        if controller.handed || !booted || early {
             return;
         }
         let queued = zone_loop.command(Command::Handoff {
@@ -963,7 +990,8 @@ impl<'c> Fleet<'c> {
         let halted = |actor: &super::reconcile::ReconcilerActor, state: Option<State>| {
             state == Some(State::Halted) && self.waves.halted.contains(&actor.zone.0)
         };
-        if self.config.scenario.hands_off().is_some() {
+        let behind = matches!(self.config.scenario, Scenario::HandoffWave { .. });
+        if self.config.scenario.hands_off().is_some() && !behind {
             // A store-down cell's run lasts until its outage has ended.
             if super::handoff_faults::down_open(&self.waves.fault) {
                 return false;
@@ -1006,6 +1034,12 @@ impl<'c> Fleet<'c> {
     /// bound to its record's tenure, with a sequence below every sequence the zone's deploy phase sends.
     fn inject(&self, at: usize) {
         use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
+        let sweeping = (self.flights.iter())
+            .any(|flight| flight.at == at && matches!(flight.purpose, super::Purpose::Sweep));
+        assert!(
+            !sweeping || self.restart_in_sweep,
+            "cell {at} takes a restart no gate admitted while a GET of its recovery sweep is in flight"
+        );
         let record = self.record_now(at);
         let request = PlannedRequest {
             kind: Kind::Restart,
@@ -1533,6 +1567,35 @@ pub(crate) fn witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
         });
         witnesses.push((retried, super::hosts::WAVE_RETRIED));
     }
+    witnesses
+}
+
+/// `behind_witnesses` returns the handoff witnesses unchanged when `log.transfers` is empty.
+/// Otherwise, `behind_witnesses` checks restarts for admissions after the first transfer's round.
+pub(crate) fn behind_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
+    use super::hosts::{COLOR_ADVANCED, WAVE_DONE, WAVE_RESTARTS};
+    let log = &report.waves;
+    let mut witnesses = handoff_witnesses(report);
+    let Some(transfer) = log.transfers.first() else {
+        return witnesses;
+    };
+    let restarts: Vec<&(u64, u16, u64, u32)> = (log.admitted.iter())
+        .filter(|&&(round, ..)| round > transfer.round)
+        .collect();
+    let restarted = |&&(_, zone, host, shard): &&(u64, u16, u64, u32)| {
+        (log.restarted.iter()).any(|&(of, by, at, _)| (of, by, at) == (zone, host, shard))
+    };
+    let last_color = COLORS[COLORS.len() - 1].0;
+    let advanced = (log.colors.iter()).any(|&(.., color)| color == last_color);
+    let done = (log.states.last()).is_some_and(|(_, _, state, _)| *state == State::Done);
+    witnesses.extend([
+        (
+            !restarts.is_empty() && restarts.iter().all(restarted),
+            WAVE_RESTARTS,
+        ),
+        (advanced, COLOR_ADVANCED),
+        (done, WAVE_DONE),
+    ]);
     witnesses
 }
 

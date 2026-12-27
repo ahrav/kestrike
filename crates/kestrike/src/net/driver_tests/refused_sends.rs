@@ -63,7 +63,7 @@ fn the_owner_receives(scene: &mut Scene<'_, '_>) {
     (scene.silent, scene.held) = (true, false);
 }
 
-/// Seventy invalidates of distinct keys stand against a link that carries 64. The first turn sends 64 and the transport refuses the 65th; the owner takes no turn, so the next two turns meet the full link as well. Each of the three turns asks for a turn at once and leaves the six unsent. The owner then receives while the driver takes no turn, which leaves room for the six, and the next turn sends all six, in submit order. The request fields are worked by hand: the 64 sent carry 1 to 64, each of the three turns offers the 65th alone and spends one field on it, 65, 66 and 67, so the six leave under 68 to 73. A pass that offers every waiting INVALIDATE behind a refused one spends six fields in each of the three turns, eighteen, and the six leave under 83 to 88.
+/// Seventy invalidates of distinct keys stand against a link that carries 64. The first turn sends 64 and the transport refuses the 65th; the owner takes no turn, so the next two turns meet the full link as well. Each of the three turns names a turn within the interval of its endpoint's client and leaves the six unsent. The owner then receives while the driver takes no turn, which leaves room for the six, and the next turn sends all six, in submit order. The request fields are worked by hand: the 64 sent carry 1 to 64, each of the three turns offers the 65th alone and spends one field on it, 65, 66 and 67, so the six leave under 68 to 73. A pass that offers every waiting INVALIDATE behind a refused one spends six fields in each of the three turns, eighteen, and the six leave under 83 to 88.
 fn seventy_invalidates_against_a_link_of_64() {
     wide_scene(0x570, |mut scene| {
         open_beside_a_silent_owner(&mut scene);
@@ -72,10 +72,11 @@ fn seventy_invalidates_against_a_link_of_64() {
             .collect();
         for _ in 0..3 {
             let now = scene.now();
+            let within = now + scene.driver.client().capacity_interval_us();
             let next = scene.round();
             assert!(
-                next.is_some_and(|at| at <= now),
-                "the turn that met the refusal asks for a turn at once: {next:?} at {now}"
+                next.is_some_and(|at| at <= within),
+                "the turn that met the refusal names a turn within its client's interval: {next:?} at {now}"
             );
             let left = |id: &&OperationId| scene.driver.admitted_us(**id).is_some();
             assert_eq!(
@@ -116,7 +117,7 @@ fn seventy_invalidates_against_a_link_of_64() {
     });
 }
 
-/// The invalidates behind the first one the transport refuses are offered in submit order in the next turn, which the refusing turn asks for at once, and each turn that meets the full link spends one request field: [`seventy_invalidates_against_a_link_of_64`].
+/// The invalidates behind the first one the transport refuses are offered in submit order in the next turn, which the refusing turn names within the interval of its endpoint's client, and each turn that meets the full link spends one request field: [`seventy_invalidates_against_a_link_of_64`].
 #[test]
 fn the_invalidates_behind_a_refused_one_leave_in_submit_order_and_three_refusing_turns_spend_three_request_fields()
  {

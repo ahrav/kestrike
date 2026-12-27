@@ -187,7 +187,6 @@
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
-//! [`revived`] fails a live hit in a later activation's tenure with [`EXCLUSION_REVIVED`] when the cut that [`dropped_by`] counts as dropped captured the hit's acquired key and label before the drop, unless [`Member::held`] finds that the hit's tenure holds that key and label behind the drop before the hit.
 //!
 //! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
 //! the device unit of one journal block that the load read. It excuses no entry by itself: a damage row that names
@@ -207,6 +206,7 @@ use super::candidates::{
     ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
 };
 use super::coverage::Cover;
+use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::EXCLUSION_REVIVED;
@@ -851,6 +851,22 @@ fn uses_cut(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> b
             && row.records_event()
             && log.tag(row) == tenure
     })
+}
+
+/// `used_drops` returns one flag per drop in `history`, in row order. The flag is `true` if the drop's tenure used
+/// the index it loaded from the dropped cut ([`uses_cut`]).
+pub(crate) fn used_drops(history: &History) -> Vec<bool> {
+    let rows: Vec<&Row> = history.rows().iter().collect();
+    let log = ActivationLog::of(&rows);
+    let of_a_cut = |row: &&&Row| matches!(row.kind, ActionKind::Dropped | ActionKind::LoadRefused);
+    let drops = rows.iter().filter(of_a_cut);
+    let used = drops.map(|drop| {
+        let (Ok(log), Some(tenure), Some(cut)) = (&log, drop.tenure, drop.cut) else {
+            return false;
+        };
+        uses_cut(&rows, log, tenure, cut)
+    });
+    used.collect()
 }
 
 /// `behind_drop` returns the latest activation before `activation` that
@@ -1537,9 +1553,8 @@ impl Member<'_> {
         any_held([published, both].into_iter())
     }
 
-    /// Whether `capture` was recorded in a tenure activated behind the drop
-    /// that held the member before `capture` responded. Real time orders
-    /// each publication against the capture's response.
+    /// `carried` checks whether the tenure that recorded `capture` activated behind the drop and held the member
+    /// before `capture` responded.
     fn carried(&self, capture: &Row) -> Result<bool, Inconclusive> {
         let row = std::ptr::from_ref(capture) as usize;
         if let Some(&known) = self.carried.borrow().get(&row) {
