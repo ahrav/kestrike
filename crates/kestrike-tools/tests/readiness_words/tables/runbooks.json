@@ -6126,7 +6126,7 @@
   {"case": "a_committed_lock_that_is_not_taken_has_one_listing_that_finds_its_holder",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "R1", "field": "Retry or reconcile"}],
-   "starts": "a run that lost its shell takes the unit's lock again, cuts a torn tail and reads the holds. Where that lock is not taken and the Action's listing shows the lost shell, by its user, its start, its terminal and its command, the run ends that shell first, `kill -HUP <pid>`, and makes the listing again: the lock is free once the listing exits 1 with no row. Its `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.",
+   "starts": "a run that lost its shell takes the unit's lock again, cuts a torn tail and reads the holds. Where that lock is not taken and the Action's listing shows the lost shell, by its user, its start, its terminal and its command, the run ends that shell first, `kill -HUP <pid>`, and makes the listing again: the lock is free once the listing exits 1 with no row. Its `hold` line with no `held` line: write the locked file out, `sync /dev/fd/8`, and behind its exit 0 make the disable and the stop of the Action and write the `held` line;",
    "out": ["lsof"]},
   {"case": "a_committed_lock_that_is_not_taken_has_one_listing_that_finds_its_holder",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
