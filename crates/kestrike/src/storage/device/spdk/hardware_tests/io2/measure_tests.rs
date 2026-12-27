@@ -153,9 +153,12 @@ pub(super) fn shell_in(dir: &Path) -> PathBuf {
     shell
 }
 
+/// `shell_pinned` returns `Ok` with a pinned scratch-directory copy of `/bin/sh` on success and panics on failure.
+///
 /// # Panics
 ///
-/// `shell_pinned` panics if [`Tools::pinned`] refuses the copy.
+/// `shell_pinned` panics if [`shell_in`] cannot copy `/bin/sh` or set the copy's mode, or if [`Tools::pinned`]
+/// refuses the copy.
 pub(super) fn shell_pinned() -> Result<Tools, String> {
     let dir = Dir::new();
     let pinned = Tools::pinned(&shell_in(dir.path()));

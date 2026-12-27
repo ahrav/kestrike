@@ -1124,8 +1124,9 @@ fn publications(reached: &[super::binding::RecordStep]) -> usize {
     reached.iter().filter(|step| **step == create).count()
 }
 
-/// The head form's writer checks for a staging conflict before the step `Create`. The start form's writer detects
-/// it in that step, so `refused_creates` returns 1 there and 0 in the head form.
+/// `refused_creates` gives the expected `Create` count when a directory or nonempty file already stands at the
+/// staging name. The head form's writer refuses the entry before `Create`, so the count is 0. The start form's
+/// writer refuses it in that step, so the count is 1.
 fn refused_creates() -> usize {
     usize::from(include_str!("binding.rs") == include_str!("binding_start.rs"))
 }
