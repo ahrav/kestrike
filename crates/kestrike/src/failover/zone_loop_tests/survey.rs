@@ -12671,13 +12671,13 @@ fn a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes() {
     let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
     let nomination = nominating(&scene.shards[0].record, FRESH_US);
     scene.reports.get_mut(&12).unwrap().entries.push(nomination);
+    scene.advanced.insert(OWNER, 0);
     let units = counted(&scene.observation());
     let bounds = bounds_with(|_| {});
     let mut observed = scene.observation();
     let views = &mut observed.zone.as_mut().unwrap().hosts;
     let standby = views.iter_mut().find(|view| view.entry.host == host(12));
-    let standby = standby.unwrap();
-    (standby.gap_us, standby.advanced_us) = (Some(0), standby.advanced_us.map(|at_us| at_us + 1));
+    standby.unwrap().gap_us = Some(0);
     let starts = BTreeMap::new();
     let ends = |silent: &BTreeSet<Shard>, slots: &Slots| {
         let marks = (silent, slots);
