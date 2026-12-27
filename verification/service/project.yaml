@@ -20,11 +20,11 @@ trusted_base:
   - the validator compares a row's receipts with each other and with the tree and does not authenticate who ran a lane
   - the ledger verification/service/ledger.json and the claim verification/service/CLAIM.md, which the credit change writes
   - the lanes' shared registries, namely the obligation catalog verification/obligations.json, the expected-outcome file verification/quint/expected.json and the test inventory scripts/test-inventory.json, which the row judge reads as the judged commit holds them; an edit of the inventory alone reopens no row
-  - the lanes' own judges and pinned tools, namely the workspace lane of scripts/rust-lane.sh with its summary and its receipt step, and the Quint lane with judge-quint and the tools that verification/quint/expected.json pins, with the operating system and the processor under them
+  - the lanes' own judges and pinned tools, namely the workspace lane of scripts/rust-lane.sh with its summary and its receipt step, under the toolchains and the native install that .github/workflows/agent-checks.yml states, and the Quint lane with judge-quint and the tools that verification/quint/expected.json pins, with the operating system and the processor under them
   - the judge's tool root crates/kestrike-tools/src/tools/verify_receipts.rs, the tools crate's build script, which computes the digest of the verifier's sources that a row receipt's key holds, its manifest and its other modules outside crates/kestrike-tools/src/verify_receipts/
   - the toolchain pin, the STABLE line of .github/workflows/agent-checks.yml that scripts/tool.sh reads
   - Cargo.lock and .cargo/, which the lanes' locked builds bind, each made at the one commit that a row's receipts name
-  - the fixture's fake kernel and every source of the kestrike crate outside frozen_paths that the replay reads, and the two committed traces under crates/kestrike/src/bind/replay_fixtures/, which hold the replay's schedules and its oracle; all of these stay editable
+  - the fixture's fake kernel and every source of the workspace outside frozen_paths that the replay reads, and the two committed traces under crates/kestrike/src/bind/replay_fixtures/, which hold the replay's schedules and its oracle; all of these stay editable
   - each row's statement text, and the hand-written model that a model row's text is written against
   - the claim covers neither the relation between the built bind tool and its source nor a real device, the rows being about the model and about source over a fixture
 frozen_paths:
