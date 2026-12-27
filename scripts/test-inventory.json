@@ -1769,6 +1769,7 @@
             "failover::rollout::tests::own_build::a_target_that_requires_a_later_rule_of_the_loop_is_refused_and_one_at_or_below_is_admitted",
             "failover::rollout::tests::own_build::a_release_that_a_start_installed_onto_a_later_grade_is_held_and_no_rollback_of_it_renews_it",
             "failover::rollout::tests::own_build::a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does",
+            "failover::rollout::tests::own_build::a_start_of_a_release_that_a_rollback_installed_reads_the_hosts_link_as_that_rollback_does",
             "failover::rollout::tests::own_build::a_gate_held_by_the_wave_grade_verifies_no_restart_of_its_release_and_a_fitting_gate_does",
             "failover::rollout::tests::own_build::a_target_that_writes_a_coverage_page_this_build_cannot_read_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::a_target_whose_attachment_era_lies_below_this_build_s_floor_is_refused_and_admits_nothing",
