@@ -295,8 +295,10 @@ TLC_MEASURED_SECONDS=6300
 # that class that takes longer than this figure moves the figure, and with it the `timeout` of the workflow's
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
-# The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own. The remaining thirteen tests create tmpfs, ramfs, sysfs, procfs, or bind mounts in user namespaces of
+# The cases of the ordinary suite whose bodies the workspace lane requires outside the hold, one a line and each once.
+# Each of them mounts. Other cases of the suite mount as well and are not listed: held, they pass without their bodies.
+# The first hides a process behind a `hidepid` procfs in namespaces of its own. The remaining thirteen tests create
+# tmpfs, ramfs, sysfs, procfs, or bind mounts in user namespaces of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
