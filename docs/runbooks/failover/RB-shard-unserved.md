@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -59,6 +59,20 @@ the new owner, a second client process stood ready toward it, or the shard retur
 The shard can be served at the moment you read the page. The page then stands for outages that added up, or for one
 that has just ended, and the shard can go down again. Its row reads `unserved_past` false, and `unserved_us` keeps the
 counted time until 30 surveys have read the shard served.
+
+A store that no host can read can move a shard on its host's own word. For a shard whose record names a standby on
+another host, the owner's host reports itself unhealthy in its heartbeat (HOST-HEALTH in `host/agent.rs`) while its
+owner process holds, and from the third or a later start that comes more than 60 s (`RESTART_GRACE_US`) behind the
+first where each start ends on a failed record read. The standby nominates on that declaration while its own record
+reads fail as well: its detector reads heartbeats and probe votes, and its last accepted sync names its targets.
+Through the outage each takeover ends at its first record read, ahead of its compare-and-swap. The standby's agent
+sends a fresh witness each detector window, and the first takeover whose requests the store answers takes the shard
+([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). The shard's clock counts until its
+new owner serves. While three declarations stand at one standby's detector (`SELF_SUSPECT` of `host/agent.rs`), that
+standby's own among them, a declaration nominates there only with votes of a second observer class, and the host
+agents are the one class of a deployment (DECLARED-BRAKE in `failover/detect/host.rs`). Those hosts' shards count
+here until fewer than three stand: a host whose heartbeat reads healthy again, or that sends none for the onset
+count of windows, leaves the count ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)).
 
 The bound is `ZoneBounds::unserved_us` (`failover/zone_loop/config.rs`): one silent window, 63 s for a restart, three
 detach settle times for a takeover's fence, and one more silent window. At the default configuration it is 1083 s, 18
