@@ -3573,7 +3573,7 @@ impl Gate {
     fn hold(&self, observation: &Observation<'_>) -> Option<Reason> {
         let inputs = observation.inputs;
         let unread =
-            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release).is_err());
+            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release, true).is_err());
         let holds = [
             (unread, Reason::OwnBuild),
             (inputs.warming, Reason::Rebuilding),
@@ -3997,7 +3997,7 @@ impl Gate {
             Head::Decided(decision) => return decision,
         };
         let wave = authorization.wave;
-        if let Err((reason, _)) = own_build(&release) {
+        if let Err((reason, _)) = own_build(&release, rollback) {
             return Decision::Refused(reason);
         }
         let own = FormatSet::current();
@@ -5474,30 +5474,54 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 }
 
 /// For each family, the first flag requires the running build to read every version the target writes, and the
-/// second requires the target to read every version the running build writes.
-const OWN: [(Family, bool, bool); 4] = [
-    (Family::ShardRecord, true, true),
-    (Family::VolumeRecord, true, true),
-    (Family::Report, true, false),
-    (Family::Request, false, true),
-];
+/// second requires the target to read every version the running build writes. A new family compiles only with
+/// its two flags. The gate checks [`Family::WaveGrade`] only when `rollback` is false.
+pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
+    match family {
+        Family::ShardRecord | Family::VolumeRecord => (true, true),
+        Family::CoveragePage | Family::Report | Family::AttachmentEra => (true, false),
+        Family::Request | Family::TakeoverFence => (false, true),
+        Family::WaveGrade => (false, !rollback),
+        Family::Census
+        | Family::Receipt
+        | Family::HostRecord
+        | Family::Activation
+        | Family::RecordHeader
+        | Family::RecoveryBlock
+        | Family::CheckpointUnit
+        | Family::Watermark
+        | Family::Assignment
+        | Family::Frame
+        | Family::ClockContract
+        | Family::Mappings
+        | Family::Link
+        | Family::Heartbeat
+        | Family::Probe => (false, false),
+    }
+}
 
 /// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
-/// each row of [`OWN`] in the directions the row marks.
-fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
+/// each family in the directions that [`own`] marks. The gate reports the first incompatible family in
+/// [`Family::ALL`]. [`Gate::hold`] applies rollback checks to the active wave's release.
+fn own_build(release: &Release, rollback: bool) -> Result<(), (Reason, Option<Detail>)> {
     let digest = release.target;
     let target = release.formats(&digest).ok_or((Reason::Digest, None))?;
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::OwnBuildUnread) {
         return Ok(());
     }
-    let own = FormatSet::current();
+    let current = FormatSet::current();
     let unread = |detail: Detail| Err((Reason::Incompatible, Some(detail)));
-    for (family, reads, writes) in OWN {
-        if reads && !own.reads(target, family) {
+    for family in Family::ALL {
+        let (reads, writes) = own(family, rollback);
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::OwnRowOut(family)) {
+            continue;
+        }
+        if reads && !current.reads(target, family) {
             return unread(Detail::OwnReads { family });
         }
-        if writes && !target.reads(&own, family) {
+        if writes && !target.reads(&current, family) {
             return unread(Detail::OwnWrites { family, digest });
         }
     }
@@ -5543,7 +5567,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
     };
-    if let Err((_, Some(unread))) = own_build(release) {
+    if let Err((_, Some(unread))) = own_build(release, rollback) {
         return Some(unread);
     }
     let own = FormatSet::current();
