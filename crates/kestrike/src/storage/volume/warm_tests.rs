@@ -3245,6 +3245,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
     use super::super::super::extent::ExtentLocator;
     use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
     use super::super::super::recovery::LoadCause::{Clock, Limit};
+    use crate::host::fallback::{Account, Held, Verdict, decide};
     let (store, mut alive, _) = written(4);
     let units = alive.iter().flat_map(|entry| &entry.extents);
     let units = units.map(|&bits| ExtentLocator::from_bits(bits).len_units());
@@ -3260,13 +3261,36 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
     let mut passing = alive.clone();
     (passing[0].deadline_ns, passing[0].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
     let mut mixed = lapsed.clone();
-    mixed.push(fourth);
-    let ended = |entries: &[CaptureEntry], untrusted: bool| {
+    mixed.push(fourth.clone());
+    let within = |at: usize| {
+        let mut passing = alive.clone();
+        (passing[at].deadline_ns, passing[at].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
+        passing
+    };
+    let mut crowded = passing.clone();
+    crowded.push(fourth);
+    let ended_as = |entries: &[CaptureEntry], untrusted: bool, pieces: Pieces| {
         relaunch_in(
             two_units_usable,
             &store,
             &[],
-            |storage, _| handed(storage, entries.to_vec()),
+            |storage, _| match pieces {
+                Pieces::Routed => handed(storage, entries.to_vec()),
+                Pieces::Apart => {
+                    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                    for (destination, held) in printed(storage, entries).into_iter().enumerate() {
+                        shards[destination].push(Chunk::holding(&[held]));
+                    }
+                    SlotLoad::handed(shards)
+                }
+                Pieces::Descending => {
+                    let mut held = printed(storage, entries);
+                    held.reverse();
+                    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                    shards[0].push(Chunk::holding(&held));
+                    SlotLoad::handed(shards)
+                }
+            },
             |storage, volume, control| {
                 if untrusted {
                     volume.clock = super::super::clock::Clock::new(ScriptedClock::untrusted());
@@ -3278,19 +3302,32 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     refused(storage, volume, control, (outcome, before));
                 }
                 let warm = volume.recovery_record().warm;
+                let verdict = decide(&Account {
+                    outcome,
+                    cause: warm.cause,
+                    unread_units: warm.unread_units,
+                    unread_blocks: warm.suffix_missed,
+                    authority: crate::failover::serving::State::Recovering,
+                    identity: true,
+                    covered: true,
+                    cold_root: true,
+                    spent: false,
+                });
                 (
                     outcome,
                     warm.cause,
-                    volume.recovery.warm_droppable(),
+                    (volume.recovery.warm_droppable(), verdict),
                     (warm.installed, warm.omitted, warm.expired),
                 )
             },
         )
     };
+    let ended =
+        |entries: &[CaptureEntry], untrusted: bool| ended_as(entries, untrusted, Pieces::Routed);
     let held = (
         MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
         Some(Clock),
-        false,
+        (false, Verdict::Hold(Held::Cause)),
         (0, 0, 0),
     );
     assert_eq!(
@@ -3298,37 +3335,72 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
         (held, held),
         "under a refused clock each load, which holds a present pair, is held for the clock"
     );
-    assert_eq!(
-        ended(&alive, false),
-        (
-            MetadataOutcome::Unloadable(LoadRefusal::Units),
-            Some(Limit),
-            true,
-            (0, 0, 0)
-        ),
-        "under a trusted reading three restored units pass the two usable ones, ahead of any table write"
-    );
-    assert_eq!(
-        ended(&lapsed, false),
-        (MetadataOutcome::Open, None, false, (2, 0, 1)),
-        "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
-    );
     let past = (
         MetadataOutcome::Unloadable(LoadRefusal::Units),
         Some(Limit),
-        true,
+        (true, Verdict::Drop),
+    );
+    assert_eq!(
+        ended(&alive, false),
+        (past.0, past.1, past.2, (0, 0, 0)),
+        "control: under a trusted reading three restored units of live entries pass the two usable ones, ahead \
+         of any table write, and the fallback's verdict over that account, each other gate met, drops"
+    );
+    assert_eq!(
+        ended(&lapsed, false),
+        (
+            MetadataOutcome::Open,
+            None,
+            (false, Verdict::Hold(Held::Outcome)),
+            (2, 0, 1)
+        ),
+        "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
+    );
+    let waits = (
+        MetadataOutcome::Unloadable(LoadRefusal::Units),
+        None,
+        (false, Verdict::Hold(Held::Cause)),
+        (0, 0, 0),
     );
     assert_eq!(
         ended(&passing, false),
-        (past.0, past.1, past.2, (0, 0, 0)),
+        waits,
         "an entry whose deadline lies inside the reading's bounds restores as an expired member and keeps its \
-         unit, so three restored units pass the two usable ones"
+         unit, so three restored units pass the two usable ones; the two units of the live entries fit, so \
+         the refusal names no cause and the fallback's verdict holds on it"
+    );
+    for at in 0..3 {
+        assert_eq!(
+            ended_as(&within(at), false, Pieces::Apart),
+            waits,
+            "with each entry in a conversion piece of its own and entry {at} the expired member, the unit of \
+             that piece is taken off the total of the three pieces"
+        );
+    }
+    assert_eq!(
+        ended_as(&passing, false, Pieces::Descending),
+        waits,
+        "with the three entries in one piece in descending slot order, the expired member is the last of the \
+         piece's late entries, and its unit is taken off the total as an ascending entry's is"
+    );
+    assert_eq!(
+        ended(&crowded, false),
+        (past.0, past.1, past.2, (0, 0, 0)),
+        "control: three live entries beside the expired member pass the two usable units by themselves, so \
+         the refusal keeps the cause `Limit` and the fallback's verdict drops"
     );
     assert_eq!(
         ended(&mixed, false),
         (past.0, past.1, past.2, (0, 0, 1)),
         "three restored units beside one omitted entry pass the two usable ones"
     );
+}
+
+#[derive(Clone, Copy)]
+enum Pieces {
+    Routed,
+    Apart,
+    Descending,
 }
 
 /// A load of no destination and a load whose every entry the coverage covers each commit an empty restored set: the

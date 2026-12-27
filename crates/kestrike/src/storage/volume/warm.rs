@@ -1324,6 +1324,22 @@ impl Warm {
             Stage::Done => false,
         }
     }
+
+    fn lapsing(&self, local: &ClockContract) -> u64 {
+        let (before, reading) = self.sample;
+        let recovery = Recovery::new(&self.contracts, local, &reading, before);
+        let units = |piece: &Converted| {
+            let lapsing = |placed: &&Placed| {
+                let entry = placed.entry(&piece.chunks);
+                recovery.deadline((entry.deadline_ns, entry.lifetime_ms)) == Err(Withheld::Expired)
+            };
+            let restored = piece.placed.iter().chain(&piece.late).filter(lapsing);
+            restored
+                .map(|placed| u64::from(placed.locator.len_units()))
+                .sum::<u64>()
+        };
+        self.converted.iter().map(units).sum()
+    }
 }
 
 /// The entries of `run` whose slots lie in `[start, end)`, a lane's slots: one range of a run that ascends by slot or
@@ -1927,13 +1943,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// bitmap to the allocator's hold and keeps each destination's grouped pairs for the
     /// publication. The bitmap is the attempt's own, so no gate is held.
     fn mark(&mut self) {
-        let cpus = self.storage.recovery.cpus;
+        let (cpus, local) = (self.storage.recovery.cpus, self.storage.clock);
         let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
-            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
+        let capacity = warm.split.payload_units.saturating_sub(reserve);
+        if warm.units as u64 > capacity {
+            let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
+            let cause = lasting.then_some(LoadCause::Limit);
+            return self.refuse(LoadRefusal::Units, cause, None);
         }
         let mut routed = vec![0; warm.destinations];
         for piece in &warm.converted {

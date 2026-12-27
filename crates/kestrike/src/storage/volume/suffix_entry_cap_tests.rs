@@ -3554,12 +3554,37 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         ended(&seen.third),
         (
             MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
-            Some(LoadCause::Limit),
+            None,
             (0, skipped(0), 2),
             acknowledged
         ),
         "under a reading whose earliest bound lies below the kept entry's deadline the third load restores \
-         that entry as an expired member beside the two fills and refuses the units past the capacity"
+         that entry as an expired member beside the two fills and refuses the units past the capacity; the \
+         units of the two fills fit the capacity, so the refusal names no cause"
+    );
+    let account = |cause: Option<LoadCause>| crate::host::fallback::Account {
+        outcome: seen.third.outcome,
+        cause,
+        unread_units: seen.third.report.unread_units,
+        unread_blocks: seen.third.report.suffix_missed,
+        authority: crate::failover::serving::State::Recovering,
+        identity: true,
+        covered: true,
+        cold_root: true,
+        spent: false,
+    };
+    let verdict = |cause| crate::host::fallback::decide(&account(cause));
+    assert_eq!(
+        (
+            verdict(seen.third.report.cause),
+            verdict(Some(LoadCause::Limit))
+        ),
+        (
+            crate::host::fallback::Verdict::Hold(crate::host::fallback::Held::Cause),
+            crate::host::fallback::Verdict::Drop
+        ),
+        "the fallback's verdict over the third load's account, with each other gate met, holds on the load's \
+         cause; control: the same account under the cause `Limit` drops, so no other gate held it"
     );
     assert_eq!(
         seen.kept_by_third, [true; 2],
@@ -3606,17 +3631,17 @@ fn a_load_under_a_wider_reading_restores_an_entry_omitted_as_expired_and_refuses
         evicted: false,
     });
     judge_omitted_entry(&seen);
-    judge_dropped(&seen);
+    judge_held(&seen);
 }
 
-fn judge_dropped(seen: &OmittedEntry) {
+fn judge_held(seen: &OmittedEntry) {
     use crate::failover::records::CoveragePage;
-    use crate::host::fallback::{Fallback, reach_tests::Host};
+    use crate::host::fallback::{Fallback, Held, reach_tests::Host};
     use crate::storage::page_coverage::{Interval, encode_entries, page_of};
     let world = (&seen.records, &seen.medium);
-    let wider = || {
+    let read = |reading: (u64, u64)| {
         let (clock, readings) = ScriptedClock::with_script();
-        readings.trusted(seen.readings[1].0, seen.readings[1].1);
+        readings.trusted(reading.0, reading.1);
         clock
     };
     let before = restart_tests::shard_now(&seen.records);
@@ -3624,7 +3649,9 @@ fn judge_dropped(seen: &OmittedEntry) {
         before.checkpoint.is_some() && !before.ancestry.as_slice().is_empty() && before.cut == 0,
         "premise: ahead of the restart the record names a checkpoint and a suffix, at cut 0: {before:?}"
     );
-    let (fence, ended, cause, fallen) = Host::fallen(world, &reserved_storage(), wider());
+    let stored = seen.medium.borrow().clone();
+    let (fence, ended, cause, fallen) =
+        Host::fallen(world, &reserved_storage(), read(seen.readings[1]));
     let version = crate::storage::CacheVersion(0);
     let interval = Interval::new(version, version).expect("an interval of one version");
     let stand: Vec<CoveragePage> = (0..before.pages.get())
@@ -3654,58 +3681,53 @@ fn judge_dropped(seen: &OmittedEntry) {
         (ended, cause),
         (
             MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
-            Some(LoadCause::Limit)
+            None
         ),
         "a host that restarts over the record under the wider reading refuses its load as the third tenure did"
     );
     assert!(
-        matches!(fallen, Fallback::Dropped(_)),
-        "the host's fallback drops the checkpoint: {fallen:?}"
+        matches!(fallen, Fallback::Held(Held::Cause)),
+        "the host's fallback holds on the load's cause and issues no drop: {fallen:?}"
     );
-    let cleared = ShardRecord {
+    let held = ShardRecord {
         attempts: before.attempts + 1,
-        checkpoint: None,
-        cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
         ..before
     };
     assert_eq!(
-        restart_tests::shard_now(&seen.records),
-        cleared,
-        "behind the drop the record names no checkpoint, cut 0 and no suffix, and differs from the record ahead of \
-         the restart by those and by the restart's one attempt"
+        (
+            restart_tests::shard_now(&seen.records),
+            *seen.medium.borrow() == stored
+        ),
+        (held, true),
+        "behind the hold the record names the checkpoint, the cut and the suffixes it named ahead of the restart \
+         and differs by the restart's one attempt alone, and every byte of the media stands"
     );
     let storage = reserved_storage();
     let covered: Vec<[u8; 32]> = seen.covered.iter().map(|&n| key(n)).collect();
-    let asked: Vec<u8> = (1..=3)
-        .chain(NEW.map(|(new, _)| new))
+    let fills: Vec<u8> = NEW
+        .map(|(new, _)| new)
+        .into_iter()
         .chain([WIDE_KEY])
         .collect();
+    let asked: Vec<u8> = (1..=3).chain(fills.iter().copied()).collect();
     let found = || {
         let mut reader = storage.register().expect("premise: a reader registers");
         let hit = |n: &u8| !matches!(lookup(&mut reader, &key(*n), 4), Err(LookupError::Missing));
         asked.iter().copied().filter(hit).collect::<Vec<u8>>()
     };
     let (warm, readiness, installed, admits, found) =
-        Host::cold(world, &storage, wider(), &covered, found);
+        Host::cold(world, &storage, read(seen.readings[0]), &covered, found);
     assert_eq!(
         (warm, readiness, installed, found),
-        (false, crate::storage::Readiness::Live, 0, Vec::new()),
-        "the start behind the drop takes no warm source, reaches Live with no entry installed, and answers every \
-         key of the history missing"
+        (true, crate::storage::Readiness::Live, 2, fills),
+        "the next start of the host, under the second load's reading, takes the warm source the record still \
+         names, omits the entry again, reaches Live with the two fills installed, and finds those two keys and \
+         none of the first tenure's"
     );
     assert_eq!(
         admits,
         [false],
-        "the cold start's fencing refuses version 0 of the covered key"
-    );
-    assert_eq!(
-        restart_tests::shard_now(&seen.records),
-        ShardRecord {
-            attempts: cleared.attempts + 1,
-            ..cleared
-        },
-        "the cold start changes the cleared record by its one attempt"
+        "the warm start's fencing refuses version 0 of the covered key"
     );
 }
 
