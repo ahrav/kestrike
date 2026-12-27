@@ -825,17 +825,14 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
 /// Every label byte of the owner-serving fixture decodes to the label at its position in the contract's list,
 /// offset by the contract's first code, code 0 naming an absent value for a table whose first code is 1, and every
 /// other byte refuses with `Flag`.
-fn assert_labels_match(contract: &Value) {
-    let base = unhex(
-        contract["cases"]["owner-serving"]["bytes"]
-            .as_str()
-            .unwrap(),
-    );
+fn assert_labels_match(contract: &Value, base: &[u8], held: &dyn Fn(&str) -> usize) {
+    let schema = u16::from_be_bytes([base[4], base[5]]);
     for (field, labels) in contract["labels"].as_object().unwrap() {
         let labels: Vec<&str> = labels
             .as_array()
             .unwrap()
             .iter()
+            .take(held(field))
             .map(|label| label.as_str().unwrap())
             .collect();
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
@@ -849,7 +846,7 @@ fn assert_labels_match(contract: &Value) {
             let listed = usize::from(code)
                 .checked_sub(first)
                 .and_then(|at| labels.get(at).copied());
-            let mut bytes = base.clone();
+            let mut bytes = base.to_vec();
             if field == "load_cause" {
                 // The cause's codes 0 to 3 stand in bits 3 and 4 of the flags byte with bit 7 clear; code 3 reads the
                 // cause `clock` with its first class.
@@ -917,7 +914,7 @@ fn assert_labels_match(contract: &Value) {
                     assert_eq!(
                         label_of(&report, field).as_deref(),
                         Some(label),
-                        "{field} {code}"
+                        "schema {schema}: {field} {code}"
                     );
                     let entry = report.entries[0];
                     if label == "holder-volume" {
@@ -926,7 +923,9 @@ fn assert_labels_match(contract: &Value) {
                 }
                 (Ok(report), None) if code == 0 => assert_eq!(label_of(&report, field), None),
                 (Err(ReportError::Flag), None) if code != 0 => {}
-                (result, listed) => panic!("{field} {code}: {result:?} against {listed:?}"),
+                (result, listed) => {
+                    panic!("schema {schema}: {field} {code}: {result:?} against {listed:?}")
+                }
             }
         }
     }
@@ -1553,7 +1552,12 @@ fn fields_and_fixtures() {
         assert!(!debug.contains(&prefix[1..prefix.len() - 1]), "{debug}");
     }
     assert!(!debug.contains("key"));
-    assert_labels_match(&contract);
+    let fixture = unhex(
+        contract["cases"]["owner-serving"]["bytes"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_labels_match(&contract, &fixture, &|_| usize::MAX);
     let (state, entries) = owner_serving();
     let base = entries[0];
     let labelled = STATES
@@ -6543,5 +6547,234 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
         tables_digest(&widened),
         digest,
         "two wire rows in another order"
+    );
+}
+
+/// `HELD` pins each label table of the contract at schema 9 and at schema 10: its label count and the first eight
+/// bytes of the SHA-256 of its label names in code order, each name followed by a line feed. A status of link
+/// version 10 reads its entry, phase and end label under the first column, and a status of link version 11 under
+/// the second.
+#[rustfmt::skip]
+const HELD: [(&str, [(usize, &str); 2]); 25] = [
+    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
+    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
+    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
+    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad")]),
+    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005")]),
+    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
+    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
+    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3")]),
+    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
+    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
+    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317")]),
+    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
+    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
+    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
+    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
+    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
+    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
+    ("recovery.check", [(47, "ec0612ebe1217492"), (48, "fb8350552233cde3")]),
+    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
+    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
+    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
+    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea")]),
+    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
+    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
+    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
+];
+
+/// `label_digest` returns the digest that [`HELD`] pins for `names`.
+fn label_digest(names: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    for name in names {
+        hash.update(name.as_bytes());
+        hash.update(b"\n");
+    }
+    hex(&hash.finalize()[..8])
+}
+
+/// `held_labels` returns the prefix of `table` whose length [`HELD`] pins in `column`.
+fn held_labels<'a>(contract: &'a Value, table: &str, column: usize) -> Vec<&'a str> {
+    let (_, pins) = HELD.iter().find(|(name, _)| *name == table).unwrap();
+    let listed = contract["labels"][table].as_array().unwrap().iter();
+    (listed.take(pins[column].0))
+        .map(|label| label.as_str().unwrap())
+        .collect()
+}
+
+/// `pinned` compares each label list of `contract` with [`HELD`]: the whole list with the written schema's pin, and
+/// its prefix with each earlier schema's.
+///
+/// # Errors
+///
+/// `pinned` names the first table and schema that differ, and the schema and link version that a new label takes.
+fn pinned(contract: &Value) -> Result<(), String> {
+    let next = format!(
+        "a label joins a table under a new number alone: the report takes schema {} and the link version {}, and \
+         `Tables::at` and `HELD` state each table at that schema",
+        SCHEMA + 1,
+        crate::host::link::VERSION + 1
+    );
+    for (table, pins) in HELD {
+        let listed = contract["labels"][table].as_array().unwrap().iter();
+        let names: Vec<&str> = listed.map(|label| label.as_str().unwrap()).collect();
+        for (schema, (len, digest)) in (READS.0..).zip(pins) {
+            if schema == SCHEMA && names.len() != len {
+                let found = names.len();
+                return Err(format!(
+                    "`{table}` lists {found} labels where schema {schema} holds {len}; {next}"
+                ));
+            }
+            if names.get(..len).map(label_digest).as_deref() != Some(digest) {
+                return Err(format!(
+                    "the first {len} labels of `{table}` are not the labels that schema {schema} holds; {next}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The reader of each schema decodes each label [`HELD`] pins for it at its code and refuses every other code, so
+/// an entry of schema 9 refuses a label that schema 10 added. A status of the link version beside each schema reads
+/// its phase and its end label the same way, and refuses its entry one code past each table. A label appended to
+/// any one table under the written numbers fails [`pinned`] with the two numbers to raise, and two labels in
+/// another order fail it at schema 9.
+#[test]
+fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this_build_reads() {
+    use super::form_tests::sealed_as;
+    use crate::host::link::{self, LinkError, Message, Status};
+    let contract = contract();
+    assert_eq!(
+        (READS, SCHEMA, link::READS, link::VERSION),
+        ((9, 10), 10, (10, 11), 11),
+        "HELD states schemas 9 and 10, which statuses of link versions 10 and 11 carry"
+    );
+    let listed = contract["labels"].as_object().unwrap().keys();
+    assert_eq!(
+        listed.map(String::as_str).collect::<BTreeSet<_>>(),
+        HELD.iter().map(|(table, _)| *table).collect(),
+        "HELD states every label table of the contract"
+    );
+    assert_eq!(pinned(&contract), Ok(()));
+    let fixture = unhex(
+        contract["cases"]["owner-serving"]["bytes"]
+            .as_str()
+            .unwrap(),
+    );
+    let report = Reader::default().accept(&fixture, key_of).unwrap();
+    let counted = |kept: Retention| Retention {
+        expired: None,
+        ..kept
+    };
+    let plain = VolumeEntry {
+        ended_exit: None,
+        witness: None,
+        retention: report.entries[0].retention.map(counted),
+        ..report.entries[0]
+    };
+    let forms = (READS.0..=READS.1).zip(link::READS.0..=link::READS.1);
+    for (column, (schema, version)) in forms.enumerate() {
+        let held = |table: &str| held_labels(&contract, table, column);
+        let sealed = match schema {
+            SCHEMA => fixture.clone(),
+            _ => sealed_as::<ENTRY_9>(
+                schema,
+                (report.writer.host, &KEY, report.writer.boot),
+                &report.host,
+                &[plain],
+                (report.sequence, report.sealed_at_us),
+            ),
+        };
+        assert_labels_match(&contract, &sealed, &|table| held(table).len());
+        let run = (1, link::Incarnation::new(1).unwrap());
+        let status = Status {
+            entry: Some(plain),
+            ..Status::idle(plain.shard, plain.volume, run, Phase::Serving)
+        };
+        let mut carried = vec![0; link::STATUS_LEN];
+        link::encode_status(&status, &mut carried).unwrap();
+        if version != link::VERSION {
+            carried.truncate(link::STATUS_LEN - ENTRY_10);
+            carried[..2].copy_from_slice(&version.to_be_bytes());
+            carried.extend(plain.encode_as::<ENTRY_9>().unwrap());
+        }
+        let entry_at = carried.len() - entry_len(schema);
+        let changed = |at: usize, code: usize| {
+            let mut bytes = carried.clone();
+            bytes[at] = u8::try_from(code).unwrap();
+            link::decode(&bytes)
+        };
+        for (table, at) in [("phase", 3), ("ended", 5)] {
+            let names = held(table);
+            for code in 0..=255 {
+                let read = changed(at, code).map(|message| match message {
+                    Message::Status(status) if table == "phase" => Some(kebab(status.phase)),
+                    Message::Status(status) => status.ended.map(kebab),
+                    Message::Inbound(inbound) => panic!("{inbound:?}"),
+                });
+                let named = code.checked_sub(1).and_then(|at| names.get(at));
+                let expected = match named {
+                    Some(name) => Ok(Some((*name).to_owned())),
+                    None if (table, code) == ("ended", 0) => Ok(None),
+                    None => Err(LinkError::Field),
+                };
+                assert_eq!(read, expected, "link version {version}: {table} {code}");
+            }
+        }
+        let refused = Err(LinkError::Entry(ReportError::Flag));
+        for (table, _) in HELD {
+            if ["health", "clock"].contains(&table) {
+                continue;
+            }
+            let at = entry_at + label_offset(table) - ENTRY;
+            if ["load_cause", "clock_class"].contains(&table) {
+                let mut bytes = carried.clone();
+                bytes[at] |= 0x98;
+                bytes[entry_at + label_offset("load_refusal") - ENTRY] = 1;
+                assert_eq!(
+                    link::decode(&bytes),
+                    refused,
+                    "link version {version}: {table}"
+                );
+                continue;
+            }
+            let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
+            let past = first + held(table).len();
+            assert_eq!(
+                changed(at, past),
+                refused,
+                "link version {version}: {table} {past}"
+            );
+            assert_ne!(
+                changed(at, past - 1),
+                refused,
+                "link version {version}: {table}"
+            );
+        }
+    }
+    for (table, pins) in HELD {
+        let mut planted = contract.clone();
+        let labels = planted["labels"][table].as_array_mut().unwrap();
+        labels.push("a-later-label".into());
+        let (held, found) = (pins[1].0, pins[1].0 + 1);
+        let refusal = format!(
+            "`{table}` lists {found} labels where schema 10 holds {held}; a label joins a table under a new number \
+             alone: the report takes schema 11 and the link version 12, and `Tables::at` and `HELD` state each \
+             table at that schema"
+        );
+        assert_eq!(pinned(&planted), Err(refusal));
+    }
+    let mut reordered = contract.clone();
+    let checks = reordered["labels"]["recovery.check"]
+        .as_array_mut()
+        .unwrap();
+    checks.swap(0, 1);
+    let refusal = pinned(&reordered).unwrap_err();
+    assert!(
+        refusal.starts_with(
+            "the first 47 labels of `recovery.check` are not the labels that schema 9 holds"
+        ),
+        "{refusal}"
     );
 }

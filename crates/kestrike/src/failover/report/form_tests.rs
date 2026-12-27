@@ -121,6 +121,19 @@ fn a_schema_9_entry_refuses_what_schema_10_adds() {
         ),
         (
             VolumeEntry {
+                recovery: Recovery {
+                    kind: Some(RecoveryKind::Fresh),
+                    outcome: Some(RecoveryOutcome::Refused),
+                    check: Some(RecoveryCheck::Window),
+                    next: Some(RecoveryNext::Stop),
+                    ..Recovery::UNAVAILABLE
+                },
+                ..plain
+            },
+            ReportError::Flag,
+        ),
+        (
+            VolumeEntry {
                 ended_exit: Some(ended(ExitStatus::Exited)),
                 ..plain
             },

@@ -56,7 +56,7 @@ use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
+    ENTRY_9, ENTRY_10, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -87,7 +87,13 @@ const fn status_len(version: u16) -> usize {
     HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + entry
 }
 
-const ENDINGS_6: usize = 8;
+const fn schema(version: u16) -> u16 {
+    match version {
+        10 => 9,
+        _ => 10,
+    }
+}
+
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -155,17 +161,21 @@ const fn ended_code(ended: Option<Ended>) -> u8 {
     }
 }
 
-// Decode reads a label at its code minus one in `PHASES` or `ENDINGS`, so each table entry encodes to its place
-// plus one.
+// The decoder uses one-based wire codes to index `held.phases` and `held.endings`, so `PHASES` and `ENDINGS` must
+// match their respective report tables in wire-code order.
 const _: () = {
+    let held = tables(schema(VERSION));
+    assert!(held.phases.len() == PHASES.len() && held.endings.len() == ENDINGS.len());
     let mut i = 0;
     while i < PHASES.len() {
         assert!(phase_code(PHASES[i]) as usize == i + 1);
+        assert!(phase_code(held.phases[i]) as usize == i + 1);
         i += 1;
     }
     let mut i = 0;
     while i < ENDINGS.len() {
         assert!(ended_code(Some(ENDINGS[i])) as usize == i + 1);
+        assert!(ended_code(Some(held.endings[i])) as usize == i + 1);
         i += 1;
     }
 };
@@ -606,13 +616,10 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 
 fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
-    let endings = match version {
-        10 => &ENDINGS[..ENDINGS_6],
-        _ => &ENDINGS[..],
-    };
+    let held = tables(schema(version));
     let phase = usize::from(body.u8())
         .checked_sub(1)
-        .and_then(|i| PHASES.get(i))
+        .and_then(|i| held.phases.get(i))
         .copied()
         .ok_or(LinkError::Field)?;
     let presence = body.u8();
@@ -621,7 +628,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     }
     let ended = match usize::from(body.u8()) {
         0 => None,
-        code => Some(*endings.get(code - 1).ok_or(LinkError::Field)?),
+        code => Some(*held.endings.get(code - 1).ok_or(LinkError::Field)?),
     };
     let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
     let pid = body.u32();
