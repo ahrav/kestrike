@@ -3046,7 +3046,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             arguments,
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
-            // SIGNAL: the step's line and its reasons go out with SIGXFSZ blocked on this thread, so a write that meets the file size limit fails as a write and the step ends at 1. A thread whose mask the kernel did not change writes nothing.
+            // SIGNAL: each writing thread must block SIGXFSZ before writing. After the calling thread blocks SIGXFSZ and duplicates standard output, only its `RESULT` write and flush determine the exit status. If the file size limit cuts the line short, the step exits with status 1. `complained` ignores errors writing the reasons and uses a helper thread outside test builds.
             if !file_size_signal_blocked() {
                 return 1;
             }
