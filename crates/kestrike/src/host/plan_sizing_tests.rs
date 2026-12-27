@@ -13,7 +13,10 @@ use crate::failover::zone_loop::config::{
 };
 use crate::host::config::{CLIENTS_MAX, Client, Config, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
+use crate::storage::store::dynamo::text;
+use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges};
 
@@ -437,6 +440,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         FENCE_SPAN_US / 1_000_000
     ));
     let (ceiling, pages) = (coverage_ceiling(), pages as u64);
+    let beside = "pkvervalwid".len() + 11 + 16;
+    let first = Key::Page(Shard::new(1).unwrap(), 0);
+    let table = ITEM_LIMIT - beside - text(&first).len();
+    let full = ((table - page_len(0)) / ENTRY_LEN) as u64;
+    page.states(&format!(
+        "commits a page of at most {} bytes less {beside} and the length of its key `page#<shard>#<page>`, \
+         {} bytes at the most, so a page holds at most {} entries",
+        grouped(ITEM_LIMIT as u64),
+        grouped(table as u64),
+        grouped(full)
+    ));
+    page.states(&format!(
+        "`B` pages take at most `B x {}` entries, and the next bound is the lower one only from {} pages on",
+        grouped(full),
+        ceiling / full + 1
+    ));
+    assert!((ceiling / full) * full <= ceiling && (ceiling / full + 1) * full > ceiling);
     page.states(&format!(
         "refuses pages that take more than {} entries",
         grouped(ceiling)
