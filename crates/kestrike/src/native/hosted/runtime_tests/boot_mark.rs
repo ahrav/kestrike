@@ -227,7 +227,7 @@ fn a_start_that_cannot_lay_its_mark_is_refused_ahead_of_every_stage() {
     }
 }
 
-/// A start that ends ahead of its arena's stage leaves no mark, and a corrected start then comes up. Three starts end ahead of the lay: over an inventory of another boot, refused where the start claims its function; over a configuration with no valid arena, refused by the configuration's checks; and beside a running runtime of the same process, which reads `Started`. One ends behind the lay: a start whose thread's core does not read is refused inside the bring-up with nothing mapped, so its release ran to its end, and it lifts the mark it laid where no stage was called.
+/// A start that ends ahead of its arena's stage leaves no mark, and a corrected start then comes up. Three starts end ahead of the lay: over an inventory of another boot, refused where the start claims its function; over a configuration with no valid arena, refused by the configuration's checks; and beside a running runtime of the same process, which reads `Started`. Two end behind the lay: a start whose thread's core does not read, and one whose payload descriptor count is zero, are each refused inside the bring-up with nothing mapped, so the release ran to its end, and each lifts the mark it laid where no stage was called.
 ///
 /// The case rejects a start that lays its mark ahead of its function's claim, one that leaves the mark of a start that mapped nothing, and one that reads its own earlier mark as a refusal.
 #[cfg_attr(
@@ -273,6 +273,22 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     let none = [(0, 0)];
     assert_eq!(at(&taken, RecordStep::Link), none, "no core: the lay");
     assert_eq!(at(&taken, RecordStep::Unlink), none, "no core: the lift");
+
+    let mut unvalued = bound.config();
+    unvalued.dataplane.descriptors = 0;
+    let taken = Taken::default();
+    let refused = watched(&scene, unvalued, Vec::new(), &taken).err();
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("a start with no payload descriptor: {refused:?}");
+    };
+    let value = bringup::StartError::Value(bringup::ValueError::Descriptors);
+    let value = Failure::Dataplane(value);
+    assert_eq!((&refusal.stage, &refusal.cause), (&Stage::Thread, &value));
+    assert_eq!(scene.steps().read(), (0, 0), "unvalued: no stage called");
+    assert_eq!(mark(&bound), None, "unvalued: the mark is lifted");
+    assert!(!bound.held(), "unvalued: the lock is given back");
+    assert_eq!(at(&taken, RecordStep::Link), none, "unvalued: the lay");
+    assert_eq!(at(&taken, RecordStep::Unlink), none, "unvalued: the lift");
 
     let runtime = scene.public(bound.config()).0;
     let runtime = runtime.expect("the corrected start comes up in the same process");
