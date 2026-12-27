@@ -753,15 +753,25 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         IdentityError::KindModel {
             kind,
             read: Some(model),
-        } => Slip::of(
-            format!("the controller's model {model:?} is no model of --kind {kind}"),
-            format!(
-                "give the --kind whose rows name that model, of these: {}; or the {} of the \
-                 controller meant",
-                identity_rows(|model, _| format!("{model:?}")),
-                arguments.selector()
-            ),
-        ),
+        } => {
+            let cause = format!("the controller's model {model:?} is no model of --kind {kind}");
+            let rows = identity_rows(|model, _| format!("{model:?}"));
+            let selector = arguments.selector();
+            // A model that no row of any kind names leaves no `--kind` to give.
+            let remedy = match identities().any(|(_, named, _)| named == model) {
+                true => format!(
+                    "give the --kind whose rows name that model, of these: {rows}; or the \
+                     {selector} of the controller meant"
+                ),
+                false => format!(
+                    "stop, and {ESCALATE}: this build binds a controller of a model its rows name \
+                     alone, of these: {rows}; no row of any kind names the model read, and no \
+                     option changes that; where the {selector} names another controller than \
+                     the one meant, give the {selector} of the controller meant"
+                ),
+            };
+            Slip::of(cause, remedy)
+        }
         IdentityError::KindPci {
             kind,
             read: Some((vendor, device)),
@@ -5344,6 +5354,7 @@ mod tests {
                     "give the --kind whose rows name that model",
                     "ebs \"Amazon Elastic Block Store\"",
                     "nvme \"Amazon EC2 NVMe Instance Storage\"",
+                    "or the --serial of the controller meant",
                 ],
             ),
             (
@@ -5433,6 +5444,55 @@ mod tests {
                  Storage\" 1d0f:cd02; no row of any kind names the pair read, and no option changes \
                  that; where the --serial names another controller than the one meant, give the \
                  --serial of the controller meant",
+            ]
+        );
+        // Resolution answers `kind-model` where no row of the stated kind names the model it read. Where no row of
+        // any kind names that model, no `--kind` is the remedy either: the remedy orders the escalation, lists each
+        // row's model, and keeps the selector of the controller meant, `--volume`, or `--serial` where one is
+        // stated. A model that a row of another kind names keeps the remedy that gives the `--kind` whose rows
+        // name it.
+        let modelled = |kind, model: &str, arguments: &Arguments| {
+            let error = IdentityError::KindModel {
+                kind,
+                read: Some(model.to_owned()),
+            };
+            bind_lines(&BindError::Identity(error), arguments, None)
+        };
+        assert_eq!(
+            modelled(DeviceKind::Ebs, "Another model", &bind),
+            [
+                "kestrike-bind: identity: kind-model kind=ebs model=\"Another model\"",
+                "kestrike-bind: cause: the controller's model \"Another model\" is no model of --kind ebs",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: this build binds a controller of a model its rows name alone, of these: ebs \
+                 \"Amazon Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon \
+                 Elastic Block Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; no row of any kind names \
+                 the model read, and no option changes that; where the --volume names another controller \
+                 than the one meant, give the --volume of the controller meant",
+            ]
+        );
+        assert_eq!(
+            modelled(DeviceKind::Nvme, "Another model", &stated),
+            [
+                "kestrike-bind: identity: kind-model kind=nvme model=\"Another model\"",
+                "kestrike-bind: cause: the controller's model \"Another model\" is no model of --kind nvme",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: this build binds a controller of a model its rows name alone, of these: ebs \
+                 \"Amazon Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon \
+                 Elastic Block Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; no row of any kind names \
+                 the model read, and no option changes that; where the --serial names another controller \
+                 than the one meant, give the --serial of the controller meant",
+            ]
+        );
+        assert_eq!(
+            modelled(DeviceKind::Ebs, "Amazon EC2 NVMe Instance Storage", &bind),
+            [
+                "kestrike-bind: identity: kind-model kind=ebs model=\"Amazon EC2 NVMe Instance Storage\"",
+                "kestrike-bind: cause: the controller's model \"Amazon EC2 NVMe Instance Storage\" is no model \
+                 of --kind ebs",
+                "kestrike-bind: remedy: give the --kind whose rows name that model, of these: ebs \"Amazon \
+                 Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon Elastic Block \
+                 Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; or the --volume of the controller meant",
             ]
         );
     }
