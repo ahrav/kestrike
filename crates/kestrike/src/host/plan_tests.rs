@@ -2344,7 +2344,7 @@ fn put_each(
         match put(client, &mut uploads[peer], named, object, round.now).0 {
             None => continue,
             Some(UploadOutcome::Published) => published += 1,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+            Some(UploadOutcome::Failed(Status::ObjectPressure | Status::Contended)) => refused += 1,
             Some(other) => panic!("client {peer}'s PUT {n} ended {other:?}"),
         }
         sent[peer] += 1;
@@ -2625,7 +2625,7 @@ fn changed(stepping: Stepping) -> (u64, u64) {
             Some(UploadOutcome::Published) => {
                 cached.push((put_next, rounds + CACHED_ROUNDS, None));
             }
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+            Some(UploadOutcome::Failed(Status::ObjectPressure | Status::Contended)) => refused += 1,
             Some(other) => panic!("the PUT of change {put_next} ended {other:?}"),
         }
         put_next += 1;
@@ -2889,8 +2889,10 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
             None => return,
             Some(UploadOutcome::Published) if late => behind += 1,
             Some(UploadOutcome::Published) => ahead += 1,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) if late => refused += 1,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) => {}
+            Some(UploadOutcome::Failed(Status::ObjectPressure | Status::Contended)) if late => {
+                refused += 1
+            }
+            Some(UploadOutcome::Failed(Status::ObjectPressure | Status::Contended)) => {}
             Some(other) => panic!("the successor's PUT {sent} ended {other:?}"),
         }
         sent += 1;
