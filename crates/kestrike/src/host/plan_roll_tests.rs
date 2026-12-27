@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use super::{Plan, Round, Volume, configured, get, journal_at_rest, planned, put, tenure};
+use super::{
+    Plan, Round, Volume, configured, get, journal_at_rest, planned, put, tenure, tenure_by_margin,
+};
 use crate::failover::planned::ExitKind;
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
@@ -41,6 +43,8 @@ struct Left {
     checkpoint_changes: u32,
     started: Vec<ExitKind>,
     resumes: u32,
+    refused_ahead_of_the_exit: u32,
+    refused: u32,
     cut: Option<Volume>,
 }
 
@@ -49,7 +53,7 @@ fn stream(
     bytes: u64,
     at: (Role, &Volume),
     (first_version, device_rounds_from_first_exit): (u64, u64),
-    cut: Cut,
+    (cut, by_margin): (Cut, bool),
 ) -> Left {
     roll_tests::reset();
     let volume = at.1;
@@ -57,6 +61,7 @@ fn stream(
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
+    let (mut refused, mut ahead) = (0_u32, 0_u32);
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
@@ -94,16 +99,24 @@ fn stream(
             if outcome == UploadOutcome::Published {
                 published.insert(n, version);
                 published_behind_resume += u32::from(resumed);
+            } else {
+                refused += 1;
+                ahead += u32::from(roll_tests::starts() == 0);
             }
         }
     };
-    let (exit, _) = tenure(plan, bytes, at, (1, true), script);
+    let (exit, _) = match by_margin {
+        true => tenure_by_margin(plan, bytes, at, 1, script),
+        false => tenure(plan, bytes, at, (1, true), script),
+    };
     Left {
         exit,
         last_published_version: published,
         checkpoint_changes: changes,
         started,
         resumes: roll_tests::resumes(),
+        refused_ahead_of_the_exit: ahead,
+        refused,
         cut: cut_volume,
     }
 }
@@ -120,32 +133,50 @@ fn standby_named() -> (Plan, u64, Volume) {
 }
 
 #[test]
-fn a_tenure_that_follows_a_roll_ends_behind_one_capture_pass() {
-    let (plan, bytes, volume) = standby_named();
-    let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), Cut::Never);
-    assert_eq!(first.exit, Exit::Rerun(Rerun::Planned));
-    let second = stream(
-        &plan,
-        bytes,
-        (Role::Restart, &volume),
-        (1_000, 1),
-        Cut::Never,
+fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
+    let mut refusals = Vec::new();
+    let (ahead, own) = (
+        ExitKind::Roll { publish: false },
+        ExitKind::Roll { publish: true },
     );
-    assert_eq!(second.exit, Exit::Rerun(Rerun::Planned));
-    assert_eq!(second.started, [ExitKind::Roll { publish: true }]);
-    assert_eq!(
-        (second.checkpoint_changes, second.resumes),
-        (1, 0),
-        "the roll's pass is the one publication of a tenure that follows a roll"
+    for (by_margin, kinds, publications) in [
+        ((false, false), [ahead, ahead], (2, 1)),
+        ((true, true), [own, own], (2, 1)),
+        ((true, false), [own, ahead], (2, 1)),
+    ] {
+        let (plan, bytes, volume) = standby_named();
+        let cut = (Cut::Never, by_margin.0);
+        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut);
+        assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
+        let cut = (Cut::Never, by_margin.1);
+        let second = stream(&plan, bytes, (Role::Restart, &volume), (1_000, 1), cut);
+        assert_eq!(second.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
+        let started = [first.started.as_slice(), second.started.as_slice()];
+        assert_eq!(started, [&kinds[..1], &kinds[1..]], "{by_margin:?}");
+        let published = (first.checkpoint_changes, second.checkpoint_changes);
+        assert_eq!(published, publications, "{by_margin:?}");
+        assert_eq!((first.resumes, second.resumes), (0, 0), "{by_margin:?}");
+        let refused = (first.refused, second.refused);
+        assert_eq!(
+            second.refused_ahead_of_the_exit, 0,
+            "{by_margin:?}: PUTs refused ahead of the second tenure's roll"
+        );
+        refusals.push(refused);
+        assert!(second.last_published_version.len() > 900);
+    }
+    let (ahead, by_margin, behind) = (refusals[0], refusals[1], refusals[2]);
+    assert!(
+        ahead.0 < by_margin.0 && ahead.1 < by_margin.1 && behind.1 < by_margin.1,
+        "the PUT tries refused in each tenure: {ahead:?} and {behind:?} against {by_margin:?}"
     );
-    assert!(second.last_published_version.len() > 900);
 }
 
 #[test]
 fn a_roll_whose_pass_outlasts_the_cap_resumes_once_and_takes_that_pass_at_its_next_start() {
     let (plan, bytes, volume) = standby_named();
     let fresh = (Role::Fresh, &volume);
-    let left = stream(&plan, bytes, fresh, (0, SLOW_DEVICE_ROUNDS), Cut::Never);
+    let cut = (Cut::Never, true);
+    let left = stream(&plan, bytes, fresh, (0, SLOW_DEVICE_ROUNDS), cut);
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(
         left.started,
@@ -170,7 +201,7 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
         bytes,
         fresh,
         (0, SLOW_DEVICE_ROUNDS),
-        Cut::BehindTheResumedPass,
+        (Cut::BehindTheResumedPass, true),
     );
     assert_eq!((left.resumes, left.checkpoint_changes), (1, 2));
     let cut = left.cut.expect("the power was cut behind the publication");
@@ -185,7 +216,7 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
         served.extend(get(&mut round.clients[0], &mut fetch, key(n), round.now));
     };
     let restart = (Role::Restart, &cut);
-    let (exit, warm) = tenure(&plan, bytes, restart, (1, true), script);
+    let (exit, warm) = tenure_by_margin(&plan, bytes, restart, 1, script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
     let expected: Vec<_> = (wanted.iter())
         .map(|&(n, version)| (Fetched::Complete, object(n, version)))

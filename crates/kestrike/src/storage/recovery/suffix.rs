@@ -502,6 +502,16 @@ impl SuffixLog {
         self.exhausted(self.region.0)
     }
 
+    pub fn exit_reach(&self) -> u64 {
+        self.region.0 / 2
+    }
+
+    pub fn headroom(&self) -> Option<(u64, u64)> {
+        let (_, j) = self.open?;
+        let short = self.exhausted(j).saturating_sub(self.capacity);
+        Some((self.capacity.saturating_sub(self.head), short))
+    }
+
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
     /// capacity admits more.
     #[cfg(test)]

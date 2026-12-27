@@ -203,6 +203,8 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::stor
         wide(),
         super::tests::periods().with_step(NonZeroU64::new(step_us).unwrap()),
     );
+    let mut duties = duties;
+    duties.margin_only = true;
     match policy {
         Some(policy) => duties.capturing(policy, EngineBudget::unlimited()).unwrap(),
         None => duties,
@@ -2962,6 +2964,7 @@ fn lost_publish(commit: bool) -> Lost {
         )
         .capturing(policy_every(NEVER), EngineBudget::unlimited())
         .unwrap();
+        duties.margin_only = true;
         let storage = stage.storage;
         let shared = stage.store.clone();
         let mut churn = Churn::new();

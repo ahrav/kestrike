@@ -1359,11 +1359,26 @@ fn tenure(
     tenure_under(plan, bytes, held, (peers, serving.then_some(LAB)), script)
 }
 
+fn tenure_by_margin(
+    plan: &Plan,
+    bytes: u64,
+    held: (Role, &Volume),
+    peers: usize,
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> (Exit, bool) {
+    let stepping = Stepping {
+        margin_only: true,
+        ..LAB
+    };
+    tenure_under(plan, bytes, held, (peers, Some(stepping)), script)
+}
+
 /// The view period `view_us` also sets the step period for the tenure's duties.
 #[derive(Clone, Copy)]
 struct Stepping {
     view_us: u64,
     period_only: bool,
+    margin_only: bool,
     store_us: u64,
     load_after: u64,
 }
@@ -1371,6 +1386,7 @@ struct Stepping {
 const LAB: Stepping = Stepping {
     view_us: 50_000,
     period_only: false,
+    margin_only: false,
     store_us: 0,
     load_after: 0,
 };
@@ -1617,7 +1633,7 @@ fn served<D: Disk>(
         );
         let gates = (&gate, StandbyGate::qualified());
         let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
-        duties.period_only = stepping.period_only;
+        (duties.period_only, duties.margin_only) = (stepping.period_only, stepping.margin_only);
         if stepping.store_us > 0 {
             duties.inline_lane().defer();
         }
@@ -2189,7 +2205,7 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// of its GETs.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
-    at_its_journals_bound(4_096);
+    at_its_journals_bound(4_096, true);
 }
 
 #[test]
@@ -2202,10 +2218,17 @@ fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_build
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
     assert_eq!(side.used(), 104 * 1_835_008 + 34_032);
-    at_its_journals_bound(most.keys_max);
+    at_its_journals_bound(most.keys_max, true);
 }
 
-fn at_its_journals_bound(keys_max: u64) {
+#[test]
+fn a_tenure_publishes_ahead_of_its_journals_bound_and_its_restart_takes_a_put_at_once() {
+    for keys_max in [4_096, 1_834_944] {
+        at_its_journals_bound(keys_max, false);
+    }
+}
+
+fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     const KEYS: u64 = 8;
     let config = Config {
         keys_max,
@@ -2268,7 +2291,10 @@ fn at_its_journals_bound(keys_max: u64) {
         }
     };
     let fresh = (Role::Fresh, &volume);
-    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    match by_margin {
+        true => tenure_by_margin(&plan, config.volume_bytes, fresh, 1, script),
+        false => tenure(&plan, config.volume_bytes, fresh, (1, true), script),
+    };
     assert_eq!(published, 16_387);
     let cut = cut.expect("the power was cut at the bound");
     // The record the restart loads names the whole region for replay: its cut stands at the region's first block.
@@ -2276,11 +2302,23 @@ fn at_its_journals_bound(keys_max: u64) {
     let spans: Vec<_> = (stored.ancestry.as_slice().iter())
         .map(|suffix| (suffix.start, suffix.certified, suffix.end))
         .collect();
-    assert_eq!((stored.cut, spans), (0, vec![(0, 16_387, 16_387)]));
+    assert_eq!(spans, vec![(0, 16_387, 16_387)]);
+    let behind = 16_387 - stored.cut;
+    match by_margin {
+        true => assert_eq!(behind, 16_387),
+        false => assert!(
+            (33..=8_193).contains(&behind),
+            "{behind} blocks behind the bound"
+        ),
+    }
 
     let (mut fetch, mut served) = (None, Vec::new());
     let (mut upload, mut taken, mut rounds) = (None, false, 0_u64);
-    let walk = u64::from(plan.layout().entries) / 41;
+    let mut refused = 0_u32;
+    let walk = match by_margin {
+        true => u64::from(plan.layout().entries) / 41,
+        false => 0,
+    };
     let script = &mut |round: &mut Round<'_, '_>| {
         if (served.len() as u64) < KEYS {
             let key = object_key(served.len() as u8 + 1);
@@ -2298,12 +2336,16 @@ fn at_its_journals_bound(keys_max: u64) {
         let bytes = object(0, 129);
         match put(client, &mut upload, (object_key(1), 129), &bytes, round.now).0 {
             Some(UploadOutcome::Published) => taken = true,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) | None => {}
+            Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+            None => {}
             Some(other) => panic!("the restart's PUT ended {other:?}"),
         }
     };
     let restart = (Role::Restart, &cut);
-    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    let (exit, warm) = match by_margin {
+        true => tenure_by_margin(&plan, config.volume_bytes, restart, 1, script),
+        false => tenure(&plan, config.volume_bytes, restart, (1, true), script),
+    };
     assert_eq!((exit, warm), (Exit::Stopped, true));
     let last = |key: u64| {
         (
@@ -2313,10 +2355,20 @@ fn at_its_journals_bound(keys_max: u64) {
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
     assert!(taken, "the restarted tenure takes no PUT");
+    let record = cut.shard();
+    if !by_margin {
+        assert_eq!(refused, 0, "a PUT of the restarted tenure was refused");
+        let kept = (record.checkpoint, record.cut);
+        assert_eq!(kept, (stored.checkpoint, stored.cut));
+        let starts: Vec<_> = (record.ancestry.as_slice().iter())
+            .map(|suffix| suffix.start)
+            .collect();
+        assert_eq!(starts, vec![0, 16_387]);
+        return;
+    }
     // The restarted tenure's log opened behind a checkpoint of its own: the second slot, the first capture of
     // another session, of two units, the slot's first and one of the eight keys' entries, with the record's cut
     // at the region's end, where its suffix starts.
-    let record = cut.shard();
     let named = record.checkpoint.expect("the restart names a checkpoint");
     assert_ne!(
         Some(named.session),
@@ -2415,13 +2467,7 @@ fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular
             0 => Role::Fresh,
             _ => Role::Restart,
         };
-        tenure(
-            &plan,
-            config.volume_bytes,
-            (role, &volume),
-            (1, true),
-            script,
-        );
+        tenure_by_margin(&plan, config.volume_bytes, (role, &volume), 1, script);
         volume = cut.expect("the power was cut at the journal's bound");
     }
     let (mut fetch, mut read, mut served) = (None, 0_u32, [0_u32; 2]);
@@ -2438,7 +2484,7 @@ fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular
         }
     };
     let restart = (Role::Restart, &volume);
-    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    let (exit, warm) = tenure_by_margin(&plan, config.volume_bytes, restart, 1, script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
     let [first, second] = served;
     assert!(
@@ -3041,7 +3087,7 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
         assert_eq!(refused, 0, "the first tenure refused a PUT");
     };
     let fresh = (Role::Fresh, &volume);
-    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    tenure_by_margin(&plan, config.volume_bytes, fresh, 1, script);
     let cut = cut.expect("the first tenure stopped with its journal at rest");
     let stored = cut.shard();
     let first = stored.checkpoint.map(|named| named.session);
@@ -3088,6 +3134,7 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
     let stepping = Stepping {
         view_us: PERIOD_ROUNDS * ROUND_US,
         store_us: STORE_US,
+        margin_only: true,
         ..LAB
     };
     let restart = (Role::Restart, &cut);
@@ -4583,13 +4630,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
         } else {
             Role::Restart
         };
-        let (exit, _) = tenure(
-            &plan,
-            config.volume_bytes,
-            (role, &volume),
-            (1, true),
-            script,
-        );
+        let (exit, _) = tenure_by_margin(&plan, config.volume_bytes, (role, &volume), 1, script);
         assert_eq!(exit, Exit::Rerun(Rerun::Planned), "tenure {}", rolls.len());
         rolls.push((starts(), started_kind(), resumed));
         passes.push(volume.shard().checkpoint);

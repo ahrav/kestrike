@@ -628,7 +628,7 @@ fn tenure_or_cut(
             if let Some(flush_ns) = shape.flush_ns {
                 duties.bounds.limits.flush_ns = flush_ns;
             }
-            duties.period_only = shape.periodic;
+            (duties.period_only, duties.margin_only) = (shape.periodic, true);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
                 duties
                     .capture

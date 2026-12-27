@@ -11,8 +11,8 @@
 //! names the required standby, and
 //!
 //! - W1: the tenure's possibly named set settled to the record's checkpoint (the acknowledgment carries a floor);
-//! - W2: the record names the checkpoint of this drain's acknowledged Publish, or, for a restart or roll that skipped
-//!   the Publish, the receipt's checkpoint;
+//! - W2: the record names the checkpoint of this drain's acknowledged Publish, or
+//!   the receipt's checkpoint;
 //! - W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is
 //!   certified at that end, or, when the record holds no suffix at all, the record's cut is at that end. Every suffix
 //!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
@@ -320,6 +320,7 @@ pub struct Planned {
     retry: Option<Restart>,
     unopened: bool,
     confirming: bool,
+    standing: bool,
 }
 
 impl Planned {
@@ -380,7 +381,21 @@ impl Planned {
             retry: None,
             unopened: false,
             confirming: false,
+            standing: false,
         }
+    }
+
+    pub fn standing(self) -> Self {
+        Self {
+            standing: true,
+            ..self
+        }
+    }
+
+    fn takes_standing(&self) -> bool {
+        let requested = matches!(self.kind, ExitKind::Transfer { .. } | ExitKind::Restart);
+        let own = (self.received).is_some_and(|(named, _)| named.session == self.session);
+        self.standing && requested && own
     }
 
     pub fn state(&self) -> State {
@@ -443,6 +458,9 @@ impl Planned {
                 self.capturing = true;
                 match self.kind {
                     ExitKind::Roll { publish: false } => self.stop_mutations(),
+                    ExitKind::Transfer { .. } | ExitKind::Restart if self.takes_standing() => {
+                        self.stop_mutations()
+                    }
                     ExitKind::Transfer { .. }
                     | ExitKind::Restart
                     | ExitKind::Roll { publish: true } => Step::Capture,
@@ -596,7 +614,7 @@ impl Planned {
         }
         let expected = match (self.published, self.kind) {
             (Some(published), _) => Some(published),
-            (None, ExitKind::Transfer { .. }) => None,
+            (None, ExitKind::Transfer { .. }) => self.received.filter(|_| self.takes_standing()),
             (None, ExitKind::Restart | ExitKind::Roll { .. }) => self.received,
         };
         let Some((checkpoint, cut)) = expected else {

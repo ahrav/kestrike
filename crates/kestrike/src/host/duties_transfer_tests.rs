@@ -2537,9 +2537,10 @@ fn a_requested_restart_waits_for_the_pass_and_a_reconciled_read() {
             Some(false),
             "{label}: the machine started over a busy pass"
         );
-        assert!(
+        assert_eq!(
             over.no_slot > 0,
-            "{label}: the planned start found no free slot"
+            !pass,
+            "{label}: a planned start where no publication of the tenure stands"
         );
         assert!(over.left.drained, "{label}: the restart drained");
         assert_eq!(

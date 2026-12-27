@@ -6277,7 +6277,7 @@ impl<'c> Fleet<'c> {
             || self.config.planted(Plant::ListingWithheld);
         let plane =
             (!unlisted).then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
-        let duties = crate::host::Duties::new(
+        let mut duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
                 crate::failover::reconcile::StandbyGate::qualified(),
@@ -6288,6 +6288,7 @@ impl<'c> Fleet<'c> {
             bounds,
             periods,
         );
+        duties.margin_only = true;
         if self.plain.contains(&at) {
             return duties;
         }
