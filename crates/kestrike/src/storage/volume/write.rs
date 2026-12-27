@@ -35,6 +35,9 @@ use super::super::record::Crc32c;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 
+/// The write commands at the device from which on a joined run stays open for more segments.
+const HOLD_WRITES: u32 = 6;
+
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WriteSet {
@@ -480,7 +483,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if !self.open_runs.is_empty() {
                 self.armed.set(true);
                 let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-                self.flush_runs();
+                self.flush_open_runs(None);
                 withdrawal.returned();
                 self.armed.set(false);
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
@@ -753,21 +756,43 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.open_runs.is_empty() {
             return (0, false);
         }
-        self.flush_open_runs()
+        let kept = self.kept_open();
+        self.flush_open_runs(kept)
+    }
+
+    /// JOIN-HOLD: while [`HOLD_WRITES`] write commands stand at the device, a flush leaves the newest run open where it
+    /// holds less than `write_join` bytes, so the segments of later turns join it. A flush sends the run once it is
+    /// full or fewer commands stand at the device. A closed, lost or withheld volume keeps no run open.
+    fn kept_open(&self) -> Option<u32> {
+        let &index = self.open_runs.back()?;
+        let run = &self.runs[index as usize];
+        let sent = self.write_held.saturating_sub(self.open_runs.len() as u32);
+        let live = !self.lost
+            && !self.closed
+            && !self.table.recorded_loss()
+            && !self.storage.closed().load(Ordering::Relaxed)
+            && self.storage.readiness.state() == super::super::readiness::State::Live;
+        (live && run.state == RunState::Open && run.len < self.write_join && sent >= HOLD_WRITES)
+            .then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
     /// `flush_open_runs` stays out of line, so a poll with no open run builds no stack frame for the pass.
     #[inline(never)]
-    fn flush_open_runs(&mut self) -> (u32, bool) {
+    fn flush_open_runs(&mut self, kept: Option<u32>) -> (u32, bool) {
         let mut submitted = 0;
         for &index in &self.open_runs {
-            self.runs[index as usize].state = RunState::Sealed;
+            if kept != Some(index) {
+                self.runs[index as usize].state = RunState::Sealed;
+            }
         }
         if !self.scratch.is_empty() && !self.observe_recorded_loss() {
             return (submitted, false);
         }
         while let Some(&index) = self.open_runs.front() {
+            if kept == Some(index) {
+                break;
+            }
             let token = self.runs[index as usize].token;
             if let Some((ending, refusal)) = self.ending_before_submit(token) {
                 self.open_runs.pop_front();
