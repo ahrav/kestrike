@@ -2478,7 +2478,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"row": "Revision"}],
-   "equals": "77"},
+   "equals": "79"},
   {"case": "a_committed_bind_runbook_runs_step_1_s_second_block_again_behind_a_manifest_on_another_file_system",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}, {"after": "Manifest(\"file system\")`: the manifest stands on"}, {"before": "`Manifest(\"file\")`: the path names a symbolic link"}],
