@@ -170,6 +170,12 @@ the cache's own owner.
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
   refused.
+  The seeding start binds its instance on the volume record's first attach entry by one write of its own,
+  behind the seed. A start that ends between its seed and that write leaves the entry with no instance. A
+  later start makes the write ahead of its sequence where a start record of an earlier ordinal of its run
+  and cycle, `cell-gated.<ordinal>`, reads, it reads the fresh owner's role at generation 1, and the first
+  attach entry is its own host's and names no instance. A cycle's first start leaves the entry of a store
+  that stands as it finds it.
 - **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
   `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
   them, and exits 0. A fill that ends with another status prints no such line.
@@ -1677,6 +1683,36 @@ the same variables and the three of the kind's own entries:
 disk: these cases run on the two kinds of the table alone. `prepare` and `start` exit 2, ahead of any
 write, where `KESTRIKE_CELL_KIND` is unset, as `fill`, `reuse` and `check` do.
 
+**prepare.** For these two kinds `prepare` reads one word more:
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_ZONE` | the availability zone of the owner's host, as the instance metadata service names it: 1 to 63 lowercase letters, digits and `-` |
+
+An unset zone and a word outside that form exit 2 ahead of the owner lock, with no entry written. The case
+lays three files in the state directory, each of mode 0600 and of the directory's owner, in this order:
+`host.key`, 32 bytes of the system's entropy; `assignment`, signed with that key; and the host-local record
+`authority`. The assignment names the instance, the volume and the attachment of the three words, the zone,
+and the key incarnation of the record's pair, 1. Its issuer, shard, owner, partition and color hold the word
+`cell`: the cache's admission compares none of the five. For an `st1` volume the assignment states that the
+volume is kept at its instance's end, which the admission asks of a volume that one instance at a time
+attaches. The case reads no attachment for that statement: the cell sets the volume to outlast its instance
+ahead of the run. For a local NVMe disk the assignment states nothing of the volume's end, and the admission
+asks nothing.
+
+The three files stand under the record's rule. `prepare` writes them only where the local source reports
+`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. `authority` is
+the last of the three writes, so a run that ends between two writes leaves no `authority`: a `start` is
+refused `local`, and the next `prepare` writes all three, under a key it draws. A run that ends inside a
+write can leave that write's staging entry; the next `prepare` then exits 1 at that file, and `wipe` clears
+the entry, as behind every exit of 1. A key that the entropy source does not give exits 1 with no entry
+written.
+
+The line `AUTHORITY` carries two members more: `zone`, and `delete_on_termination`, which reads
+`false, stated and not read` for an `st1` volume and `unstated` for a local NVMe disk.
+
+On kind `ebs`, `prepare` lays the one record `authority` and reads no zone.
+
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
 `start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
@@ -1684,41 +1720,94 @@ One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart wher
 point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
+**A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block
+node anew, and the host's device manager holds that node open while it reads it. A `start` whose bind finds
+the node open exits 1 with `cell: bind: identity: in-use device=<node>`, ahead of the driver's move. The
+cell runs a `start` behind a `stop` once the device manager's event queue is empty (`udevadm settle`) and
+no process holds the node open.
+
 **The owner.** The shard record states the reach that the bound device's identity gives: the owner seeds
 it so in an empty store and refuses a carried record of another reach ahead of its sequence. A tenure
 whose mappings record does not read ends refused with the code `binding`, ahead of the store. The tenure
 runs the cache's single-reach sequences: it sends no reservation command, holds the hold record and the
 enrollment, and opens its serving window by an acknowledged read of the shard record, which each view
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
-supply rows S1 and S2. The owner opens the disk with the cell's shape: 4 read commands, no read-ahead,
-16,384-byte buffers, a table depth of 8 and one metadata command.
+supply rows S1 and S2.
 
-**The connect.** A start in the role `Fresh` takes its driver from the rig's own bind, with the rig's cap
-and the writes record around it: `admit_fresh` and `connect_single_fresh` take the host key and a signed
-assignment, which a cell lacks. A start in the role `Restart` attaches through the cache: the bind that
-its connector hands the rig's start calls `SpdkDisk::attach_single_restart` with the local record that the
-owner holds, the reach of the shard record as the incarnation read it and the mapped entry, and the
-connector words the comparison with `Compared::assumed()`, since the attach inside that bind made it and
-adds, over the rig's bind, `restart_authority` over the local record, the comparison of the mappings'
-entry with the handed one, the entry's reach against the shard record's, the supply check of the kind,
-and the authority that keeps the medium closed until the sequence's gate pass. A refused attach ends the
-open refused, with the attach's refusal as its reason.
+**The shape.** The owner opens the disk with the attach shape that the cache expects of the kind. On a
+thread that holds the kind's label, the start's check ahead of its launch and the owner's tenure both take
+that shape for the rig's shape record:
+
+| Kind | Read operations | Read commands | Read-ahead | Buffer bytes | Table depth | Metadata commands | Write join |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `nvme` | 8 | 16 | 1 | 131,072 | 24 | 1 | 0 |
+| `hdd` | 8 | 8 | 0 | 262,144 | 16 | 1 | 0 |
+
+The arena's pools, the storage, the table's depth and the endpoint follow the record. The layout reads no
+member of the shape, so a hold is armed by the regions that the same workload gives under the cell's
+default shape. On kind `ebs` no thread holds a label, and the shape stays the cell's: 4 read commands, no
+read-ahead, 16,384-byte buffers, a table depth of 8 and one metadata command.
+
+**The connect.** On these two kinds the owner admits and connects through the cache. Its incarnation takes
+the locked mappings entry with `admit_fresh` as the fresh sequence's admission step. Ahead of the sequence's
+bump that step reads `host.key`, `assignment`, the mappings and the local record from the locked state
+directory, and asks the instance metadata service for the instance and the zone. An assignment of another
+instance, volume or zone, a missing `host.key` or `assignment`, and a record of another binding or key
+incarnation end the start with no bump and no device command: the open record reads refused
+`Exit::Rerun Unactivated`, and the owner's unit states the admission's refusal in a line
+`measure: admission:`, as `Authority(Volume)` for an assignment of another volume and
+`Authority(Assignment(Length))` for a missing one.
+
+A start in the role `Fresh` hands the admission that the fencer kept to `connect_single_fresh`. A start in
+the role `Restart` hands the local record, the reach of the shard record as the incarnation read it and the
+entry that the fencer was built from to `connect_single_restart`; it reads neither `host.key` nor
+`assignment`. The rig registers its arena and hands the connect the registration unmapped, and the connect
+maps and verifies it and enables the reservation commands. The registration goes into the rig ahead of any
+stop, and the driver stands under the rig's cap and the writes record. The connector answers the fencer
+with the comparison that the cache's connect returned.
+
+A refused attach that leaves no controller attached ends the open refused with the attach's refusal as its
+code and its reason: the rig unregisters the arena, and the start does not read `rig-unstopped`. A driver
+that comes back unready is stopped by the rig's stop, and the open reads `controller` or the name of the
+readiness step that failed.
+
+A connect that leaves a controller attached parks its thread inside the cache's connect and does not
+return. The owner then writes no open record. The start waits `KESTRIKE_CELL_LIMIT_S`, seconds of
+`CLOCK_MONOTONIC` that it counts from its launch of the owner's unit, ends as a failed start and stops the
+unit. With no IOMMU the device stays bound under the stop mark of its boot, as behind a `kill` on such a
+host; with one, the start releases it behind the unit's end.
+
+**The shape's check.** The rig keeps the fixture gate, which the test build alone compiles, and runs the
+cache's public check itself: behind either connect it calls `AttachShape::admit_granted` over the tenure's
+storage, the arena and the table's depth. A refusal stops the driver through the rig's stop and ends the
+open refused as `attach-shape`, with the refusal as its reason: `Departs { member: ReadOps, held: 4, shape: 8 }`
+for a rig that kept the cell's default shape.
 
 On both roles the tenure matches the local record with the locked mappings in its preflight, by instance
-and volume, and its connector compares the locked entry with the one the fencer kept. What a start skips
-against the cache is therefore this. A fresh start skips `admit_fresh`'s read of the signed assignment,
-the comparison inside `connect_single_fresh` and the authority that the fresh attach installs. A restart
-skips two steps that `connect_single_restart` runs around its attach: its hold of the registration over a
-partial attach, and its read of the controller's readiness ahead of the readiness steps. Behind a partial
-attach the rig's start tries to unregister and leaves the rig marked unstopped. The sequence's own wait
-reads the readiness later.
+and volume, and its connector compares the locked entry with the one the fencer kept. What the rig still
+plays in the cache's place on these kinds is the attachment listing, the gate, which is the fixture's, and
+the store, which is the soak store of the state directory.
 
-The record of a start, `cell-gated.<ordinal>`, states under `played` what the harness played in the
-cache's place. A restart whose driver came from the rig's own bind adds `restart-attach` there, at the
-write behind its accepted open. So a restart whose open was accepted and whose record states
-`attachment-listing` alone attached through the cache. The record of a restart whose open was refused, or
-whose owner ended ahead of that write, states nothing of the attach. A record written ahead of this word
-states none either: its restart took the rig's bind.
+**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its twelve members and
+states under `played` what the harness played in the cache's place. An adapter whose restart took its
+driver from the rig's own bind adds `restart-attach` there, at the write behind its accepted open. On a
+device the restart connects through the cache, so the record of a restart whose open was accepted states
+`attachment-listing` alone. The record of a restart whose open was refused, or whose owner ended ahead of
+that write, states nothing of the attach. A record written ahead of this word states none either: its
+restart took the rig's bind.
+
+Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
+and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the
+serial of the mapped entry, the seven members of the shape under `shape`, `"sizing":"carried"`, which says
+that the rig's own sizing carried that shape ahead of the bind, and `log_blocks`: the delta blocks of the
+layout that the owner sizes, the prefix's units less the root area, the activation record and the
+checkpoint slots.
+
+**The points on `hdd`.** The kind's buffer holds 262,144 bytes and the largest class of
+`verification/measurement/targets/workload-hdd.json` 241,011, so each fill is one write command that
+carries its header. No fill takes a second command, and `header-write` and `header-landed` hold at no
+write: a cycle of kind `hdd` runs the other eight points. On `nvme`, whose buffer holds 131,072 bytes, a
+fill of that class takes two commands, and all ten points hold.
 
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
