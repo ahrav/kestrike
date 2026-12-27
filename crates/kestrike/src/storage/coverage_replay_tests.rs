@@ -164,13 +164,15 @@ const STEP: &str = "  action step = any {
   }
 ";
 /// The model's definitions that [`Replay::tenured`] transcribes, since no variable of a state holds them: the pairs
-/// that a coverage covers, and the guard of a `fill`. No trace takes a `fill` that the guard disables, so a model
-/// with another guard gives these traces as well.
-const TRANSCRIBED: [&str; 4] = [
+/// that a coverage covers, and the guard of a `fill` with the two branches behind it. No trace takes a `fill` that the
+/// guard disables, so a model with another guard gives these traces as well.
+const TRANSCRIBED: [&str; 6] = [
     "  pure def covered(c: Cov, k: int, v: int): bool = c.entries.contains((k, v)) or c.sat.contains(pageOf(k))\n",
     "  def live(t: int): bool = tenures.contains(t) and not(withdrawn.contains(t))\n",
     "    val ready = fenced.get(t) == PAGES\n",
     "      live(t), ready, not(resident.contains((t, k, v))), not(refused.contains((t, k, v))), tick,\n",
+    "      if (covered(cov.get(t), k, v)) all { refused' = refused.union(Set((t, k, v))), resident' = resident }\n",
+    "      else all { resident' = resident.union(Set((t, k, v))), refused' = refused },\n",
 ];
 /// A trace, its states, the component of one difference between the model and the client that shows there, and the pair
 /// that the model's set holds beside the client's.
