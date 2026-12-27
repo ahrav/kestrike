@@ -469,11 +469,23 @@ fn a_qualified_write_lands_whole_or_not_at_all() {
 }
 
 /// A landed status on a write the profile qualifies moves every byte of the write, no byte past it, and posts its
-/// own status, in either status form: the error the landing rule allows over all new bytes.
+/// own status, in either status form: the error the landing rule allows over all new bytes. A kernel count below
+/// the write's length, which classifies as short and not as failed, lands and posts the same way.
 #[test]
 fn a_landed_status_leaves_a_qualified_write_all_new_and_posts_its_failure() {
-    for status in [DeviceStatus::Nvme(0x0004), DeviceStatus::Kernel(-libc::EIO)] {
-        assert_eq!(status.classify(UNIT), Classification::Failed, "{status:?}");
+    let short = DeviceStatus::Kernel(UNIT as i32 / 4);
+    assert_eq!(
+        short.classify(UNIT),
+        Classification::Short {
+            transferred: UNIT / 4
+        }
+    );
+    for status in [
+        DeviceStatus::Nvme(0x0004),
+        DeviceStatus::Kernel(-libc::EIO),
+        short,
+    ] {
+        assert_ne!(status.classify(UNIT), Classification::Success, "{status:?}");
         let arena = arena();
         let (mut disk, control) = attached(&media(CAPACITY), ebs_facts(EBS));
         let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();

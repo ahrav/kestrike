@@ -608,6 +608,12 @@ fn observed_report(op: Operation, fault: Option<Fault>) -> (Option<DeviceStatus>
     };
     let faithful =
         control.host(0, TWO_MIB) == host && control.device(0, CAPACITY as usize) == media;
+    if let Some(Fault::LandedStatus(_)) = fault {
+        assert!(
+            faithful,
+            "{op:?} {fault:?}: a landed status leaves the bytes an ordinary execution leaves"
+        );
+    }
     stop(&mut disk, &control);
     drop(buffer);
     assert!(arena.release().is_ok());
@@ -674,6 +680,9 @@ fn every_fault_kind_reports_as_tagged() {
                     DeviceStatus::Nvme(_) => StatusForm::Nvme,
                 };
                 status_tags.push((form, observed));
+            }
+            if let Fault::LandedStatus(status) = fault {
+                assert_eq!(delivered, Some(status), "{op:?} {fault:?}");
             }
         }
     }
