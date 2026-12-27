@@ -8,7 +8,9 @@
 //! reader that drains its error stream the native lines that call
 //! produced. A count of dropped lines rides with the next line through the
 //! one slot a slow reader frees, or goes out by itself at the next wait
-//! for the queue.
+//! for the queue, also where the queue is full as that wait begins. A
+//! count, and an echo's first line, start a line where the entry ahead of
+//! them ended none.
 //!
 //! Each case but the one over a queue of its own runs its body in a fresh
 //! child of the test executable:
@@ -413,6 +415,39 @@ fn a_burst_s_count_goes_out_at_the_next_wait_for_the_queue_with_no_line_behind_i
     });
 }
 
+const FULL_AT_THE_WAIT: &str = "native::log_tests::a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_frees_a_slot";
+
+/// The wait for the queue offers a standing count until the queue takes
+/// it. One echo passes the queue's bound on the unread error stream, and
+/// the wait begins with the queue still full, so its first offer of the
+/// count is refused. The reader starts [`UNREAD`] into the wait. What it
+/// then gets is every line the queue took, in order, and the count's line
+/// behind them, which with the lines accounts for every line offered.
+///
+/// The case rejects a wait that offers the count once, as it begins: the
+/// reader then gets the taken lines and no count, and the wait returns
+/// with its tally settled.
+#[test]
+fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_frees_a_slot() {
+    crate::exact_child::run(FULL_AT_THE_WAIT, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let full = error.filled_behind(2);
+        let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
+        super::env::echo(&burst);
+        error.restored();
+        let wait = std::thread::spawn(super::log::written);
+        std::thread::sleep(UNREAD);
+        let text = error.read_until_quiet(full);
+        wait.join().expect("the wait returns");
+        let (at, dropped) = accounted(&text);
+        assert_eq!(at, OFFERED, "every line offered is written or counted");
+        assert!(dropped > 0, "premise: the burst passed the queue's bound");
+        let count = format!("kestrike: dropped {dropped} native log lines\n");
+        assert!(text.ends_with(&count), "the count stands last");
+    });
+}
+
 /// A sink that reports each line it is given and holds the line's write
 /// until the case admits it: a reader that takes one line at a time.
 struct Gated {
@@ -475,6 +510,67 @@ fn a_count_rides_with_the_next_line_through_the_one_slot_a_slow_reader_frees() {
     taken();
     assert_eq!(held(), "f\n");
     taken();
+}
+
+/// A count starts a line. A line reaches a queue of one slot in two parts:
+/// the writer holds `a`, the slot takes the first part, which ends no
+/// line, and the last part, which holds the line feed, is refused and
+/// counted. The reader takes `a`, so the slot stands free, and `e` goes
+/// into it with the count ahead of it. The writer's next write behind the
+/// first part is a line feed, then the count on a line of its own, then
+/// `e`.
+///
+/// The case rejects a queue that keeps nothing of how the last entry it
+/// took ended: its count stands on the first part's line, where a reader
+/// that looks for the count at a line's start does not find it.
+#[test]
+fn a_count_behind_the_first_part_of_a_line_starts_a_line_of_its_own() {
+    let (given, lines) = mpsc::channel();
+    let (admit, admitted) = mpsc::channel();
+    let sink = Gated { given, admitted };
+    let writer = Handoff::over(sink, "kestrike-log-case", 1, LINE_BYTES);
+    let queue = Queue::over(writer.expect("the queue's thread starts"));
+    let held = || {
+        lines
+            .recv_timeout(ARRIVAL)
+            .expect("the writer holds a line")
+    };
+    let taken = || admit.send(()).expect("the writer lives");
+    queue.offer(b"a\n");
+    assert_eq!(held(), "a\n");
+    queue.offer(b"first part,");
+    queue.offer(b" last part\n");
+    taken();
+    assert_eq!(held(), "first part,");
+    queue.offer(b"e\n");
+    taken();
+    assert_eq!(held(), "\nkestrike: dropped 1 native log lines\ne\n");
+    taken();
+}
+
+const BEHIND_A_PART: &str = "native::log_tests::an_echo_behind_an_unfinished_line_on_the_destination_s_stream_starts_a_line";
+
+/// An echo's first line starts a line on the destination's stream as it
+/// does on the shim's. Another writer leaves `partial` on the stream with
+/// no line feed, and the echo of one line follows. The reader gets the two
+/// on two lines.
+///
+/// The case rejects an echo that asks the stream for pending output alone:
+/// the destination's stream buffers nothing, so it never has any, and the
+/// echo's line is joined to the other writer's.
+#[test]
+fn an_echo_behind_an_unfinished_line_on_the_destination_s_stream_starts_a_line() {
+    crate::exact_child::run(BEHIND_A_PART, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let stream = super::log::stream().expect("premise: the start built the destination");
+        // SAFETY: the destination's stream stays open, and the text is NUL-terminated.
+        unsafe { libc::fputs(c"partial".as_ptr(), stream.cast()) };
+        super::env::echo("first\n");
+        error.restored();
+        let text = error.read_behind(2 * REFUSED.len(), |text| text.ends_with("first\n"));
+        assert_eq!(text, "partial\nfirst\n");
+    });
 }
 
 const SPDK: &str =

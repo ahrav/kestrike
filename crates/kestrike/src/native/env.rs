@@ -528,13 +528,13 @@ thread_local! {
 }
 
 /// `Locked` owns a C stream's lock and releases it on drop, including during an unwind.
-struct Locked(*mut libc::FILE);
+pub(super) struct Locked(*mut libc::FILE);
 
 impl Locked {
     /// # Safety
     ///
     /// `stream` is an open C stream and stays open until the guard drops.
-    unsafe fn new(stream: *mut libc::FILE) -> Self {
+    pub(super) unsafe fn new(stream: *mut libc::FILE) -> Self {
         // SAFETY: the caller keeps `stream` open.
         unsafe { flockfile(stream) };
         Self(stream)
@@ -557,8 +557,8 @@ pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<It
     // SAFETY: The caller keeps the writable, byte-oriented `stream` open through this call, which covers the guard's drop. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
         let _locked = Locked::new(stream);
-        // The added newline separates pending output from the echo's first line.
-        if __fpending(stream) != 0 {
+        // The added newline separates another writer's unfinished line from the echo's first line: output pending in a stream that buffers, and on the native log's destination, whose stream buffers nothing, the last entry its queue took.
+        if __fpending(stream) != 0 || super::log::unfinished(stream) {
             libc::fputc(libc::c_int::from(b'\n'), stream);
         }
         for line in lines {
