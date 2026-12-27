@@ -496,16 +496,6 @@ pub(super) fn answer(mut out: &mut dyn Write, line: &Text) -> io::Result<()> {
     out.flush()
 }
 
-pub(super) fn write_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {
-    let mut bytes = match line.to_os() {
-        Some(os) => std::os::unix::ffi::OsStringExt::into_vec(os),
-        None => line.repr().into_bytes(),
-    };
-    bytes.push(b'\n');
-    out.write_all(&bytes)?;
-    out.flush()
-}
-
 /// `relative` reads the `Component::Normal` names of both paths and writes `..` for each name of
 /// `start` behind their common prefix, then the names of `path` behind it; equal names give `.`.
 pub(super) fn relative(path: &Path, start: &Path) -> PathBuf {

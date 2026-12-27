@@ -18,8 +18,10 @@
 //! for a role lasts until the role has exited and its pipe has ended: a role ends at its own
 //! deadlines, and its pipe ends once every process that inherited it has closed it.
 //!
-//! The `rejected input: ` line of a check ahead of the first role and each role's `unrun` line go
-//! out through [`answer`], so each is one line whatever a name or a path in it holds.
+//! Each line the sweep writes of its own goes out through [`answer`], so it is one line whatever a
+//! name or a path in it holds. The report of an ended role is no such line: [`write_report`]
+//! writes `- <label> (episode <episode>): ` and the role's output as it stands, several lines
+//! where the role wrote several.
 //!
 //! The caller supplies directories whose owners it trusts. The sweep makes the custody directory
 //! with its missing parents, opens `fis.lock` and the markers in it, reads each role's environment
@@ -39,7 +41,7 @@ use super::entry::{RoleHost, cases, object, readiness_wait, written};
 use super::environment::assignments;
 use super::lane::seconds_of;
 use super::options::{local_episode, option, seconds as seconds_given};
-use super::role::{CREDITED, REJECTED, answer, write_line};
+use super::role::{CREDITED, REJECTED, answer};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
 use crate::fis_controller::SystemError;
@@ -551,6 +553,20 @@ fn unnamed(what: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what)
 }
 
+/// `write_report` writes the report of an ended role, `line`, as it stands, with a line feed
+/// behind it, and flushes `out`: several lines where the role's output holds several, since no
+/// character of the report is escaped. A report that [`Text::to_os`] cannot encode is written as
+/// its [`Text::repr`].
+fn write_report(out: &mut dyn Write, line: &Text) -> io::Result<()> {
+    let mut bytes = match line.to_os() {
+        Some(os) => os.into_vec(),
+        None => line.repr().into_bytes(),
+    };
+    bytes.push(b'\n');
+    out.write_all(&bytes)?;
+    out.flush()
+}
+
 impl Sweep<'_> {
     /// The words that start `role`: `run`, then the profile, the role, the manifest, the platform
     /// row, the artifacts directory, the Cargo program, the episode, the observer directory and the
@@ -711,7 +727,7 @@ impl Sweep<'_> {
             self.host.boot,
         );
         if let Some(line) = unwritten {
-            let _ = write_line(out, &line);
+            let _ = answer(out, &line);
         }
     }
 
@@ -743,7 +759,7 @@ impl Sweep<'_> {
             "): ",
             output.strip()
         );
-        write_line(out, &line)?;
+        write_report(out, &line)?;
         let Exit::Ended(status) = role.exit else {
             unreachable!("a reported role has ended")
         };
@@ -754,7 +770,7 @@ impl Sweep<'_> {
                 -code,
                 " and its case's process group may still run"
             );
-            write_line(out, &text!("- ", &role.label, ": custody ", &custody))?;
+            answer(out, &text!("- ", &role.label, ": custody ", &custody))?;
             self.mark(plan, role, &custody, out);
             code = i32::from(hl::HELD);
         }
@@ -835,7 +851,7 @@ impl Sweep<'_> {
                     "): ",
                     output.strip()
                 );
-                let _ = write_line(out, &line);
+                let _ = write_report(out, &line);
             }
             let code = exit_code(status);
             if code < 0 {
@@ -847,7 +863,7 @@ impl Sweep<'_> {
             }
         }
         if held.is_empty() {
-            write_line(out, &text!("rejected input: ", reason))?;
+            answer(out, &text!("rejected input: ", reason))?;
             return Ok(REJECTED);
         }
         let line = text!(
@@ -857,7 +873,7 @@ impl Sweep<'_> {
             repr(&Value::Array(held)),
             "; contain the groups before releasing their memory"
         );
-        let _ = write_line(out, &line);
+        let _ = answer(out, &line);
         Ok(hl::HELD)
     }
 
@@ -866,7 +882,7 @@ impl Sweep<'_> {
     /// `self.failed`'s result. After all groups complete, the sweep returns 4 when custody is held
     /// or a kill was sent, else 5 when a signal is recorded, else the largest exit of its roles.
     fn swept(&self, plan: &Admitted, out: &mut dyn Write) -> io::Result<u8> {
-        write_line(out, &Text::from(OPERATORS_BIND))?;
+        answer(out, &Text::from(OPERATORS_BIND))?;
         let mut groups: Vec<Vec<&Profile>> = Vec::new();
         for profile in &plan.profiles {
             match groups.last_mut() {
@@ -892,11 +908,11 @@ impl Sweep<'_> {
         }
         if progress.killed {
             let line = "- the killed owner's host awaits the deployment owner's containment";
-            write_line(out, &Text::from(line))?;
+            answer(out, &Text::from(line))?;
         }
         let line = "- a profile credits only through `judge` over every role's receipt; a sweep \
                     credits none";
-        write_line(out, &Text::from(line))?;
+        answer(out, &Text::from(line))?;
         Ok(if progress.worst == hl::HELD || progress.killed {
             hl::HELD
         } else if self.interrupt.recorded().is_some() {
@@ -932,7 +948,7 @@ impl Sweep<'_> {
                 Ok(REJECTED)
             }
             Refusal::Held(line) => {
-                write_line(out, &line)?;
+                answer(out, &line)?;
                 Ok(hl::HELD)
             }
         }

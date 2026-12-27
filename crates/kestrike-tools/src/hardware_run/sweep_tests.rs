@@ -830,6 +830,51 @@ fn a_role_whose_name_holds_a_line_feed_leaves_its_unrun_line_whole() {
     assert_eq!((code.unwrap(), place.shown(&text, &[])), (0, lines));
 }
 
+/// A row over the committed manifest whose custody directory is [`RAW`] under the place's root,
+/// with `laid`, the JSON text of one more member, which names what the place holds in it.
+fn raw_custody(laid: &str) -> Value {
+    let custody = json::text(&Value::String(format!("{{root}}/{RAW}").into()));
+    let row = format!(
+        r#"{{"args": ["--manifest", "{{root}}/manifest", "--custody", {custody}, "--artifacts",
+            "{{root}}/artifacts", "--platform", "x86_64-nitro-ebs"],
+            "env": {{"KESTRIKE_HARDWARE_ROLES": "spdk-volume/owner"}}, {laid}}}"#
+    );
+    parsed(&row)
+}
+
+/// The line of a reserved host is one line whatever the custody directory's name holds: the line
+/// names the reservation's file under that directory as the sweep was given it.
+#[test]
+fn a_custody_path_that_holds_a_line_feed_leaves_the_reserved_host_s_line_whole() {
+    let place = Place::new();
+    let name = json::text(&Value::String(RAW.into()));
+    let row = raw_custody(&format!(r#""dirs": [{name}]"#));
+    place.lay(&row);
+    let _held = reserve_host(&place.at(RAW)).unwrap().unwrap();
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let line = format!(
+        "another sweep or FIS controller holds this host through {{root}}/{ESCAPED}/fis.lock\n"
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (4, line));
+}
+
+/// The line of a host that a marker holds is one line whatever the custody directory's name
+/// holds. The line names the directory twice: in the marker's text, which is a `repr` and writes
+/// U+00A0 as `\xa0`, and behind it as the sweep was given it.
+#[test]
+fn a_custody_path_that_holds_a_line_feed_leaves_the_held_marker_s_line_whole() {
+    let place = Place::new();
+    let marker = json::text(&Value::String(format!("{RAW}/x.json").into()));
+    let row = raw_custody(&format!(r#""files": {{{marker}: "not json"}}"#));
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let line = format!(
+        "custody held on this host: ['{{root}}/a\\r\\nb\\u2028c\\xa0d/x.json (unreadable)']; contain \
+         the groups and remove their markers under {{root}}/{ESCAPED} before any role runs here\n"
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (4, line));
+}
+
 #[test]
 fn a_sweep_with_no_named_episode_names_one_for_its_process_and_the_wall_clock() {
     let place = Place::new();
@@ -865,6 +910,30 @@ fn a_start_that_fails_refuses_the_sweep_and_names_its_group() {
     );
     assert_eq!((code.unwrap(), place.shown(&text, &[])), (2, lines));
     assert_eq!(place.started(&[]), []);
+}
+
+/// The refusal of a group whose start failed is one line whatever its profiles' names hold: the
+/// group is the profile `clockbound-host`, whose role's start fails, and its copy under [`RAW`],
+/// and the refusal names both.
+#[test]
+fn a_start_that_fails_names_a_profile_whose_name_holds_a_line_feed_on_one_line() {
+    let place = Place::new();
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "clockbound-host/host", "KESTRIKE_EPISODE": "e1"}"#,
+        r#"["clockbound-host"]"#,
+        r#"{"clockbound-host/host": {"says": "never\n"}}"#,
+    );
+    let copy = json::text(field(field(&manifest(&row), "profiles"), "clockbound-host"));
+    let row = with_raw_profile(row, &copy);
+    place.lay(&row);
+    let absent = [place.at("absent").into_os_string()];
+    let (code, text) = place.swept(&row, &absent, place.heard(None));
+    let lines = format!(
+        "{}rejected input: profile clockbound-host, {ESCAPED} {FAILED} ([Errno 2] No such file or \
+         directory); its 0 started roles were stopped and collected\n",
+        bind()
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (2, lines));
 }
 
 /// The write of the owner's line fails while the client still runs. `client` is the client's
