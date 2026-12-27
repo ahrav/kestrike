@@ -90,6 +90,7 @@
     "a run that finds the controller with no namespace listed ends at `identity: namespaces count=0`",
     "Behind each of these four refusals the run made no driver write and no count, and the record of the earlier boot stands.",
     "A network interface that is attached late is among them: its run ends at `Eni(NotFound)`, and the unit ends `failed` at that run.",
+    "A volume that is attached while a run makes its check can end that run at `unverifiable what=loops` or at `in-use device=<name>`, and the unit ends `failed` at that run.",
     "A file that names a volume which is never attached ends each run at `identity: not-found`, so the unit runs its four starts and ends `failed`.",
     "Every other refusal of a bind exits 1, one that an operator has to rule on among them, and the unit makes no further start behind it.",
     "So write no `\"`, no `'` and no backslash into a value, no space into a path of `KESTRIKE_BIND_OPTIONS`, and no comment behind a value",
