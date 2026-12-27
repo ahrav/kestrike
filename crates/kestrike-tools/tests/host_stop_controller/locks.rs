@@ -18,7 +18,7 @@ use super::{CHILD, COPY, Case, child, listing, started_again};
 use crate::host_stop_support::free_lock;
 
 const LEFT: &str = " is left as it stands, since this run never held its lock: remove it before \
-                    another run, once no run, restore or seal holds it\n";
+                    another run, once no run, watch, restore or seal holds it\n";
 
 fn fail_the_evidence_sync(case: &Case) {
     let evidence = case.evidence.clone();
@@ -95,7 +95,8 @@ fn a_run_removes_injection_only_where_it_took_its_lock_and_leaves_another_holder
         if arm == "held" {
             let line = format!(
                 "host-stop-controller: refused: OSError: [Errno 5] Input/output error before \
-                 roles.json stood; {shown} is removed; nothing written\n"
+                 roles.json stood; {shown} is removed{}\n",
+                super::spent_clause(&case)
             );
             assert_eq!(stderr, line, "{arm}");
             assert_eq!(removed.get(), 1, "{arm}");
@@ -104,7 +105,7 @@ fn a_run_removes_injection_only_where_it_took_its_lock_and_leaves_another_holder
         }
         let failed = match arm {
             "taken" => format!(
-                "Refusal: {shown} is held by a run, restore or seal that has not ended: Resource \
+                "Refusal: {shown} is held by a run, watch, restore or seal that has not ended: Resource \
                  temporarily unavailable"
             ),
             "unopened" => format!("Refusal: {shown} cannot be opened: Too many open files"),
@@ -210,7 +211,8 @@ fn a_run_that_holds_the_lock_keeps_it_through_the_removal_and_the_sync() {
     }));
     assert_eq!(case.run(), 2, "{}", case.output());
     assert!(
-        case.stderr().ends_with("is removed; nothing written\n"),
+        case.stderr()
+            .ends_with(&format!("is removed{}\n", super::spent_clause(&case))),
         "{}",
         case.stderr()
     );
@@ -251,8 +253,9 @@ fn a_panic_in_the_removal_or_its_sync_names_injection_as_possibly_standing() {
         let line = format!(
             "host-stop-controller: refused: OSError: [Errno 28] No space left on device before \
              roles.json stood; {} may stand, since its removal failed or is unsynced (panic: a \
-             planted removal fault): remove it before another run\n",
-            injection.display()
+             planted removal fault): remove it before another run{}\n",
+            injection.display(),
+            super::spent_clause(&case)
         );
         assert_eq!(case.stderr(), line, "{arm}");
         assert_eq!(case.stdout(), "", "{arm}");
@@ -310,7 +313,7 @@ fn lock_refusal(injection: &Path, arm: &str) -> String {
              Input/output error"
         }
         _ => {
-            "is held by a run, restore or seal that has not ended: Resource temporarily unavailable"
+            "is held by a run, watch, restore or seal that has not ended: Resource temporarily unavailable"
         }
     };
     format!(

@@ -166,7 +166,9 @@ fn a_displaced_volume_s_retirement_takes_its_write_ahead_of_a_settling_read_due_
         if flipped(&cell, &before[0]) {
             break;
         }
-        fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
         cell.tick();
     }
     assert!(flipped(&cell, &before[0]));
@@ -393,7 +395,9 @@ fn a_displaced_retirement_and_a_settling_read_that_both_fail_take_the_tick_s_wri
         if flipped(&cell, &before[0]) {
             break;
         }
-        fail_next_write_to(&cell, key, Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, key, Some(Key::Shard(shard(1))));
+        }
         cell.tick();
     }
     assert!(flipped(&cell, &before[0]));

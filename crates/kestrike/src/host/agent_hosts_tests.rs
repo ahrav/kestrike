@@ -1,7 +1,7 @@
 //! The simulation runs one [`Agent`] per host on a simulated network.
 
 use super::HostGate;
-use super::agent::tests::{keys, record, reporting};
+use super::agent::tests::{directory, keys, record, reporting};
 use super::agent::{Agent, HostSample, Inputs, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
@@ -15,6 +15,7 @@ use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
 use crate::failover::sim::host;
 use crate::failover::withhold::{W_US, Withhold};
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::seeded::SplitMix64;
 
@@ -60,6 +61,14 @@ pub(crate) struct Process {
     work: u64,
     /// The network time of the first turn whose [`Withhold::withholds`] held.
     pub(crate) withheld_at: Option<u64>,
+    /// The process becomes eligible for a shard-record read when the host's local clock reaches `read_due`.
+    read_due: u64,
+    /// The network time of the last turn whose [`Withhold::withholds`] held.
+    pub(crate) withheld_last: Option<u64>,
+    /// The network time of the first turn after `withheld_at` whose [`Withhold::withholds`] was false.
+    pub(crate) served_again_at: Option<u64>,
+    /// The greatest age, at a turn whose [`Withhold::withholds`] held, of the withhold's peer read time.
+    pub(crate) oldest_peer_read_us: u64,
 }
 
 impl Process {
@@ -73,6 +82,10 @@ impl Process {
             withhold: Withhold::default(),
             work: 0,
             withheld_at: None,
+            read_due: 0,
+            withheld_last: None,
+            served_again_at: None,
+            oldest_peer_read_us: 0,
         }
     }
 
@@ -151,25 +164,25 @@ pub(crate) struct Hosts {
     pub(crate) now: u64,
     pub(crate) nodes: Vec<Node>,
     pub(crate) records: Vec<ShardRecord>,
-    placement: Vec<(Host, Partition)>,
+    directory: Directory<HostProjection>,
     pub(crate) delivery_delays: Box<dyn FnMut(Sent) -> Vec<u64>>,
     pub(crate) cut_from_every_peer: Vec<(usize, std::ops::Range<u64>)>,
     pub(crate) witnesses: Vec<Witness>,
     pub(crate) first_deliveries: Vec<Taken>,
     pub(crate) reads_dated_late: Vec<(u64, usize)>,
+    /// When a process reaches `read_due`, its next read eligibility begins `view_us` after the host's local `now`.
+    /// [`Hosts::new`] sets `view_us` to `Q`, one turn.
+    pub(crate) view_us: u64,
 }
 
-fn agent_of(own: Host, boots: u8, peers: &[Host]) -> Agent {
+fn agent_of(own: Host, boots: u8) -> Agent {
     let mut boot = [0x40 | own.get() as u8; 16];
     boot[0] = boots;
-    let peers: Vec<Host> = (peers.iter().copied())
-        .filter(|peer| *peer != own)
-        .collect();
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, u64::from(boots) * 1_000),
         watch_bounds(),
-        keys(own, &peers),
+        keys(own),
         reporting(own, 3 * H),
     )
     .unwrap()
@@ -184,7 +197,7 @@ impl Hosts {
         let nodes = (peers.iter().enumerate())
             .map(|(at, &own)| Node {
                 host: own,
-                agent: agent_of(own, 1, &peers),
+                agent: agent_of(own, 1),
                 boots: 1,
                 clock_skew: at as u64 * 7 * H,
                 reads_store: true,
@@ -204,12 +217,13 @@ impl Hosts {
             now: 0,
             nodes,
             records,
-            placement,
+            directory: directory(1, &placement),
             delivery_delays: Box::new(|_| vec![0]),
             cut_from_every_peer: Vec::new(),
             witnesses: Vec::new(),
             first_deliveries: Vec::new(),
             reads_dated_late: Vec::new(),
+            view_us: Q,
         }
     }
 
@@ -255,6 +269,7 @@ impl Hosts {
     }
 
     fn turn(&mut self, at: usize, network: u64) {
+        let view_us = self.view_us;
         let node = &mut self.nodes[at];
         if node.stopped {
             node.inbox.clear();
@@ -275,6 +290,10 @@ impl Hosts {
         }
         for process in &mut node.processes {
             process.work += 1;
+            if now < process.read_due {
+                continue;
+            }
+            process.read_due = now + view_us;
             match (process.tenure, node.reads_store) {
                 (None, _) => {}
                 (Some(_), true) => {
@@ -317,7 +336,7 @@ impl Hosts {
         }
         let sync = node.reads_store.then_some(Synced {
             records: &self.records,
-            placement: &self.placement,
+            directory: &self.directory,
         });
         let inputs = Inputs {
             statuses: &statuses,
@@ -347,8 +366,14 @@ impl Hosts {
             }
         }
         for process in &mut node.processes {
-            if process.withheld_at.is_none() && process.withhold.withholds(now) {
-                process.withheld_at = Some(network);
+            if process.withhold.withholds(now) {
+                process.withheld_at.get_or_insert(network);
+                process.withheld_last = Some(network);
+                let read_at = process.withhold.peer_read_at();
+                let age = read_at.map_or(0, |at| now.saturating_sub(at));
+                process.oldest_peer_read_us = process.oldest_peer_read_us.max(age);
+            } else if process.withheld_at.is_some() {
+                process.served_again_at.get_or_insert(network);
             }
         }
         let minted = (self.witnesses.iter_mut().rev()).take_while(|witness| witness.at == network);
@@ -412,10 +437,9 @@ impl Hosts {
     }
 
     pub(crate) fn restart_agent(&mut self, at: usize) {
-        let peers: Vec<Host> = self.placement.iter().map(|(peer, _)| *peer).collect();
         let node = &mut self.nodes[at];
         node.boots += 1;
-        node.agent = agent_of(node.host, node.boots, &peers);
+        node.agent = agent_of(node.host, node.boots);
     }
 
     fn name_standby(&mut self, shard: u32, at: usize) {
@@ -483,6 +507,80 @@ fn an_owner_of_three_shards_all_taken_over_withholds_each_tenure() {
     for shard in 1..=3 {
         assert_eq!(taken.withheld_at(1, shard), Some(DISPLACED_AT + W_US));
     }
+}
+
+const STORE_CUT_AT: u64 = 20 * H;
+const OUTAGE_END: u64 = STORE_CUT_AT + 120 * H;
+const HOST_1_LAST_ANSWERED_READ: u64 = 17_500_000;
+const HOST_2_LAST_ANSWERED_READ: u64 = 25_125_000;
+
+fn two_owners_at_the_shipped_view_period() -> Hosts {
+    let mut hosts = Hosts::new(2, vec![record(1, 1, Some(2)), record(2, 2, Some(1))]);
+    hosts.view_us = super::duties::VIEW_US;
+    hosts.delivery_delays = Box::new(|_| vec![H]);
+    hosts
+}
+
+fn serving_process(hosts: &Hosts, own: u64) -> &Process {
+    let node = &hosts.nodes[hosts.node(own)];
+    let serving = node.processes.iter().find(|p| p.tenure.is_some());
+    serving.expect("the host serves a shard")
+}
+
+#[test]
+fn an_owner_cut_off_six_seconds_ahead_of_its_peer_serves_again_ten_seconds_behind_its_read() {
+    let mut hosts = two_owners_at_the_shipped_view_period();
+    hosts.run_until(STORE_CUT_AT);
+    hosts.nodes[0].reads_store = false;
+    hosts.run_until(STORE_CUT_AT + 6 * H);
+    hosts.nodes[1].reads_store = false;
+    hosts.run_until(OUTAGE_END);
+    assert_eq!(hosts.reads_dated_late, []);
+    let early = serving_process(&hosts, 1);
+    let withheld_at = early.withheld_at.expect("the early owner withholds");
+    assert!(
+        HOST_1_LAST_ANSWERED_READ + 5 * H < withheld_at && withheld_at < STORE_CUT_AT + 6 * H,
+        "the early owner first withholds at {withheld_at}"
+    );
+    let served_again_at = early.served_again_at;
+    let served_again_at = served_again_at.expect("the early owner serves again in the outage");
+    assert!(
+        STORE_CUT_AT + 6 * H < served_again_at
+            && served_again_at <= HOST_2_LAST_ANSWERED_READ + 10 * H + Q,
+        "the early owner serves again at {served_again_at}"
+    );
+    assert!(
+        early.withheld_last < Some(served_again_at),
+        "the early owner withholds again at {:?}",
+        early.withheld_last
+    );
+    assert_eq!(serving_process(&hosts, 2).withheld_at, None);
+}
+
+#[test]
+fn an_owner_cut_off_alone_beside_one_peer_at_the_shipped_view_period_withholds_to_the_end() {
+    let mut hosts = two_owners_at_the_shipped_view_period();
+    hosts.run_until(STORE_CUT_AT);
+    hosts.nodes[0].reads_store = false;
+    hosts.run_until(OUTAGE_END);
+    assert_eq!(hosts.reads_dated_late, []);
+    let alone = serving_process(&hosts, 1);
+    let withheld_at = alone.withheld_at.expect("the owner withholds");
+    assert!(
+        HOST_1_LAST_ANSWERED_READ + 5 * H < withheld_at && withheld_at < STORE_CUT_AT + 6 * H,
+        "the owner first withholds at {withheld_at}"
+    );
+    assert_eq!(
+        (alone.served_again_at, alone.withheld_last),
+        (None, Some(OUTAGE_END - Q)),
+        "the owner withholds at each of its turns from the first to the last"
+    );
+    assert!(
+        alone.oldest_peer_read_us > W_US,
+        "premise: at one turn the youngest peer read the owner holds is older than W_US, {} us",
+        alone.oldest_peer_read_us
+    );
+    assert_eq!(serving_process(&hosts, 2).withheld_at, None);
 }
 
 pub(crate) const HISTORY_END: u64 = 40 * H;

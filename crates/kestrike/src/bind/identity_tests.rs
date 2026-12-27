@@ -5695,7 +5695,12 @@ fn checked_with_paused_backend(
                 // then a second open would add its answer to the same read.
                 // The next read waits in its open with no descriptor, so
                 // this wait does not open the FIFO and end that read empty.
+                // `done` signals that `check_unused` has completed its FIFO
+                // reads.
                 while held_open(pause) {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -7544,6 +7549,53 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         table.display()
     );
     assert_eq!(absent, Err((io::ErrorKind::Other, line)));
+}
+
+#[test]
+fn a_mount_table_whose_open_meets_the_descriptor_limit_reads_as_that_limit() {
+    exact_child::run(
+        "bind::identity_tests::a_mount_table_whose_open_meets_the_descriptor_limit_reads_as_that_limit",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(512);
+            let read = fixture.host.mount_table().is_ok();
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is writable for one record.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+                0
+            );
+            let zero = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            // SAFETY: `zero` is one initialized record; the lowered limit stays inside this one-case child.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &zero) }, 0);
+            let refused = fixture.host.mount_table();
+            // SAFETY: `limit` is one initialized record.
+            let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(restored, 0, "{}", io::Error::last_os_error());
+            let cause = refused.as_ref().err().and_then(|error| {
+                let source = std::error::Error::source(error.get_ref()?)?;
+                source.downcast_ref::<io::Error>()?.raw_os_error()
+            });
+            let said = refused.map_err(|error| (error.kind(), error.to_string()));
+            let line = format!(
+                "the mount table is unreadable: {}: Too many open files (os error 24)",
+                fixture.host.proc.join("thread-self/mountinfo").display()
+            );
+            drop(fixture);
+            assert_eq!(
+                (read, said, cause),
+                (true, Err((io::ErrorKind::Other, line)), Some(libc::EMFILE)),
+                "(the table reads ahead of the limit, the read at a soft limit of no descriptor, the error \
+                 number of its cause)"
+            );
+        },
+    );
 }
 
 fn own_thread_status(fixture: &Fixture) {

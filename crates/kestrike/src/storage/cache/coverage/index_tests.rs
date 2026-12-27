@@ -169,6 +169,7 @@ fn outcome(result: &Result<Cover, Withdraw>) -> String {
     match result {
         Ok(Cover::Done) => "done".to_owned(),
         Ok(Cover::Unresolved) => "unresolved".to_owned(),
+        Ok(Cover::Throttled) => "throttled".to_owned(),
         Ok(Cover::Rebased) => "rebased".to_owned(),
         Ok(Cover::Next(_)) => "next".to_owned(),
         Err(withdraw) => format!("{withdraw:?}"),

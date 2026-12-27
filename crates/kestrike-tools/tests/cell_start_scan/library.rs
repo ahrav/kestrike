@@ -149,9 +149,9 @@ const LEFT: &[Row] = &[
     ("native/env.rs", "flockfile", 1, DECLARED),
     ("native/env.rs", "funlockfile", 1, DECLARED),
     ("native/env_init_tests.rs", "spdk_log", 1, DECLARED),
-    ("native/env_tests.rs", "flockfile", 2, DECLARED),
-    ("native/env_tests.rs", "ftrylockfile", 2, DECLARED),
-    ("native/env_tests.rs", "funlockfile", 2, DECLARED),
+    ("native/env_tests.rs", "flockfile", 1, DECLARED),
+    ("native/env_tests.rs", "ftrylockfile", 1, DECLARED),
+    ("native/env_tests.rs", "funlockfile", 1, DECLARED),
     ("native/handoff.rs", "kept_threads", 1, KEPT),
     (
         "native/hosted.rs",
@@ -205,7 +205,7 @@ const LEFT: &[Row] = &[
     ),
     ("storage_unit.rs", "include!(\"mod.rs\")", 1, INCLUDED),
     ("worker.rs", ".output()", 11, WORKER),
-    ("worker.rs", ".spawn()", 1, WORKER),
+    ("worker.rs", ".spawn()", 2, WORKER),
     ("worker.rs", "include!(\"mod.rs\")", 1, INCLUDED),
     ("worker.rs", "include!(\"worker_contract.rs\")", 1, INCLUDED),
 ];

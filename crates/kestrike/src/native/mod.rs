@@ -34,7 +34,8 @@
 //!   [`Burst`] only when its port's device lease and every pool's device
 //!   name one device that the registration leased. [`EnaPort`] runs the ENA port
 //!   only as qualified, starts it only over a verified registration, proves
-//!   its DMA stop by clearing bus mastering before the driver frees anything,
+//!   its DMA stop by clearing bus mastering and reading the function with no
+//!   request pending before the driver frees anything,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
 //!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest
@@ -131,10 +132,11 @@
 //!   distribution's kernel is not read. Where a hosted start's bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven, the start has the function's bus mastering
-//!   shown off, once: it clears it and reads the clear back where a port of
-//!   its environment shows it to control the function, and it reads the
-//!   function's command register, writing nothing, where none does. Where
-//!   that does not show bus mastering off, the start does not return
+//!   shown off with no request of its own pending, once: it clears it and
+//!   reads the clear back where a port of its environment shows it to
+//!   control the function, and it reads the function's command register,
+//!   writing nothing, where none does. Where
+//!   that is not shown, the start does not return
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed
@@ -175,10 +177,12 @@ mod containment_tests;
 mod dataplane;
 #[cfg(test)]
 mod dataplane_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 mod device_file;
 mod dma;
 mod ena;
+#[cfg(test)]
+mod ena_reset_log_tests;
 #[cfg(test)]
 mod ena_tests;
 #[cfg(test)]
@@ -235,7 +239,7 @@ pub use dataplane::{
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
@@ -256,7 +260,7 @@ pub(crate) use hosted::runtime::{in_reach, probed};
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-backs-off-and-never-gives-up-a-planned-end-resets-the-streak",
+  "kind": "contract-change",
+  "changed": "The transition, the invariant and the tests of a-supervisor-backs-off-and-never-gives-up in verification/obligations.json. The invariant stated that the backoff doubles with each further consecutive end without Serving. The end event of the supervisor core (Event::End of crates/kestrike/src/host/supervise.rs) now carries whether its caller names the end planned, and Core::end resets the streak on a planned end as it does on the end of an incarnation that published Serving, so the start behind a planned end follows the policy's first value whether or not the core saw that incarnation serve. The invariant now states that the backoff is the first value behind such an end and doubles with each further consecutive end that is neither planned nor of an incarnation that published Serving. The rule that every start but the first follows a backoff above zero, the cap, the retries without an end and the rule of a stop request are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-backs-off-and-never-gives-up",
+    "reason": "The record's invariant states the planned end's reset, and six cases of host::supervise::planned_tests assert it with each wait and streak written as a figure: eight planned ends in a row wait 1 s each; a fault between two planned ends, and three faults between two, start the streak at one behind the planned end; a planned end behind three faults waits 1 s and the faults behind it wait 1 s and 2 s; five reruns that are no planned end wait 1, 2, 4, 8 and 8 s; a hundred children that end as planned at the reading that started them are followed by starts one second apart; and the keeper's planned end resets the streak and hands its status over. The case of the hundred starts also plants a core that starts at once behind a planned end, which the judge's backoff rule refuses."
+  }
+}
