@@ -250,7 +250,9 @@ fn fill(allocator: &mut ExtentAllocator<'_>, model: &mut Model) {
 /// The fourteen returns of the joining history, after the fill. They leave and join free runs in every way:
 /// alone, with a free run below, with one above, and with one on each side, each with neighbours of at
 /// least one charge and of fewer units. The placeable check runs after each, and the count is also compared
-/// with the value worked out by hand.
+/// with the value worked out by hand. Ahead of each return, `release_gain` names the units the return adds,
+/// the difference of the two counts worked out by hand, and the placeable check holds behind the question.
+/// The fill leaves the count at zero, so the first difference is the first count.
 fn joining_returns(allocator: &mut ExtentAllocator<'_>, model: &mut Model) {
     // Each return, what it joins, and the placeable count after it.
     let returns: [(usize, &str, u64); 14] = [
@@ -277,14 +279,25 @@ fn joining_returns(allocator: &mut ExtentAllocator<'_>, model: &mut Model) {
             44,
         ),
     ];
+    let mut before = 0;
     for (at, joins, count) in returns {
         let what = format!("the return of extent {at} at {:?}, {joins}", extent(at));
+        let (start, len) = extent(at);
+        let locator =
+            ExtentLocator::new(start, len).expect("premise: the locator is inside the limits");
+        assert_eq!(
+            allocator.release_gain(locator),
+            Some(count - before),
+            "before {what}: the gain is the difference of the counts worked out by hand"
+        );
+        verify(allocator, model, &format!("the gain asked before {what}"));
         give_back(allocator, model, extent(at), HeldPhase::Reserved, &what);
         assert_eq!(
             allocator.placeable(),
             count,
             "after {what}: the count worked out by hand"
         );
+        before = count;
     }
 }
 
@@ -501,4 +514,24 @@ fn the_placeable_count_is_the_same_when_the_index_drops_runs() {
         44,
         "the six free runs' whole charges"
     );
+}
+
+/// `release_gain` names no count for an extent `release` refuses before it reads a table: one of no units,
+/// and one that reaches past the volume's last unit. Each question leaves every table as it was.
+#[test]
+fn the_gain_of_an_empty_extent_or_one_past_the_volume_is_none() {
+    let mut tables = Tables::new(SLOTS);
+    let mut allocator = tables.init(SLOTS);
+    let mut model = Model::new();
+    fill(&mut allocator, &mut model);
+    let (start, len) = extent(LENGTHS.len() - 1);
+    for (start, len, what) in [
+        (start, 0, "an extent of no units"),
+        (start, len + 1, "an extent one unit past the volume"),
+    ] {
+        let locator =
+            ExtentLocator::new(start, len).expect("premise: the locator is inside the limits");
+        assert_eq!(allocator.release_gain(locator), None, "{what}");
+        verify(&allocator, &model, what);
+    }
 }
