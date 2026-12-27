@@ -190,7 +190,7 @@ fn table_name(field: &str) -> &str {
         .or(field.strip_prefix("zones."))
         .unwrap_or(field);
     match local {
-        "exit.status" => "exit",
+        "exit.status" | "ended_exit.status" => "exit",
         "rows.class" => "class",
         "rows.standby" => "standby",
         other => other,
@@ -2058,6 +2058,30 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "resumed-cut",
             "resumed-standby",
             "resumed-store",
+            "restarting-deadline",
+            "restarting-refused-target",
+            "restarting-refused-volume",
+            "restarting-planned",
+            "restarting-transfer-refused",
+            "restarting-transfer-unknown",
+            "overtaken",
+        ],
+    ),
+    (
+        "report",
+        "entries.ended_exit.status",
+        &[
+            "received",
+            "draining",
+            "withdrawn",
+            "waiting",
+            "exited",
+            "resumed-deadline",
+            "resumed-cut",
+            "resumed-standby",
+            "resumed-store",
+            "restarting-planned",
+            "overtaken",
         ],
     ),
     (
@@ -2125,7 +2149,16 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     (
         "report",
         "entries.ended",
-        &["stopped", "rerun", "held", "deposed", "refused", "retired"],
+        &[
+            "stopped",
+            "rerun",
+            "held",
+            "deposed",
+            "refused",
+            "retired",
+            "role-changed",
+            "takeover",
+        ],
     ),
     (
         "report",
@@ -2511,7 +2544,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 10.into()
+            c["contracts"]["report"]["schema"] = 11.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();

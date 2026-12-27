@@ -1700,3 +1700,22 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     }
     assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
 }
+
+const TABLES: (u16, &str) = (
+    10,
+    "32de1dbe98a39528015998d3b94eacd1a2c12f7acf814b458a0e50a9ce3ee585",
+);
+
+#[test]
+fn the_status_s_label_tables_and_wire_table_change_only_with_its_schema() {
+    use crate::failover::report::tests::tables_digest;
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    assert!(contract["label_first_code"].is_null());
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table or a wire row of the status changed: the schema's number moves with it, and this pin moves \
+         with the schema"
+    );
+}

@@ -128,7 +128,7 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
-    admitted_entries, ended_exit, in_progress, target, transfer_entries,
+    admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
 };
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, GateReading, Handover, HostFact, Inputs, MoveId,
@@ -305,7 +305,12 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     };
     let record = |shard| records(view, shard).map(|records| &records.record);
     let exits = |entry: &VolumeEntry| {
-        in_progress(entry, action.host, record).is_some_and(|exit| exit.operation == action.id)
+        let present = in_progress(entry, action.host, record);
+        let exits = [present, ended_in_progress(entry, action)];
+        exits
+            .iter()
+            .flatten()
+            .any(|exit| exit.operation == action.id)
     };
     let mut entries = transfer_entries(report, action, Some(active)).peekable();
     entries.peek().is_some() && !entries.any(exits)
