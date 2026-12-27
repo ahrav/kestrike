@@ -1,10 +1,11 @@
 //! A run under the cell's mark of an unproven stop, and its end.
 //!
-//! - MARKED-WRITER: the mark stands in the locked directory from ahead of `fio-run` until the end of the volume's writer is proven, so a command given this state directory binds no volume that fio can still write. Where the mark cannot be written again at an unproven end, the run keeps its owner lock until it stands.
+//! - MARKED-WRITER: the mark stands in the locked directory from ahead of `fio-run` until the end of the volume's writers is proven, so a command of the kind or of the cell that is given this state directory binds no volume that fio can still write. `kestrike-bind` reads no mark. Where the mark cannot be written again at an unproven end, the run keeps its owner lock until it stands.
 //! - LINES-ONLY-WHOLE: a run prints its lines only where both tools held, the limit did not pass, every row has its figure and the mark left.
 
 use serde_json::{Value, json};
 
+use super::super::cell::binding;
 use super::super::cell::measure::{
     Stopped as Custody, custody_begun, custody_ended, inside, mark_written, marked as mark_refused,
 };
@@ -15,7 +16,7 @@ use super::super::cell::tools::Tools;
 use super::super::io2::relay::clipped;
 use super::conversion::under_targets;
 use super::notes::{
-    FIO_LEFT_NOTE, LIMIT_NOTE, UNOWNED_NOTE, UNPROVEN, UNSTOPPED_NOTE, UNWRITTEN_NOTE,
+    FIO_LEFT_NOTE, LIMIT_NOTE, MOVED_NOTE, UNOWNED_NOTE, UNPROVEN, UNSTOPPED_NOTE, UNWRITTEN_NOTE,
 };
 use super::raw::{Collected, Raw, Stopped, Writer};
 
@@ -37,7 +38,7 @@ type Lift<'l> = &'l dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>
 fn proven(collected: &Result<Collected, Stopped>) -> bool {
     match collected {
         Ok(_) => true,
-        Err(stopped) => stopped.writer == Writer::Ended,
+        Err(stopped) => stopped.writer() == Writer::Ended,
     }
 }
 
@@ -66,11 +67,11 @@ impl Raw<'_> {
         })
     }
 
-    /// The run and whether the end of its writer is proven. Where it is not, the caller prints the end and then calls [`mark_held`](Self::mark_held) with the lock still held.
+    /// The run and whether the end of its writers is proven. Where it is not, the caller prints the end and calls [`mark_held`](Self::mark_held), with the lock held until both have ended.
     ///
     /// # Errors
     ///
-    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot or one that cannot be read, an entry at one of the four names that `fio-run` makes, and a mark that could not be installed, which the refusal says stays where it could not be removed either. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
+    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot, one that holds no boot's id, which is refused in every boot, or one that cannot be read; an entry at one of the four names that `fio-run` makes; and a mark that could not be installed, which the refusal says stays where its removal did not complete either, though it may or may not stand then. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
     pub(super) fn run(
         &self,
         stated: &Stated<'_>,
@@ -107,7 +108,7 @@ impl Raw<'_> {
         mark_written(&self.held(), || Some(boot.to_owned()), pause);
     }
 
-    /// Lifts the mark at a proven end and writes it again at every other, as a [`Lift`] answers. The removal by hand is offered only for an entry that reads as the file this run lodged.
+    /// Lifts the mark at a proven end and writes it again at every other, as a [`Lift`] answers. The removal by hand is offered only for an entry that reads as the file this run lodged, and only while the state path names the directory that holds it.
     fn lifted(&self, collected: &Result<Collected, Stopped>) -> Result<Option<String>, String> {
         let stop = match proven(collected) {
             true => Custody::Clean,
@@ -117,7 +118,9 @@ impl Raw<'_> {
             Ok(((), Custody::Clean)) => Ok(None),
             Ok(((), Custody::Unproven(what))) if what == UNPROVEN => {
                 let own = matches!(state::own(&self.held(), MARK), Ok(true));
+                let named = binding::state_held(self.sealing, &self.inputs.state).is_ok();
                 let note = match own {
+                    true if !named => MOVED_NOTE,
                     true => UNSTOPPED_NOTE,
                     false => UNOWNED_NOTE,
                 };
@@ -156,7 +159,7 @@ impl Raw<'_> {
         mark: Result<Option<String>, String>,
     ) -> Ended {
         let mut record = self.record(stated);
-        let fio_left = (collected.as_ref()).is_err_and(|stopped| stopped.writer == Writer::Left);
+        let fio_left = (collected.as_ref()).is_err_and(|stopped| stopped.writer() == Writer::Left);
         let unremoved = (mark.as_ref().err()).map(|kept| {
             format!(
                 "{kept}: the removal of the run's mark at its proven end did not complete, and the entry may or may not stand"
@@ -164,13 +167,13 @@ impl Raw<'_> {
         });
         let stays = (mark.as_ref().ok()).and_then(Option::as_ref);
         let converted = match (&collected, late, &unremoved, stays) {
-            (Err(stopped), _, _, _) => Err(stopped.why.clone()),
+            (Err(stopped), _, _, _) => Err(stopped.why().to_owned()),
             (Ok(_), true, _, _) => Err("the limit passed behind the judge's run".to_owned()),
             (Ok(_), false, Some(unremoved), _) => Err(unremoved.clone()),
             (Ok(_), false, None, Some(note)) => Err(note.clone()),
             (Ok(collected), false, None, None) => under_targets(
                 self.table,
-                &collected.lines,
+                collected.lines(),
                 self.kind,
                 self.sums,
                 self.install_run,
@@ -187,9 +190,9 @@ impl Raw<'_> {
             "job": job,
             "output": output,
             "receipt": receipt,
-            "output_sha256": raw.map(|raw| &raw.output_sha256),
-            "receipt_sha256": raw.map(|raw| &raw.receipt_sha256),
-            "lines": raw.map(|raw| &raw.lines),
+            "output_sha256": raw.map(Collected::output_sha256),
+            "receipt_sha256": raw.map(Collected::receipt_sha256),
+            "lines": raw.map(Collected::lines),
             "rates": rates,
         });
         record["measures"] = measures.len().into();

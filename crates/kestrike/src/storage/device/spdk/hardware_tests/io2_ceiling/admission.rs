@@ -105,7 +105,14 @@ pub(super) struct Admission {
     /// The device number of the volume's kernel node.
     pub(super) rdev: u64,
     _guard: AdmittedDir,
-    pub(super) lock: OwnerLock,
+    lock: OwnerLock,
+}
+
+impl Admission {
+    /// The owner lock, by reference alone, so that no caller takes it out and ends it ahead of the run.
+    pub(super) fn lock(&self) -> &OwnerLock {
+        &self.lock
+    }
 }
 
 /// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The first checks of the variables' form and the checks of the workload's content stand ahead of the state directory's creation. Behind it fio's path is checked again and its program is read, the inputs and that program are compared with the entries of the guarded directory and of the cell's device directory, and the volume is read under the guard and the owner lock. A refusal behind the creation leaves the directory.
@@ -127,6 +134,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         tools,
         ..
     } = checked(var)?;
+    cell_form::tools_supplied(&inputs.tools, &tools)?;
     class_admitted(&inputs.class)?;
     if let Some(name) = reserved_input(var, &inputs) {
         return Err(name.to_owned());

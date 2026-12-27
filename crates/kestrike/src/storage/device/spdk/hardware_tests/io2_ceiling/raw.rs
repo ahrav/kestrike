@@ -2,7 +2,7 @@
 //!
 //! - ONE-WORKLOAD: both tools are handed one sealed copy of the workload's bytes, so what is written and what is judged follow from the bytes the admission read.
 //! - JUDGED-AS-STATED: the output and the receipt are read once behind `fio-run` and sealed, and the judge is handed those copies, so its lines are of the bytes whose digests the run states.
-//! - WRITER-KNOWN: an end says what is known of the process that writes the volume. It is [`Writer::Ended`] only where no tool started or `fio-run` exited 0.
+//! - WRITER-KNOWN: an end says what is known of the processes that write the volume. It is [`Writer::Ended`] only where no tool started, or where `fio-run` exited 0 and left no process that runs.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,8 @@ pub(super) struct Raw<'r> {
     pub(super) rdev: u64,
     /// The admission's check of the node, made again behind `fio-run`.
     pub(super) node: &'r dyn Fn() -> Result<u64, String>,
+    /// The wait behind an exit 0 of `fio-run` for each process that it left. An `Err` says that one can live on.
+    pub(super) childless: &'r dyn Fn(Clock<'_>) -> Result<(), String>,
     /// The host's boot id, which the run's mark holds.
     pub(super) boot: &'r str,
     pub(super) workload: &'r Pinned,
@@ -57,31 +59,53 @@ pub(super) struct Raw<'r> {
     pub(super) install_run: usize,
 }
 
-/// What two tool runs that held left: the judge's lines, and the digests of the copies it was handed.
+/// What two tool runs that held left: the judge's lines, and the digests of the copies it was handed. [`Raw::collected`] alone makes one, behind its checks.
 pub(super) struct Collected {
-    pub(super) lines: Vec<String>,
-    pub(super) output_sha256: String,
-    pub(super) receipt_sha256: String,
+    lines: Vec<String>,
+    output_sha256: String,
+    receipt_sha256: String,
+}
+
+impl Collected {
+    pub(super) fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    pub(super) fn output_sha256(&self) -> &str {
+        &self.output_sha256
+    }
+
+    pub(super) fn receipt_sha256(&self) -> &str {
+        &self.receipt_sha256
+    }
 }
 
 /// What an end knows of the run's writer, which decides whether the run's mark leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Writer {
-    /// No tool started, or `fio-run` exited 0.
+    /// No tool started, or `fio-run` exited 0 and every process it left has ended.
     Ended,
-    /// `fio-run` exited otherwise. A refusal ahead of fio exits so, and so does an end at which a fio still writes.
+    /// `fio-run` exited otherwise, or a process that it left can live on. A refusal ahead of fio exits so, and so does an end at which a fio still writes.
     Exited,
     /// The runner ended in an error that is not its refusal of a late start. Where that error lay behind the spawn, fio can live on.
     Left,
 }
 
-/// What ended the two tool runs early.
+/// What ended the two tool runs early. This file alone makes one, since its writer decides whether the mark leaves.
 pub(super) struct Stopped {
-    pub(super) why: String,
-    pub(super) writer: Writer,
+    why: String,
+    writer: Writer,
 }
 
 impl Stopped {
+    pub(super) fn why(&self) -> &str {
+        &self.why
+    }
+
+    pub(super) fn writer(&self) -> Writer {
+        self.writer
+    }
+
     fn unstarted(why: String) -> Self {
         let writer = Writer::Ended;
         Self { why, writer }
@@ -118,7 +142,7 @@ impl Raw<'_> {
         }
     }
 
-    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path unchanged until the command has returned and every fio of the run has exited.
+    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: no process that it left runs; the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path and the three files unchanged until the command has returned and every fio of the run has exited.
     pub(super) fn collected(
         &self,
         clock: &mut dyn FnMut() -> Option<u64>,
@@ -185,8 +209,12 @@ impl Raw<'_> {
                 writer: Writer::Exited,
             });
         }
+        (self.childless)((&mut *clock, limit_us)).map_err(|why| {
+            let writer = Writer::Exited;
+            Stopped { why, writer }
+        })?;
         held(&mut *clock).map_err(Stopped::behind_exit_0)?;
-        // `fio-run` has closed its descriptor of the node, so the name can be opened again with no holder in its way.
+        // The name is held again to the number and the serial of the admission, ahead of every read of the run's files.
         match (self.node)() {
             Ok(rdev) if rdev == self.rdev => {}
             Ok(_) => {

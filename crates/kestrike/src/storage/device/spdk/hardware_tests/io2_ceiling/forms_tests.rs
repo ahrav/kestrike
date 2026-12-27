@@ -1,4 +1,4 @@
-//! The module's functions and constants beside the ones they repeat: those of the kind `io2`'s driver, and those of the two forms of `cell_form.rs`.
+//! The module's functions, constants and macros beside the ones they repeat: those of the kind `io2`'s driver, and those of the two forms of `cell_form.rs`.
 
 use super::super::cell::exercise::OWNER_LOCK;
 use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
@@ -10,7 +10,25 @@ const MEASURE: &str = include_str!("../io2/measure.rs");
 const KIND_START: &str = include_str!("../io2/cell_form.start.rs");
 
 /// The calls that the kind's files make by another path than this module's, each with its form here, and the rows that the kind's conversion makes from finished ones, which a table names itself.
-const CALLS: [(&str, &str); 6] = [
+const CALLS: [(&str, &str); 14] = [
+    // A sum, an end and a collected run are read through functions, so that no other file makes one.
+    (
+        r#"let mut rates = json!({"bodies": sums.bodies, "blocks": sums.blocks});"#,
+        r#"let (bodies, blocks) = sums.both(); let mut rates = json!({"bodies": bodies, "blocks": blocks});"#,
+    ),
+    ("stopped.writer", "stopped.writer()"),
+    ("stopped.why.clone()", "stopped.why().to_owned()"),
+    ("&collected.lines", "collected.lines()"),
+    (
+        "raw.map(|raw| &raw.output_sha256)",
+        "raw.map(Collected::output_sha256)",
+    ),
+    (
+        "raw.map(|raw| &raw.receipt_sha256)",
+        "raw.map(Collected::receipt_sha256)",
+    ),
+    ("raw.map(|raw| &raw.lines)", "raw.map(Collected::lines)"),
+    ("Some(&admission.lock)", "Some(admission.lock())"),
     (
         "let twins = renamed(&lines, kind, (&CAPTURED[..], SUFFIX)); lines.extend(twins); Ok((lines, rates))",
         "Ok((lines, rates))",
@@ -26,7 +44,39 @@ const CALLS: [(&str, &str); 6] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 12] = [
+const CURED: [(&str, &str); 19] = [
+    // The removal of the mark by hand is offered at the state path, so only while that path names the locked directory.
+    (
+        "let note = match own",
+        "let named = binding::state_held(self.sealing, &self.inputs.state).is_ok(); let note = match own",
+    ),
+    (
+        "true => UNSTOPPED_NOTE,",
+        "true if !named => MOVED_NOTE, true => UNSTOPPED_NOTE,",
+    ),
+    // The start commit's cell reads no owner and no mode of the tools' file, which a run starts as root.
+    (
+        "= checked(var)?;",
+        "= checked(var)?; cell_form::tools_supplied(&inputs.tools, &tools)?;",
+    ),
+    // `fio-run` can exit 0 with a process of fio still at work, so the mark leaves only behind a wait for each.
+    (
+        "let stated = Stated",
+        "if let Err(reason) = adopting() { return usage(&reason); } let stated = Stated",
+    ),
+    (
+        "node: &|| node_of(&admission.host, named, &node_opened),",
+        "node: &|| node_of(&admission.host, named, &node_opened), childless: &childless,",
+    ),
+    (
+        "held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
+        "(self.childless)((&mut *clock, limit_us)).map_err(|why| { let writer = Writer::Exited; Stopped { why, writer } })?; held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
+    ),
+    // A print that standard output does not take holds no write of the mark.
+    (
+        "Ok((ended, proven)) => { let exit = printed(&ended, &mut Printed); if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } exit }",
+        "Ok((ended, proven)) => reported(&ended, &mut Printed, || { if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } }),",
+    ),
     // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
     (
         "let root = File::open(sys).ok()?;",
@@ -94,18 +144,35 @@ const CURED: [(&str, &str); 12] = [
     ),
 ];
 
-/// The functions and the constant that the cures add, which the kind's driver has none of, and the operator's note, which is written anew: it names no case and no ids, and it states what the cures ask of the operator.
-const ADDED: [&str; 6] = [
+/// The items that the cures and the table add, which the kind's driver has none of, the functions that read a sum, an end or a run for another file, and the operator's note, which is written anew and compared with no text: it names no case and no ids, and it states what the cures ask of the operator.
+const ADDED: [&str; 19] = [
+    "adopting",
+    "childless",
+    "reported",
+    "MOVED_NOTE",
+    "JUDGED",
+    "table_admitted",
+    "Sums::both",
+    "Stopped::why",
+    "Stopped::writer",
+    "Collected::lines",
+    "Collected::output_sha256",
+    "Collected::receipt_sha256",
+    "Admission::lock",
+    "NOTE",
     "serial_admitted",
     "DISCARD",
     "swept",
     "acquired_numbers",
     "regular_opened",
-    "NOTE",
 ];
 
 /// What the caller's table adds to the functions that take it or hand it on, each with the kind's text in its place.
-const TABLED: [(&str, &str); 5] = [
+const TABLED: [(&str, &str); 6] = [
+    (
+        "if let Err(reason) = table_admitted(table) { return usage(&reason); } let admission",
+        "let admission",
+    ),
     ("table: Table, raw", "raw"),
     (
         "for &(measure, counterpart) in table",
@@ -117,8 +184,8 @@ const TABLED: [(&str, &str); 5] = [
         "inputs: &admission.inputs",
     ),
     (
-        "=> under_targets(self.table, &collected.lines, self.kind, self.sums, self.install_run,),",
-        "=> { under_targets(&collected.lines, self.kind, self.sums, self.install_run) }",
+        "=> under_targets(self.table, collected.lines(), self.kind, self.sums, self.install_run,),",
+        "=> { under_targets(collected.lines(), self.kind, self.sums, self.install_run) }",
     ),
 ];
 
@@ -231,6 +298,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         ("end.rs", include_str!("end.rs"), &[DRIVER]),
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
         ("held.rs", held, &[DRIVER, MEASURE]),
+        ("left.rs", include_str!("left.rs"), &[]),
         ("node.rs", node, &[DRIVER, KIND_START]),
         ("notes.rs", include_str!("notes.rs"), &[DRIVER]),
         ("pinned.rs", include_str!("pinned.rs"), &[]),
@@ -333,7 +401,14 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    let held = ["refused", "misplaced", "fitted", "supplied", "serial_named"];
+    let held = [
+        "refused",
+        "misplaced",
+        "fitted",
+        "supplied",
+        "tools_supplied",
+        "serial_named",
+    ];
     assert_eq!(names, held);
     for lacked in [
         "Reader::refused",

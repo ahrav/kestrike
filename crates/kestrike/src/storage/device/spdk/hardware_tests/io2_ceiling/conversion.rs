@@ -10,8 +10,42 @@ use super::sums::Sums;
 /// A caller's measures, in the order they are printed, each with the raw figure that bounds it by the judge's name.
 pub(in super::super) type Table = &'static [(&'static str, &'static str)];
 
-/// The raw figures that are rates in bytes a second. Every other one is a time.
+/// The raw figures that `measure-judge fio` prints.
+const JUDGED: [&str; 7] = [
+    "raw-read-p50",
+    "raw-read-p90",
+    "raw-read-p99",
+    "raw-read-large-p99",
+    "raw-write-p99",
+    "raw-read-rate",
+    "raw-write-rate",
+];
+
+/// Those of them that are rates in bytes a second. Every other one is a time.
 const RATES: [&str; 2] = ["raw-read-rate", "raw-write-rate"];
+
+/// Refuses a table that no run can print as it stands, so that no volume is written for one: a table of no row, an id that is not made of small letters, digits and hyphens or that stands twice, and a raw figure that the judge does not print. Two ids of one figure pass.
+pub(super) fn table_admitted(table: Table) -> Result<(), String> {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    let mut ids = std::collections::HashSet::new();
+    for &(measure, counterpart) in table {
+        if measure.is_empty() || !measure.bytes().all(plain) {
+            return Err(format!("the table of ids: {measure:?} is no measure's id"));
+        }
+        if !ids.insert(measure) {
+            return Err(format!("the table of ids: {measure} stands twice"));
+        }
+        if !JUDGED.contains(&counterpart) {
+            return Err(format!(
+                "the table of ids: measure-judge fio prints no {counterpart}"
+            ));
+        }
+    }
+    match table.is_empty() {
+        true => Err("the table of ids holds no row".to_owned()),
+        false => Ok(()),
+    }
+}
 
 /// The value, low and high of a rate line's members `rest`, as the judge writes a count: three whole numbers and nothing else.
 fn rate_figures(rest: &str) -> Option<[u64; 3]> {
@@ -42,7 +76,8 @@ pub(super) fn under_targets(
         let rest = raw.iter().find_map(|line| line.strip_prefix(&head));
         rest.ok_or_else(|| format!("measure-judge printed no line of {counterpart}"))
     };
-    let mut rates = json!({"bodies": sums.bodies, "blocks": sums.blocks});
+    let (bodies, blocks) = sums.both();
+    let mut rates = json!({"bodies": bodies, "blocks": blocks});
     let mut lines = Vec::new();
     for &(measure, counterpart) in table {
         let rest = members(counterpart)?;

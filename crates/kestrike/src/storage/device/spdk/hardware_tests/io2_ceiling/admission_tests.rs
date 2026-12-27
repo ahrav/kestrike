@@ -103,9 +103,40 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
             let refused = admission(&var).map(drop).expect_err(given);
             assert!(refused.starts_with(refusal), "{given}: {refused}");
             if given == "characterization" {
-                assert_eq!(characterized(&[], &var), 2, "{given}");
+                assert_eq!(
+                    characterized(&[("made", "raw-write-p99")], &var),
+                    2,
+                    "{given}"
+                );
             }
             assert_eq!(names(dir.path()), ["tools", "workload.json"], "{given}");
+        }
+    };
+    crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));
+}
+
+/// The admission refuses a tools file that its group or others can write, by the tools' variable, and with neither right the next refusal is fio's. This tree's cell gives the refusal itself, and over the start commit's cell, which reads no such right, `cell_form` gives it.
+#[test]
+fn a_tools_file_that_others_can_write_is_refused_by_the_tools_variable() {
+    use std::os::unix::fs::PermissionsExt;
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::admission_tests::",
+        "a_tools_file_that_others_can_write_is_refused_by_the_tools_variable",
+    );
+    assert_eq!(children_awaited(), Ok(()));
+    let refusals = || {
+        let dir = Dir::new();
+        let variables = variables(dir.path(), "characterization");
+        for (mode, refusal) in [
+            (0o775, "KESTRIKE_CELL_TOOLS: "),
+            (0o757, "KESTRIKE_CELL_TOOLS: "),
+            (0o755, "KESTRIKE_CELL_FIO"),
+        ] {
+            let tools = dir.path().join("tools");
+            std::fs::set_permissions(tools, PermissionsExt::from_mode(mode)).unwrap();
+            let refused = admission(&|name| variables.get(name).cloned()).map(drop);
+            let refused = refused.expect_err("a run with no fio");
+            assert!(refused.starts_with(refusal), "{mode:o}: {refused}");
         }
     };
     crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));

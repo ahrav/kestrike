@@ -8,9 +8,9 @@ const RAW_BLOCK: u64 = 4096;
 /// Over a kind's classes at their weights, the bytes of the bodies and of their whole blocks. A row of the cache counts the first and fio counts the second.
 #[derive(Clone, Copy)]
 pub(super) struct Sums {
-    pub(super) bodies: u64,
+    bodies: u64,
     /// Above 0, so that a rate divides by it.
-    pub(super) blocks: u64,
+    blocks: u64,
 }
 
 impl Sums {
@@ -42,6 +42,11 @@ impl Sums {
             .map(|(class, &weight)| (class.body as u64, weight))
             .collect();
         Self::of(&classes)
+    }
+
+    /// The bytes of the bodies and then those of their whole blocks.
+    pub(super) fn both(&self) -> (u64, u64) {
+        (self.bodies, self.blocks)
     }
 
     /// `rate`, whole-block bytes a second, in body bytes a second, rounded down.
