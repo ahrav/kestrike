@@ -1872,8 +1872,8 @@ What the read does not see:
       escalate to `{escalation_owner}` with the output. A `kind-pci` line whose remedy opens `stop, and escalate`
       is of a controller of the EBS model on a pair that no row of any kind names, as one bare-metal instance
       showed `1d0f:0065` on its data volume: this build binds that model under kind `ebs` on the pair `1d0f:8061`
-      alone, no `--kind` and no other option changes that, and the act is the same stop and escalation, with
-      the output.
+      alone, no `--kind` and no other option changes that, and where `--volume` named `{volume_id}` the act is
+      the same stop and escalation, with the output.
     - `kestrike-bind: identity: serial-stated kind=<kind>` and
       `kestrike-bind: identity: serial-missing kind=<kind>`: they answer `--serial` or `--kind`, which this step's
       command carries neither of. Give the command as the Action writes it.
@@ -3106,11 +3106,11 @@ statements, and what does not:
   under kind `ebs` on the pair `1d0f:8061` and on no other is the identity table's code, which a case of the
   crate's integration tests holds over a fixture tree that gives that model the pair `1d0f:0065`, and the remedy
   of that refusal is the tool's code, which a case of the tool's own tests holds. `kestrike-bind` ran once with
-  `--kind ebs` against a controller of another pair, on 2026-12-27, on one bare-metal instance of the m5zn
-  family, for an io2 volume: it refused with the cause
+  `--kind ebs` against a controller of another pair, on 2026-12-26, on one bare-metal instance of the m5zn
+  family: it refused with the cause
   `the controller's PCI pair 1d0f:0065 is no pair of --kind ebs`, and the controller of that host's root volume
-  showed the pair `1d0f:0061` with the same model. That run was of a build ahead of this remedy, whose commit is
-  not recorded here: its remedy line named the four rows of the table and the `--volume` of the controller
+  showed the pair `1d0f:0061` with the same model. That run was of a build at `8e52c74198`, ahead of this
+  remedy: its remedy line named the four rows of the table and the `--volume` of the controller
   meant. The repository records 0 binds, 0 releases and 0 device acceptances on a controller of the EBS model on
   another pair than `1d0f:8061`, so no run shows whether a bind, an attach and a soak hold there, and 0 runs on
   a host of the remedy that this build prints for such a pair.

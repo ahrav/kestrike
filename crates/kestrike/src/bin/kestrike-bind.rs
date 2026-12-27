@@ -770,7 +770,7 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                 "the controller's PCI pair {vendor:04x}:{device:04x} is no pair of --kind {kind}"
             );
             // Resolution answers `KindPci` only for a controller whose model a row of the kind names, so a
-            // pair that no row of any kind names leaves no other `--kind` and no other controller to give.
+            // pair that no row of any kind names leaves no other `--kind` to give.
             let remedy = match identities().any(|(_, _, pci)| pci == (*vendor, *device)) {
                 true => format!(
                     "give the --kind whose rows name that pair, of these: {}; or the {} of the \
@@ -787,9 +787,9 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                         .collect();
                     format!(
                         "stop, and {ESCALATE}: the controller's model is a model of --kind {kind}, \
-                         and this build binds a controller of such a model on the PCI pair its row \
-                         names alone, of these: {}; no row of any kind names the pair read, and no \
-                         option changes that",
+                         and under --kind {kind} this build binds a controller of such a model on \
+                         the PCI pair its row names alone, of these: {}; no row of any kind names \
+                         the pair read, and no option changes that",
                         rows.join(", ")
                     )
                 }
@@ -5175,22 +5175,38 @@ mod tests {
             ["kestrike-bind: identity: kind-model kind=nvme model=unreadable"]
         );
         // Resolution answers `kind-pci` only for a controller whose model a row of the kind names. Where no row of
-        // any kind names the pair it read, no other `--kind` and no other controller is the remedy: the remedy
-        // names the kind's rows alone and orders the escalation.
-        let unlisted = IdentityError::KindPci {
-            kind: DeviceKind::Ebs,
-            read: Some((0x1d0f, 0x0065)),
+        // any kind names the pair it read, no other `--kind` is the remedy: the remedy names the rows of the
+        // stated kind alone, both of them under `hdd`, and orders the escalation.
+        let unlisted = |kind, device| {
+            let error = IdentityError::KindPci {
+                kind,
+                read: Some((0x1d0f, device)),
+            };
+            bind_lines(&BindError::Identity(error), &bind, None)
         };
         assert_eq!(
-            bind_lines(&BindError::Identity(unlisted), &bind, None),
+            unlisted(DeviceKind::Ebs, 0x0065),
             [
                 "kestrike-bind: identity: kind-pci kind=ebs pci=1d0f:0065",
                 "kestrike-bind: cause: the controller's PCI pair 1d0f:0065 is no pair of --kind ebs",
                 "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
-                 bindings: the controller's model is a model of --kind ebs, and this build binds a \
-                 controller of such a model on the PCI pair its row names alone, of these: ebs \
-                 \"Amazon Elastic Block Store\" 1d0f:8061; no row of any kind names the pair read, and no \
-                 option changes that",
+                 bindings: the controller's model is a model of --kind ebs, and under --kind ebs this \
+                 build binds a controller of such a model on the PCI pair its row names alone, of \
+                 these: ebs \"Amazon Elastic Block Store\" 1d0f:8061; no row of any kind names the pair \
+                 read, and no option changes that",
+            ]
+        );
+        assert_eq!(
+            unlisted(DeviceKind::Hdd, 0x0061),
+            [
+                "kestrike-bind: identity: kind-pci kind=hdd pci=1d0f:0061",
+                "kestrike-bind: cause: the controller's PCI pair 1d0f:0061 is no pair of --kind hdd",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: the controller's model is a model of --kind hdd, and under --kind hdd this \
+                 build binds a controller of such a model on the PCI pair its row names alone, of \
+                 these: hdd \"Amazon Elastic Block Store\" 1d0f:8061, hdd \"Amazon EC2 NVMe Instance \
+                 Storage\" 1d0f:cd02; no row of any kind names the pair read, and no option changes \
+                 that",
             ]
         );
     }
