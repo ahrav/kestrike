@@ -242,7 +242,7 @@ fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let prepared = move || {
-        // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
+        // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone and `sigprocmask` its mask of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
         let done = unsafe {
             let (action, how) = match inherited {
                 Inherited::Default => (libc::SIG_DFL, libc::SIG_UNBLOCK),
@@ -257,7 +257,7 @@ fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started
         };
         done.then_some(()).ok_or_else(std::io::Error::last_os_error)
     };
-    // SAFETY: between `fork` and `exec` the closure calls `signal` or `sigprocmask`, which change the child's disposition or mask of SIGTERM and nothing of this process.
+    // SAFETY: between `fork` and `exec` the closure calls `signal` and `sigprocmask`, which change the child's disposition and mask of SIGTERM and nothing of this process.
     unsafe { command.pre_exec(prepared) };
     Started(Some(command.spawn().unwrap()))
 }
