@@ -1319,6 +1319,7 @@
             "failover::report::tests::accept_boot_names_the_slot_the_reader_keeps_the_boot_in",
             "failover::report::tests::an_account_s_disputed_counts_stand_in_the_entry_s_last_four_bytes_and_the_largest_value_reads_unknown",
             "failover::report::tests::the_two_earlier_forms_carry_no_disputed_count_and_read_each_as_unknown",
+            "failover::report::tests::the_withdrawal_suspend_stands_in_the_schema_11_table_alone",
             "failover::report::tests::an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_but_held_and_parked",
             "failover::report::tests::an_evicted_boot_s_earlier_reports_drop_after_a_wall_clock_step",
             "failover::report::tests::an_observation_moves_an_exit_by_its_authority_and_record",

@@ -6650,6 +6650,36 @@ fn the_two_earlier_forms_carry_no_disputed_count_and_read_each_as_unknown() {
 }
 
 #[test]
+fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
+    let withdrawn = |label| VolumeEntry {
+        serving: Some(serving::State::Withdrawn),
+        withdrawal: Some(label),
+        retention: None,
+        ended_exit: None,
+        witness: None,
+        ..owner_serving().1[0]
+    };
+    let suspended = withdrawn(Withdrawal::Suspend);
+    let unverified = withdrawn(Withdrawal::Unverified);
+    let sealed = suspended.encode().unwrap();
+    assert_eq!(VolumeEntry::decode(&sealed), Ok(suspended));
+    assert_eq!(suspended.encode_as::<ENTRY_10>(), Err(ReportError::Flag));
+    assert_eq!(suspended.encode_as::<ENTRY_9>(), Err(ReportError::Flag));
+    let other = unverified.encode().unwrap();
+    let at = (sealed.iter().zip(&other))
+        .position(|(suspend, unverified)| suspend != unverified)
+        .expect("the two labels differ in one byte");
+    assert_eq!((other[at], sealed[at]), (17, 19));
+    let mut ten = unverified.encode_as::<ENTRY_10>().unwrap();
+    let mut nine = unverified.encode_as::<ENTRY_9>().unwrap();
+    assert_eq!(VolumeEntry::decode_as(&ten), Ok(unverified));
+    assert_eq!(VolumeEntry::decode_as(&nine), Ok(unverified));
+    (ten[at], nine[at]) = (19, 19);
+    assert_eq!(VolumeEntry::decode_as(&ten), Err(ReportError::Flag));
+    assert_eq!(VolumeEntry::decode_as(&nine), Err(ReportError::Flag));
+}
+
+#[test]
 fn a_disputed_count_above_the_unread_count_that_holds_it_refuses() {
     let (state, _) = owner_serving();
     let entry = |unread_units: u32, suffix_unread: u64, units, blocks| VolumeEntry {

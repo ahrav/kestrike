@@ -14100,6 +14100,7 @@
         "failover::report::tests::the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses",
         "failover::report::tests::an_account_s_disputed_counts_stand_in_the_entry_s_last_four_bytes_and_the_largest_value_reads_unknown",
         "failover::report::tests::the_two_earlier_forms_carry_no_disputed_count_and_read_each_as_unknown",
+        "failover::report::tests::the_withdrawal_suspend_stands_in_the_schema_11_table_alone",
         "failover::report::form_tests::a_schema_11_account_counts_its_expired_entries_apart_from_its_omitted_ones",
         "failover::report::tests::a_disputed_count_above_the_unread_count_that_holds_it_refuses",
         "failover::report::tests::the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_moves_only_with_the_schema_and_the_link_version",
