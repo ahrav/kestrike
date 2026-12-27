@@ -2766,6 +2766,74 @@ fn a_volume_of_63_unit_holes_is_not_short_and_a_62_unit_hole_is() {
     drop(held);
 }
 
+/// A fragment mark holds free units beside the low-unit mark, and an object of one unit rests in them.
+///
+/// The volume is `n` holes of one 63-unit charge each at a watermark of `63 * n`, with one 16-unit resident
+/// at its start. With no mark the placeable units cover the watermark and twenty calls evict nothing. A
+/// one-unit object then takes the first unit of a hole, which leaves 62 units that count zero: the
+/// placeable units fall a charge short, maintenance evicts the resident, whose 16 units join no hole, and
+/// then the object itself, whose unit completes the hole again. The volume keeps neither.
+///
+/// With a mark of 8 units the free units read short at the start, and the resident is the one member, so
+/// one victim leaves. Its 16 free units cover the mark. The one-unit object takes the first of them, the
+/// smallest run that fits it, so every hole keeps its charge, 15 free units still cover the mark, and
+/// twenty calls evict nothing: the object rests.
+#[test]
+fn a_fragment_mark_keeps_an_object_of_one_unit_off_the_whole_charges() {
+    let n = (RUN_UNITS as u64 - 16 + 1) / 64;
+    let low = 63 * n;
+    let units = |storage: &Storage<TestPlatform>| {
+        let domain = storage.domain_report().unwrap();
+        (domain.placeable_units, domain.free_units)
+    };
+    let small = |storage: &Storage<TestPlatform>| {
+        super::lookup_tests::publish(storage, key(2), u64::MAX, &[2; 100]);
+    };
+    let rests = |storage: &Storage<TestPlatform>| {
+        let mut reader = storage.register().unwrap();
+        lookup(&mut reader, &key(2), RETRIES).is_ok()
+    };
+
+    let unmarked = run_storage(low, u64::MAX);
+    let held = walled(&unmarked, &vec![63; n as usize]);
+    assert_eq!(units(&unmarked), (low, low));
+    assert_eq!(
+        evicted_by(&unmarked, 20),
+        0,
+        "the holes cover the watermark"
+    );
+    small(&unmarked);
+    assert_eq!(
+        units(&unmarked),
+        (low - 63, low - 1),
+        "the object took a charge"
+    );
+    assert_eq!(
+        evicted_by(&unmarked, 20),
+        2,
+        "the resident, then the object"
+    );
+    assert_eq!(units(&unmarked), (low, low + 16));
+    assert!(!rests(&unmarked), "the unmarked volume kept the object");
+    drop(held);
+
+    let mut marked = run_storage(low, u64::MAX);
+    marked.keep_fragments(8);
+    let held = walled(&marked, &vec![63; n as usize]);
+    assert_eq!(units(&marked), (low, low));
+    assert_eq!(
+        evicted_by(&marked, 20),
+        1,
+        "the mark asks 8 free units more"
+    );
+    assert_eq!(units(&marked), (low, low + 16));
+    small(&marked);
+    assert_eq!(units(&marked), (low, low + 15), "the object took no charge");
+    assert_eq!(evicted_by(&marked, 20), 0, "15 free units cover the mark");
+    assert!(rests(&marked), "the marked volume lost the object");
+    drop(held);
+}
+
 /// Four 63-unit holes hold 252 placeable units, above a 128-unit watermark,
 /// so twenty calls evict nothing. A three-extent promise escrows 127 units,
 /// and the next call reads `252 - 127 < 128` and evicts. Placing the

@@ -77,7 +77,11 @@
 //! first extent (63 when that object spans several extents), so a run
 //! shorter than `c` counts zero. Since `placeable_units <= free_units`, the
 //! volume reads short whenever its free units less the escrow, plus
-//! in-flight units, fall short of `low_units`. An escrow above the
+//! in-flight units, fall short of `low_units`. With a fragment mark set
+//! ([`Storage::keep_fragments`]), it reads short as well while those free
+//! units, counted the same way, fall short of `low_units` and the mark
+//! together, so that objects shorter than `c` find free units past the
+//! runs' whole charges and take no charge from the placeable units. An escrow above the
 //! placeable units clamps their difference to zero, leaving the in-flight
 //! units alone to count. An empty volume holds the most placeable units of
 //! any allocation state, `payload_units - (payload_units mod c)`, the
@@ -327,6 +331,9 @@ pub struct DomainReport {
     pub detached: usize,
     pub members: usize,
     pub low_units: u64,
+    /// The fragment mark: free units the headroom keeps beside `low_units`, as
+    /// [`Storage::keep_fragments`] set it, and zero for a storage that set none.
+    pub fragment_units: u64,
     pub free_slots: usize,
     pub min_free_slots: usize,
     /// An eviction mark is pending.
@@ -360,9 +367,21 @@ impl DomainReport {
     /// the escrow less the placeable units as well. A placement or a
     /// coalescing return can also move the placeable units the other way,
     /// so the read can understate them.
+    ///
+    /// The volume is short as well while its free units, counted the same way, lie below `low_units` and the
+    /// fragment mark together. An object shorter than `c` rests in a free run's units past its whole
+    /// charges where a run holds them, and takes a whole charge from the placeable count where none does;
+    /// the victims that restore that charge return wherever they lie, so their runs join into a charge
+    /// only after many of them. With a mark of `2 (c - 1)` and the placeable units inside one charge of
+    /// `low_units`, free units at the mark hold `c - 1` or more past the whole charges, so a victim at a
+    /// time keeps units for an object of one unit and the charge stands. A volume whose placeable units
+    /// lie a charge or more above `low_units` stays at or above it behind the loss of one charge. A mark
+    /// of zero leaves the placeable rule alone, since the free units are at least the placeable units.
     fn units_short(&self) -> bool {
-        self.placeable_units.saturating_sub(self.escrow_units) + self.in_flight_units
-            < self.low_units
+        let coming = self.in_flight_units;
+        self.placeable_units.saturating_sub(self.escrow_units) + coming < self.low_units
+            || self.free_units.saturating_sub(self.escrow_units) + coming
+                < self.low_units.saturating_add(self.fragment_units)
     }
 
     /// The volume is short of free slots, counting in-flight evictions.
@@ -728,6 +747,16 @@ impl<P: Platform> Storage<P> {
             .fold(0, usize::max)
             .checked_add(1)
             .expect("validation bounds every stage minimum below usize::MAX")
+    }
+
+    /// Sets the fragment mark to `units`, under the exclusive borrow a start holds before it shares the
+    /// storage: the volume then reads short of units also while its free units, less the escrow and with
+    /// the in-flight units, lie below `low_units + units`. A mark of `2 (c - 1)`, `c` the charge of the placeable count, keeps `c - 1` free units
+    /// past the whole charges whenever the placeable units lie inside one charge of `low_units`
+    /// ([`DomainReport::fragment_units`]). A storage that sets none keeps the mark zero, and its headroom
+    /// reads the placeable units alone.
+    pub fn keep_fragments(&mut self, units: u64) {
+        self.fragment_units = units;
     }
 
     /// Victims evicted, residents expired, short headroom stages and the
@@ -1210,6 +1239,7 @@ impl<P: Platform> Storage<P> {
             detached: domain.detached as usize,
             members: domain.members as usize,
             low_units: marks.low_units,
+            fragment_units: self.fragment_units,
             free_slots: tables.state.ledger.free,
             min_free_slots: marks.min_free_slots,
             pending_mark: self.pool.pending_mark().is_pending(),

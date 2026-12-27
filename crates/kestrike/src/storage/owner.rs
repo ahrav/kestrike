@@ -279,6 +279,9 @@ pub struct Storage<P: Platform> {
     pub(super) close: CloseCursor,
     /// Budgeted maintenance's root gate and cursors, outside every mapping.
     pub(super) maintain: super::maintain::MaintainCursor,
+    /// The fragment mark: free units the headroom keeps beside the low-unit mark. Zero until
+    /// [`Storage::keep_fragments`] sets it, under an exclusive borrow.
+    pub(super) fragment_units: u64,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
 }

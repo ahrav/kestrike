@@ -937,14 +937,25 @@ impl Plan {
         let placement = PlacementConfig { control_home: 0 };
         let index = self.index.clone();
         let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
-        initialized.map_err(|failure| match failure.cleanup {
+        let mut storage = initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
                 "storage: {:?}; the rollback retained {:?}",
                 failure.error,
                 retained.iter().collect::<Vec<_>>()
             ),
-        })
+        })?;
+        // The headroom keeps free units for objects shorter than the charge `c` of its placeable count, so
+        // that such an object takes no whole charge from the low-unit mark: `2 (c - 1)` units beside the
+        // mark, and no more than the payload holds free above the mark beside one object of the largest
+        // size, which the sizing lets rest.
+        let largest = self.storage.largest_geometry();
+        let low = (self.storage.volume().maintenance).map_or(0, |marks| marks.low_units);
+        let payload = self.storage.geometry().payload_units();
+        let beside = payload.saturating_sub(largest.total_units());
+        let mark = (2 * largest.units(0).saturating_sub(1)).min(beside.saturating_sub(low));
+        storage.keep_fragments(mark);
+        Ok(storage)
     }
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed
