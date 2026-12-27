@@ -569,8 +569,8 @@ impl<'b> Boundary<'b> {
         self.last_seq.is_none_or(|last| last < lines)
     }
 
-    pub(crate) fn unmarked_here(self) -> Self {
-        match self.here {
+    pub(crate) fn unmarked_where_held(self, own: &Ledger) -> Self {
+        match self.here && self.held(Some(own)) {
             true => Self {
                 last_seq: None,
                 ..self

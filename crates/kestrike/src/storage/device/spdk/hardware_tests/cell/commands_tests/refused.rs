@@ -444,6 +444,22 @@ fn a_takeover_s_record_with_no_peer_is_refused() {
     assert!(state::read(cell.dir(), LEDGER).unwrap().is_some());
 }
 
+#[test]
+fn a_record_that_marks_a_line_the_ledger_does_not_hold_is_refused() {
+    let Some((cell, mut mem)) = served(true) else {
+        return;
+    };
+    let refilled = [(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Hit)];
+    let mut record = recorded(&cell, &refilled);
+    let (ledger, book) = Book::open(cell.dir(), &cell.exercise.header())
+        .unwrap()
+        .unwrap();
+    drop(book);
+    record.last_acknowledged.as_mut().unwrap().seq = ledger.lines.len() as u64;
+    let cell = successor(cell, &record);
+    refused(&cell, &mut mem, "a last_seq the ledger does not hold");
+}
+
 /// `fill` takes no record of a refused successor: it exits 2 ahead of its connect over a cell whose ledger
 /// holds no act, where a `fill` with no event runs to exit 0.
 #[test]
