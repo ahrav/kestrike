@@ -5306,7 +5306,7 @@
   {"case": "the_committed_unserved_runbook_says_what_a_class_with_no_row_a_restart_and_a_standing_clock_leave_out",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"line": "| Class `Served` on either of those two readings"}],
-   "equals": "| Class `Served` on either of those two readings, and the owner's entry reads `entries.serving` `serving` and `entries.withheld` false | Nothing by this report: the class is of a fresh report, and the flag or the count can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |"},
+   "equals": "| Class `Served` on either of those two readings, and the owner's entry reads `entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null | Nothing by this report: the class is of a fresh report, and the flag or the count can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |"},
   {"case": "the_committed_unserved_runbook_says_what_a_class_with_no_row_a_restart_and_a_standing_clock_leave_out",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "4", "field": "Action"}],
