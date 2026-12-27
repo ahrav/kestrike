@@ -282,7 +282,7 @@ static int start_read(int count, char **given, struct start *start)
 	client->fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 	client->fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client->fetch_window = WINDOW;
-	/* Four boxes for each slot, held at the member's width. */
+	/* client->fetch_boxes is WINDOW boxes for each slot and saturates at UINT32_MAX when read[SLOTS] exceeds UINT32_MAX / WINDOW. */
 	client->fetch_boxes = UINT32_MAX;
 	if (read[SLOTS] <= UINT32_MAX / WINDOW)
 		client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;

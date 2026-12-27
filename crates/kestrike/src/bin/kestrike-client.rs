@@ -150,7 +150,7 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; and its fetch boxes are four for each slot,
+//! `--reserve` and under 64; the client sets its fetch box count to `min(16 × slots, UINT32_MAX)`,
 //! which the receive pool's buffers beyond the reserve must hold.
 //!
 //! ```text

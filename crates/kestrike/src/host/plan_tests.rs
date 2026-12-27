@@ -3954,8 +3954,10 @@ fn back_to_back(
         key[1] = (n >> 8) as u8;
         key
     };
-    let (mut uploads, mut names, mut next) = ([None, None], [0_usize; 2], keys);
-    let (mut ends, mut done, mut least) = (Vec::new(), [0_usize; 2], usize::MAX);
+    let lanes = plan.owner.put.peer_puts as usize;
+    let (mut uploads, mut next) = (vec![(None, 0_usize); 2 * lanes], keys);
+    let (mut ends, mut begun, mut done) = (Vec::new(), [0_usize; 2], [0_usize; 2]);
+    let mut least = usize::MAX;
     let refused = UploadOutcome::Failed(Status::ObjectPressure);
     let mut puts = |round: &mut Round<'_, '_>| {
         least = least.min(domain(round).1);
@@ -3964,18 +3966,21 @@ fn back_to_back(
             return;
         }
         for (peer, client) in round.clients.iter_mut().enumerate() {
-            if done[peer] == each {
-                continue;
+            for (upload, name) in &mut uploads[peer * lanes..][..lanes] {
+                let idle = upload.is_none();
+                if idle && begun[peer] == each {
+                    continue;
+                }
+                if idle {
+                    next += 1;
+                    *name = next;
+                }
+                let key = (named(*name), 0);
+                let end = put_for(client, upload, key, (&object, HOUR_MS), round.now).0;
+                begun[peer] += usize::from(idle && upload.is_some());
+                done[peer] += usize::from(end.is_some());
+                ends.extend(end);
             }
-            if uploads[peer].is_none() {
-                next += 1;
-                names[peer] = next;
-            }
-            let key = (named(names[peer]), 0);
-            let upload = &mut uploads[peer];
-            let end = put_for(client, upload, key, (&object, HOUR_MS), round.now).0;
-            done[peer] += usize::from(end.is_some());
-            ends.extend(end);
         }
     };
     let (mut open, mut filled, mut fill, mut idle) = (false, 0_usize, None, 0_u32);
