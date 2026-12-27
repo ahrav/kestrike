@@ -935,10 +935,10 @@ pub(super) enum Table {
     /// of every slot-shaped line behind the count whose last component is
     /// at most [`CARRY`] bytes, and no name for a longer one.
     Whole,
-    /// The record ends at a line's end with no `UserFiles` count, or may
-    /// list the table short: the count is above zero, no slot-shaped line
-    /// follows it, and the release does not read as one of a kernel that
-    /// prints the count only under the ring's lock, as
+    /// The record is empty or ends at a line's end with no `UserFiles`
+    /// count, or may list the table short: the count is above zero, no
+    /// slot-shaped line follows it, and the release does not read as one
+    /// of a kernel that prints the count only under the ring's lock, as
     /// [`counts_under_lock`] states. A later read can list the table
     /// whole. On a released 6.15.0, which prints the count under the lock
     /// while its release does not read so, each read of such a record
@@ -1197,9 +1197,10 @@ impl<'c> Scan<'c> {
             // A root's file may be the one a reading asks for, so a record
             // that holds a root reads as unread, whatever else it showed.
             _ if self.rooted => Table::Unread,
-            // A record that ends at a line's end ahead of its count shows
-            // no table, as a busy ring's can. One that ends inside a line
-            // there is a part of a record, as one cut behind the count is.
+            // An empty record, and one that ends at a line's end ahead of
+            // its count, show no table, as a busy ring's can. One that ends
+            // inside a line there is a part of a record, as one cut behind
+            // the count is.
             (At::Seek(0), _) => Table::Short,
             (At::Start, Some(empty)) if empty || self.counted_under_lock || self.listed => {
                 Table::Whole
