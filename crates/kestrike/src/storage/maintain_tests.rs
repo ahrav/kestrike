@@ -3689,3 +3689,74 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
+
+/// The fragmented reproducer behind a refused claim of `units` units in one extent, which raises the kept
+/// run to `units`, with the victims evicted so far.
+fn fragmented_short_of(units: usize) -> (Storage<TestPlatform>, u64) {
+    let storage = fragmented(|n| n % 2 == 0);
+    let body = units * crate::storage::IO_UNIT - 2048;
+    let refused = storage
+        .reserve(Some(0), Some(body), &mut generous())
+        .map(drop);
+    assert_eq!(refused, Err(ReserveError::PayloadFull));
+    let evicted = storage.maintain_totals().evicted;
+    (storage, evicted)
+}
+
+/// Maintenance calls until the longest free run holds `units` units, then the victims evicted since
+/// `evicted`, the longest free run and the free units.
+fn made_run(storage: &Storage<TestPlatform>, units: u64, evicted: u64) -> (u64, u64, u64) {
+    for _ in 0..400 {
+        let domain = storage.domain_report().unwrap();
+        if domain.longest_run >= units && domain.in_flight_units == 0 {
+            let victims = storage.maintain_totals().evicted - evicted;
+            return (victims, domain.longest_run, domain.free_units);
+        }
+        maintain(storage);
+    }
+    panic!("the run of {units} units was never made");
+}
+
+fn resident_stands(storage: &Storage<TestPlatform>, n: u8) -> bool {
+    let mut reader = storage.register().unwrap();
+    lookup(&mut reader, &key(n), RETRIES).is_ok()
+}
+
+/// The prototype's run selection makes a kept run of 17 units with one victim. The reproducer's residents
+/// hold 16 units each in publication order, resident `n` at units `16 (n - 1)`; its eight holes are
+/// residents 1, 3, ... 15, the volume's last 16 units are free, and the hand rests on resident 16. SIEVE's
+/// next victim is resident 17, between the read residents 16 and 18, whose return leaves a run of 16. The
+/// scan passes it and every other unread resident between two read ones, and takes resident 63, the first
+/// unread member from the hand whose return joins free units: its own 16 and the 16 at the volume's end.
+#[test]
+fn the_run_selection_takes_the_first_unread_member_whose_return_makes_the_run() {
+    let (storage, evicted) = fragmented_short_of(17);
+    super::evict::RUN_MODE.with(|mode| mode.set(1));
+    assert_eq!(
+        made_run(&storage, 17, evicted),
+        (1, 32, FRAGMENTED_LOW + 16),
+        "one victim, whose 16 units join the 16 free units behind it"
+    );
+    assert!(!resident_stands(&storage, 63), "resident 63 is the victim");
+    assert!(
+        resident_stands(&storage, 17) && resident_stands(&storage, 2),
+        "SIEVE's next victim and the resident between the two lowest holes stand"
+    );
+}
+
+/// The prototype's neighbour selection makes a kept run of 49 units with two victims beside the lowest hole.
+/// The lowest of the reproducer's longest free runs is units 0 to 16, and resident 2 behind it is unread,
+/// since the hand passed it; its return leaves units 0 to 48, one short of the run. Resident 4 behind that run
+/// is unread as well, and its return leaves units 0 to 80. SIEVE's next victim, resident 17, stands.
+#[test]
+fn the_neighbour_selection_grows_the_lowest_longest_run_by_the_residents_behind_it() {
+    let (storage, evicted) = fragmented_short_of(49);
+    super::evict::RUN_MODE.with(|mode| mode.set(2));
+    assert_eq!(
+        made_run(&storage, 49, evicted),
+        (2, 80, FRAGMENTED_LOW + 32),
+        "two victims of 16 units between the three lowest holes"
+    );
+    assert!(!resident_stands(&storage, 2) && !resident_stands(&storage, 4));
+    assert!(resident_stands(&storage, 17) && resident_stands(&storage, 63));
+}

@@ -84,6 +84,21 @@
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
 //!
+//! Run prototypes. A thread may ask the eviction steps it runs for one of two prototypes through
+//! [`RUN_MODE`]; the steps of every other thread select as above. Both act only in a step whose hold
+//! reads KEPT-RUN short, `longest_run + in_flight_units < kept_run`, and each waits for the return
+//! of the victim it took before it takes another, while no other headroom measure reads short.
+//! Mode 1, the run selection: the first SIEVE candidate from the hand, within [`RUN_WINDOW`] members
+//! a step and the funded visits, whose return leaves a free run of the kept run's units, its own
+//! and the free units beside its extent. A pass over the members that finds none takes the first
+//! member read since the hand passed whose return does, and a pass that finds neither leaves the
+//! steps to SIEVE beside the next pass. Mode 2, the neighbour selection: the resident beside the
+//! lowest of the longest free runs, an unread one ahead of a read one and the shorter extent
+//! between two alike. It finds the neighbours by a pass over every slot's record, unbounded work
+//! under the pool gate that stands in for a table from a unit to the slot that holds it, so it
+//! measures a policy and is no mechanism to run. Neither prototype clears a visited bit, detaches
+//! a member or moves the hand, and each victim's charge fits the retired allowance.
+//!
 //! Gate topology: selection releases the pool gate before the commit takes
 //! the shard gate, and the commit makes one nonblocking pool-gate try under
 //! the shard gate only when an in-flight pass needs the member's entry or a
@@ -297,6 +312,8 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
+        let mut awaiting = None;
+        let (mut was_short, mut was_alone) = (false, false);
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             if !admit(tables, budget) {
@@ -308,14 +325,74 @@ impl<P: Platform> Storage<P> {
             };
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
+            // The run prototypes: see the module documentation. While SIEVE's own selection is due beside
+            // the run selection's scan, the scan takes half the funded visits, and a step funded for one
+            // visit gives it to the two in turn, so neither starves the other.
+            let plan = &self.maintain.run;
+            let target = live.telemetry().kept_run();
+            let mode = RUN_MODE.with(std::cell::Cell::get);
+            was_short = tables.longest_free_run() + tables.domain.in_flight_units < target;
+            was_alone = was_short && !others_short(tables, live);
+            let run_short = mode != 0 && was_short;
+            let mut scanned = 0;
+            if run_short && mode == 2 {
+                let alone = !others_short(tables, live);
+                if plan.awaited(tables) > 0 {
+                    if alone {
+                        return None;
+                    }
+                } else if let Some((victim, units, run)) = select_beside_run(tables, live) {
+                    report.visited += 1;
+                    report.units = units;
+                    pay_visits(budget, report.visited);
+                    awaiting = Some((victim.id, run));
+                    return Some(victim);
+                }
+            } else if run_short {
+                let alone = !others_short(tables, live);
+                if plan.awaited(tables) >= target {
+                    if alone {
+                        return None;
+                    }
+                } else {
+                    let scan = if alone && !plan.is_spent() {
+                        visits
+                    } else if visits >= 2 || plan.turn() {
+                        visits.div_ceil(2)
+                    } else {
+                        0
+                    };
+                    let choice = if scan == 0 {
+                        RunChoice::Spent(0)
+                    } else {
+                        select_for_run(tables, live, scan, target, plan, &mut report)
+                    };
+                    match choice {
+                        RunChoice::Makes(victim, run) => {
+                            pay_visits(budget, report.visited);
+                            awaiting = Some((victim.id, run));
+                            return Some(victim);
+                        }
+                        RunChoice::Scanning(members) if alone => {
+                            report.visited += members;
+                            pay_visits(budget, report.visited);
+                            return None;
+                        }
+                        RunChoice::Scanning(members) | RunChoice::Spent(members) => {
+                            scanned = members;
+                        }
+                    }
+                }
+            }
             let chosen = select_within_allowance(
                 tables,
                 live,
-                (visits, spare),
+                (visits - scanned, spare),
                 round,
                 &mut report,
                 &mut ahead,
             );
+            report.visited += scanned;
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
@@ -324,6 +401,26 @@ impl<P: Platform> Storage<P> {
             }
             chosen
         })?;
+        if matches!(framed.commit, Some(Commit::Evicted { .. })) {
+            let at = if was_alone {
+                0
+            } else if was_short {
+                2
+            } else {
+                4
+            };
+            RUN_COUNTS.with(|counts| {
+                let mut all = counts.get();
+                all[at] += 1;
+                all[at + 1] += report.units as u64;
+                counts.set(all);
+            });
+        }
+        if let Some((victim, run)) = awaiting
+            && matches!(framed.commit, Some(Commit::Evicted { .. }))
+        {
+            self.maintain.run.await_return(victim, run);
+        }
         if framed
             .commit
             .is_some_and(|commit| !matches!(commit, Commit::Evicted { .. }))
@@ -782,6 +879,265 @@ fn select_within_allowance(
     tables.queue().set_hand(hand);
     *ahead = hand;
     None
+}
+
+/// Members one run selection examines at most in one step.
+pub(crate) const RUN_WINDOW: usize = 64;
+
+thread_local! {
+    /// The prototype's switch for the calling thread, which runs its storage's eviction steps: 0 leaves
+    /// SIEVE's selection alone, 1 runs the run selection, 2 evicts an address neighbour of the longest
+    /// free run. It is 0 on every thread that sets no other value, so a storage keeps SIEVE's selection
+    /// unless its thread asks for a prototype.
+    pub(crate) static RUN_MODE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+
+    /// Measurement only, for the calling thread: victims and their units, of steps whose hold read
+    /// KEPT-RUN short alone, short beside another measure, and met.
+    pub(crate) static RUN_COUNTS: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
+}
+
+/// Measurement only: the resident beside the volume's longest free run whose return lengthens it,
+/// an unread one ahead of a read one and the shorter extent between two alike, with its units and
+/// the run its return leaves. The neighbours are found by a pass over every slot's record, which
+/// stands in for a table from a unit to the slot that holds it.
+fn select_beside_run(tables: &mut Tables<'_>, live: &Pool) -> Option<(Victim, usize, u64)> {
+    let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+    let (low, high) = tables.extents().longest_run_at()?;
+    let records = live.records();
+    let mut best: Option<(bool, u32, usize, u64)> = None;
+    for (slot, record) in records.iter().enumerate() {
+        let current = record.ident.load(Ordering::Relaxed);
+        let unread = candidate(current);
+        if !unread && !clearable(current) {
+            continue;
+        }
+        let super::held::Held::Direct(locator) = tables.held(slot) else {
+            continue;
+        };
+        let (start, units) = (locator.start_unit(), locator.len_units());
+        let beside = start + u64::from(units) == low || start == high;
+        if !beside || room.is_none_or(|room| u64::from(units) > room) {
+            continue;
+        }
+        let rank = (!unread, units);
+        if best.is_none_or(|(read, least, ..)| rank < (read, least)) {
+            best = Some((!unread, units, slot, current));
+        }
+    }
+    let (_, units, slot, current) = best?;
+    let super::held::Held::Direct(locator) = tables.held(slot) else {
+        return None;
+    };
+    let run = tables.extents().joined_by_release(locator);
+    prefetch_after_selection(tables, live, slot, POLICY_NONE);
+    let victim = Victim::read(live, slot, word::incarnation(current));
+    Some((victim, units as usize, run))
+}
+
+/// The run selection's state between steps, outside every mapping and advisory: it decides which
+/// member a step examines and whether a step waits, and never what a commit may remove. Written
+/// under the pool gate by the one eviction step that runs at a time, and by that step's end.
+#[derive(Debug)]
+pub(super) struct RunPlan {
+    /// The victim whose return the kept run waits for, as `slot << 32 | incarnation`, or
+    /// [`NO_ROUND`].
+    awaited: AtomicU64,
+    /// The free run that victim's return leaves, as the selection read it.
+    run: AtomicU64,
+    /// The member the next scan examines first, or [`POLICY_NONE`] to start at the hand.
+    cursor: AtomicU64,
+    /// Members the scans examined since the pass began at the hand.
+    scanned: AtomicUsize,
+    /// Whether a whole pass found no member whose return makes the run since the last one that
+    /// did: SIEVE's own victim then goes beside each scan.
+    spent: std::sync::atomic::AtomicBool,
+    /// The first member of the pass that was read since the hand last passed and whose return
+    /// makes the run, packed as `awaited` is, or [`NO_ROUND`]: the victim of a pass that finds
+    /// no unread one.
+    read: AtomicU64,
+    /// Which of the scan and SIEVE's selection a step funded for one visit runs next.
+    turn: std::sync::atomic::AtomicBool,
+}
+
+impl RunPlan {
+    pub(super) const fn none() -> Self {
+        Self {
+            awaited: AtomicU64::new(NO_ROUND),
+            run: AtomicU64::new(0),
+            cursor: AtomicU64::new(POLICY_NONE as u64),
+            scanned: AtomicUsize::new(0),
+            spent: std::sync::atomic::AtomicBool::new(false),
+            read: AtomicU64::new(NO_ROUND),
+            turn: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn is_spent(&self) -> bool {
+        self.spent.load(Ordering::Relaxed)
+    }
+
+    /// Whether the scan takes this step's one visit; the next such step's goes to SIEVE.
+    fn turn(&self) -> bool {
+        !self.turn.fetch_xor(true, Ordering::Relaxed)
+    }
+
+    /// The free run the awaited victim's return leaves, while its slot still holds the evicted
+    /// incarnation resident or retired; zero once the extent returned, which ends the wait.
+    fn awaited(&self, tables: &Tables<'_>) -> u64 {
+        let packed = self.awaited.load(Ordering::Relaxed);
+        if packed == NO_ROUND {
+            return 0;
+        }
+        let (slot, incarnation) = ((packed >> 32) as usize, packed as u32);
+        let current = tables.word(slot);
+        let pending = word::incarnation(word::checked(current)) == incarnation
+            && matches!(
+                word::state(current),
+                SlotState::Resident | SlotState::Retired
+            );
+        if pending {
+            return self.run.load(Ordering::Relaxed);
+        }
+        self.awaited.store(NO_ROUND, Ordering::Relaxed);
+        0
+    }
+
+    /// Records the committed `victim`, whose return leaves a free run of `run` units.
+    fn await_return(&self, victim: AllocationId, run: u64) {
+        let packed = (victim.slot().0 as u64) << 32 | u64::from(victim.incarnation());
+        self.run.store(run, Ordering::Relaxed);
+        self.awaited.store(packed, Ordering::Relaxed);
+    }
+}
+
+/// What one run selection found.
+enum RunChoice {
+    /// A candidate whose return leaves a free run of the second field's units, the target or more.
+    Makes(Victim, u64),
+    /// No such candidate among the members examined, the first field; the pass goes on.
+    Scanning(usize),
+    /// As `Scanning`, with a whole pass over the members behind the last find.
+    Spent(usize),
+}
+
+/// Whether LOW-UNITS or FREE-SLOTS reads short under the caller's hold, as the headroom predicate
+/// reads them; true for a storage without watermarks, whose caller asked for a victim outright.
+fn others_short(tables: &mut Tables<'_>, live: &Pool) -> bool {
+    let Some(marks) = live.watermarks() else {
+        return true;
+    };
+    let free = tables
+        .free_units()
+        .saturating_sub(live.telemetry().escrow());
+    let domain = *tables.domain;
+    free + domain.in_flight_units < marks.low_units
+        || tables.state.ledger.free + tables.state.ledger.filling + (domain.in_flight as usize)
+            < marks.min_free_slots
+}
+
+/// The run selection, for a step whose hold reads KEPT-RUN short: the first SIEVE candidate, from
+/// the plan's cursor toward the head, whose extent's return leaves a free run of `target` units,
+/// its own units and the free units beside them. It examines at most [`RUN_WINDOW`] members
+/// within `visits` and leaves the cursor behind the last one. A candidate is what SIEVE's own
+/// visit calls one: unflagged, anchored alone and unread since the hand last passed. The
+/// selection clears no visited bit, detaches no member and leaves the hand where it stood, so
+/// SIEVE's order over the members it passes is unchanged. The victim's whole charge fits the
+/// retired allowance, as [`select_within_allowance`] holds its own.
+fn select_for_run(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    visits: usize,
+    target: u64,
+    plan: &RunPlan,
+    report: &mut EvictReport,
+) -> RunChoice {
+    let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+    let members = tables.queue().members_len();
+    let window = visits.min(RUN_WINDOW).min(members);
+    let records = live.records();
+    let cursor = plan.cursor.load(Ordering::Relaxed) as u32;
+    let resumed = cursor != POLICY_NONE && tables.queue().is_member(cursor as usize);
+    let mut at = if resumed {
+        cursor
+    } else {
+        plan.scanned.store(0, Ordering::Relaxed);
+        plan.read.store(NO_ROUND, Ordering::Relaxed);
+        tables.queue().start()
+    };
+    let makes = |tables: &mut Tables<'_>, slot: usize| {
+        let super::held::Held::Direct(locator) = tables.held(slot) else {
+            return None;
+        };
+        let units = locator.len_units();
+        if room.is_none_or(|room| u64::from(units) > room) {
+            return None;
+        }
+        let run = tables.extents().joined_by_release(locator);
+        (run >= target).then_some((units, run))
+    };
+    let found = |tables: &mut Tables<'_>, slot: usize, current: u64, (units, run): (u32, u64)| {
+        plan.cursor.store(POLICY_NONE as u64, Ordering::Relaxed);
+        plan.spent.store(false, Ordering::Relaxed);
+        prefetch_after_selection(tables, live, slot, POLICY_NONE);
+        let victim = Victim::read(live, slot, word::incarnation(current));
+        (victim, units as usize, run)
+    };
+    let mut scanned = 0;
+    while scanned < window && at != POLICY_NONE {
+        scanned += 1;
+        let slot = at as usize;
+        let record = &records[slot];
+        let current = record.ident.load(Ordering::Relaxed);
+        at = match record.prev() {
+            POLICY_NONE => tables.queue().tail(),
+            newer => newer,
+        };
+        let unread = candidate(current);
+        let noted = plan.read.load(Ordering::Relaxed) != NO_ROUND;
+        if !unread && (noted || !clearable(current)) {
+            continue;
+        }
+        let Some(made) = makes(tables, slot) else {
+            continue;
+        };
+        if unread {
+            let (victim, units, run) = found(tables, slot, current, made);
+            report.visited += scanned;
+            report.units = units;
+            return RunChoice::Makes(victim, run);
+        }
+        let packed = (slot as u64) << 32 | u64::from(word::incarnation(current));
+        plan.read.store(packed, Ordering::Relaxed);
+    }
+    let pass = plan.scanned.load(Ordering::Relaxed) + scanned;
+    if pass >= members {
+        // The pass found no unread member whose return makes the run: the first read one it noted
+        // goes, while its slot still holds that incarnation with no lease and its return still
+        // makes the run.
+        let packed = plan.read.swap(NO_ROUND, Ordering::Relaxed);
+        let (slot, incarnation) = ((packed >> 32) as usize, packed as u32);
+        if packed != NO_ROUND {
+            let current = records[slot].ident.load(Ordering::Relaxed);
+            let stands = (candidate(current) || clearable(current))
+                && word::incarnation(current) == incarnation;
+            if let Some(made) = stands.then(|| makes(tables, slot)).flatten() {
+                let (victim, units, run) = found(tables, slot, current, made);
+                report.visited += scanned;
+                report.units = units;
+                return RunChoice::Makes(victim, run);
+            }
+        }
+        plan.cursor.store(POLICY_NONE as u64, Ordering::Relaxed);
+        plan.spent.store(true, Ordering::Relaxed);
+        return RunChoice::Spent(scanned);
+    }
+    plan.cursor.store(u64::from(at), Ordering::Relaxed);
+    plan.scanned.store(pass, Ordering::Relaxed);
+    if plan.spent.load(Ordering::Relaxed) {
+        RunChoice::Spent(scanned)
+    } else {
+        RunChoice::Scanning(scanned)
+    }
 }
 
 /// Pricing one member against the retired allowance costs one comparison.

@@ -22,6 +22,7 @@
 mod allocator;
 #[cfg(test)]
 mod allocator_tests;
+mod beside;
 #[cfg(test)]
 mod best_fit_tests;
 mod bitmap;
