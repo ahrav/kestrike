@@ -602,8 +602,10 @@ grace. The grace counts from the first `Starting` status labelled held that the 
 status, and the count ends where the agent takes the next final status, which replaces the latched one. A rerun
 whose final status the agent does not
 take, because the cell replaced it untaken or its hand-over was abandoned, leaves the count running through the
-rerun behind it: the entry then ends at the grace and the row fires again at the next final status, also where
-each rerun ended inside the grace. A sync that supports the latch no longer and an agent restart end the entry
+rerun behind it. The entry ends where the agent takes no final status for a whole grace behind that first
+labelled `Starting` status: a refused run longer than the grace ends it, and so do reruns that together outlast
+it while the agent takes no final status of them. The row fires again only where an accepted report of the
+host seals without the entry between the latch's end and the next final status the agent takes. A sync that supports the latch no longer and an agent restart end the entry
 as well, so a report without the entry shows neither a rerun nor a cleared fault. The agent leaves
 a status row of the held incarnation as it stood. Over an earlier incarnation's row, or with no row of the
 volume, it writes a `Starting` row of the held incarnation at the receipt, labelled held where a latch of the
@@ -620,7 +622,10 @@ status it took of a volume, whichever incarnation published it, and seals that s
 status of the volume replaces it (`receive` in `host/agent.rs`), until the final status of a bring-up held on a
 `collided` or `metadata-failed` load latches for the volume, which `receive` takes with no status row, or until
 the status is `STALE_US`, three status
-periods, past its arrival (`fresh_at`). An incarnation's `Starting` status, which its starter publishes before the
+periods, past its arrival (`fresh_at`). A latched entry of an earlier run stands outside that bound: each rerun
+held on one of the three bumps publishes a `Starting` status labelled held and hands over no final status, so
+the earlier run's entry can stand in the reports for up to the restart grace behind the first of those
+statuses, and step S1 then reads the earlier run's class. An incarnation's `Starting` status, which its starter publishes before the
 recovery runs (`recover` in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`;
 `own_entry`): the held incarnation's replaces an earlier incarnation's status, and the rerun's replaces a status
 the held incarnation published behind its own. While the agent seals the entry, `producer.missing` leaves the
