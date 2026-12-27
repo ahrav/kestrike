@@ -17,8 +17,7 @@
 //!   suffix followed by suffixes of its own session alone, over its whole range.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
-//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two
-//!   entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the
+//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner. Loss stays local to the
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
 //!
