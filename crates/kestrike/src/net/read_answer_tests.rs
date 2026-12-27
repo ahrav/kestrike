@@ -612,3 +612,62 @@ fn a_duplicate_that_stages_a_sent_start_again_moves_no_retry() {
         "a duplicate GET stages again a START that went out with no fragment sent and no retry counted, and the second send moves no retry: with no retry allowed the unanswered START ends the request one interval of 1 ms behind its first send"
     );
 }
+
+/// The receipt interval of a wait that a chunk opens starts no earlier than that chunk. A START that a poll sends for the first time at a time 500 us behind the chunk that ended the answered wait keeps the chunk's time: with no retry allowed the request is live one interval of 1 ms behind the send and ends one interval behind the chunk. A core that writes the send's time over the chunk's ends the request 500 us early.
+#[test]
+fn a_start_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_chunk() {
+    let mut core = unretried();
+    let (_, id) = answered(&mut core, 4);
+    let started = sent(&mut core, 199_500);
+    core.check_indexes();
+    core.tick(200_500);
+    let behind_send = core.is_ended(id);
+    core.tick(200_999);
+    let ahead = core.is_ended(id);
+    core.tick(201_000);
+    assert_eq!(
+        (started, behind_send, ahead, core.is_ended(id)),
+        (vec![START, data(0), data(1)], false, false, true),
+        "a START first sent by a poll at 199,500 behind the chunk that ended the wait at 200,000 starts its receipt's retry interval of 1 ms no earlier than the chunk: with no retry allowed the request is live at 200,500 and at 200,999 and ends at 201,000"
+    );
+}
+
+/// The same bound for the first new fragment: START and both earlier fragments are acknowledged, the request waits on its read and draws an answer, and the chunk that ends that wait arrives at 200,000. The fragment's first send, by a poll at 199,500, keeps the chunk's time.
+#[test]
+fn a_fragment_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_chunk() {
+    let mut core = unretried();
+    let request = asked(4);
+    let id = admitted(&mut core, &request);
+    deliver(&mut core, id, 4, 0..2, 0);
+    let started = sent(&mut core, 0);
+    acked(&mut core, &request, (4, 2, 4), 500);
+    core.tick(149_000);
+    let second = (answer(&mut core, id, 150_000), sent(&mut core, 150_000));
+    deliver(&mut core, id, 4, 2..4, 200_000);
+    let resumed = sent(&mut core, 199_500);
+    core.check_indexes();
+    core.tick(200_500);
+    let behind_send = core.is_ended(id);
+    core.tick(200_999);
+    let ahead = core.is_ended(id);
+    core.tick(201_000);
+    assert_eq!(
+        (
+            started,
+            second,
+            resumed,
+            behind_send,
+            ahead,
+            core.is_ended(id)
+        ),
+        (
+            vec![START, data(0), data(1)],
+            (Some(Answer::Queued), vec![PARKED]),
+            vec![data(2), data(3)],
+            false,
+            false,
+            true
+        ),
+        "a first new fragment first sent by a poll at 199,500 behind the chunk that ended the wait at 200,000 starts its receipt's retry interval of 1 ms no earlier than the chunk: with no retry allowed the request is live at 200,500 and at 200,999 and ends at 201,000"
+    );
+}

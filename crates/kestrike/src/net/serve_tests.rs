@@ -4475,6 +4475,86 @@ fn a_duplicate_behind_an_acknowledged_start_stages_no_start_and_starts_no_wait()
     core.check_indexes();
 }
 
+/// A first fragment's wait on its receipt counts from the poll whose sent prefix holds the fragment, whatever a staging that the sender left out saw. START is acknowledged ahead of its send, so it never goes out and the first fragment opens the request's first wait. The sender leaves the fragment out of a poll at 3,000, once with nothing taken and once behind another peer's reply that it takes, and takes it in a poll at 2,500: the timer index holds the retry one interval behind that send, the one retry the owner allows is counted at 3,500, and the retry's fragment goes out, where a core that keeps the later staging's due time finds no retry due before the deadline at 4,000.
+#[test]
+fn a_fragment_left_out_of_a_later_poll_counts_its_wait_from_the_poll_that_sends_it() {
+    for partial in [false, true] {
+        let row = format!("partial prefix {partial}");
+        let mut core = Core::<Chunk>::new(
+            ServeConfig {
+                attempts: 1,
+                max_wait_us: 4_000,
+                ..CONFIG
+            },
+            RequestTable::new(4, 2, 2),
+            2,
+            128,
+            0,
+            4,
+            &mut EngineBudget::new(1 << 20),
+        )
+        .unwrap();
+        let request = get(2, 0, 1);
+        let id = started(&mut core, &request, 8);
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: 8192,
+        };
+        core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+        core.ack(session(8), &ack(&request, &manifest, 0, 1), 100);
+        core.tick(2_000);
+        core.check_indexes();
+        let mut ahead = Vec::new();
+        if partial {
+            // Another peer's refused GET queues an ERROR reply, which the poll offers ahead of the fragment.
+            let other = Admitted {
+                peer: PeerId(1),
+                ..session(2)
+            };
+            assert!(matches!(
+                core.get(other, &get(2, 0, 9), 3_000),
+                GetOutcome::Refused(Status::InvalidRequest)
+            ));
+            ahead.push((Kind::Error, 0));
+        }
+        let mut offered = Vec::new();
+        let taken = core.poll(3_000, 8, |frames| {
+            frames
+                .map(|out| offered.push((out.header.kind, out.header.index)))
+                .count()
+                .min(ahead.len())
+        });
+        ahead.push((Kind::Data, 0));
+        assert_eq!(
+            (taken, offered),
+            (ahead.len() - 1, ahead),
+            "{row}: the fragment is offered at 3,000 and left out of the sent prefix"
+        );
+        core.check_indexes();
+        assert_eq!(
+            kinds(&poll(&mut core, 2_500)),
+            [(Kind::Data, 0)],
+            "{row}: the fragment's first send"
+        );
+        core.check_indexes();
+        core.tick(3_499);
+        assert_eq!(core.report().retries, 0, "{row}");
+        core.tick(3_500);
+        assert_eq!(
+            (core.report().retries, core.is_ended(id)),
+            (1, false),
+            "{row}: one interval behind the send at 2,500"
+        );
+        assert_eq!(
+            kinds(&poll(&mut core, 3_500)),
+            [(Kind::Data, 0)],
+            "{row}: the retry's fragment goes out ahead of the deadline"
+        );
+        core.check_indexes();
+    }
+}
+
 /// A data round sends each request's granted frames in one burst, in slot order from where the last round stopped, skipping requests with nothing to send; an ACK that opens a request's grant brings it back into the round at its slot.
 #[test]
 fn the_data_round_skips_idle_requests_and_resumes_after_its_last_send() {
