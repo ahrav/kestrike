@@ -218,7 +218,7 @@ impl Given {
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
     /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
-    /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    /// `MAX_PACE_MS`.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
@@ -266,8 +266,7 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// `recording` returns the variable's name with the word it admits, for another word, and the name alone
-    /// for a value that is not UTF-8.
+    /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
     pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
         let endings = match Reader(var).set(ENDINGS)?.as_deref() {
             None | Some("") => false,
@@ -910,6 +909,11 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     assert!(!held, "the thread already holds a watch");
     WATCH.set(Some(watch));
     Watching(std::marker::PhantomData)
+}
+
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and

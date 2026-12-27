@@ -48,8 +48,8 @@
 #[cfg(kani)]
 mod verification {
     use super::super::loss::{
-        Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Receipt, Request, Rows, decide,
-        single_reach,
+        Cause, Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Receipt, Request, Rows,
+        decide, single_reach, unfenced,
     };
     use super::super::reconcile::{ReconcileError, belongs, nameable};
     use super::super::records::{
@@ -335,6 +335,7 @@ mod verification {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: vec![entry(record)],
             held: kani::any(),
             unsent: kani::any(),
@@ -490,6 +491,51 @@ mod verification {
         kani::cover!(decision == Decision::Retain && recommitted != committed);
     }
 
+    #[kani::proof]
+    fn an_exit_follows_only_a_lost_owner_of_an_unserved_shared_record() {
+        let record = shard_record();
+        let owner = match kani::any::<u8>() % 4 {
+            0 => HostEvidence::Live,
+            1 => HostEvidence::Lost,
+            2 => HostEvidence::Conflict,
+            _ => HostEvidence::Unknown,
+        };
+        let hold: bool = kani::any();
+        let decision = unfenced(&record, owner, hold);
+        let unserved = record.reach == Reach::Shared
+            && record.checkpoint.is_none()
+            && record.cut == 0
+            && record.ancestry.as_slice().is_empty();
+        let next = record.generation.get() + 1;
+        let reference = if owner != HostEvidence::Lost || !unserved {
+            Decision::Retain
+        } else if next >= u64::from(u32::MAX) {
+            Decision::Hold(None)
+        } else {
+            let replacement = Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: ShardGeneration::new(next).unwrap(),
+            };
+            if hold {
+                Decision::Hold(Some(replacement))
+            } else {
+                Decision::Provision(replacement)
+            }
+        };
+        assert_eq!(decision, reference);
+        kani::cover!(decision == Decision::Retain && unserved && owner == HostEvidence::Unknown);
+        kani::cover!(
+            decision == Decision::Retain && owner == HostEvidence::Lost && record.cut != 0
+        );
+        kani::cover!(matches!(decision, Decision::Provision(_)));
+        kani::cover!(matches!(decision, Decision::Hold(Some(_))));
+        kani::cover!(decision == Decision::Hold(None));
+        if decision != Decision::Retain {
+            assert!(owner == HostEvidence::Lost && record.checkpoint.is_none());
+        }
+    }
+
     fn receipt() -> Receipt {
         let phase = match kani::any::<u8>() % 3 {
             0 => Phase::Open,
@@ -522,6 +568,21 @@ mod verification {
                 attempts: kani::any(),
                 committed: kani::any(),
             }),
+            cause: match kani::any::<bool>() {
+                false => Cause::Loss,
+                true => Cause::OwnerLostUnfenced {
+                    owner: host(),
+                    attempts: kani::any(),
+                    run: kani::any(),
+                },
+            },
+        }
+    }
+
+    fn run_of(cause: Cause) -> u32 {
+        match cause {
+            Cause::Loss => 0,
+            Cause::OwnerLostUnfenced { run, .. } => run,
         }
     }
 
@@ -541,7 +602,22 @@ mod verification {
             return Err(SuccessorRule::State);
         }
         if later.generation.get() > earlier.generation.get() {
-            return Ok(());
+            let follows = match next.cause {
+                Cause::Loss => true,
+                Cause::OwnerLostUnfenced { run, .. } => {
+                    later.generation.get() - earlier.generation.get() == 1
+                        && matches!(prior.phase, Phase::Created(_))
+                        && run > 0
+                        && run - 1 == run_of(prior.cause)
+                        && !next.released
+                        && (next.held || run == 1)
+                }
+            };
+            return if follows {
+                Ok(())
+            } else {
+                Err(SuccessorRule::State)
+            };
         }
         if next.layout != prior.layout {
             return Err(SuccessorRule::Layout);
@@ -564,7 +640,16 @@ mod verification {
         let release_kept = next.released || !prior.released;
         let first_release = next.released && !prior.released;
         let unheld = prior.held && !next.held;
-        if attempt_kept && tenure_kept && release_kept && unheld == first_release {
+        let cause_kept = next.cause == prior.cause;
+        let kept = release_kept && cause_kept && unheld == first_release;
+        let ended = next.attempt > prior.attempt
+            && matches!(prior.cause, Cause::OwnerLostUnfenced { .. })
+            && next.cause == Cause::Loss
+            && next.phase == Phase::Open
+            && !prior.held
+            && !next.held
+            && !next.released;
+        if attempt_kept && tenure_kept && (kept || ended) {
             Ok(())
         } else {
             Err(SuccessorRule::State)
@@ -645,7 +730,15 @@ mod verification {
             if prior.held && !next.held {
                 assert!(next.released && !prior.released);
             }
-            assert!(next.released || !prior.released);
+            let ended = prior.cause != Cause::Loss && next.cause == Cause::Loss;
+            if ended {
+                assert!(next.attempt > prior.attempt && next.phase == Phase::Open);
+                assert!(!prior.held && !next.held && !next.released);
+            } else {
+                assert!(next.released || !prior.released);
+                assert_eq!(next.cause, prior.cause);
+            }
+            kani::cover!(ended && prior.released);
             assert!(next.attempt >= prior.attempt);
             if let Phase::Created(made) = prior.phase
                 && next.attempt == prior.attempt
@@ -661,6 +754,9 @@ mod verification {
                 }));
             }
         }
+        let later = next.request.generation > prior.request.generation;
+        kani::cover!(admitted.is_ok() && later && run_of(next.cause) == 2);
+        kani::cover!(admitted == Err(SuccessorRule::State) && later);
     }
 
     fn volume_state() -> VolumeState {
