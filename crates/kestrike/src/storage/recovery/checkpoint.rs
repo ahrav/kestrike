@@ -1690,8 +1690,9 @@ fn touched(units: u32, window_len: u128) -> (u128, u128) {
 }
 
 /// [`SlotDecode::bytes`] uses this estimate to charge for chunk state: per window of the slot and destination, four
-/// chunk handles, four pending places, and two four-word masks. Each read [`split_reads`] counts adds its second
-/// window.
+/// chunk handles, four pending places, and two four-word masks; and per window, the `Arc` block of the one chunk the
+/// owner stitches when the window completes an entry an earlier window opened. Each read [`split_reads`] counts adds
+/// its second window.
 pub(crate) fn chunk_bytes(
     (units, slot_units): (u32, u32),
     destinations: usize,
@@ -1701,7 +1702,9 @@ pub(crate) fn chunk_bytes(
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
     let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
-    windows * destinations.max(1) as u128 * chunk as u128
+    // An `Arc` block holds two counts beside its value.
+    let stitched = 2 * size_of::<usize>() + size_of::<Entries>();
+    windows * (destinations.max(1) as u128 * chunk as u128 + stitched as u128)
 }
 
 /// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
@@ -2416,7 +2419,8 @@ pub struct SlotDecode {
     /// `rest` holds the rows beyond a stitched window's `room`.
     rest: Option<Rest>,
     stitched: usize,
-    parts: Vec<usize>,
+    /// The stitched windows that left a [`Rest`].
+    splits: usize,
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2519,7 +2523,7 @@ impl SlotDecode {
             spares: Vec::new(),
             rest: None,
             stitched: 0,
-            parts: Vec::new(),
+            splits: 0,
         })
     }
 
@@ -2534,7 +2538,8 @@ impl SlotDecode {
     /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
     /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
-    /// marks, each list holding up to its reservation or twice its length. `None` when the estimate overflows `usize`.
+    /// marks, each list holding up to its reservation or twice its length. Per window of the slot, [`chunk_bytes`]
+    /// adds the `Arc` block of one stitched chunk. `None` when the estimate overflows `usize`.
     pub fn bytes(
         (units, slot_units): (u32, u32),
         limits: &LoadLimits,
@@ -2865,7 +2870,7 @@ impl SlotDecode {
         if let Some((first, skip)) = out.rest {
             let mut bytes = std::mem::take(&mut out.bytes);
             bytes.drain(..((first - out.first) as usize * UNIT_LEN).min(bytes.len()));
-            self.parts.push(self.stitched);
+            self.splits += 1;
             self.rest = Some(Rest {
                 first,
                 skip,
@@ -2881,7 +2886,9 @@ impl SlotDecode {
     /// The reads released: the slot windows every destination applied, in unit order, and the suffix reads landed.
     pub fn released(&self) -> usize {
         let applied = self.confirmed.iter().min().copied().unwrap_or(0);
-        applied - self.parts.partition_point(|&part| part <= applied) + self.reads
+        // Only the split that left `self.rest` can lie beyond `applied`.
+        let waits = (self.rest.as_ref()).is_some_and(|rest| rest.after > applied);
+        applied + usize::from(waits) - self.splits + self.reads
     }
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
@@ -3403,6 +3410,8 @@ impl Regroup {
     fn put(&mut self, dest: usize, entry: Loaded, extents: &[u64]) {
         let Some((at, extent)) = self.places.get_mut(dest) else {
             let chunk = &mut self.chunks[dest];
+            chunk.entries.reserve_exact(1);
+            chunk.extents.reserve_exact(extents.len());
             chunk.entries.push(entry);
             return chunk.extents.extend_from_slice(extents);
         };

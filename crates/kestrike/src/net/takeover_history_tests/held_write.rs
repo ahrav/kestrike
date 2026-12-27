@@ -70,7 +70,7 @@ use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::BlockWrite;
 use crate::storage::device::sim::Captured;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::warm_sim::{PREFIX, block_unit, layout};
+use crate::storage::warm_sim::{block_unit, layout, prefix};
 
 /// The fills the owner publishes in the journal history: keys of no object of A's cut.
 const FILLS: [u8; 3] = [5, 6, 7];
@@ -244,7 +244,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     let successor = tenure_of(taken.session().get());
     let loaded = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
         let report = serving.owner.recovery_report();
-        let ends = serving.owner.certified().unwrap_or_default();
+        let ends = serving.raised();
         if outcome == MetadataOutcome::Open {
             serving.read_all(world);
         }
@@ -713,7 +713,7 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
         Some(bytes.len()),
         "premise: the owner takes the fill"
     );
-    let units = PREFIX as u32..u32::MAX;
+    let units = prefix() as u32..u32::MAX;
     let unit = if arm == Arm::Failed {
         let unit = fail_ahead_of_the_kill(world, serving, Kind::Payload, units);
         let progress = serving.owner.fill_progress(&fill);

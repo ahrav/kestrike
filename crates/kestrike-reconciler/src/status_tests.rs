@@ -1,17 +1,20 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::records::{Host, VolumeId};
+use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
-use kestrike::failover::zone_loop::config::CapBelowShards;
-use kestrike::failover::zone_loop::directory::SuccessionRefusal;
-use kestrike::failover::zone_loop::observe::{Completeness, Source};
+use kestrike::failover::zone_loop::config::{CapBelowShards, Controller, OwnerBounds, ZoneConfig};
+use kestrike::failover::zone_loop::directory::{DirectoryRefusal, SuccessionRefusal};
+use kestrike::failover::zone_loop::observe::{Completeness, Observation, Source};
 use kestrike::failover::zone_loop::status::{
     Blocker, EnrollPhase, Holds, ShardState, ShardStatus, Unserved, VerdictCounts, ZoneStatus,
 };
@@ -19,7 +22,10 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, JSON, SEALED, Unread, document, line, name, publish};
+use super::{Context, DirectoryRead, JSON, Run, SEALED, Unread, document, line, name, publish};
+use crate::check;
+use crate::directory::DirectoryError;
+use crate::file::FileError;
 use crate::fixture::Scratch;
 use crate::part::view;
 
@@ -74,12 +80,56 @@ static RUNS: LazyLock<BTreeMap<u32, u64>> = LazyLock::new(|| {
         .collect()
 });
 
+const INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+const DIRECTORY: &str = "/etc/kestrike-reconciler/directory.json";
+const DEBT_MAX_US: u64 = 1_000_000_007;
+const DETACH_SETTLE_US: u64 = 400_000_003;
+
+fn zone_config() -> ZoneConfig {
+    let owner = OwnerBounds {
+        registrant_max: 8,
+        retry_max: 2,
+        window: 36,
+        report_deadline: 10,
+        report_period: 20,
+        clock_error: 5,
+    };
+    let replacement = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 3,
+        entries: 64,
+    };
+    let directory = PathBuf::from(DIRECTORY);
+    let (zone, name) = (Zone(1), "us-east-1a".to_owned());
+    let period_us = 10_000_000;
+    let absent = Controller::Absent;
+    let defaults = ZoneConfig::defaults(
+        zone,
+        name,
+        1,
+        owner,
+        replacement,
+        directory,
+        period_us,
+        absent,
+    );
+    ZoneConfig {
+        debt_max_us: DEBT_MAX_US,
+        detach_settle_us: DETACH_SETTLE_US,
+        ..defaults
+    }
+}
+
+static RUN: LazyLock<Run> = LazyLock::new(|| Run::of(&zone_config(), Some(OsStr::new(INVOCATION))));
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
         zone: 1,
         alarm,
-        directory: Some(7),
+        run: &RUN,
+        read: &DirectoryRead::Admitted(7),
         now_us: 90,
         ended_us: 140,
         tick_us: 50,
@@ -200,9 +250,14 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 7, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 8, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
-            "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
+            "run": {
+                "invocation": INVOCATION, "directory": DIRECTORY,
+                "debt_max_us": 1_000_000_007_u64, "detach_settle_us": 400_000_003,
+            },
+            "directory_version": 7, "directory_read": { "outcome": "admitted", "version": 7 },
+            "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1, "owed": 0,
             "holds": { "warm_up": true, "zone_host": true, "operator": false },
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
@@ -217,6 +272,131 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
+}
+
+/// `run.invocation` prints the value if it consists of exactly 32 lowercase hexadecimal digits and `null` otherwise.
+#[test]
+fn the_run_member_holds_an_invocation_of_32_lowercase_hexadecimal_digits_and_null_for_any_other() {
+    let member = |config: &ZoneConfig, invocation: Option<&OsStr>| {
+        let run = Run::of(config, invocation);
+        let context = Context {
+            run: &run,
+            ..context(StoreAlarm::Clear)
+        };
+        document(&status(), &part(), &context)["run"].take()
+    };
+    let config = zone_config();
+    let invocation =
+        |value: Option<&[u8]>| member(&config, value.map(OsStr::from_bytes))["invocation"].take();
+    assert_eq!(invocation(Some(INVOCATION.as_bytes())), json!(INVOCATION));
+    let malformed: [&[u8]; 7] = [
+        b"0123456789abcdef0123456789abcde",
+        b"0123456789abcdef0123456789abcdef0",
+        b"0123456789ABCDEF0123456789ABCDEF",
+        b"0123456789abcdef0123456789abcdeg",
+        b"",
+        b"0123456789abcdef0123456789abcde\n",
+        b"0123456789abcdef0123456789abcd\xc3\x28",
+    ];
+    for value in malformed {
+        assert_eq!(invocation(Some(value)), Value::Null, "{value:?}");
+    }
+    assert_eq!(invocation(None), Value::Null);
+    let unspelled = ZoneConfig {
+        directory: PathBuf::from(OsStr::from_bytes(b"/etc/\xff/directory.json")),
+        ..zone_config()
+    };
+    assert_eq!(member(&unspelled, None)["directory"], Value::Null);
+}
+
+#[test]
+fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_the_failed_read() {
+    let members = |read: &DirectoryRead| {
+        let context = Context {
+            read,
+            ..context(StoreAlarm::Clear)
+        };
+        let mut rendered = document(&status(), &part(), &context);
+        (
+            rendered["directory_read"].take(),
+            rendered["directory_version"].take(),
+        )
+    };
+    let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
+    let host = Host::new(12).unwrap();
+    let secret = "the report key of host 12: 1212".to_owned();
+    let failures = [
+        (DirectoryError::File(FileError::NotRegular), "NotRegular"),
+        (DirectoryError::File(FileError::Owner), "Owner"),
+        (DirectoryError::File(FileError::Writable), "Writable"),
+        (DirectoryError::File(FileError::Shared), "Shared"),
+        (
+            DirectoryError::File(FileError::TooLarge(4 << 20)),
+            "TooLarge(4194304)",
+        ),
+        (DirectoryError::Syntax(secret.clone()), "Syntax"),
+        (DirectoryError::Format(1), "Format"),
+        (DirectoryError::Value(secret), "Value"),
+        (
+            DirectoryError::Refused(DirectoryRefusal::MissingKey(host)),
+            "MissingKey(Host(12))",
+        ),
+        (
+            DirectoryError::Refused(DirectoryRefusal::Layout(
+                Shard::new(3).unwrap(),
+                LayoutRefusal::TooFewSlots { slots: 2 },
+            )),
+            "Layout(Shard(3), TooFewSlots { slots: 2 })",
+        ),
+    ];
+    for (error, check) in failures {
+        let unread = check::Unread::File(error);
+        assert_eq!(
+            members(&DirectoryRead::failed(&unread)),
+            refused(check),
+            "{unread:?}"
+        );
+    }
+    let foreign = check::Unread::Zone {
+        config: Zone(1),
+        file: Zone(2),
+    };
+    assert_eq!(members(&DirectoryRead::failed(&foreign)), refused("Zone"));
+    let denied = check::Unread::File(DirectoryError::File(FileError::Io(
+        io::ErrorKind::PermissionDenied.into(),
+    )));
+    assert_eq!(
+        members(&DirectoryRead::failed(&denied)),
+        (
+            json!({ "outcome": "unread", "kind": "PermissionDenied" }),
+            Value::Null
+        )
+    );
+    assert_eq!(
+        members(&DirectoryRead::Admitted(9)),
+        (json!({ "outcome": "admitted", "version": 9 }), json!(9))
+    );
+    let observed = |source| {
+        members(&DirectoryRead::observed(&Observation {
+            complete: Completeness::default(),
+            answered: false,
+            zone: Err(source),
+            dropped: 0,
+            refused: Vec::new(),
+        }))
+    };
+    assert_eq!(
+        observed(Source::Succession(SuccessionRefusal::Departed(host))),
+        (
+            json!({ "outcome": "refused", "succession": "Departed(Host(12))" }),
+            Value::Null
+        )
+    );
+    assert_eq!(observed(Source::Directory), refused("Directory"));
+    assert_eq!(
+        observed(Source::Store(StoreError::Unavailable)),
+        (Value::Null, Value::Null)
+    );
 }
 
 /// A row whose store error is `Unavailable` names the context's fault behind it, and no other row's `error`
@@ -710,7 +890,7 @@ fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds(
         ..base
     };
     let context = Context {
-        directory: None,
+        read: &DirectoryRead::Unread(std::io::ErrorKind::NotFound),
         classes: &ROWS[3..5],
         ..context(StoreAlarm::Clear)
     };
