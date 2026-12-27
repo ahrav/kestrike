@@ -29,7 +29,7 @@
    "in": ["the target proof of [editing the directory file](README.md#editing-the-directory-file) holds, by that section's reading, baseline and deadline and by no file time.",
           "The document shows what the running process loaded and nothing of what the restart loads, which is `{config}` as it stands.",
           "`{config}` is unchanged since the unit's start, by the comparison that [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage) makes, and that its `directory` reads `{directory_file}`",
-          "keep a copy of the file as checked: record `sudo stat -c '%U %G %a' -- {config}` ahead of the edit and make the copy with `sudo cp -p -- {config} COPY`, which keeps the owner, the group and the mode where a plain `cp` by root gives the copy root's. A restart that returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the recorded owner, group and mode.",
+          "keep a copy of the file as checked: record `sudo stat -c '%U %G %a' -- {config}` ahead of the edit and make the copy with `sudo cp -p -- {config} COPY`, which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode root's umask cuts. A restart that returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the recorded owner, group and mode.",
           "the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it stands: remove the proposed file, release `{directory_lock}`"],
    "out": ["keep a copy of the file as checked. A restart",
            "%.6Y",

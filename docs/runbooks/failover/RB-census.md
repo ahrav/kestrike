@@ -313,7 +313,8 @@
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked: record
   `sudo stat -c '%U %G %a' -- {config}` ahead of the edit and make the copy with `sudo cp -p -- {config} COPY`,
-  which keeps the owner, the group and the mode where a plain `cp` by root gives the copy root's. A restart that
+  which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
+  root's umask cuts. A restart that
   returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
   recorded owner, group and mode. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
