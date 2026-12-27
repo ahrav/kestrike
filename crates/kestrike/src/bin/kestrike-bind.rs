@@ -765,17 +765,40 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         IdentityError::KindPci {
             kind,
             read: Some((vendor, device)),
-        } => Slip::of(
-            format!(
+        } => {
+            let cause = format!(
                 "the controller's PCI pair {vendor:04x}:{device:04x} is no pair of --kind {kind}"
-            ),
-            format!(
-                "give the --kind whose rows name that pair, of these: {}; or the {} of the \
-                 controller meant",
-                identity_rows(|_, (vendor, device)| format!("{vendor:04x}:{device:04x}")),
-                arguments.selector()
-            ),
-        ),
+            );
+            // Resolution answers `KindPci` only for a controller whose model a row of the kind names, so a
+            // pair that no row of any kind names leaves no other `--kind` to give.
+            let remedy = match identities().any(|(_, _, pci)| pci == (*vendor, *device)) {
+                true => format!(
+                    "give the --kind whose rows name that pair, of these: {}; or the {} of the \
+                     controller meant",
+                    identity_rows(|_, (vendor, device)| format!("{vendor:04x}:{device:04x}")),
+                    arguments.selector()
+                ),
+                false => {
+                    let rows: Vec<String> = identities()
+                        .filter(|(of, _, _)| of == kind)
+                        .map(|(of, model, (vendor, device))| {
+                            format!("{of} {model:?} {vendor:04x}:{device:04x}")
+                        })
+                        .collect();
+                    format!(
+                        "stop, and {ESCALATE}: the controller's model is a model of --kind {kind}, \
+                         and under --kind {kind} this build binds a controller of such a model on \
+                         the PCI pair its row names alone, of these: {}; no row of any kind names \
+                         the pair read, and no option changes that; where the {selector} names \
+                         another controller than the one meant, give the {selector} of the \
+                         controller meant",
+                        rows.join(", "),
+                        selector = arguments.selector()
+                    )
+                }
+            };
+            Slip::of(cause, remedy)
+        }
         IdentityError::SerialStated { kind } => Slip::of(
             format!(
                 "the command gives --serial, and under --kind {kind} the controller's serial is \
@@ -5155,6 +5178,44 @@ mod tests {
             bind_lines(&BindError::Identity(unread), &stated, None),
             ["kestrike-bind: identity: kind-model kind=nvme model=unreadable"]
         );
+        // Resolution answers `kind-pci` only for a controller whose model a row of the kind names. Where no row of
+        // any kind names the pair it read, no other `--kind` is the remedy: the remedy names the rows of the
+        // stated kind alone, both of them under `hdd`, orders the escalation, and keeps the selector of the
+        // controller meant for a command that named another: `--volume`, or `--serial` where one is stated.
+        let unlisted = |kind, device, arguments: &Arguments| {
+            let error = IdentityError::KindPci {
+                kind,
+                read: Some((0x1d0f, device)),
+            };
+            bind_lines(&BindError::Identity(error), arguments, None)
+        };
+        assert_eq!(
+            unlisted(DeviceKind::Ebs, 0x0065, &bind),
+            [
+                "kestrike-bind: identity: kind-pci kind=ebs pci=1d0f:0065",
+                "kestrike-bind: cause: the controller's PCI pair 1d0f:0065 is no pair of --kind ebs",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: the controller's model is a model of --kind ebs, and under --kind ebs this \
+                 build binds a controller of such a model on the PCI pair its row names alone, of \
+                 these: ebs \"Amazon Elastic Block Store\" 1d0f:8061; no row of any kind names the pair \
+                 read, and no option changes that; where the --volume names another controller than \
+                 the one meant, give the --volume of the controller meant",
+            ]
+        );
+        assert_eq!(
+            unlisted(DeviceKind::Hdd, 0x0061, &stated),
+            [
+                "kestrike-bind: identity: kind-pci kind=hdd pci=1d0f:0061",
+                "kestrike-bind: cause: the controller's PCI pair 1d0f:0061 is no pair of --kind hdd",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: the controller's model is a model of --kind hdd, and under --kind hdd this \
+                 build binds a controller of such a model on the PCI pair its row names alone, of \
+                 these: hdd \"Amazon Elastic Block Store\" 1d0f:8061, hdd \"Amazon EC2 NVMe Instance \
+                 Storage\" 1d0f:cd02; no row of any kind names the pair read, and no option changes \
+                 that; where the --serial names another controller than the one meant, give the \
+                 --serial of the controller meant",
+            ]
+        );
     }
 
     fn eni_request() -> Arguments {
@@ -5905,6 +5966,9 @@ mod tests {
         let runbook = std::fs::read_to_string(runbook).expect("premise: the bind runbook");
         let step = runbook.split_once("\n### Step 3: Bind\n");
         let step = step.expect("premise: the bind runbook's step 3").1;
+        let step = step
+            .split_once("\n### Step ")
+            .map_or(step, |(step, _)| step);
         (words(HELP), words(step))
     }
 

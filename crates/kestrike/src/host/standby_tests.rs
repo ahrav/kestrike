@@ -5126,7 +5126,8 @@ fn differing(store: &Shared, plan: &Plan, planned: Reach) -> String {
             "the shard record holds another reach than the plan's: {recorded:?} against {planned:?}"
         ),
         true => format!(
-            "the volume record holds another layout than the plan's: {layout:?} against {:?}",
+            "the volume record holds another layout than the plan's: {layout:?} against {:?}; no `keys_max` \
+             plans the recorded layout at this `object_bytes`",
             plan.layout()
         ),
     }

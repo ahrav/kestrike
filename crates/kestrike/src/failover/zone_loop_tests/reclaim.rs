@@ -4344,6 +4344,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
         taking: &BTreeSet::new(),

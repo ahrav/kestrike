@@ -181,9 +181,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
             let counts = counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
             let target = Target::of(&records.record);
+            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
+            let young = waited.is_some_and(|at_us| taken_us.saturating_sub(at_us) <= bound_us);
             let taking = counts
                 && waited_for
-                && seen(standby).is_some_and(|seen| takes_over(&self.bounds, seen, records));
+                && seen(standby).is_some_and(|seen| takes_over(&self.bounds, seen, records, young));
             let since_us = (self.survey.taking.get(&held.shard))
                 .filter(|&&(host, of, _)| (host, of) == (standby, target))
                 .map(|&(.., since_us)| since_us)
@@ -234,7 +236,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if back {
                 returns.insert(held.shard, (named, since_us));
             }
-            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
             let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {
                 owner: holder,
