@@ -1,9 +1,11 @@
 //! A path can name a different file on a later lookup, so `Opened` uses the scan's descriptor for both file
-//! identification and reads.
+//! identification and reads. Each pass over the image, the digest and the scan, reads it front to back, so the
+//! descriptor carries the kernel's sequential advice.
 
 use std::fmt;
 use std::fs::{File, Metadata};
 use std::io::{self, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 
 use sha2::{Digest, Sha256};
@@ -214,6 +216,10 @@ impl Opened {
                 "not a regular file or block device",
             ));
         }
+        // The advice doubles the window the kernel reads ahead of this descriptor's reads. Where the kernel
+        // refuses it, the reads go on under the window they had.
+        // SAFETY: `file` is open for the call's duration, and the advice takes no pointer.
+        let _ = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL) };
         let mut cursor = &file;
         let at = cursor.stream_position()?;
         let len = cursor.seek(SeekFrom::End(0))?;
