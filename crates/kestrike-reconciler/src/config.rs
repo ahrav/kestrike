@@ -110,9 +110,9 @@ impl Service {
     }
 
     pub fn opening(&self) -> String {
-        let zone = self.bounds.config().zone.0;
-        let writer = self.writer.get();
-        format!("zone={zone} writer={writer}; {}", self.times())
+        let ZoneConfig { zone, name, .. } = self.bounds.config();
+        let (zone, writer) = (zone.0, self.writer.get());
+        format!("zone={zone} name={name} writer={writer}; {}", self.times())
     }
 
     pub fn times(&self) -> String {
@@ -149,6 +149,7 @@ impl Service {
             population_cap: _,
             writes_per_tick: _,
             calls_per_tick: _,
+            unfenced_exit: _,
         } = self.bounds.config();
         let listed = |times: &[(&str, u64)]| {
             let each = times
@@ -376,6 +377,7 @@ macro_rules! config_file {
                     report_period_us: _,
                     $($field,)+
                     host_hold,
+                    unfenced_exit: _,
                 } = config;
                 $(if let Some(value) = self.$field {
                     *$field = value;

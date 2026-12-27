@@ -188,6 +188,7 @@ fn back_to_old() -> Command {
     Command::Rollback {
         release,
         authorization,
+        order: mint(),
     }
 }
 
@@ -417,4 +418,41 @@ fn the_reading_counts_two_unreleased_restarts_and_two_standing_moves() {
     let reading = read(&gate, &mut world, &outcome);
     let counts = (reading.unreleased, reading.transfers, reading.moves);
     assert_eq!(counts, (2, 0, 2));
+}
+
+#[test]
+fn the_reading_counts_each_abandoned_row_the_gate_holds_and_none_that_left() {
+    use super::abandoned::{abandoned_handoff, cancel_resumed, record_past_the_tenure};
+    let (mut gate, mut world, action) = abandoned_handoff();
+    let counts = |gate: &Gate, world: &mut World, outcome: &TickOutcome| {
+        let reading = read(gate, world, outcome);
+        (
+            reading.unreleased,
+            reading.abandoned.len(),
+            reading.abandoned_rows,
+        )
+    };
+    let standing = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(counts(&gate, &mut world, &standing), (0, 1, 1));
+    cancel_resumed(&mut world, &action);
+    let ended = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        counts(&gate, &mut world, &ended),
+        (0, 0, 1),
+        "the request ended, and the gate holds the row at its own tenure"
+    );
+    record_past_the_tenure(&mut world, &action);
+    let left = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(counts(&gate, &mut world, &left), (0, 0, 0));
+
+    let (mut gate, mut world, restart) = wave_to(2, 2);
+    let abandon = vec![Command::Abandon { id: restart.id }];
+    let beside = step(&mut gate, &mut world, abandon);
+    let restarted = read(&gate, &mut world, &beside).release.unwrap().on_target;
+    assert!(restarted.is_some_and(|hosts| hosts > 0));
+    assert_eq!(
+        counts(&gate, &mut world, &beside),
+        (0, 1, 1),
+        "the verified restarts beside the row count for nothing"
+    );
 }

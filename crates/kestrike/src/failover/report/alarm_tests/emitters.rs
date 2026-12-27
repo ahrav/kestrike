@@ -865,6 +865,7 @@ mod survey {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: false,
             unsent: false,
@@ -894,6 +895,7 @@ mod survey {
             held,
             released: false,
             fence: None,
+            cause: crate::failover::loss::Cause::Loss,
             judged: None,
         }
     }
@@ -1594,6 +1596,7 @@ fn the_status_builder_gives_the_wave_halted_row() {
             halt: None,
             abandoned: Vec::new(),
             abandoned_omitted: 0,
+            abandoned_rows: 0,
             release: None,
         });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
@@ -1636,6 +1639,7 @@ fn the_status_builder_gives_the_wave_held_row() {
             halt: None,
             abandoned: Vec::new(),
             abandoned_omitted: 0,
+            abandoned_rows: 0,
             release: None,
         });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();

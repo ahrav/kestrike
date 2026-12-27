@@ -19,10 +19,10 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CLEARED, CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused,
-    Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw,
-    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
-    remove_store_with, settle_store, store_absent, zero,
+    CLEARED, CellRig, Cut, ENGINE_BUDGET, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING,
+    Refused, Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop,
+    condemned_at_draw, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
+    remove_store, remove_store_with, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, refreshed, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -476,13 +476,19 @@ impl BuildScratch {
             return left;
         }
         let own = (self.device, self.inode);
-        let removed = match std::fs::symlink_metadata(&self.path) {
-            Ok(named) if (named.dev(), named.ino()) == own => {
-                std::fs::remove_dir(&self.path).map_err(|error| error.to_string())
+        let holder = Self::located(&within(&self.root).join(".."));
+        let removed = holder.and_then(|holder| {
+            let name = self.path.file_name().unwrap_or_default();
+            let named = within(&holder).join(name);
+            let meta = std::fs::symlink_metadata(&named)?;
+            match (meta.dev(), meta.ino()) == own {
+                true => std::fs::remove_dir(&named),
+                false => Err(std::io::Error::other(
+                    "the name holds another entry, which stays",
+                )),
             }
-            Ok(_) => Err("the name holds another entry, which stays".to_owned()),
-            Err(error) => Err(error.to_string()),
-        };
+        });
+        let removed = removed.map_err(|error| error.to_string());
         let at = self.path.display();
         left.extend(removed.err().map(|why| format!("{at}: {why}")));
         left
@@ -669,6 +675,22 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
+}
+
+#[test]
+fn a_dropped_scratch_whose_parent_took_another_name_is_removed_there_and_no_entry_at_its_old_path()
+{
+    let outer = BuildScratch::new();
+    let (first, second) = (outer.path().join("first"), outer.path().join("second"));
+    std::fs::create_dir(&first).unwrap();
+    let scratch = BuildScratch::made(&first, "cell-store");
+    let old = scratch.path().to_owned();
+    std::fs::rename(&first, &second).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    drop(scratch);
+    assert!(old.is_dir(), "the entry at the root's old path stays");
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&second), none, "the root is removed where it stands");
 }
 
 /// Running this test alone in the child isolates its descriptor allocations from other tests.
@@ -2591,6 +2613,7 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -5492,7 +5515,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=bind(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
+    let attach = "letattached=attach_or_hold(&mutregistration,|registration|{bind(&self.host,self.lock,registration,requested(self.depth),pair,limits,)});";
     assert_eq!(started.concat().matches(attach).count(), 1, "{started:?}");
     assert!(!started.contains(&"gate_fixture"), "{started:?}");
     for body in [&start, &started] {
@@ -5539,6 +5562,41 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
 }
 
+#[test]
+fn the_bound_rig_plans_under_the_budget_its_bench_holds() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let depth = plan.shape.values().table_depth;
+    let planned = |rig: &Spdk<'_, '_>| (rig.planner().table_depth, rig.planner().budget);
+    assert_eq!(planned(&rig), (depth, ENGINE_BUDGET));
+    let wider = Spdk {
+        budget: 1 << 30,
+        ..rig
+    };
+    assert_eq!(planned(&wider), (depth, 1 << 30));
+    drop(wider);
+    let mut bench = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth,
+        budget: ENGINE_BUDGET,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    assert_eq!(bench.under(1 << 30).budget, 1 << 30);
+    assert_eq!(bench.budget, 1 << 30);
+}
+
 fn registration_refused(retained: bool) -> crate::native::RegistrationError {
     crate::native::RegistrationError {
         step: crate::native::RegistrationStep::SpdkRegister,
@@ -5572,6 +5630,7 @@ pub(crate) fn rig_under<'a, 'l>(
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -6048,6 +6107,48 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
 }
 
 #[test]
+fn a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller",
+        std::time::Duration::from_secs(60),
+        a_refused_bind_step_with_and_without_a_kept_controller,
+    );
+}
+
+fn a_refused_bind_step_with_and_without_a_kept_controller() {
+    let started = |kept: bool| {
+        std::thread::spawn(move || {
+            let (plan, scratch) = (plan(), BuildScratch::new());
+            let lock = OwnerLock::acquire(scratch.path()).unwrap();
+            let arena = plan.shape.arena(TestPlatform::heap(4096));
+            let env = crate::native::Environment::detached();
+            let own = crate::storage::gate_fixture::own();
+            let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+            let refused = rig.start_by(
+                (own, super::device::Medium::Canary),
+                |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+                |_, _, registration, _, _, _| {
+                    if kept {
+                        std::mem::forget(registration.device_attached());
+                    }
+                    Err(crate::storage::SpdkAttachError::Connect)
+                },
+            );
+            let code = refused.err().map(|refused| refused.code);
+            (code, rig.registration.is_none(), rig.unstopped)
+        })
+    };
+    let clean = started(false).join().expect("a clean refusal returns");
+    assert_eq!(clean, (Some("Connect".to_owned()), true, false));
+    let kept = started(true);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        !kept.is_finished(),
+        "the start returned behind a bind step that kept its controller"
+    );
+}
+
+#[test]
 fn a_rig_s_own_limits_reach_the_bind_step_in_place_of_the_device_limits() {
     let (plan, scratch) = (plan(), BuildScratch::new());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
@@ -6364,6 +6465,64 @@ fn the_owner_s_stop_with_and_without_the_latch() {
             false => assert_eq!(again, Ok(()), "the lock is free behind the idle rig's stop"),
         }
     }
+}
+
+#[test]
+fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_that_fails() {
+    use super::device::finish_by;
+    use crate::storage::PoolKind;
+    let plan = plan();
+    let unfinished = || Err("the environment stayed unfinished".to_owned());
+    let held = || Err("the arena stayed held".to_owned());
+    let rows = [
+        ("both end", Ok(()), Ok(()), true),
+        (
+            "the environment's end fails",
+            unfinished(),
+            unfinished(),
+            false,
+        ),
+        ("a buffer stays held", Ok(()), held(), false),
+        ("the kernel refuses the unmap", Ok(()), held(), true),
+    ];
+    for (row, end, finished, unmaps) in rows {
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        if row == "the kernel refuses the unmap" {
+            platform.fail_at(Fail {
+                op: Op::Unmap,
+                ordinal: 1,
+                code: crate::storage::os::OsCode(libc::EBUSY),
+                region: None,
+            });
+        }
+        let arena = plan.shape.arena(platform);
+        if row == "a buffer stays held" {
+            std::mem::forget(arena.acquire(PoolKind::ReceiveWrite).unwrap());
+        }
+        let mut ends = Vec::new();
+        let pair = (crate::native::Environment::detached(), arena);
+        let found = finish_by(pair, |env| {
+            ends.push(log.calls(Op::Unmap).len());
+            drop(env);
+            end
+        });
+        let unmapped = !log.calls(Op::Unmap).is_empty();
+        assert_eq!(
+            (found, ends, unmapped),
+            (finished, vec![0], unmaps),
+            "(the finish, the unmap calls at each end of the environment, an unmap call behind it), {row}"
+        );
+    }
+    let device = include_str!("device.rs");
+    let finish = &device[device.find("pub(crate) fn finish(").unwrap()..];
+    let finish = &finish[..finish.find("\n}\n").unwrap()];
+    let body = finish.split_once(" {\n").map(|(_, body)| body);
+    assert_eq!(
+        body,
+        Some("    finish_by((env, arena), unbound)"),
+        "{finish}"
+    );
 }
 
 /// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names
@@ -8096,7 +8255,7 @@ fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_re
     super::binding_tests::in_namespaces(id, what, bound_at_the_vacated_name);
 }
 
-fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
+pub(super) fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let (source, over) = (path(source), path(over));
@@ -8108,7 +8267,7 @@ fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     }
 }
 
-fn unbind(over: &Path) -> std::io::Result<()> {
+pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let over = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: `over` is NUL-terminated and outlives the call.
@@ -8118,7 +8277,7 @@ fn unbind(over: &Path) -> std::io::Result<()> {
     }
 }
 
-fn bind_admitted() -> Result<(), String> {
+pub(super) fn bind_admitted() -> Result<(), String> {
     let probe = BuildScratch::new();
     let (source, over) = (
         probe.anchored().join("source"),

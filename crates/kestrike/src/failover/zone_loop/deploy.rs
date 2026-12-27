@@ -31,6 +31,7 @@
 //! - SEQUENCE: request `n` of a phase opened at `started_s` carries `Sequence::of(started_s, n)`. `open_deploy`
 //!   refuses a `started_s` at or below the open phase's, so a reopened phase of one loop sends above every earlier
 //!   sequence of that loop; a caller that starts a new loop passes a `started_s` above every earlier loop's.
+//!   `ZoneLoop::command` refuses a command whose order carries a `started_s` above the open phase's `started_s`.
 //! - TRANSFER-HOLDS-RECORDS: `held` names each shard whose unreleased transfer's record still names the outgoing
 //!   owner at the admitted tenure. `ZoneLoop::survey` hands those shards to the plan, which gives each no
 //!   reservation, designation, release or attach start and charges its start to none of the tick's admission
@@ -122,8 +123,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
+use crate::failover::loss::Cause;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{PageZero, StandbyGate};
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
@@ -131,18 +133,19 @@ use crate::failover::rollout::grade::{
 };
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, GateReading, Handover, HostFact, Inputs, MoveId,
-    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome, cancel_identity,
+    Observation as View, Order, Reason, RebuildError, ShardFact, State, TickOutcome,
+    cancel_identity,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, records};
-use crate::failover::zone_loop::config::Controller;
+use crate::failover::zone_loop::config::{Controller, ZoneBounds};
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, displaced, inert, need_of, next_generation,
-    owner_hold, pending,
+    Moves, Plan, Step, Survey, complete_loss, created, displaced, exit_admits, inert, need_of,
+    next_generation, owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -162,6 +165,7 @@ pub struct Deploy {
     commands: Vec<Command>,
     sent: BTreeMap<[u8; 16], u64>,
     last: Option<(TickOutcome, GateReading)>,
+    first_s: u32,
 }
 
 /// Why [`ZoneLoop::open_deploy`] left the deploy phase as it stood: an open phase stays open under its gate, and a
@@ -202,6 +206,11 @@ pub enum CommandRefusal {
     /// A `Start` or `Rollback` whose release lists more colors than [`MAX_HOSTS`] or more format sets than one per
     /// zone host plus the target.
     Oversized,
+    /// `ZoneLoop::command` returns `Ahead` when a command's order carries a `started_s` above the open phase's.
+    Ahead {
+        order_started_s: u32,
+        phase_started_s: u32,
+    },
 }
 
 impl Deploy {
@@ -213,6 +222,11 @@ impl Deploy {
     #[cfg(test)]
     pub(crate) fn tracked(&self) -> usize {
         self.sent.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started_s(&self) -> u32 {
+        self.started_s
     }
 
     fn send(
@@ -378,6 +392,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Err(OpenRefusal::Queued);
         }
         let first = self.deploy.is_none();
+        let first_s = (self.deploy.as_ref()).map_or(started_s, |deploy| deploy.first_s);
         let (mut gate, commands) = match self.deploy.take() {
             Some(reopened) => {
                 self.survey.revoke();
@@ -386,7 +401,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             None => (Gate::new(bounds), Vec::new()),
         };
         if first && predecessor == Predecessor::Unread {
-            gate.presume();
+            gate.presume(Order::of(started_s, 0));
         }
         self.deploy = Some(Deploy {
             gate,
@@ -397,6 +412,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             commands,
             sent: BTreeMap::new(),
             last: None,
+            first_s,
         });
         Ok(())
     }
@@ -411,6 +427,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// identity. On a gate that had rebuilt it turns the loop's reading of the moves to unknown
     /// ([`ZoneLoop::moving`]), so `actuate` refuses `Superseded` a survey taken under the known reading; on a gate
     /// that had not, the reading stands and the failure supersedes nothing.
+    /// If the gate starts unseeded and `handed` is empty, a successful rebuild sets the gate's floor to `Order::of(first_s, 0)`.
+    /// Across reopens, `first_s` retains the `started_s` value from the loop's first `open_deploy`.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,
@@ -419,8 +437,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
+        let handed = handed.into();
+        let bare = !deploy.gate.seeded() && handed.is_empty();
         let rebuilt = deploy.gate.rebuild(log, moves, handed, now_us);
         if rebuilt.is_ok() {
+            if bare {
+                deploy.gate.floor(Order::of(deploy.first_s, 0));
+            }
             self.survey.revoke();
         }
         Some(rebuilt)
@@ -445,8 +468,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// [`COMMANDS_MAX`] commands wait for the next phase, and [`CommandRefusal::Oversized`] for a release past its
     /// table bounds. A queued release keeps no spare capacity, so the queue holds at most [`COMMANDS_MAX`] releases
     /// of bounded size.
+    /// `command` returns [`CommandRefusal::Ahead`] when `command.order()` carries a `started_s` above the open phase's.
     pub fn command(&mut self, mut command: Command) -> Result<(), CommandRefusal> {
         let deploy = self.deploy.as_mut().ok_or(CommandRefusal::Closed)?;
+        let phase_started_s = deploy.started_s;
+        let sent = command.order().map(Order::started_s);
+        if let Some(order_started_s) = sent.filter(|&sent| sent > phase_started_s) {
+            return Err(CommandRefusal::Ahead {
+                order_started_s,
+                phase_started_s,
+            });
+        }
         if deploy.commands.len() >= COMMANDS_MAX {
             return Err(CommandRefusal::Full);
         }
@@ -511,7 +543,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// DESIGNATING for `survey`, under the loss run `ZoneLoop::replace` reads.
     pub(crate) fn designates(&self, survey: &Survey) -> bool {
-        designating(survey, loss_run(self.bounds.config().loss_ticks))
+        designating(survey, &self.bounds)
     }
 
     pub(super) fn deploy(
@@ -815,7 +847,8 @@ pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
 /// `designating` skips a `Replace` that the survey's records of its shard stop, as DESIGNATING lists them, with
 /// `needed` the loss run of `complete_loss`.
-fn designating(survey: &Survey, needed: u32) -> bool {
+fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
+    let needed = loss_run(bounds.config().loss_ticks);
     let view = survey.observation().zone.as_ref().ok();
     let stopped = |shard: Shard, host: Host| {
         let Some(view) = view else {
@@ -825,9 +858,11 @@ fn designating(survey: &Survey, needed: u32) -> bool {
             return false;
         };
         let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
+        let caused = pending(records).is_some_and(|receipt| receipt.cause != Cause::Loss);
+        let exit = caused && exit_admits(bounds, view, records);
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(complete_loss(&records.judgement, needed) || kept)
+                || !(complete_loss(&records.judgement, needed) || kept || exit)
                 || admits(view, &records.record, host).is_some()
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
@@ -835,7 +870,8 @@ fn designating(survey: &Survey, needed: u32) -> bool {
             let attacher = created(records, made).and_then(debtor);
             let named = records.record.spare == Some((made, host)) && attacher == Some(host);
             let displaced = view.listing(records.record.active);
-            named && displaced.is_none_or(|ids| !ids.is_empty())
+            let unsealed = caused && records.page() != Some(PageZero::Sealed);
+            named && (unsealed || displaced.is_none_or(|ids| !ids.is_empty()))
         });
         inert(records, host) || waits || fenced
     };

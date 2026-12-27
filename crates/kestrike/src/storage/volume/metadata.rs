@@ -103,11 +103,11 @@ enum Deadline {
 }
 
 /// `cells` counts the root and journal cells and the read cells. A warm read can use any free cell, so beside a warm
-/// source whose maintenance pool holds `warm_buffers` free buffers the read cells number at least
+/// source whose maintenance pool is configured with `warm_buffers` buffers the read cells number at least
 /// `min(READ_DEPTH, warm_buffers)` (WARM-DEPTH).
 pub(super) fn cells(metadata_commands: u32, warm_buffers: Option<u32>) -> usize {
     let reads = (metadata_commands as usize).saturating_sub(1).max(1);
-    let warm = warm_buffers.map_or(0, |free| (free as usize).min(READ_DEPTH));
+    let warm = warm_buffers.map_or(0, |count| (count as usize).min(READ_DEPTH));
     READS + reads.max(warm)
 }
 
@@ -282,7 +282,7 @@ pub(super) enum Target {
     Probe { slot: Slot, charged: bool },
     /// A RESET root write.
     Root,
-    /// A `Clear` command zeros one run of the delta region before a first format's RESET.
+    /// A `Clear` command zeros one run of the delta region.
     Clear,
     /// A warm bootstrap's read of named-slot units or suffix blocks.
     Slot,
@@ -388,11 +388,11 @@ pub(super) enum Phase {
     Warm,
     /// Both slots decode invalid; [`Volume::format`] moves to `Clear`, or to `Reset` on a volume that holds no delta region.
     Unformatted,
-    /// A first format zeros the delta region's device bytes `next..end`, one command at a time, before the RESET of `format` under `session`. Each command starts at `next`, and its `Written` terminal moves `next` to the end of its range. Both root slots stay invalid during the clear, so an attach behind an interrupted clear rests in `Unformatted`, and its format zeros the whole region again.
-    /// A clear command writes zeros and carries no session: only the end of the earlier incarnation's commands (`NoPredecessorEffectAfterFB` of `failover::restart`) keeps it off a journal block of a later tenure.
+    /// On first format or cold RESET over a valid root, the bootstrap clears the delta region's device bytes `next..end` one command at a time before writing either root slot. If clearing stops before RESET, the next cold attach sees the same roots and restarts clearing at the region's beginning. A clear command carries no session, so the end of the earlier incarnation's commands alone keeps an earlier clear off a unit that a later tenure's suffix wrote.
     Clear {
         next: u64,
         end: u64,
+        first: Slot,
         format: FormatId,
         session: u64,
     },
@@ -515,7 +515,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// `format` accepts a request only in the bootstrap's `Unformatted` phase, after both root slots were read and both decoded invalid. The clear and the RESET writes follow in later ticks.
     ///
-    /// CLEAR-BEFORE-RESET: when the bound layout has a delta region, the bootstrap stages the slot A RESET only after every clear command returns `Written`. Delta replay identifies blocks by shard, session and LSN, so recovery could replay an earlier shard record's block under a matching identity. Clearing the region prevents that replay. Otherwise, formatting starts with the slot A RESET.
+    /// CLEAR-BEFORE-RESET: on first format or cold RESET over a valid root, the bootstrap waits for every delta-region clear command to return `Written` before staging the first root write. Clearing prevents replay of an earlier block whose shard, session, and LSN match the expected record.
     ///
     /// # Errors
     ///
@@ -555,22 +555,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.format = Some(format);
         self.metadata.outcome = MetadataOutcome::Bootstrapping;
         let session = self.authority.session().get();
+        self.metadata.phase = self.reset_from(Slot::A, format, session);
+        Ok(())
+    }
+
+    fn reset_from(&self, first: Slot, format: FormatId, session: u64) -> Phase {
         let units = self.descriptor.geometry.metadata_units();
-        self.metadata.phase = match self.journal_words.delta_region(units) {
+        match self.journal_words.delta_region(units) {
             Some(region) => Phase::Clear {
                 next: region.start.saturating_mul(UNIT_BYTES),
                 end: region.end.saturating_mul(UNIT_BYTES),
+                first,
                 format,
                 session,
             },
             None => Phase::Reset {
-                slot: Slot::A,
-                first: Slot::A,
+                slot: first,
+                first,
                 format,
                 session,
             },
-        };
-        Ok(())
+        }
     }
 
     /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage, or, through `deadline_due`, in a tick whose `pick_drained` holds, a running bootstrap's outstanding command that lacks its stamp or passed [`BOOTSTRAP_COMMAND_BOUND_US`]; that check takes one clock sample, raises `sample_floor` to a valid one and hands it to the step it asks for.
@@ -1000,11 +1005,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.stage(ROOT, command);
     }
 
-    /// A `Written` clear command moves the clear to `to`, the end of its range. The command that reaches the region's end starts the RESET at slot A.
+    /// `to` is the exclusive end of the clear command that returned `Written`.
     fn cleared(&mut self, to: u64) {
         let Phase::Clear {
             next,
             end,
+            first,
             format,
             session,
         } = &mut self.metadata.phase
@@ -1013,10 +1019,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         *next = to;
         if to >= *end {
-            let (format, session) = (*format, *session);
+            let (first, format, session) = (*first, *format, *session);
             self.metadata.phase = Phase::Reset {
-                slot: Slot::A,
-                first: Slot::A,
+                slot: first,
+                first,
                 format,
                 session,
             };
@@ -1561,12 +1567,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 };
                 // The RESET writes first to the slot without the highest valid root, or to A when both hold the same root.
                 self.metadata.format = Some(format);
-                self.metadata.phase = Phase::Reset {
-                    slot: first,
-                    first,
-                    format,
-                    session,
-                };
+                self.metadata.phase = self.reset_from(first, format, session);
             }
             Decision::Unformatted if self.authority.label.reads_twice() => {
                 self.metadata.phase = Phase::Again { slot: Slot::A };

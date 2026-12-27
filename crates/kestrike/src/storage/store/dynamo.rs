@@ -51,12 +51,15 @@ pub trait Exchange {
         keys.iter().map(|key| self.get(key)).collect()
     }
 
-    /// The write's conditional call: the `ver` it committed, taken from the store's reply, `ReturnValues = ALL_OLD`
-    /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
+    /// On success, `write` derives the committed `ver` from the reply: with `ReturnValues = ALL_OLD`, the old
+    /// item's `ver + 1`, or 1 when the reply carries no old item.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault>;
 
     /// `write_all` applies [`Exchange::write`] to each element and returns the results in input order. An
     /// implementation may send the requests of one call concurrently. This default sends them in order.
+    ///
+    /// For an acknowledged element, an implementation may return the `ver` the element's request stores: 1 for
+    /// [`Write::Create`] and `expect + 1` for [`Write::Exact`].
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
         writes
             .iter()
