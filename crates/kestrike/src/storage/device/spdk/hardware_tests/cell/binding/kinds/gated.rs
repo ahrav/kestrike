@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::super::super::gated::authority::{based, prepare_single_command as lay};
 use super::super::super::super::gated::commands::{
-    Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
+    Cased, Cast, crash_alone, once, owner_of, start_with, usage, worded,
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
@@ -394,6 +394,7 @@ pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
 }
 
 pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
@@ -446,6 +447,7 @@ pub(super) fn started(
     word: Option<&str>,
     crash: Given,
 ) -> Result<Box<dyn Owner>, String> {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     kind_stated(var)?;
     crash_alone(var)?;
     let word = word.ok_or("the workload's kind word")?;

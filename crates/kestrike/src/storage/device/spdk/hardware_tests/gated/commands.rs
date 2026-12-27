@@ -32,6 +32,7 @@ use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_nam
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
+pub(crate) use super::instant::once;
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{
@@ -1652,14 +1653,31 @@ pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
     })
 }
 
-pub(super) type Launch<'l> =
-    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
+pub(super) type Launch<'l, U = Systemd> =
+    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32;
 
-/// `hosted` reads each variable that the launch passes to the owner's unit once, so the unit gets the values
-/// that `start` admitted.
+/// `Launched` is the launch callback of a gated start. [`hosted`] passes [`commands::launched`].
+pub(super) type Launched<'l, U = Systemd> = &'l dyn Fn(
+    Var<'_>,
+    &std::fs::File,
+    &dyn Owner,
+    (&Exercise, &Manifest, &str),
+    &mut U,
+    ((Option<u64>, Option<u64>, Option<u64>), bool),
+    (u32, &Host),
+) -> i32;
+
 pub(super) fn hosted(
     var: Var<'_>,
     start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,
+) -> i32 {
+    hosted_over(var, start, &commands::launched)
+}
+
+pub(super) fn hosted_over<U>(
+    var: Var<'_>,
+    start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_, U>) -> i32,
+    launched: Launched<'_, U>,
 ) -> i32 {
     let var: Var<'_> = &commands::passed_once(var);
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
@@ -1674,7 +1692,7 @@ pub(super) fn hosted(
         var,
         (0, (own_euid(), &host)),
         &|exercise, held, manifest, units, binder, workload_sha256| {
-            commands::launched(
+            launched(
                 var,
                 held,
                 binder,

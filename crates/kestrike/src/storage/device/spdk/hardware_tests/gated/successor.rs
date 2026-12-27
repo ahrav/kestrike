@@ -10,14 +10,13 @@ use super::super::cell::binding::{
 };
 use super::super::cell::commands::{self as cell, Owner, Var, own_euid, pinned, ruled, told};
 use super::super::cell::exercise::{in_host_time, last_start};
-use super::super::cell::inputs::Reader;
-use super::super::cell::inputs::{Placed, placed};
+use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us};
 use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
-use super::super::cell::units::Systemd;
+use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
 use super::relay::Tap;
 use crate::bind::FreshRecords;
@@ -122,6 +121,21 @@ fn listed(text: &str) -> Option<Listed> {
 }
 
 impl Words {
+    /// For each name in [`Words::names`], `once` calls `var` once at construction, in list order. The returned
+    /// closure reuses those results, including `None`, and delegates each other lookup to `var`.
+    pub(crate) fn once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        let observed: Vec<(String, Option<std::ffi::OsString>)> = (Self::names().into_iter())
+            .map(|name| {
+                let word = var(&name);
+                (name, word)
+            })
+            .collect();
+        move |asked| match observed.iter().find(|(name, _)| name == asked) {
+            Some((_, word)) => word.clone(),
+            None => var(asked),
+        }
+    }
+
     pub(crate) fn names() -> Vec<String> {
         [
             FORMER_INSTANCE,
@@ -1408,11 +1422,27 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
+    let host = CellHost::system();
+    let caller = (0, (own_euid(), &host));
+    let units = |base: &Base| Systemd::new(base.limit_s);
+    start_over(var, takes, caller, units, &cell::launched)
+}
+
+pub(super) fn start_over<U: Units>(
+    var: Var<'_>,
+    takes: bool,
+    (owner, (euid, host)): (u32, (u32, &CellHost)),
+    units: impl FnOnce(&Base) -> U,
+    launched: commands::Launched<'_, U>,
+) -> i32 {
     let var: Var<'_> = &cell::passed_once(var);
-    let read = taken(var, takes).and_then(|words| match words {
-        Some(_) => Words::passed(var),
-        None => Ok(Vec::new()),
-    });
+    let read = match takes {
+        true => {
+            let words: Var<'_> = &Words::once(var);
+            Words::read(words).and_then(|_| Words::passed(words))
+        }
+        false => Ok(Vec::new()),
+    };
     let passed = match read {
         Ok(passed) => passed,
         Err(why) => return usage(&why),
@@ -1428,11 +1458,10 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         micros(libc::CLOCK_REALTIME),
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
-    let host = CellHost::system();
     commands::start_under(
         var,
-        (0, (own_euid(), &host)),
-        |base| Systemd::new(base.limit_s),
+        (owner, (euid, host)),
+        units,
         |exercise, held, manifest, units, binder, workload_sha256| {
             let binder = Succeeding {
                 inner: binder,
@@ -1445,14 +1474,14 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            let launched = cell::launched(
+            let launched = launched(
                 var,
                 held,
                 &binder,
                 (exercise, manifest, workload_sha256),
                 units,
                 (clocks, host_time),
-                (0, &host),
+                (owner, host),
             );
             match launched {
                 0 => recorded(&pinned(held), takes, before),
