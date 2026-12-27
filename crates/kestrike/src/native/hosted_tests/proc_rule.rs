@@ -86,7 +86,8 @@ fn a_start_refuses_a_proc_file_system_that_the_mount_table_spells_in_another_cas
         let name = directory.file_name().unwrap().to_str().unwrap();
         let spelled = directory.with_file_name(name.to_uppercase());
         assert_ne!(&spelled, directory, "premise: another spelling");
-        let host = host_under(&client, name, &[row(26, 25, &spelled, "proc")]);
+        let table = format!("table-{name}");
+        let host = host_under(&client, &table, &[row(26, 25, &spelled, "proc")]);
         let found = std::fs::metadata(directory).unwrap();
         MARKED.set(Some((found.dev(), found.ino())));
         crate::bind::STAND_IN_TYPE.set(Some(proc_at_the_marked_directory));
