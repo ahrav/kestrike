@@ -1894,10 +1894,11 @@ fn a_restart_admits_the_start_records_a_refused_bind_left_and_no_start_that_ente
 
 #[test]
 fn probe_the_refusals_of_a_successor_s_changes() {
-    for (pace_us, rounds) in [(6_000, 150), (1_000, 600), (0, 1_500)] {
+    for turn in 0..240_u64 {
+        let pace_us = [6_000, 1_000, 0, 200][(turn % 4) as usize];
         eprintln!(
-            "PROBE pace {pace_us} us, {rounds} rounds: {}",
-            probed(pace_us, rounds)
+            "\nPROBE turn {turn} pace {pace_us} us: {}",
+            probed(pace_us, 11)
         );
     }
 }
