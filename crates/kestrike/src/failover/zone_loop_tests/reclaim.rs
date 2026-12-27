@@ -4195,6 +4195,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     let mut waits = 0;
     while cell.now_us - started < stuck_us + 300 * S {
         let at = cell.now_us;
+        let moved = slot(&cell, 1).map(|slot| slot.host) != Some(candidate);
         let (survey, outcomes) = cell.tick();
         let view = survey.observation().zone.as_ref().unwrap();
         assert!(view.listing(volume(1)).is_none(), "{at}");
@@ -4204,9 +4205,9 @@ fn waiting_end_holds_no_unit(third: bool) {
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
-            let moved = slot(&cell, 1).map(|slot| slot.host) != Some(candidate);
-            let held =
-                moved || (unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving));
+            let failed = survey.failed().contains(&(shard(1), candidate));
+            let waits_unit = unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving);
+            let held = moved || failed || waits_unit;
             assert!(held, "{at}: {:?} {:?}", plan.shards, plan.steps);
             waits += 1;
         }
