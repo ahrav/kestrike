@@ -1519,7 +1519,7 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
         std::fs::write(state.join("cell-start.4"), "").unwrap();
         assert_eq!(
             exits(1, 3),
-            (1, false),
+            (3, false),
             "a record that states another ordinal"
         );
         std::fs::remove_file(state.join("cell-start.4")).unwrap();
@@ -1527,7 +1527,7 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
             cycle: CYCLE + 1,
             ..base.clone()
         };
-        assert_eq!(behind(1, &other, 2, &mut Vec::new()), 1, "another cycle");
+        assert_eq!(behind(1, &other, 2, &mut Vec::new()), 3, "another cycle");
     }
 }
 

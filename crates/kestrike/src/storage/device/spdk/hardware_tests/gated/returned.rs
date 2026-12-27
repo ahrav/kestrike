@@ -1912,10 +1912,7 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
         {
             printed(&verdict, out)
         }
-        Ok(_) => {
-            told(format_args!("{name} names another run, cycle or ordinal"));
-            1
-        }
+        Ok(_) => unread("the record names another run, cycle or ordinal".to_owned()),
         Err(why) => unread(why),
     }
 }

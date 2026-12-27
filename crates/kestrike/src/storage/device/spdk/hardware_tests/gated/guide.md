@@ -1412,7 +1412,7 @@ refused open, whatever the owner's exit.
 | Case | Exit 0 | Exit 1 | Exit 2 | Exit 3 |
 | --- | --- | --- | --- | --- |
 | `returned_owner` | its record passes and its own parting handed the device back | every other end | a refused input | the device served the write, or the write's outcome is unknown |
-| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record or one that does not read |
+| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record, one that does not read, or one of another run, cycle or start |
 | `returned_read` | the record passes beside the peer's two records | the record fails | a refused input | the record states a served or an unsettled write |
 
 A write is served where it ended with a status of success. It is unsettled where it is outstanding or ended
