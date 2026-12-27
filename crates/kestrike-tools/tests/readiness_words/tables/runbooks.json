@@ -859,6 +859,7 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"after": "For every unit not under the hold, by exit status:"}],
    "in": ["A kept line that ends otherwise is not this branch's: one whose cause names a mount, one whose act opens `with the service stopped, keep the` and one that names a format version of the `watermark` each go by their own branch above, and each moves nothing.",
+          "A kept line whose cause ends with `Too many open files (os error 24)` is this branch's, and no start follows it: a start needs the descriptors that the line says are gone.",
           "Keep the unit stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so.",
           "Each start of the unit ends at exit 4 with this line while the entry stands, and this branch's act holds over the act the line gives.",
           "Move nothing: the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory holds none.",

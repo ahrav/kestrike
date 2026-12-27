@@ -1534,7 +1534,8 @@
     ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line that ends otherwise is not this
     branch's: one whose cause names a mount, one whose act opens `with the service stopped, keep the` and
     one that names a format version of the `watermark` each go by their own branch above, and each moves
-    nothing. Keep the unit
+    nothing. A kept line whose cause ends with `Too many open files (os error 24)` is this branch's, and no
+    start follows it: a start needs the descriptors that the line says are gone. Keep the unit
     stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Each start
     of the unit ends at exit 4 with this line while the entry stands, and this branch's act holds over the
     act the line gives. Move nothing:
@@ -1563,8 +1564,8 @@
     `{state_dir}` is read, moved or removed here: keep the unit stopped and escalate to `{escalation_owner}`
     with the line.
   - 4 with `Too many open files (os error 24)`, behind the path alone, behind the name of a status file, as
-    `status.json:`, or at the end of another cause: an open of the run met the unit's descriptor limit, at the
-    start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
+    `status.json:`, or at the end of another cause than a kept staging entry's, whose branch stands
+    above: an open of the run met the unit's descriptor limit, at the start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
     the limit by the `Log` branch's command,
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, and the lines of the ended run
     ahead of the exit, as the branch below for any other exit status reads a run's own lines, by its
