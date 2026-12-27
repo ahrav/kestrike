@@ -1226,7 +1226,7 @@ fn the_quint_runner_s_library_and_models_select_the_admission() {
     for path in [
         "crates/kestrike-tools/src/quint_check",
         "crates/kestrike-tools/src/quint_check/command.rs",
-        "crates/kestrike-tools/src/quint_check/names_recorded.json",
+        "crates/kestrike-tools/src/quint_check/added_cases.json",
     ] {
         assert_eq!(selected(path, Held::default()), admission, "{path}");
     }
@@ -1248,7 +1248,7 @@ fn the_quint_judge_s_library_selects_the_admission() {
     for path in [
         "crates/kestrike-tools/src/judge_quint",
         "crates/kestrike-tools/src/judge_quint/command.rs",
-        "crates/kestrike-tools/src/judge_quint/registry_recorded.json",
+        "crates/kestrike-tools/src/judge_quint/registry_tests.rs",
     ] {
         assert_eq!(
             selected(path, Held::default()),

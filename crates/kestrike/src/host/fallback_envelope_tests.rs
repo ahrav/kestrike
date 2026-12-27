@@ -73,7 +73,7 @@ fn fallen(
         let target = Target::of(read.value());
         assert_eq!(unbrought.exit, Exit::Held { recovery: target });
         let load = unbrought.refused_load().expect("a refused load");
-        let pair = (LoadRefusal::Memory, Some(LoadCause::Limit));
+        let pair = (Some(LoadRefusal::Memory), Some(LoadCause::Limit));
         assert_eq!((load.refusal, load.cause), pair);
         assert!(
             load.retention.is_none(),

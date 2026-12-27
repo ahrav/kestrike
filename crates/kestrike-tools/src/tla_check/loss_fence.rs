@@ -76,7 +76,8 @@ pub(super) fn cases() -> Vec<Case> {
         symmetric("loss-fence", &none, None),
         symmetric("loss-fence-turning", &turning, Some(LOSS_FENCE_TURNING_ACTIONS)),
         symmetric("loss-fence-stalled", &stalled, Some(LOSS_FENCE_STALLED_ACTIONS)),
-        loss_fence("loss-fence-late", &late, Some(LOSS_FENCE_LATE_ACTIONS)),
+        Case { extra: "PROPERTY LfNoFlipBehindLateWitness\n".to_owned(),
+               ..loss_fence("loss-fence-late", &late, Some(LOSS_FENCE_LATE_ACTIONS)) },
         Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                extra: "PROPERTY AlarmAtBound\n".to_owned(), ..loss_fence("loss-fence-live", &live, Some(LOSS_FENCE_LIVE_ACTIONS)) },
     ];

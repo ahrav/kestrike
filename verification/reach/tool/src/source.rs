@@ -11,7 +11,7 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 
-use crate::cfg::{gated, sets_path};
+use super::cfg::{gated, sets_path};
 
 pub const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
