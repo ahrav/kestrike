@@ -716,7 +716,7 @@
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"step": "2", "field": "Action"}],
    "in": ["steps 1 to 4, one at a time, step C1 among them",
-          "the old host takes no shard back, so each client process of a moved shard is started toward the target, or a second client process of its service stood ready toward it"]},
+          "the old host takes no shard back, so each client process of a moved shard is started toward the target, or lists the target in its slot, or a second client process of its service stood ready toward it"]},
   {"case": "a_committed_replacement_starts_each_moved_shards_clients_toward_its_target",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"step": "2", "field": "Rollback or roll-forward"}],

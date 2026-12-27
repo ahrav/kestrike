@@ -122,8 +122,9 @@
 - **Target proof:** the shard records that name the host owner.
 - **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time, step C1 among
   them: each moved shard answers at its target's address from its handoff on, and the old host takes no shard
-  back, so each client process of a moved shard is started toward the target, or a second client process of its
-  service stood ready toward it. What that start needs, and which of it reads `TBD - BLOCKS EXECUTION`, stands
+  back, so each client process of a moved shard is started toward the target, or lists the target in its slot, or
+  a second client process of its service stood ready toward it. What that start needs, what a client whose slot
+  lists the target needs of its own host and of the target's, and which of it reads `TBD - BLOCKS EXECUTION`, stands
   in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
