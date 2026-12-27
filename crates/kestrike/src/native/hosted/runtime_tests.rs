@@ -4446,7 +4446,7 @@ fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_star
 
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held. The panic the stop resumes stands behind the asking a refused start takes: the thread's stages were asked once to show the network function's bus mastering off, and the function's command register reads it off.
 ///
-/// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds. It rejects as well a thread whose unwind passes that asking by, so that its stop resumes a panic over a register nothing read.
+/// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds. It rejects as well a thread whose unwind passes that asking by, so that its stop resumes a panic with the asking not made.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4584,7 +4584,9 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
 ///
 /// The control runs the same unwind over the live register: the port's clear reads back, nothing parks, the stop resumes the hook's panic, and the register reads bus mastering off.
 ///
-/// The case rejects a port that asks no supervisor from its drop, or none while its thread panics; a public path whose supervisor returns; and a catch of the unwind that stands inside the port's drop, or anywhere ahead of it, and so lets the thread pass the supervisor's hold and go on to its starter. The control rejects a fixture that parks whatever the register reads.
+/// The third row runs it over a register the start's claim cannot write. The port's drop clears through the port's own access and reads the clear back, so nothing asks the supervisor; the thread's asking then makes a second clear, which fails at its write. The thread parks behind the catch with the notice of a function in reach, behind one asking and with the lock held, and a get behind that park is refused `Stopped`: ADMISSION CLOSES WITH THE THREAD also where the thread's frames stay.
+///
+/// The case rejects a port that asks no supervisor from its drop, or none while its thread panics; a `Parked` whose `contain` returns; and a catch that takes the thread to the asking ahead of the port's drop, and so lets it pass the supervisor's hold and go on to its starter. The control rejects a fixture that parks whatever the register reads. The third row rejects a thread that parks behind its caught unwind with admission open, whose handles then admit requests that no turn will run.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4661,6 +4663,25 @@ fn a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clea
         assert!(held.held(), "the parked thread keeps the lock");
         // The stop's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(stop);
+
+        // The thread's own park, behind the port's own clear: the claim's access takes no write, so the asking's clear, the second, fails.
+        let parked = Bound::new("unwound-serving-parked");
+        let scene = Scripted {
+            unwritable: true,
+            ..parking()
+        };
+        let (runtime, tells, _) = unwound(&scene, &parked);
+        let notice = tells.recv_timeout(PROMPT);
+        let in_reach = Some(HELD_IN_REACH.to_owned());
+        assert_eq!(notice, Ok(in_reach), "the thread's own park");
+        assert_eq!(scene.steps().clears(), 1, "one asking");
+        let handle = runtime.handle();
+        let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
+        let cause = refused.map(drop).map_err(|refused| refused.cause);
+        assert_eq!(cause, Err(Refusal::Stopped), "a get behind the park");
+        assert!(parked.held(), "the parked thread keeps the lock");
+        // The runtime's drop would wait on the parked polling thread for the life of this process.
+        std::mem::forget(runtime);
     });
 }
 

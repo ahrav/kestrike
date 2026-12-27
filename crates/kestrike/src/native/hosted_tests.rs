@@ -1768,6 +1768,8 @@ fn a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_beh
 /// A start that ended with its network function in reach holds its process also where its starter unwinds behind the start's return. The start is refused at its port's attach over a function that reads all zeroes, so its one clear is not shown; the starter then panics at its last count, the one it reads behind the start's return and ahead of its end record. The starter's thread parks with the runtime's notice and does not end; the unwind passes the end record's attempt by, so no record stands.
 ///
 /// The case rejects a hold that is paid only on the starter's straight line behind its end record: the unwind passes that line by, the thread ends, and the process goes on to hand back memory the function may still reach.
+///
+/// A second row unwinds the starter out of the start itself. The registration's stage panics on the polling thread over a register the start's claim cannot write, so the one clear that thread then owes fails at its write; the thread arms its starter's half of the hold and resumes the panic on the starter, which parks with the same notice where that half drops, with no attempt at an end record. The row rejects a polling thread that resumes its panic at once with nothing armed: the starter's thread then ends with the panic and nothing holds the process.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1798,6 +1800,33 @@ fn a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the
         assert_eq!(parked.notice, HELD_IN_REACH);
         assert_eq!(parked.clears, 1, "one attempt at the clear");
         assert_eq!(parked.command, Some(0), "the register");
+        assert!(!parked.stood, "the unwind passes the end record by");
+        assert_eq!(parked.creates, 0, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The start's own unwind: its polling thread panics inside the bring-up, arms the hold behind a clear that fails at its write, and resumes the panic on the starter.
+        let state = scratch("unwound-start");
+        let [(_, _, counts, _, _, _), ..] = unstopped();
+        let unshown = Scene {
+            unwritable: true,
+            ..Scene::default()
+        };
+        let unwinds = (None, Some(Plant::Unwinds(Stage::Registration)));
+        let ended = started_over(
+            unshown,
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            unwinds,
+            &counts,
+        );
+        let Ended::Parked(parked) = ended else {
+            panic!("a polling thread that unwinds in reach: the start returned");
+        };
+        assert_eq!(parked.notice, HELD_IN_REACH);
+        assert_eq!(parked.clears, 1, "one attempt at the clear");
+        assert_eq!(parked.command, Some(LIVE), "the register as it stood");
         assert!(!parked.stood, "the unwind passes the end record by");
         assert_eq!(parked.creates, 0, "the unwind passes the end record by");
         let _ = std::fs::remove_dir_all(&state);

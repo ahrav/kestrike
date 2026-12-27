@@ -274,7 +274,8 @@
 //! a start that ended with no stop of its port proven and whose network
 //! function's bus mastering was not shown off parks its starter
 //! the same way, behind its attempt at its end record, whether or not
-//! that attempt published the record.
+//! that attempt published the record; one whose polling thread unwound
+//! inside its bring-up parks its starter with no attempt at that record.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, whose rig lends a transport no datagram crosses, and a scripted
 //! count reader.
