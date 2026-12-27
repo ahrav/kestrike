@@ -125,6 +125,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         entries,
         held: false,
         unsent: false,
+        unformatted: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -647,6 +648,19 @@ fn a_replacement_that_no_disk_fits_reads_blocked_and_every_other_one_cold() {
             .collect();
         assert_eq!(rows, [(shard(1), class)], "{state:?} {blocker:?}");
     }
+    let counts = |state, blocker| {
+        let status = ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        };
+        let mut read = records(1, v3(), vec![]);
+        read.record.attempts = 0;
+        let shards = [(status, Some(read))];
+        build(&hosts, &shards, &mut Memory::default(), &wide(), 5).owners_lost_unfenced
+    };
+    assert_eq!(counts(ShardState::Initial, None), 1);
+    assert_eq!(counts(open, fits_none), 0);
+    assert_eq!(counts(issued, fits_none), 0);
 }
 
 fn silent_shards(
@@ -1521,21 +1535,24 @@ fn a_receipt_counts_only_at_a_later_generation_than_its_record() {
         build(&[], &shards, &mut Memory::default(), &wide(), 5).receipts
     };
     assert_eq!(counted(true, false), [1, 0, 0, 0]);
-    assert_eq!(counted(true, true), [1, 0, 0, 1]);
+    assert_eq!(counted(true, true), [0, 0, 0, 1]);
     assert_eq!(counted(false, false), [0, 0, 0, 0]);
     assert_eq!(counted(false, true), [0, 0, 0, 0]);
-    let in_phase = |phase: crate::failover::loss::Phase| {
+    let in_phase = |phase: crate::failover::loss::Phase, held: bool| {
         let mut records = records(1, v3(), vec![]);
         let mut receipt = crate::failover::loss::tests::receipt();
         receipt.phase = phase;
+        receipt.held = held;
         records.receipt = Some(receipt);
         let shards = [(row(1, ShardState::Protected, None), Some(records))];
         build(&[], &shards, &mut Memory::default(), &wide(), 5).receipts
     };
     use crate::failover::loss::Phase as ReceiptPhase;
-    assert_eq!(in_phase(ReceiptPhase::Issued), [0, 1, 0, 0]);
+    assert_eq!(in_phase(ReceiptPhase::Issued, false), [0, 1, 0, 0]);
+    assert_eq!(in_phase(ReceiptPhase::Issued, true), [0, 0, 0, 1]);
     let created = ReceiptPhase::Created(v3().volume);
-    assert_eq!(in_phase(created), [0, 0, 1, 0]);
+    assert_eq!(in_phase(created, false), [0, 0, 1, 0]);
+    assert_eq!(in_phase(created, true), [0, 0, 0, 1]);
 }
 
 /// An enrollment that holds no census slot reads `enrolling` only on a tick whose plan admitted its reservation;
@@ -2314,7 +2331,7 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
                 r.judgement.health = Some(Health::Lost);
                 r.receipt = Some(own_receipt(r, ReceiptPhase::Open, true));
             },
-            ([1, 0, 0, 1], 0),
+            ([0, 0, 0, 1], 0),
         ),
         (
             "a shard with no candidate",
@@ -2918,7 +2935,11 @@ fn replaced_at(number: u32, attempts: u32) -> ShardRecords {
     held.active.volume = held.record.active;
     held.active.shard = Some(shard(number));
     let mut receipt = crate::failover::loss::tests::receipt();
-    receipt.request.generation = held.record.generation;
+    receipt.request = crate::failover::loss::Request {
+        namespace: held.record.namespace,
+        shard: held.record.shard,
+        generation: held.record.generation,
+    };
     receipt.phase = crate::failover::loss::Phase::Created(held.record.active);
     held.receipt = Some(receipt);
     held
@@ -2932,7 +2953,11 @@ const COLD: [ShardState; 3] = [
     ShardState::ReplacementExhausted,
 ];
 
-const BLOCKED: [ShardState; 2] = [ShardState::VolumeImpaired, ShardState::LossUnconfirmed];
+const BLOCKED: [ShardState; 3] = [
+    ShardState::VolumeImpaired,
+    ShardState::LossUnconfirmed,
+    ShardState::RetirementRequested,
+];
 
 #[test]
 fn a_record_at_e_0_counts_unfenced_only_under_an_owner_the_tick_reads_lost() {
@@ -3033,6 +3058,11 @@ fn a_record_past_e_0_counts_unfenced_only_at_the_target_the_builder_took_for_its
     }
     for blocked in BLOCKED {
         assert_eq!(count(blocked, &lost, &[(shard(1), read)]), 1, "{blocked:?}");
+        assert_eq!(
+            count(blocked, &lost, &[]),
+            0,
+            "{blocked:?}: a blocked shard past E = 0 whose reading the caller withdrew"
+        );
     }
     for cold in COLD {
         assert_eq!(count(cold, &lost, &[(shard(1), read)]), 0, "{cold:?}");

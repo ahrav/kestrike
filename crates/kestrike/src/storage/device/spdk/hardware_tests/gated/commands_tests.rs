@@ -21,7 +21,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
+use super::owner_tests::{Doubled, Paced, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -247,6 +247,7 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = {
@@ -2450,11 +2451,70 @@ pub(super) mod custody {
         }
     }
 
+    /// [`refuse_hugepages`] uses `REFUSED_MAP` to mark an injected mapping failure in the owner's reason code.
+    /// `EDOM` distinguishes the injected failure from native Linux `mmap` errors.
+    const REFUSED_MAP: libc::c_int = libc::EDOM;
+
+    /// `refuse_hugepages` makes an owner's arena fail independently of the host's free hugepages. Its seccomp filter
+    /// fails each `MAP_HUGETLB` call to `mmap` with [`REFUSED_MAP`] and admits every other call. Call it in a
+    /// one-case child: the filter lasts for the calling thread's life and binds the threads it starts.
+    ///
+    /// # Panics
+    ///
+    /// `refuse_hugepages` panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
+    /// succeeds or returns an error code other than [`REFUSED_MAP`].
+    pub(in super::super) fn refuse_hugepages() {
+        use crate::storage::{HugepageSize, LinuxPlatform, OsCode, Platform};
+        let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        // `mmap` takes its flags as the fourth argument. A BPF load reads 32 bits, and the flags fill the low half.
+        let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+        let flags = std::mem::offset_of!(libc::seccomp_data, args) + 3 * size_of::<u64>() + low;
+        let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+        let jump = libc::BPF_JMP | libc::BPF_K;
+        let map = u32::try_from(libc::SYS_mmap).unwrap();
+        let hugepages = u32::try_from(libc::MAP_HUGETLB).unwrap();
+        let refused = crate::bind::tool_tests::errno_action(REFUSED_MAP);
+        let filter = [
+            statement(load, (0, 0), 0),
+            statement(jump | libc::BPF_JEQ, (0, 3), map),
+            statement(load, (0, 0), u32::try_from(flags).unwrap()),
+            statement(jump | libc::BPF_JSET, (0, 1), hugepages),
+            statement(libc::BPF_RET, (0, 0), refused),
+            statement(libc::BPF_RET, (0, 0), libc::SECCOMP_RET_ALLOW),
+        ];
+        crate::seccomp::install(&filter, 0);
+        let page = HugepageSize::TwoMiB;
+        assert_eq!(
+            LinuxPlatform.map_hugepages(page.bytes(), page),
+            Err(OsCode(REFUSED_MAP)),
+            "premise: the filter answers a hugepage map"
+        );
+    }
+
+    /// `refused_at_the_arena` returns the reason code an owner records under [`refuse_hugepages`].
+    pub(in super::super) fn refused_at_the_arena() -> String {
+        use crate::storage::{ArenaFailure, InitError, InitPhase, OsCode, Region};
+        let failure = ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::Map,
+                region: Region::Buffers,
+                code: OsCode(REFUSED_MAP),
+            },
+            retained: None,
+        };
+        format!("arena arena: {failure:?}")
+    }
+
     pub(super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
         state::read(state, &record_name("end", ordinal)).unwrap()
     }
 
-    pub(super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
+    pub(in super::super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
         let text = state::read(state, &record_name("open", ordinal))
             .unwrap()
             .unwrap();
@@ -2641,6 +2701,7 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
         "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_hands_its_tenure_the_stream_its_unit_names",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = custody::Cycle::new();
             let caller = (super::super::cell::commands::own_euid(), (0, &host));
             cycle.started(1);
@@ -2727,6 +2788,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
 }
 
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
+    custody::refuse_hugepages();
     let mut cycle = custody::Cycle::new();
     let caller = (super::super::cell::commands::own_euid(), (0, host));
     let logs = [custody::Log::default(), custody::Log::default()];
@@ -2768,10 +2830,10 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         first["reason_code"], second["reason_code"],
         "{first} {second}"
     );
-    let code = first["reason_code"].as_str().unwrap();
-    assert!(
-        code.starts_with("arena "),
-        "both refuse at the arena: {code}"
+    assert_eq!(
+        first["reason_code"],
+        custody::refused_at_the_arena(),
+        "both refuse at the arena, by the case's own refusal of its hugepages"
     );
     for ordinal in [1, 2] {
         let end = custody::ended(&cycle.state, ordinal).expect("an end record");
@@ -3835,6 +3897,53 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
             "{row}: a workload of another digest than the command's first read"
         );
+    }
+}
+
+/// Each start uses the same snapshot of ten variables for admission and unit launch.
+#[test]
+fn each_gated_start_reads_the_values_it_passes_to_its_unit_once() {
+    use super::super::cell::commands::{Var, unit_env};
+    use std::collections::HashMap;
+    type Start = fn(Var<'_>) -> i32;
+    let set = unit_env(&|_| Some("set".into()), 1, "digest");
+    let passed: Vec<String> = (set.into_iter())
+        .filter(|(_, value)| value == "set")
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(passed.len(), 10, "premise: {passed:?}");
+    let asked = RefCell::new(HashMap::<String, u32>::new());
+    let changing = |name: &str| -> Option<std::ffi::OsString> {
+        let mut asked = asked.borrow_mut();
+        let count = asked.entry(name.to_owned()).or_default();
+        *count += 1;
+        Some(format!("reading {count}").into())
+    };
+    let read_once = |row: &str| {
+        let counted = asked.take();
+        let counts: Vec<_> = passed.iter().map(|name| counted.get(name)).collect();
+        assert_eq!(counts, [Some(&1); 10], "{row}: {counted:?}");
+    };
+    let exit = super::commands::hosted(&changing, |var, _, _| {
+        let [admitted, launched] = [unit_env(var, 1, "digest"), unit_env(var, 1, "digest")];
+        assert_eq!(admitted, launched, "the start's values and the unit's");
+        let first = admitted.iter().filter(|(_, value)| value == "reading 1");
+        assert_eq!(first.count(), 10, "{admitted:?}");
+        7
+    });
+    assert_eq!(exit, 7, "premise: the start ran");
+    read_once("hosted");
+    let crashed: Start =
+        |var| super::commands::start_with(var, &|_, _, _, _| unreachable!("no owner is made"));
+    let starts: [(&str, Start); 4] = [
+        ("the gated start", crashed),
+        ("the returned owner's start", super::returned::start_command),
+        ("the successor's start", super::successor::start_command),
+        ("the successor's restart", super::successor::restart_command),
+    ];
+    for (row, start) in starts {
+        assert_eq!(start(&changing), 2, "{row}: no value of a reading parses");
+        read_once(row);
     }
 }
 

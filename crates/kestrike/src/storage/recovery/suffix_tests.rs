@@ -451,6 +451,63 @@ fn a_full_queue_or_stalled_flush_refuses_an_append_before_publication_and_change
     );
 }
 
+const DUE_MARGIN: u64 = 3;
+
+fn ends(log: &SuffixLog) -> [u64; 5] {
+    let Suffix { certified, end, .. } = log.recorded();
+    [log.head(), log.durable(), certified, end, log.capacity()]
+}
+
+fn within_the_margin_with_no_block_durable() -> SuffixLog {
+    let limits = SuffixLimits {
+        uncertified: 6,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 100), (0, 100), 0);
+    for at in 0..3 {
+        log.append(at, &insert(at as usize, 8 * at)).unwrap();
+        log.seal_cut();
+    }
+    assert_eq!(
+        ends(&log),
+        [3, 0, 0, 100, 100],
+        "premise: the head stands within the margin of the uncertified bound and no block is durable"
+    );
+    log
+}
+
+fn write_the_oldest_block(log: &mut SuffixLog) {
+    let (lsn, _) = take(log).expect("the oldest sealed block");
+    log.written(lsn);
+    assert_eq!(
+        ends(log),
+        [3, 1, 0, 100, 100],
+        "premise: the write moved the durable end and no other end"
+    );
+}
+
+#[test]
+fn certification_is_due_only_once_a_block_past_the_certified_end_is_durable() {
+    let mut log = within_the_margin_with_no_block_durable();
+    assert!(
+        !log.certification_due(DUE_MARGIN),
+        "no block past the certified end is durable, so a step could certify nothing"
+    );
+    write_the_oldest_block(&mut log);
+    assert!(
+        log.certification_due(DUE_MARGIN),
+        "a block past the certified end is durable"
+    );
+}
+
+#[test]
+fn the_stamp_of_the_log_s_ends_moves_when_the_durable_end_alone_moves() {
+    let mut log = within_the_margin_with_no_block_durable();
+    let stamp = log.ends_stamp();
+    write_the_oldest_block(&mut log);
+    assert_ne!(log.ends_stamp(), stamp);
+}
+
 #[test]
 fn an_acknowledged_record_in_the_open_block_bounds_the_stall_age() {
     let mut log = open(0, 100, 100);
@@ -1724,11 +1781,20 @@ fn a_capacity_below_the_tenure_bound_raises_the_publication_signal() {
         "head 9 within one block of capacity 10"
     );
     assert!(!log.handoff_due(1), "start + J is 13");
+    assert!(
+        log.publication_due(2) && !log.handoff_due(2),
+        "capacity 10 lies three blocks below the bound 13"
+    );
+    assert!(
+        log.publication_due(3) && log.handoff_due(3),
+        "capacity 10 lies within three blocks of the bound 13"
+    );
     log.covered(5);
     assert!(
         !log.publication_due(1),
         "a settled floor at the start raises the capacity to the bound"
     );
+    assert!(!log.handoff_due(3), "head 9, bound 13");
 }
 
 /// A record spanning more blocks than the uncertified bound can never be admitted, so it refuses

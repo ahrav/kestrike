@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::starts::{AT_CLOSE, Limit, SLACK, Starts, settled, settled_under};
@@ -272,5 +273,60 @@ fn output_takes_exit_0_with_an_empty_standard_error_alone() {
     assert_eq!(
         output("echo one; exit 2\n"),
         Err("judge-x cases ended with exit 2 and standard error ''".to_owned())
+    );
+}
+
+/// The variable under which the case below runs its start, in a process of its own.
+const HANDED: &str = "KESTRIKE_STARTS_HANDED";
+
+/// A start hands the supervisor, and so the tool, no variable that points Git at another
+/// repository, work tree, index or object store and no name of a shell's start-up file, and
+/// sets off each target of Git's second tracing that the process leaves unset or empty; a
+/// target that the process names stays the caller's. A start reads its own process's
+/// environment, so the case runs itself in a process that holds the five repository
+/// variables and the two start-up files with a caller's place, one target of the tracing as
+/// a file, one empty and one unset, and the stand-in supervisor prints what it was handed. A
+/// start that hands the process's environment on as it stands prints the caller's place
+/// seven times and leaves two targets as they stood.
+#[test]
+fn a_start_hands_on_no_repository_variable_no_start_up_file_and_no_open_trace_target() {
+    let places = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "BASH_ENV",
+        "ENV",
+    ];
+    if std::env::var_os(HANDED).is_none() {
+        let mut again = Command::new(std::env::current_exe().expect("the test executable"));
+        again.args([
+            "--exact",
+            "verify_receipts::starts_tests::a_start_hands_on_no_repository_variable_no_start_up_file_and_no_open_trace_target",
+            "--test-threads=1",
+        ]);
+        again.env(HANDED, "1");
+        again.envs(places.map(|name| (name, "/a/caller/place")));
+        again.env("GIT_TRACE2_EVENT", "/a/caller/trace");
+        again.env("GIT_TRACE2_PERF", "").env_remove("GIT_TRACE2");
+        let ended = again.output().expect("the case starts itself");
+        let shown = String::from_utf8_lossy(&ended.stdout);
+        assert!(ended.status.success(), "{shown}");
+        assert!(shown.contains("test result: ok. 1 passed;"), "{shown}");
+        return;
+    }
+    let scratch = Scratch::new("starts-handed");
+    let shown = places.map(|name| format!("\"${{{name}-removed}}\""));
+    let body = format!(
+        "printf '%s|' {} \"${{GIT_TRACE2-unset}}\" \"${{GIT_TRACE2_EVENT-unset}}\" \"${{GIT_TRACE2_PERF-unset}}\"\n",
+        shown.join(" ")
+    );
+    let ended = stand_in(&scratch, &body)
+        .run("judge-x", &[], BRIEF, &[])
+        .expect("the stand-in ends by itself");
+    assert_eq!(
+        String::from_utf8_lossy(ended.stdout()),
+        format!("{}0|/a/caller/trace|0|", "removed|".repeat(7))
     );
 }
