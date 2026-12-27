@@ -415,7 +415,7 @@ fn marked_whole() -> (Former, String) {
     (former, line)
 }
 
-pub(crate) fn probed_an_owner_that_ends_the_connection(root: &Path) {
+pub(crate) fn probed_an_owner_of_another_session(root: &Path) {
     use std::os::unix::ffi::OsStrExt;
     let noted = |path: &Path, bytes: &[u8]| {
         let mut file = std::fs::File::create_new(path).unwrap();
@@ -432,7 +432,7 @@ pub(crate) fn probed_an_owner_that_ends_the_connection(root: &Path) {
         Ok(true)
     };
     let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
-        Err::<&mut Owner, _>("the owner ended the connection".to_owned())
+        Err::<&mut Owner, _>("the reply is of session 5".to_owned())
     };
     let seams = (&listening as Listening<'_>, connect);
     let exit = probing(&var, &former.exercise, own_euid(), seams, &mut Vec::new());
