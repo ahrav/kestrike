@@ -851,9 +851,13 @@ fn a_line_feed_alone_ends_a_slot_and_the_mark_comes_off_a_path_alone() {
 /// changes nothing: the record cut into two pieces at each of its bytes
 /// hands over the later slot's name alone. A component of [`CARRY`] bytes
 /// is handed over whole, and a text of a byte more with no `/` in it is
-/// passed over as a path's last component is. No answer comes from a part
-/// of such a line: the record that ends inside it, with no line end,
-/// reads as unread on either kind of kernel.
+/// passed over as a path's last component is. The bound on a name a
+/// reading may ask for is held as a number, apart from the constant: a
+/// name of 4,083 bytes with the kernel's mark behind it, 4,096 bytes as
+/// printed, is handed over without the mark and kept by a reading that
+/// asks for it, and a name of 4,084 bytes with the mark is passed over.
+/// No answer comes from a part of such a line: the record that ends
+/// inside it, with no line end, reads as unread on either kind of kernel.
 #[test]
 fn a_last_component_above_the_carry_is_passed_over_and_the_scan_reads_on() {
     let long = "n".repeat(CARRY + 1);
@@ -895,6 +899,27 @@ fn a_last_component_above_the_carry_is_passed_over_and_the_scan_reads_on() {
         scanned([fits.as_bytes()]),
         (Table::Whole, vec![long[1..].to_owned()]),
         "a last component of {CARRY} bytes"
+    );
+    let marked = |name: usize| {
+        let name = "n".repeat(name);
+        format!("UserFiles:\t1\n    0: /mnt/{name}\\040(deleted)\n")
+    };
+    let longest = "n".repeat(4083);
+    assert_eq!(
+        scanned([marked(4083).as_bytes()]),
+        (Table::Whole, vec![longest.clone()]),
+        "a name of 4,083 bytes with the mark behind it"
+    );
+    assert_eq!(
+        scanned([marked(4084).as_bytes()]),
+        (Table::Whole, Vec::new()),
+        "a name of 4,084 bytes with the mark behind it"
+    );
+    let (read, names, _) = self::read(marked(4083).as_bytes(), &longest);
+    assert_eq!(
+        (read, names),
+        (Ok(Some(())), vec![longest]),
+        "a reading that asks for the name of 4,083 bytes, unlinked"
     );
     for (passed, text) in [
         (alone.clone(), "a path's last component"),
