@@ -170,6 +170,7 @@ mod verification {
 
     fn candidate() -> HostReport {
         HostReport {
+            schema: crate::failover::report::SCHEMA,
             writer: WriterId {
                 host: host(),
                 boot: kani::any(),
@@ -201,6 +202,7 @@ mod verification {
                 recovery_io: Gauge::Unavailable,
                 instance: None,
                 entries_refused: None,
+                other_version_frames: None,
             },
             entries: Vec::new(),
         }
@@ -773,6 +775,8 @@ mod verification {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            ended_exit: None,
+            witness: None,
             absent_pairs: None,
         }
     }

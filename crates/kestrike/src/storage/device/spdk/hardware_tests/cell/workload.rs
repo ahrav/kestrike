@@ -54,10 +54,16 @@ pub(crate) fn queued(names: &mut Vec<OsString>, route: &Path) {
 ///
 /// # Errors
 ///
-/// A failure to open or inspect `state` produces an error naming `KESTRIKE_CELL_STATE`. Entering `state`, or opening it at the final name, produces `KESTRIKE_CELL_WORKLOAD: a path outside the state directory`. Other workload path resolution and open failures produce `KESTRIKE_CELL_WORKLOAD`.
+/// A failure to open or inspect `state` produces an error naming `KESTRIKE_CELL_STATE`. Entering `state`, or opening it at the final name, produces `KESTRIKE_CELL_WORKLOAD: a path outside the state directory`. Other workload path resolution and open failures produce a `KESTRIKE_CELL_WORKLOAD` refusal that holds the path and the rule.
 pub(crate) fn admitted(state: &Path, path: &Path) -> Result<File, String> {
     let route = routed(state, path, "WORKLOAD")?;
-    let unproved = |_: io::Error| Reader::name("WORKLOAD");
+    let unproved = |error: io::Error| {
+        let kind = error.kind();
+        let rule = format!(
+            "a file the command opens at the path's last name, with no link followed there: the open gave {kind:?}"
+        );
+        Reader::refused("WORKLOAD", &path.display().to_string(), &rule)
+    };
     let held = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -103,7 +109,13 @@ pub(crate) fn routed(state: &Path, path: &Path, short: &str) -> Result<Route, St
         let state = state.display();
         format!("{name}: the state directory {state} does not resolve: {kind:?}")
     })?;
-    let unproved = |_: io::Error| Reader::name(short);
+    let refused = |rule: &str| Reader::refused(short, &path.display().to_string(), rule);
+    let unproved = |error: io::Error| {
+        let kind = error.kind();
+        refused(&format!(
+            "a path whose every level the walk opens: the walk gave {kind:?}"
+        ))
+    };
     let placement = || {
         let name = Reader::name(short);
         format!("{name}: a path outside the state directory")
@@ -113,14 +125,17 @@ pub(crate) fn routed(state: &Path, path: &Path, short: &str) -> Result<Route, St
         match (meta.is_dir(), (meta.dev(), meta.ino()) == owned) {
             (true, false) => Ok(held),
             (true, true) => Err(placement()),
-            (false, _) => Err(Reader::name(short)),
+            (false, _) => Err(refused(
+                "a path whose every level above its last name is a directory",
+            )),
         }
     };
     let root = || outside(directory(Path::new("/")).map_err(unproved)?.1);
-    let last = path.file_name().ok_or_else(|| Reader::name(short))?;
+    let ended = "a path that ends at its file's name";
+    let last = path.file_name().ok_or_else(|| refused(ended))?;
     let spelled = path.as_os_str().as_encoded_bytes();
     if !spelled.ends_with(last.as_encoded_bytes()) {
-        return Err(Reader::name(short));
+        return Err(refused(ended));
     }
     let mut names = Vec::new();
     queued(&mut names, path.parent().unwrap_or(Path::new("")));
@@ -138,7 +153,9 @@ pub(crate) fn routed(state: &Path, path: &Path, short: &str) -> Result<Route, St
         }
         links += 1;
         if links > LINKS {
-            return Err(Reader::name(short));
+            return Err(refused(&format!(
+                "a path that crosses at most {LINKS} symbolic links"
+            )));
         }
         let target = std::fs::read_link(within(&at).join(&name)).map_err(unproved)?;
         if target.is_absolute() {
@@ -172,5 +189,8 @@ pub(crate) fn captured(held: &File) -> Result<Vec<u8>, String> {
             false => Ok(bytes),
         }
     };
-    read().map_err(|_: io::Error| Reader::name("WORKLOAD"))
+    read().map_err(|error: io::Error| {
+        let (name, kind) = (Reader::name("WORKLOAD"), error.kind());
+        format!("{name}: a regular file of at most {WORKLOAD_BYTES} bytes: the read gave {kind:?}")
+    })
 }

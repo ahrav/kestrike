@@ -3,14 +3,18 @@
 //! Invariants owned by this module:
 //!
 //! - ONE RULE OF OWNER: a start takes its devices and its peers' next hops from the mappings file, so that file, the directory it stands in and every directory above it are ones only root and the starting thread's user own and can write, and no path to them reads an entry of a proc file system. An owner that reads as the kernel's overflow user ID is one an unmapped user may be, and is trusted for no directory and no file. Both starts call the functions here and neither holds a copy of the rule.
-//! - A CLIENT'S INVENTORY: a hosted start is a client's, and a client binds its network interface alone, so the mappings a start decodes record that interface and no storage controller. The native environment may attach every device an inventory records, an owner's controller among them, and the list of those devices is made with no role; the two starts are where the role is known, so both hold the mappings they decoded to [`client_inventory`], under the lock and ahead of every native stage.
+//! - A CLIENT'S INVENTORY: a hosted start is a client's, and a client binds its network interface alone, so the mappings a start decodes record that interface and no storage controller. The native environment may attach every device an inventory records, an owner's controller among them, and the list of those devices is made with no role. The rule's function is the bring-up's, [`client_inventory`], which holds every start whose stage brings no device to it ahead of the arena and the environment. This module names that function for the two starts, whose own hold stands earlier: on the mappings they decoded, under the lock and ahead of every native stage, so each refuses with its own line and gives its locks back.
 
 use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, OwnerLock, PathFault, Trusted};
+pub(super) use super::super::bringup::client_inventory;
+pub(super) use crate::bind::owned;
+use crate::bind::{
+    HeldDirectory, Host, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted,
+};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -24,7 +28,7 @@ use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, OwnerLock, Path
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
-pub(super) fn trust() -> Result<Trusted, String> {
+pub(crate) fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/thread-self");
     let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
@@ -169,45 +173,34 @@ pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `entry`, a record or the mappings file, is one that an owner
-/// `trusted` admits owns and no other user can write: the rule the
-/// directories are held to, for the file a start takes its facts from.
-pub(super) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
-    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
-}
-
 /// `held_by` formats `entry`'s owner and mode for an access-rejection message.
 pub(super) fn held_by(entry: &std::fs::Metadata) -> String {
     let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
     format!("it is user {owner}'s, with mode {mode:04o}")
 }
 
-/// Refuses `mappings` unless they are a client's inventory: its network
-/// interface and no storage controller. An inventory that records a
-/// controller is an owner's, whose environment may attach that controller,
-/// and one that records no interface gives a client no port.
+/// `ruled_mappings` checks the trust rule on the same file it reads from `lock`'s directory.
 ///
 /// # Errors
 ///
-/// The line of each rule the inventory met, the controller's first, joined
-/// by `; `: a controller beside no interface reads both.
-pub(super) fn client_inventory(mappings: &Mappings) -> Result<(), String> {
-    let rules = [
-        (
-            mappings.nvme.is_some(),
-            "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone",
-        ),
-        (
-            mappings.eni.is_none(),
-            "the inventory records no network interface",
-        ),
-    ];
-    let met: Vec<&str> = rules
-        .into_iter()
-        .filter_map(|(met, line)| met.then_some(line))
-        .collect();
-    if met.is_empty() {
-        return Ok(());
+/// `ruled_mappings` returns an outer `Err` when the file fails the trust rule.
+pub(crate) fn ruled_mappings(
+    lock: &OwnerLock,
+    named: &Path,
+    trusted: Trusted,
+) -> Result<Result<Mappings, MappingsError>, String> {
+    let mut ruled = None;
+    let mappings = lock.mappings_where(|entry| {
+        #[cfg(test)]
+        super::JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+        let admits = owned(entry, trusted);
+        ruled = (!admits).then(|| held_by(entry));
+        admits
+    });
+    match ruled {
+        Some(held_by) => Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+        )),
+        None => Ok(mappings),
     }
-    Err(met.join("; "))
 }

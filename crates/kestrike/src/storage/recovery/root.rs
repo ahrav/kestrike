@@ -6,6 +6,7 @@
 //! The block's last eight bytes hold the root's history generation, the generation of the journal its range names, written as zero when it equals the root's generation; a root whose history generation differs from its generation is a continuation root.
 //! The decoder returns the range and the contract bytes as written and admits `S <= D`; `S == D` is empty.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use super::super::coverage::FEED_LEN;
@@ -323,12 +324,9 @@ pub(crate) fn elsewhere(
     let whole =
         |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
     let own = (area.layout().unit as usize, area.block_write());
-    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
     let mut unread = false;
     let mut other = None;
-    let found = std::iter::once((unit, BlockWrite::Sealed))
-        .chain(atomic)
-        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+    let found = positions()
         .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
         .find_map(|(slot, len, write)| {
             let nominal = (len, write) == own;
@@ -367,6 +365,35 @@ pub(crate) fn elsewhere(
         None if unread => Elsewhere::Unread,
         None => Elsewhere::Clear,
     }
+}
+
+fn positions() -> impl Iterator<Item = (Slot, usize, BlockWrite)> {
+    let unit = super::layout::UNIT_BYTES as usize;
+    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(move |n| (n * unit, BlockWrite::Atomic));
+    std::iter::once((unit, BlockWrite::Sealed))
+        .chain(atomic)
+        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+}
+
+/// `damaged` checks complete, non-excluded slots in `read` whose unit or write mode differs from `area`'s. It returns
+/// `true` when [`block::judged`] returns `Undecodable::Invalid` for one, or when `fields` refuses one of format ID `id`.
+pub(crate) fn damaged(crc: Crc32c, area: &Area, read: &[u8], id: FormatId) -> bool {
+    let own = (area.layout().unit as usize, area.block_write());
+    positions()
+        .filter(|&(_, len, write)| (len, write) != own)
+        .any(|(slot, len, write)| {
+            let at = slot.block() as usize * len;
+            let Some(block) = read.get(at..at + len) else {
+                return false;
+            };
+            if block::excluded(block, len, write) {
+                return false;
+            }
+            match block::judged(crc, block, write, slot.block()) {
+                Err(refused) => refused == Undecodable::Invalid,
+                Ok(opened) => opened.0 == id && fields(block, opened).is_err(),
+            }
+        })
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.
@@ -525,7 +552,7 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     if planted(Plant::IgnoreLabel) {
         return decide(a, b, session);
     }
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, Some(session));
     let decided = decide(a, b, session);
     let refused = matches!(
         decided,
@@ -563,7 +590,7 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, None);
     let own = [a, b].map(|probed| valid(probed).map(|(format, _)| *format == id));
     if own.contains(&Some(true)) && !own.contains(&Some(false)) {
         return None;
@@ -595,26 +622,51 @@ pub(crate) fn unowned(a: &Probed, b: &Probed, id: FormatId) -> MetadataOutcome {
 /// Under `Committed`, when both slots hold valid roots, exactly one carries the label's format ID and its
 /// `(generation, root sequence)` is strictly greater than the other's, `under` returns `Invalid` for the other
 /// slot. [`decide_under`] passes the adjusted pair to [`decide`]. [`warm_gate_under`] checks the adjusted pair
-/// after [`warm_gate`] accepts the original pair. For every other pair and every other label `under` returns
-/// `(a, b)`.
-fn under<'p>(a: &'p Probed, b: &'p Probed, label: Labeled) -> (&'p Probed, &'p Probed) {
+/// after [`warm_gate`] accepts the original pair.
+///
+/// Under `Shared` with `tenure` set to `Some(session)`, when both slots hold valid roots of two format IDs, each
+/// root's generation has `session.generation().get()` in its upper 32 bits and is less than `session.get()`, and
+/// the two generations differ, `under` returns `Invalid` for the slot of the lower generation. [`decide_under`]
+/// passes its session as `tenure`; [`warm_gate_under`] and [`warm_format`] pass `None`.
+///
+/// Otherwise, `under` returns `(a, b)`.
+fn under<'p>(
+    a: &'p Probed,
+    b: &'p Probed,
+    label: Labeled,
+    tenure: Option<&Session>,
+) -> (&'p Probed, &'p Probed) {
     const STALE: Probed = Some(Err(Undecodable::Invalid));
-    let Labeled::Committed(id) = label else {
-        return (a, b);
-    };
     let (Some((f, x)), Some((g, y))) = (valid(a), valid(b)) else {
         return (a, b);
     };
-    let outranks = |own: &Root, other: &Root| {
-        #[cfg(test)]
-        if planted(Plant::AnyOrder) {
-            return true;
+    match (label, tenure) {
+        (Labeled::Committed(id), _) => {
+            let outranks = |own: &Root, other: &Root| {
+                #[cfg(test)]
+                if planted(Plant::AnyOrder) {
+                    return true;
+                }
+                ordinal(Some(own)) > ordinal(Some(other))
+            };
+            match (*f == id, *g == id) {
+                (true, false) if outranks(x, y) => (a, &STALE),
+                (false, true) if outranks(y, x) => (&STALE, b),
+                _ => (a, b),
+            }
         }
-        ordinal(Some(own)) > ordinal(Some(other))
-    };
-    match (*f == id, *g == id) {
-        (true, false) if outranks(x, y) => (a, &STALE),
-        (false, true) if outranks(y, x) => (&STALE, b),
+        (Labeled::Shared, Some(session)) if f != g => {
+            let earlier = |root: &Root| {
+                root.generation >> 32 == session.generation().get()
+                    && root.generation < session.get()
+            };
+            match x.generation.cmp(&y.generation) {
+                _ if !(earlier(x) && earlier(y)) => (a, b),
+                Ordering::Greater => (a, &STALE),
+                Ordering::Less => (&STALE, b),
+                Ordering::Equal => (a, b),
+            }
+        }
         _ => (a, b),
     }
 }
@@ -626,8 +678,60 @@ fn first_format(a: &Probed, b: &Probed) -> Option<FormatId> {
 }
 
 pub(crate) fn warm_format(a: &Probed, b: &Probed, label: Labeled) -> Option<FormatId> {
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, None);
     first_format(a, b)
+}
+
+/// `StoreLabel` represents the soak store's label state for a shared-reach volume. Under `Unstated`, every valid root
+/// passes the ownership check. Under `Unrecorded`, only roots from sessions that [`committed`] recognizes pass
+/// the check. Under `Nothing`, every valid root fails it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreLabel {
+    Unstated,
+    Unrecorded,
+    Nothing,
+    Pending(FormatId),
+    Committed(FormatId),
+}
+
+/// Whether `root` is a session that the store of `session` committed in an earlier run: the same generation and
+/// an even epoch from 2 to below the epoch of `session`.
+fn committed(session: u64, root: u64) -> bool {
+    let (epoch, own) = (root as u32, session as u32);
+    root >> 32 == session >> 32 && epoch.is_multiple_of(2) && (2..own).contains(&epoch)
+}
+
+/// Whether `kept` owns every valid root of the pair, or `None` for a pair with no valid root. `Pending` and
+/// `Committed` own a root of their format ID.
+fn owned(a: &Probed, b: &Probed, session: &Session, kept: StoreLabel) -> Option<bool> {
+    let mut roots = [a, b].into_iter().filter_map(valid).peekable();
+    let &(first, _) = roots.peek()?;
+    Some(roots.all(|(format, root)| match kept {
+        StoreLabel::Unstated => true,
+        StoreLabel::Unrecorded => format == first && committed(session.get(), root.generation),
+        StoreLabel::Nothing => false,
+        StoreLabel::Pending(id) | StoreLabel::Committed(id) => *format == id,
+    }))
+}
+
+/// Applies the store's label to `decided`, the cold decision over the same pair. A refusal other than
+/// `StaleSession` stands. A valid root that `kept` does not own yields the refusal of [`validate`] over `(a, b)`,
+/// `FormatMismatch` for two format IDs, and `OtherDevice` for a pair that [`validate`] accepts, except that
+/// `Unrecorded` keeps a `StaleSession` refusal.
+pub(crate) fn decide_kept(
+    decided: Decision,
+    (a, b): (&Probed, &Probed),
+    session: &Session,
+    kept: StoreLabel,
+) -> Decision {
+    let stale = decided == Decision::Refused(MetadataOutcome::StaleSession);
+    match (decided, owned(a, b, session, kept)) {
+        (Decision::Refused(_), _) if !stale || kept == StoreLabel::Unrecorded => decided,
+        (_, Some(false)) => {
+            Decision::Refused(validate(a, b).err().unwrap_or(MetadataOutcome::OtherDevice))
+        }
+        _ => decided,
+    }
 }
 
 #[cfg(test)]

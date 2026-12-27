@@ -62,9 +62,7 @@ use crate::host::supervise::{
 use crate::host::time_namespace::{Refused, Source};
 use crate::storage::{BootClock, ServingClock};
 
-/// The bound the shell's policy states for `Terms::run_behind_us`, the time an incarnation runs behind the
-/// host agent's last receipt of a status of it, 42 s. A working value until a run on hardware records the
-/// time.
+/// The shell's policy sets a 42 s bound on `Terms::run_behind_us`.
 pub const RUN_BEHIND_US: u64 = 42_000_000;
 /// The bound the shell's policy states for `Terms::start_us`, a start up to the host agent's receipt of its
 /// first status, 10 s. A working value until a run on hardware records the time.
@@ -122,7 +120,7 @@ pub struct Program<'p> {
     pub path: &'p Path,
     /// The words of the command line, behind the program's name, of the child the shell starts as an
     /// incarnation, with the exit label of the volume's last end.
-    pub words: &'p dyn Fn(Incarnation, Option<Ended>) -> Vec<OsString>,
+    pub words: &'p dyn Fn(Incarnation, Option<Ended>, bool) -> Vec<OsString>,
     /// What an exit code of a child names, where that child's start carried the given label.
     pub exited: &'p dyn Fn(i32, Option<Ended>) -> Exited,
 }
@@ -305,7 +303,11 @@ impl Shell<'_> {
         loop {
             while let Some(carried) = output.take() {
                 output = match carried {
-                    Output::Start { incarnation, ended } => self.start(incarnation, ended)?,
+                    Output::Start {
+                        incarnation,
+                        ended,
+                        unsettled,
+                    } => self.start(incarnation, ended, unsettled)?,
                     // The keeper of this shell is given no status, so a publish names none it holds: a
                     // refused try.
                     Output::Publish { incarnation } => self.core.step(Event::Published {
@@ -394,8 +396,9 @@ impl Shell<'_> {
         &mut self,
         incarnation: Incarnation,
         ended: Option<Ended>,
+        unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = (self.program.words)(incarnation, ended);
+        let words = (self.program.words)(incarnation, ended, unsettled);
         match launch(self.program.path, &words, incarnation, ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();

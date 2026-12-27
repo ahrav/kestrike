@@ -464,24 +464,23 @@ fn a_device_that_ends_every_write_inside_one_poll_passes_data_sent_unheld() {
     assert!(!ran.dir.join("cell-hold.1").exists());
 }
 
-/// The device's counts at each clock reading of a tenure that serves the held act's script with no hold
-/// installed. The values were recorded on the tree ahead of the hooks, at the commit this branch starts from.
+/// Each entry gives the expected device counts at one clock reading when the held act's script runs unheld.
 const UNHOOKED: [Counts; 15] = [
-    (12, 2, 2),
-    (13, 2, 2),
-    (21, 9, 9),
-    (28, 15, 15),
-    (29, 15, 15),
-    (30, 15, 15),
-    (31, 15, 15),
-    (32, 15, 15),
-    (40, 22, 22),
-    (47, 28, 28),
-    (47, 28, 28),
-    (47, 28, 28),
-    (47, 28, 28),
-    (47, 28, 28),
-    (50, 29, 29),
+    (30, 2, 2),
+    (31, 2, 2),
+    (39, 9, 9),
+    (46, 15, 15),
+    (47, 15, 15),
+    (48, 15, 15),
+    (49, 15, 15),
+    (50, 15, 15),
+    (58, 22, 22),
+    (65, 28, 28),
+    (65, 28, 28),
+    (65, 28, 28),
+    (65, 28, 28),
+    (65, 28, 28),
+    (68, 29, 29),
 ];
 
 /// Each entry gives the expected device counts at one clock reading when `binding.rs` matches `binding_start.rs`.

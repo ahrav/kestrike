@@ -152,7 +152,7 @@ fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut possible = PossiblyNamed::new((c.shard, session), layout(), read.value().checkpoint);
     let own = crate::failover::retire::Target::of(read.value());
     let written = match end {
-        None => certify(&mut client, &mut possible, (&read, own), (session, END)),
+        None => certify(&mut client, &mut possible, (&read, own), END),
         Some(end) => {
             let suffix = *(read.value().ancestry.as_slice().last()).expect("premise: C's suffix");
             let longer = crate::failover::records::Suffix { end, ..suffix };
@@ -340,7 +340,13 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds);
+            let opened = match self.behind {
+                Behind::Cold => {
+                    let ends = d.planted_ends(&world.records);
+                    d.opened(&world.records, bounds, &ends, false).unwrap()
+                }
+                _ => d.open_suffix_under_refused_bounds(&world.records, bounds),
+            };
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;

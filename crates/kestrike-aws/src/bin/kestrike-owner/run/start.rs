@@ -28,7 +28,11 @@
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
 //!   pins the thread to the sampled CPU and to no CPU of the recovery set. The handoffs' drain threads are
 //!   started ahead of the bind, so they keep the thread's whole set, and the store lane sets the recovery
-//!   set.
+//!   set. The native log's queue thread and the shim's writer thread are started behind the bind, inside
+//!   the bring-up's environment stage, so they take the owner's one CPU. The queue's thread writes each
+//!   native line on that CPU, whose time the write would take with no destination as well: the owner
+//!   begins no hold of the native log, so the thread that logs a line would write it itself, inside the
+//!   logging call. Nothing in the start sets those two threads' CPU set.
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
 //!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
 //!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a
@@ -92,7 +96,7 @@ use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
-use super::exits::{End, LABELS, usage, word};
+use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, hold, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
@@ -104,25 +108,40 @@ pub(crate) struct Words {
     pub(crate) config: PathBuf,
     pub(crate) incarnation: Incarnation,
     pub(crate) ended: Option<Label>,
+    pub(crate) unsettled: bool,
 }
 
 impl Words {
-    /// The words of the one form `--config FILE --incarnation N --ended LABEL`, and `None` for every
-    /// other command line: an incarnation of zero or beyond its type, and a label outside [`LABELS`].
     pub(crate) fn read(words: &[OsString]) -> Option<Self> {
-        let [config, file, incarnation, number, ended, label] = words else {
+        let [
+            config,
+            file,
+            incarnation,
+            number,
+            ended,
+            label,
+            takeover,
+            state,
+        ] = words
+        else {
             return None;
         };
-        if config != "--config" || incarnation != "--incarnation" || ended != "--ended" {
+        let flags = [(config, "--config"), (incarnation, "--incarnation")];
+        let flags = flags
+            .into_iter()
+            .chain([(ended, "--ended"), (takeover, "--takeover")]);
+        if flags.into_iter().any(|(word, flag)| word != flag) {
             return None;
         }
         let number: u64 = number.to_str()?.parse().ok()?;
-        let label = label.to_str()?;
+        let (label, state) = (label.to_str()?, state.to_str()?);
         let (_, ended) = LABELS.iter().find(|(word, _)| *word == label)?;
+        let (_, unsettled) = TAKEOVERS.iter().find(|(word, _)| *word == state)?;
         Some(Self {
             config: PathBuf::from(file),
             incarnation: Incarnation::new(number)?,
             ended: *ended,
+            unsettled: *unsettled,
         })
     }
 
@@ -138,6 +157,8 @@ impl Words {
             incarnation.to_string().into(),
             "--ended".into(),
             word(self.ended).into(),
+            "--takeover".into(),
+            takeover_word(self.unsettled).into(),
         ]
     }
 }
@@ -587,6 +608,7 @@ impl Start<'_> {
                         keys,
                         run: (std::process::id(), words.incarnation),
                         ended: words.ended,
+                        unsettled: words.unsettled,
                         inputs,
                         client,
                         local,
@@ -602,6 +624,7 @@ impl Start<'_> {
                         &mappings,
                         lock,
                         Arc::new(Parked),
+                        &lines.err,
                         LinuxPlatform,
                         &mut budget,
                         &mut stage,

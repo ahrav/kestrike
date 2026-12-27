@@ -79,6 +79,10 @@ fn waits_and_formats(name: &str, store: &Media) {
         roots.iter().all(Option::is_some),
         "{name}: both roots decode after the format"
     );
+    assert!(
+        store.borrow()[2 * IO_UNIT..] == before[2 * IO_UNIT..],
+        "{name}: the format wrote the two root blocks alone"
+    );
 }
 
 #[derive(Debug, PartialEq, Eq)]

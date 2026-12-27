@@ -6,21 +6,22 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::binding::{Host, OwnerLock, Record};
+use super::binding::{Check, Host, OwnerLock, Record};
 use super::commands_tests::listed as entries;
 use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, cell_checked, claim_kind,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, carried, claim_kind,
     claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
-    finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
-    outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
-    read_label, read_within, released_then, retired, runnable, sealed, sealed_by, settled, shed,
-    shown_attribute, staged, stale_step, stopped,
+    device_started, finished, handed_back, load_of, mark, mark_written, marked, node_entry,
+    node_serial, outside_run, persisted, persisted_by, pinned, placed, published,
+    published_admitted, read_label, read_within, released_then, retired, reused_under, runnable,
+    sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
 };
 use super::measure_tests::{
-    Quoted, clock, inputs, on_low_cpus, provenance, released, sh, shell_word, stand_in, whole,
+    Quoted, cell_checked, clock, inputs, on_low_cpus, provenance, released, sh, shell_word,
+    stand_in, whole,
 };
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
@@ -29,6 +30,22 @@ use super::record::{Binding, RECORD, Unjudged, ended, identity};
 use super::state;
 use super::tape::Tape;
 use super::tools::{TAPE as STAGED, sha256_of, sha256_through, taped, tool};
+
+const SHORT: &str = "KESTRIKE_CELL_BYTES: 1073741824: at least 4096 bytes below the device's size, 1073745919 bytes";
+
+fn unpinned(inputs: &Inputs) -> Option<String> {
+    let rule = "a regular file with an execute bit that the command opens";
+    let tools = inputs.tools.display();
+    Some(format!("KESTRIKE_CELL_TOOLS: {tools}: {rule}"))
+}
+
+fn kept(name: &str, path: &Path) -> Option<String> {
+    super::inputs_tests::kept(name, path.to_str().unwrap())
+}
+
+fn unread(name: &str, path: &Path) -> Option<String> {
+    super::inputs_tests::unread(name, path.to_str().unwrap(), "InvalidData")
+}
 
 fn owner(dir: &Path) -> u32 {
     std::fs::metadata(dir).unwrap().uid()
@@ -51,6 +68,62 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
     std::fs::create_dir_all(host.sys().join("block")).unwrap();
     host
 }
+
+/// A start's probe carries a mark of the running boot to the owner's read: under it the probe answers the reuse of the standing binding as it does with no mark, the mark is the same entry with the same bytes behind it, and the probe of every other command still refuses. Another boot's mark is no mark to it, and a malformed one refuses by its standing line.
+#[test]
+fn a_start_s_probe_carries_a_mark_of_this_boot_over_a_reusable_binding_and_leaves_it_standing() {
+    use std::os::unix::fs::MetadataExt;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
+    let started = || device_started(&inputs.base(), &host, &lock);
+    let unmarked = started().unwrap();
+    assert_eq!(unmarked.step, Binding::Reuse);
+    assert_eq!(unmarked.bound, Some(nvme));
+    mark(&state, pair.1).unwrap();
+    let entry = state.join("cell-unstopped");
+    let stood = std::fs::metadata(&entry).unwrap().ino();
+    assert_eq!(started(), Ok(unmarked), "under a mark of this boot");
+    assert_eq!(std::fs::read(&entry).ok(), Some(pair.1.as_bytes().to_vec()));
+    assert_eq!(std::fs::metadata(&entry).unwrap().ino(), stood, "the entry");
+    let standing = probed(&inputs.base(), &host, &lock).unwrap_err();
+    let unproven =
+        "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    assert_eq!(standing, unproven, "the probe of every other command");
+    let stale = carried(&state, LATER);
+    assert_eq!(stale, Ok(None), "another boot's mark");
+    std::fs::write(&entry, "a mark of no boot").unwrap();
+    let malformed = started().unwrap_err();
+    assert!(malformed.contains("holds no boot's id"), "{malformed}");
+}
+
+/// Under a mark of the running boot a start goes on with the reuse of the standing binding alone: each other step is refused by the mark's standing line, and with no such mark every step passes.
+#[test]
+fn the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_mark_s_line() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let line = "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    for step in [Binding::Bind, Binding::RemoveThenBind, Binding::Refuse] {
+        let under = reused_under(Some(line.to_owned()), device(&inputs, step));
+        assert_eq!(under, Err(line.to_owned()), "{step:?} under the mark");
+        let free = reused_under(None, device(&inputs, step));
+        assert_eq!(free, Ok(device(&inputs, step)), "{step:?} with no mark");
+    }
+    let reuse = reused_under(Some(line.to_owned()), device(&inputs, Binding::Reuse));
+    assert_eq!(reuse, Ok(device(&inputs, Binding::Reuse)));
+}
+
+/// The well-formed id of a later boot than the sample record's.
+const LATER: &str = "7a3b0c2d-0000-4000-8000-000000000002";
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
@@ -186,6 +259,61 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     assert_eq!(
         probed(&inputs.base(), &host, &lock).unwrap_err(),
         "the serial is unreadable"
+    );
+}
+
+/// For both `Binding::Bind` and `Binding::Reuse`, `device_of` accepts the device when the admitted serial is absent or matches the observed serial. On mismatch, the error reports the observed serial.
+#[test]
+fn a_probe_refuses_a_node_and_a_bound_volume_whose_serial_the_caller_did_not_admit() {
+    use super::binding_tests::{Bound, SERIAL, THIRD_SERIAL, locked};
+    use super::measure::device_of;
+    let _quiet = super::binding::spawn_quiet();
+    let other = |read: &str| {
+        format!(
+            "the volume's serial reads {read:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )
+    };
+
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    let driver = super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
+    assert!(driver.exists());
+    let reuse = |admitted| device_of(&inputs.base(), admitted, &host, &lock);
+    for admitted in [None, Some(nvme.serial())] {
+        let reused = reuse(admitted).unwrap();
+        assert_eq!(
+            (reused.step, reused.serial.as_str()),
+            (Binding::Reuse, nvme.serial())
+        );
+    }
+    assert_eq!(
+        reuse(Some(THIRD_SERIAL)),
+        Err(other(nvme.serial())),
+        "a bound volume"
+    );
+    drop(lock);
+
+    let bound = Bound::on("nvme");
+    std::fs::remove_file(super::binding::mappings_path(&bound.state)).unwrap();
+    let (base, binder) = (super::exercise_tests::base(&bound.state), bound.binder());
+    let lock = locked(&bound.state);
+    for admitted in [None, Some(SERIAL)] {
+        let fresh = device_of(&base, admitted, &binder, &lock).unwrap();
+        assert_eq!((fresh.step, fresh.serial.as_str()), (Binding::Bind, SERIAL));
+    }
+    let exchanged = device_of(&base, Some(THIRD_SERIAL), &binder, &lock);
+    assert_eq!(
+        exchanged,
+        Err(other(SERIAL)),
+        "a node under the device's name"
     );
 }
 
@@ -358,7 +486,7 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     };
     let refused = freed(|| admit(&inputs.base(), user, |_| Ok(short.clone())));
     let refused = refused.err().unwrap();
-    assert_eq!(refused, "KESTRIKE_CELL_BYTES");
+    assert_eq!(refused, SHORT);
     assert_eq!(held().as_deref(), Some(line.as_str()));
 
     std::fs::write(dir.join("cell-identity"), format!("{line}x")).unwrap();
@@ -481,17 +609,20 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
         on_low_cpus(|| cell_checked(&|name| given.get(name).cloned().map(Into::into)))
     };
-    let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
+    let usage = |tools: &Path| {
+        let rule = "a regular file with an execute bit that the command opens";
+        Some(format!("KESTRIKE_CELL_TOOLS: {}: {rule}", tools.display()))
+    };
     let mode = |file: &File, mode| {
         file.set_permissions(std::fs::Permissions::from_mode(mode))
             .unwrap()
     };
     mode(&above, 0o644);
-    assert_eq!(preflight(&sparse).err(), usage);
+    assert_eq!(preflight(&sparse).err(), usage(&sparse));
     let script = scratch.path().join("script");
     std::fs::write(&script, "#!/bin/sh\n").unwrap();
     mode(&File::open(&script).unwrap(), 0o755);
-    assert_eq!(preflight(&script).err(), usage);
+    assert_eq!(preflight(&script).err(), usage(&script));
     mode(&above, 0o755);
     let read = preflight(&sparse).unwrap_or_else(|why| {
         panic!("a refused image ended the preflight with the usage text: {why}")
@@ -993,6 +1124,12 @@ fn publications(reached: &[super::binding::RecordStep]) -> usize {
     reached.iter().filter(|step| **step == create).count()
 }
 
+/// The head form's writer checks for a staging conflict before the step `Create`. The start form's writer detects
+/// it in that step, so `refused_creates` returns 1 there and 0 in the head form.
+fn refused_creates() -> usize {
+    usize::from(include_str!("binding.rs") == include_str!("binding_start.rs"))
+}
+
 /// The steps that a seal reached behind its `nth` directory sync, counted from 1. The record's writer takes its
 /// directory sync as its last step, so the steps behind a publication's sync follow that writer's return.
 fn behind_sync(
@@ -1062,8 +1199,8 @@ fn a_seal_refused_by_a_staging_conflict_retires_the_record_at_its_name() {
         let (refused, reached) = sealed_under(dir, end, vec![], Box::new(|_| {}));
         assert_eq!(
             (publications(&reached), refused.exit),
-            (1, 1),
-            "regular: {regular}: one publication, and the end reads exit 1"
+            (refused_creates(), 1),
+            "regular: {regular}: no publication passes its create, and the end reads exit 1"
         );
         assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
         assert!(
@@ -1246,8 +1383,8 @@ fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_beh
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (2, 1),
-        "two publications, and the end reads exit 1"
+        (1 + refused_creates(), 1),
+        "one publication passes its create, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let planted = planted
@@ -1401,8 +1538,8 @@ fn a_seal_removes_its_own_first_record_behind_an_amended_publication_that_a_stag
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (2, 1),
-        "two publications, and the end reads exit 1"
+        (1 + refused_creates(), 1),
+        "one publication passes its create, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let renames = reached.iter().filter(|step| **step == RecordStep::Rename);
@@ -2339,18 +2476,12 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     drop(held);
 
     inputs.tools = scratch.path().join("golden");
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     let plain = scratch.path().join("plain");
     std::fs::copy("/bin/sh", &plain).unwrap();
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
     inputs.tools = plain.clone();
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
     let kept = pinned(&inputs).unwrap();
     assert_eq!(kept.sha256(), shell);
@@ -2360,15 +2491,9 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     inputs.tools = script;
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     inputs.tools = scratch.path().to_owned();
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     scratch.held();
 }
 
@@ -2405,7 +2530,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     );
     std::fs::write(&workload, &padded).unwrap();
     let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(long, unread("WORKLOAD", &workload));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
     std::fs::write(&targets, "{}").unwrap();
@@ -2423,11 +2548,11 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
     let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
+    assert_eq!(long, unread("TARGETS", &targets));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
     let special =
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(special, unread("WORKLOAD", Path::new("/dev/null")));
     assert!(!state.exists());
 }
 
@@ -2463,7 +2588,8 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
         let tools_refused = read(&baseline).map(|preflight| preflight.tools.is_err());
         (tools_refused, read(&candidate).err())
     });
-    let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
+    let rule = "a file the check copies into a sealed memory file: the copy gave PermissionDenied";
+    let refused = Some(format!("KESTRIKE_CELL_TARGETS: {}: {rule}", path(&targets)));
     assert_eq!(filtered, (Ok(true), refused));
     assert!(!state.exists());
 }
@@ -3735,7 +3861,7 @@ fn a_refused_admission_leaves_the_stop_mark_of_an_earlier_boot() {
     };
     let sized = |_: &OwnerLock| marked(&state, later).map(|()| short.clone());
     let refused = freed(|| admit(&inputs.base(), user, sized)).err().unwrap();
-    assert_eq!(refused, "KESTRIKE_CELL_BYTES");
+    assert_eq!(refused, SHORT);
     let held = std::fs::read_to_string(state.join("cell-unstopped")).unwrap();
     assert_eq!(held, earlier);
     assert!(!state.join("cell-identity").exists());
@@ -3750,13 +3876,28 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     let lock =
         freed(|| OwnerLock::acquire(scratch.path()).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
+    let (stale, _) = mappings.standing(Check::Current).unwrap();
+    let stale = Some(&stale);
     for step in [Binding::Bind, Binding::Reuse, Binding::Refuse] {
-        assert_eq!(cleared(step, &lock), Ok(()));
+        assert_eq!(cleared(step, &lock, stale), Ok(()));
         assert!(path.exists(), "{step:?}");
     }
-    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
-    assert!(!path.exists());
-    assert!(cleared(Binding::RemoveThenBind, &lock).is_err());
+    let standing = std::fs::read(&path).unwrap();
+    let other = mappings.swapped("vol0123456789abcdef1", "0000:00:1e.0");
+    let (other, _) = other.standing(Check::Current).unwrap();
+    let replaced = Err("the mappings file: mappings-replaced".to_owned());
+    assert_eq!(
+        cleared(Binding::RemoveThenBind, &lock, Some(&other)),
+        replaced
+    );
+    let unread = Err("the mappings file: no record was read".to_owned());
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock, None), unread);
+    assert_eq!(std::fs::read(&path).ok(), Some(standing));
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock, stale), Ok(()));
+    assert_eq!(entries(scratch.path()), ["bind.lock"]);
+    let gone = cleared(Binding::RemoveThenBind, &lock, stale).unwrap_err();
+    let unread = "the mappings file: unread, Io(";
+    assert!(gone.starts_with(unread), "{gone}");
 }
 
 #[test]
@@ -3774,7 +3915,11 @@ fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointe
     std::fs::create_dir(&state).unwrap();
     Record::sample().write(&scratch.held_at(&state));
     let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
-    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
+    let (stale, _) = Record::sample().standing(Check::Current).unwrap();
+    assert_eq!(
+        cleared(Binding::RemoveThenBind, &lock, Some(&stale)),
+        Ok(())
+    );
     assert!(!super::binding::mappings_path(&aside).exists());
     assert_eq!(
         std::fs::read(super::binding::mappings_path(&state)).ok(),
@@ -4277,14 +4422,14 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
             ),
         ] {
             std::fs::write(&placed, bytes).unwrap();
-            let named = Some(format!("KESTRIKE_CELL_{name}"));
+            let named = kept(name, spelling);
             assert_eq!(refusal(name, spelling), named, "{}", spelling.display());
             assert_eq!(std::fs::read_to_string(&placed).unwrap(), bytes);
         }
         std::fs::remove_file(&placed).unwrap();
         std::fs::copy("/bin/sh", &placed).unwrap();
         let image = std::fs::read(&placed).unwrap();
-        let named = Some("KESTRIKE_CELL_TOOLS".to_owned());
+        let named = kept("TOOLS", spelling);
         assert_eq!(refusal("TOOLS", spelling), named, "{}", spelling.display());
         assert_eq!(std::fs::read(&placed).unwrap(), image);
         std::fs::remove_file(&placed).unwrap();
@@ -4294,12 +4439,12 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     let aside = scratch.path().join("workload.json");
     symlink(&record, &aside).unwrap();
     let through = refusal("WORKLOAD", &aside);
-    assert_eq!(through.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
-    let kept = std::fs::read_to_string(&record).unwrap();
-    assert_eq!(kept, super::measure_tests::WORKLOAD);
+    assert_eq!(through, kept("WORKLOAD", &aside));
+    let stood = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(stood, super::measure_tests::WORKLOAD);
     let top = scratch.path().join("top");
     symlink(state.join("soak-store"), &top).unwrap();
-    assert_eq!(refusal("TOP", &top).as_deref(), Some("KESTRIKE_CELL_TOP"));
+    assert_eq!(refusal("TOP", &top), kept("TOP", &top));
     std::fs::remove_file(&top).unwrap();
     symlink(scratch.path(), &top).unwrap();
     assert_eq!(refusal("TOP", &top), None);
@@ -4322,11 +4467,11 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     for through in [&crossing, &alias, &relative, &slash, &slashdot] {
         let spelling = through.join("workload.json");
         let refused = refusal("WORKLOAD", &spelling);
-        let named = Some("KESTRIKE_CELL_WORKLOAD");
-        assert_eq!(refused.as_deref(), named, "{}", spelling.display());
+        let named = kept("WORKLOAD", &spelling);
+        assert_eq!(refused, named, "{}", spelling.display());
         assert!(crossing.is_symlink());
-        let kept = std::fs::read_to_string(&held).unwrap();
-        assert_eq!(kept, super::measure_tests::WORKLOAD);
+        let stood = std::fs::read_to_string(&held).unwrap();
+        assert_eq!(stood, super::measure_tests::WORKLOAD);
     }
     let direct = scratch.path().join("direct");
     symlink(&away, &direct).unwrap();
@@ -4336,13 +4481,17 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     symlink(away.join("unmade"), &unowned).unwrap();
     let ended = |link: &Path, ending: &str| PathBuf::from(format!("{}{ending}", link.display()));
     for name in ["WC_MANIFEST", "TOP"] {
-        let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(refusal(name, &alias.join("absent/tail")), named);
+        let tail = alias.join("absent/tail");
+        assert_eq!(refusal(name, &tail), kept(name, &tail));
         assert_eq!(refusal(name, &direct.join("absent/tail")), None);
         for ending in ["/", "//", "/.", "/./"] {
-            assert_eq!(refusal(name, &ended(&dangling, ending)), named, "{ending}");
+            let ended = ended(&dangling, ending);
+            assert_eq!(refusal(name, &ended), kept(name, &ended), "{ending}");
         }
         assert_eq!(refusal(name, &ended(&direct, "/")), None);
+        let walk = "a path the check walks against the names this command keeps in the state directory: the walk gave NotFound";
+        let unwalked = format!("KESTRIKE_CELL_{name}: {}: {walk}", unowned.display());
+        assert_eq!(refusal(name, &unowned), Some(unwalked));
     }
     let state = std::fs::canonicalize(&state).unwrap();
     // The sweep ahead of a run removes a file at this process's aside name of the record and of the samples,
@@ -5094,6 +5243,80 @@ fn killed(dir: &Path, line: &str) {
     assert_eq!(killed_at(ended), "killed behind the identity's link");
 }
 
+/// When a removal fails to rename an identity back, the distinct identity at the aside name blocks admission regardless of whether `cell-identity.tmp` exists. Admission preserves the single-link mark if present and succeeds once both entries are gone.
+#[test]
+fn the_admission_refuses_beside_an_identity_that_a_removal_took_aside_and_keeps_the_mark() {
+    use super::measure::displaced;
+    let inputs = inputs(Scratch::new().path());
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    let aside = "cell-identity.4194304.aside";
+    let refused = |name: &str| {
+        let why = "holds an identity that a removal took aside and did not return";
+        Err(Unclaimed::Refused(format!(
+            "KESTRIKE_CELL_STATE: {name} {why}"
+        )))
+    };
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    let mark = identity_of(&dir.join("cell-identity.tmp"));
+    std::fs::write(dir.join(aside), &other).unwrap();
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        refused(aside),
+        "a mark of one link"
+    );
+    assert_eq!(entries(dir), [aside, "cell-identity.tmp"]);
+    assert_eq!(
+        identity_of(&dir.join("cell-identity.tmp")),
+        mark,
+        "the mark stays"
+    );
+    std::fs::remove_file(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        refused(aside),
+        "no mark"
+    );
+    assert_eq!(entries(dir), [aside], "and nothing is claimed");
+    std::fs::remove_file(dir.join(aside)).unwrap();
+    assert_eq!(admitted(dir, &line, Binding::Bind), Ok(()));
+    assert_eq!(entries(dir), ["cell-identity"]);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    for unformed in [
+        "cell-identity.aside",
+        "cell-identity.04.aside",
+        "cell-identity.4294967296.aside",
+    ] {
+        std::fs::write(dir.join(unformed), &other).unwrap();
+    }
+    let held = File::open(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(
+        displaced(dir, Some(&held), 4).unwrap(),
+        None,
+        "no removal's name"
+    );
+    std::fs::hard_link(dir.join("cell-identity.tmp"), dir.join(aside)).unwrap();
+    assert_eq!(
+        displaced(dir, Some(&held), 5).unwrap(),
+        None,
+        "a link of the mark"
+    );
+    assert_eq!(displaced(dir, None, 5).unwrap().as_deref(), Some(aside));
+    let over = displaced(dir, Some(&held), 4).unwrap_err();
+    assert_eq!(over.kind(), io::ErrorKind::QuotaExceeded, "{over}");
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        unresolved(),
+        "the mark's own second link"
+    );
+}
+
 #[test]
 fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_alone() {
     use super::binding::{RecordStep, Scripted};
@@ -5367,8 +5590,21 @@ fn an_identity_replaced_behind_the_rollback_s_check_refuses_the_run_though_its_r
                 let linked = super::ledger::linked;
                 super::measure::claimed_by(state, line, linked, state::sync_directory)
             };
+            let returned = {
+                let (held, at, mut syncs) = (std::rc::Rc::clone(&planted), named.clone(), 0);
+                move |step: RecordStep| {
+                    syncs += usize::from(step == sync);
+                    if step == sync && syncs == 3 {
+                        let stands = std::fs::symlink_metadata(&at)
+                            .ok()
+                            .map(|_| identity_of(&at));
+                        assert!(stands.is_some(), "the restore's sync finds the name empty");
+                        assert_eq!(stands, held.get(), "the other entry, at its name");
+                    }
+                }
+            };
             let (claimed, reached) =
-                super::owner_tests::scripted(unsynced, Box::new(|_| {}), claim);
+                super::owner_tests::scripted(unsynced, Box::new(returned), claim);
             let failed: Vec<_> = (reached.iter())
                 .filter(|step| matches!(step.1, Some(Scripted::Errno(_))))
                 .collect();
@@ -5523,6 +5759,59 @@ fn refused_beside_another_identity(scene: &str) {
     let unreturned = scene != "unlinked";
     let mark = dir.join("cell-identity.tmp").exists();
     assert_eq!(mark, unreturned, "{scene}: the mark stays unless resolved");
+}
+
+/// A rollback takes another file from the identity's name, and the claim's own file stands at that name again ahead
+/// of the return. The run is refused with the claim unresolved: the identity and the mark link the claim's file and
+/// the other file stays at the aside name. The next command of the same line is cut as `identity-unsynced` and
+/// moves none of the three.
+#[test]
+fn a_claim_s_own_file_put_back_inside_its_rollback_refuses_the_run_and_cuts_the_next_command() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let user = owner(dir);
+    let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
+    let aside = dir.join(format!("cell-identity.{}.aside", std::process::id()));
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let rolled_back = |state: &Path, line: &str| {
+        let (side, at) = (dir.join("side"), named.clone());
+        state::TAKING.set(Some(Box::new(move || {
+            std::fs::write(&side, "another\n").unwrap();
+            std::fs::rename(&side, &at).unwrap();
+        })));
+        let (own, at) = (mark.clone(), named.clone());
+        state::RETURNING.set(Some(Box::new(move || {
+            std::fs::hard_link(&own, &at).unwrap();
+        })));
+        let unsynced =
+            |_: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EIO)) };
+        super::measure::claimed_by(state, line, super::ledger::linked, unsynced)
+    };
+    let run = || admit_by(&inputs.base(), user, fresh, rolled_back).map(drop);
+    let refused = freed(run).unwrap_err();
+    let unreached = [
+        state::TAKING.take().is_some(),
+        state::RETURNING.take().is_some(),
+    ];
+    assert_eq!(unreached, [false; 2], "each seam it set ran");
+    let unreturned = "KESTRIKE_CELL_STATE: cell-identity was linked and unsynced, and an entry taken from its name was not returned: ";
+    assert!(refused.starts_with(unreturned), "{refused}");
+    let claim = identity_of(&mark);
+    let stands = |what: &str| {
+        let names = (identity_of(&named), identity_of(&mark));
+        assert_eq!(names, (claim, claim), "{what}: both names link one file");
+        let taken = std::fs::read(&aside).unwrap();
+        assert_eq!(taken, b"another\n", "{what}: the aside name");
+    };
+    stands("behind the refused run");
+    let next = || {
+        let admitted = admit(&inputs.base(), user, fresh)?;
+        begun(dir, &admitted.device, admitted.left).map_err(|(why, _)| why)
+    };
+    let cut = "identity-unsynced: cell-identity's claim of an earlier command has no verdict";
+    assert_eq!(freed(next), Err(cut.to_owned()));
+    stands("behind the next command");
 }
 
 #[test]
@@ -5899,7 +6188,12 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let read = concat!(
-        "        device(&inputs.base(), &*binder, lock)\n",
+        "        device_of(\n",
+        "            &inputs.base(),\n",
+        "            inputs.admitted_serial.as_deref(),\n",
+        "            &*binder,\n",
+        "            lock,\n",
+        "        )\n",
         "    }) {\n",
         "        Ok(admitted) => admitted,\n",
         "        Err(reason) => return usage(&reason),\n",
@@ -5915,7 +6209,7 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     );
     assert!(command.contains(read), "{command}");
     let sealed = concat!(
-        "    let text = ran.as_ref().ok().map(|ran| ran.samples.text());\n",
+        "    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());\n",
         "    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);\n",
         "    let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());\n",
         "    provenance.samples_sha256 = digest;\n",
@@ -6056,13 +6350,22 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
         "cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that ",
         "run, cycle, size and device that reaches the mark is cut as identity-unsynced, until the cell's pass ",
         "that empties the state directory, or the operator on the rig at rest, removes the entry of the mark's ",
-        "device and inode number at one of those two names and then the mark. A cell-identity of another device ",
-        "or inode number stays. Where a ",
+        "device and inode number at one of those two names and then the mark. A sync of the state directory goes ",
+        "between the two removals: without it a loss of power can bring the entry back with no mark beside it. ",
+        "A cell-identity of another device or inode number stays. Where a ",
         "mappings record of this boot stands in the state directory, the operator removes the mark alone and ",
         "leaves cell-identity: a command that finds a bound volume and no identity record refuses the state ",
         "directory with exit 2. The next command that goes on to claim or admit removes a mark with one link.",
     );
     assert!(usage.contains(repeated), "{repeated}");
+    let unread = concat!(
+        "Exit 2 also where, behind the admission, the command cannot open the admitted directory or an entry at ",
+        "cell-identity, cell-identity.tmp, cell-record or cell-samples in it. By then it has bound nothing, its ",
+        "cell-identity stands, and an earlier run's cell-record and cell-samples are removed where that removal ",
+        "did not fail. A verdict identity-unsynced of that admission is dropped: the refusal names the unread ",
+        "directory alone.",
+    );
+    assert!(usage.contains(unread), "{unread}");
 }
 
 /// `admitted_start` returns code 1 with `identity-unsynced` where a claim killed before its verdict holds the
@@ -6291,6 +6594,37 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
 }
 
 #[test]
+fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
+    use super::measure::{FREE_PAGES, free_pages_of};
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let count = sys.join("kernel/mm/hugepages/hugepages-2048kB/free_hugepages");
+    std::fs::create_dir_all(count.parent().unwrap()).unwrap();
+    std::fs::write(&count, "7\n").unwrap();
+    assert_eq!(shown_attribute(&sys, &count).as_deref(), Some("7"));
+    assert_eq!(
+        free_pages_of(&sys, &count),
+        None,
+        "a plain directory's file"
+    );
+
+    let real = Path::new(FREE_PAGES);
+    let Some(text) = attribute_within(real, 4096) else {
+        println!("not run: this host has no count of free 2 MiB pages");
+        return;
+    };
+    let free = text.trim().parse::<u64>().ok();
+    assert!(free.is_some(), "{text:?}");
+    let read = |sys: &str| free_pages_of(Path::new(sys), real);
+    assert_eq!(read("/sys").is_some(), free.is_some(), "the mount's root");
+    assert!(
+        read("/sys/kernel").is_some(),
+        "a directory of the same sysfs mount"
+    );
+    assert_eq!(read("/proc"), None, "another mount");
+}
+
+#[test]
 fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let scratch = Scratch::new();
     let workload = scratch.path().join("workload.json");
@@ -6302,9 +6636,15 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
+    let upward = |state: &Path| {
+        format!(
+            "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
+            state.display()
+        )
+    };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
-        let refused = refusal(&scratch.path().join(detour));
-        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{detour}");
+        let state = scratch.path().join(detour);
+        assert_eq!(refusal(&state), Some(upward(&state)), "{detour}");
     }
     assert_eq!(refusal(&scratch.path().join("absent/./plain//state")), None);
     let entries = std::fs::read_dir(scratch.path()).unwrap().count();
@@ -6317,7 +6657,10 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
     let spelled =
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
+    assert_eq!(
+        spelled,
+        Some(upward(&scratch.path().join("absent/../state")))
+    );
 }
 
 #[test]
@@ -6585,7 +6928,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admitted_alone(&inputs.base(), 0, |lock| {",
-        "device(&inputs.base(), &*binder, lock)",
+        "device_of(\n            &inputs.base(),\n            inputs.admitted_serial.as_deref(),\n",
         "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
         "        io: None,\n        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n",
@@ -6593,13 +6936,17 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
+        "let budget = binding::attach_budget(&workload.kind);",
+        "super::shape::dry_checked(&plan.shape, budget, Arena::Cell)",
+        ".map_err(Untenured::refused)?;",
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
-        "gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut())",
+        "let ran = gated(\n                        bench.under(budget),\n                        &inputs.state,\n                        &plan,\n",
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
         "*generated = generator(&ran.samples, buffer, seed, clock);",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "let mut ran = ran.map_err(|why| ended_behind(why, step.as_mut()));",
         "published_pinned(",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
         "let judging = (&inputs, tools);",
@@ -6619,6 +6966,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     assert!(!unsized_plan.contains("&plan") && !unsized_plan.contains("plan."));
     for (call, count) in [
         ("workload.sized(", 1),
+        ("dry_checked(", 1),
+        ("attach_budget(", 1),
+        ("budget", 4),
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),
@@ -6688,7 +7038,7 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
             .err()
             .map(|(why, standing)| (why, standing == Standing::None));
         let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
-        let unsynced = (format!("mappings: {eio:?}"), true);
+        let unsynced = (format!("the mappings file: {eio:?}"), true);
         let driver = ("wc-manifest: Wc(Kernel)".to_owned(), true);
         match at_state {
             true => assert_eq!(why, Some(unsynced), "the state directory's sync fails"),
@@ -6973,8 +7323,8 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         "        &Host::system(),",
         "        (state, boot),",
         "        binding,",
-        "        marked,",
-        "        started(cpus),",
+        "        |held, boot| quiet(&Host::system(), binding, held, boot),",
+        "        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),",
         "    )",
     ];
     let body = bound.split_once(" {\n").map(|(_, body)| body);
@@ -6989,9 +7339,10 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert_eq!(handed, Some(real), "{started}");
     let (driven, closed) = (
         at("drive(of"),
-        at("closed(of.state, of.boot, early, driven)"),
+        at("custody_ended(of.state, of.boot, early, ended)"),
     );
     assert!(locked < checked && checked < driven && driven < closed);
+    assert!(closed < at("*custody = Some(lock);"));
     let from = source.find("pub(crate) fn closed<T>(").unwrap();
     let tail = &source[from..];
     let tail = &tail[..tail.find("\n}\n").unwrap()];
@@ -6999,7 +7350,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert!(ended < tail.find("drop(held)").unwrap());
 }
 
-/// `tenures` and `driven` start an SPDK environment, so their text is held. Each refusal behind the environment's start carries the environment's end, the refusal reaches `closed` as the value `driven` returned, and the stop takes the finish's outcome with the advance's.
+/// After environment startup, each refusal carries the result of `unbound(env)`. `tenures_by` passes the result of `drive` to `custody_ended`; `driven` combines `finish(env, arena)` with `advance` through `stopped`.
 #[test]
 fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_the_advance() {
     let source = include_str!("measure.rs");
@@ -7012,8 +7363,8 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
     let forward = body("pub(crate) fn tenures<T>(");
     assert!(forward.ends_with(concat!(
         "    let early = no_iommu_allowed();\n",
-        "    tenures_by(of, early, |of, bound| {\n",
-        "        driven(of, io, bound, custody, run, last)\n",
+        "    tenures_by(of, early, custody, unbound, |of, bound| {\n",
+        "        driven(of, io, bound, run, last)\n",
         "    })",
     )));
     let rows = [
@@ -7024,34 +7375,33 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
         ),
         (
             tenures,
-            "    let driven = drive(of, (lock, env));\n    closed(of.state, of.boot, early, driven)",
+            "    let ended = drive(of, (Lent::of(&mut lock), env));\n    let ended = custody_ended(of.state, of.boot, early, ended);\n",
         ),
         (
             driven,
             "    let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));\n",
         ),
+        (driven, "        return unset(cut.what, env);\n"),
         (
             driven,
-            "        return (Some(lock), unset(cut.what, env));\n",
+            "        Err(refused) => return unset(refused.code, env),\n",
         ),
         (
             driven,
-            "        Err(refused) => return (Some(lock), unset(refused.code, env)),\n",
+            "        advanced(|| lock.drawn(), timely, last, tries)\n",
         ),
         (
             driven,
-            "        advanced(|| drawn(&mut lock), timely, last, tries)\n",
-        ),
-        (
-            driven,
-            "    let stopped = stopped(finish(env, arena), advance);\n    (Some(lock), Ok((ran, stopped)))",
+            "    let stopped = stopped(finish(env, arena), advance);\n    Ok((ran, stopped))",
         ),
     ];
     for (text, line) in rows {
         assert_eq!(text.matches(line).count(), 1, "{line}");
     }
-    assert!(tenures.ends_with("closed(of.state, of.boot, early, driven)"));
-    assert!(driven.ends_with("(Some(lock), Ok((ran, stopped)))"));
+    assert!(tenures.ends_with("        *custody = Some(lock);\n    }\n    ended"));
+    assert!(driven.ends_with("Ok((ran, stopped))"));
+    assert_eq!(tenures.matches("unbound(env)").count(), 2);
+    assert_eq!(driven.matches("custody").count(), 0);
     for rebuilt in ["Untenured {", ".teardown", ".why", ".marked"] {
         assert!(
             !tenures.contains(rebuilt) && !driven.contains(rebuilt),
@@ -7147,25 +7497,30 @@ fn replaced_behind_the_bind(
     };
     let marker = |dir: &Path| std::fs::read_to_string(dir.join("cell-unstopped")).ok();
     let mut custody = None;
-    let ended = tenures_by(&of, early, |_, (lock, env)| {
+    let ended = tenures_by(&of, early, &mut custody, unfinished, |_, (_, env)| {
         drop(env);
-        assert_eq!(marker(&state).is_some(), early, "the begun mark");
+        let begun = early.then(|| BOOT.to_owned());
+        assert_eq!(marker(&state), begun, "the begun mark");
         std::fs::rename(&state, &aside).unwrap();
         super::owner_tests::private(&state);
-        let ended = Ok((7u8, stopped.clone()));
-        match stopped {
-            Stopped::Unproven(_) => {
-                custody = Some(lock);
-                (None, ended)
-            }
-            _ => (Some(lock), ended),
-        }
+        Ok((7u8, stopped.clone()))
     });
+    let kept = matches!(stopped, Stopped::Unproven(_));
+    assert_eq!(custody.is_some(), kept, "the lock in custody");
     assert_eq!(ended, Ok((7, stopped)));
     let next = custody_begun(&aside, BOOT, false);
     drop(custody);
     let at_name = super::commands_tests::listed(&state);
-    (marker(&aside), at_name, next.is_ok())
+    let found = (marker(&aside), at_name, next.is_ok());
+    if kept {
+        let unheld = state::remove_own(&aside, "cell-unstopped");
+        assert_eq!(unheld.ok(), Some(()), "the mark's open file");
+    }
+    found
+}
+
+fn unfinished(_: crate::native::Environment) -> Result<(), String> {
+    panic!("the tenure was refused behind its bind")
 }
 
 #[test]
@@ -7196,6 +7551,154 @@ fn an_unproven_stop_behind_a_replaced_state_path_leaves_its_custody_mark_in_the_
         [marked.clone(), marked],
         "(the held directory's mark, the names at the state path, the next tenure admitted), late then early"
     );
+}
+
+#[test]
+fn a_tenure_settles_its_custody_mark_under_its_own_lock_and_keeps_that_lock_behind_an_unproven_stop()
+ {
+    use super::binding::{BOOT, Check};
+    use super::measure::{Tenures, tenures_by};
+    let _quiet = super::binding::spawn_quiet();
+    let shape = super::owner_tests::shape();
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let unproven = || Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let rows = [
+        (true, Stopped::Clean),
+        (true, unproven()),
+        (false, unproven()),
+    ];
+    let mut found = Vec::new();
+    let mut settled = Vec::new();
+    for (early, stopped) in rows {
+        let scratch = Scratch::new();
+        let (state, other) = (scratch.path().join("state"), scratch.path().join("other"));
+        super::owner_tests::private(&state);
+        super::owner_tests::private(&other);
+        let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
+        let binder = Told {
+            host: &host,
+            held: Ok(None),
+        };
+        let of = Tenures {
+            state: &state,
+            admitted: super::owner::dir_identity(&state).unwrap(),
+            binding: &recorded,
+            shape: &shape,
+            scope: ("run", 1),
+            limit_us: u64::MAX,
+            boot: BOOT,
+            binder: &binder,
+        };
+        let mut opened = Vec::new();
+        let mut custody = None;
+        let ended = tenures_by(&of, early, &mut custody, unfinished, |_, (_, env)| {
+            drop(env);
+            opened.extend((0..2).map(|_| File::open(&other).unwrap()));
+            Ok((7u8, stopped.clone()))
+        });
+        let kept = matches!(stopped, Stopped::Unproven(_));
+        let mark = std::fs::read_to_string(state.join("cell-unstopped")).ok();
+        let again = OwnerLock::acquire(&state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        found.push((ended, mark, entries(&other), again, custody.is_some()));
+        let held = match kept {
+            true => Err(io::ErrorKind::WouldBlock),
+            false => Ok(()),
+        };
+        settled.push((
+            Ok((7, stopped)),
+            kept.then(|| BOOT.to_owned()),
+            Vec::new(),
+            held,
+            kept,
+        ));
+        if kept {
+            let unheld = state::remove_own(&state, "cell-unstopped");
+            assert_eq!(unheld.ok(), Some(()), "the mark's open file");
+        }
+    }
+    assert_eq!(
+        found, settled,
+        "(the verdict, the locked directory's mark, the names in the other directory, a second lock, the lock in custody): an early clean stop, an early unproven stop, a late unproven stop"
+    );
+}
+
+#[test]
+fn a_tenure_refused_behind_its_bind_ends_its_environment_once_through_the_end_it_is_given() {
+    use super::binding::{BOOT, Check};
+    use super::measure::{Tenures, tenures_by};
+    let _quiet = super::binding::spawn_quiet();
+    let shape = super::owner_tests::shape();
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    super::owner_tests::private(&state);
+    let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
+    let binder = Told {
+        host: &host,
+        held: Ok(None),
+    };
+    let locked = super::owner::dir_identity(&state).unwrap();
+    let another = (locked.0, locked.1.wrapping_add(1));
+    let elsewhere =
+        "state-directory: the tenure's owner lock holds another directory than the admitted one";
+    let rows = [
+        ("another admitted directory", another, false),
+        ("a mark of this boot", locked, true),
+    ];
+    for (what, admitted, marked) in rows {
+        if marked {
+            mark(&state, BOOT).unwrap();
+        }
+        let of = Tenures {
+            state: &state,
+            admitted,
+            binding: &recorded,
+            shape: &shape,
+            scope: ("run", 1),
+            limit_us: u64::MAX,
+            boot: BOOT,
+            binder: &binder,
+        };
+        let ends = Cell::new(0_u32);
+        let unbound = |env: crate::native::Environment| {
+            ends.set(ends.get() + 1);
+            drop(env);
+            Err("the stand-in's end".to_owned())
+        };
+        let undriven = |_: &Tenures<'_>,
+                        _: (super::device::Lent<'_>, crate::native::Environment)|
+         -> Result<(u8, Stopped), Untenured> {
+            panic!("the drive ran behind a refusal: {what}")
+        };
+        let mut custody = None;
+        let refused = tenures_by(&of, true, &mut custody, unbound, undriven).unwrap_err();
+        let ended = Err("the stand-in's end".to_owned());
+        match marked {
+            false => assert_eq!(
+                refused,
+                Untenured::refused(elsewhere.to_owned()).behind(ended),
+                "{what}"
+            ),
+            true => assert_eq!(
+                refused,
+                Untenured::marked(refused.why().to_owned()).behind(ended),
+                "{what}"
+            ),
+        }
+        assert_eq!(ends.get(), 1, "the environment's ends, {what}");
+        assert!(custody.is_none(), "{what}");
+        let again = OwnerLock::acquire(&state).map(drop);
+        assert!(
+            again.is_ok(),
+            "the refused tenure's lock, {what}: {again:?}"
+        );
+    }
+    let unheld = state::remove_own(&state, "cell-unstopped");
+    assert_eq!(unheld.ok(), Some(()), "the mark's open file");
 }
 
 #[test]
@@ -7232,7 +7735,7 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
         ..device(&inputs, Binding::Bind)
     };
     let refused = freed(|| admit(&inputs.base(), user, |_| Ok(short.clone())).map(drop));
-    assert_eq!(refused, Err("KESTRIKE_CELL_BYTES".to_owned()));
+    assert_eq!(refused, Err(SHORT.to_owned()));
     assert_eq!(listing(&state), ["bind.lock"]);
     let unread = |_: &OwnerLock| Err("the serial is unreadable".to_owned());
     let refused = freed(|| admit(&inputs.base(), user, unread).map(drop));
@@ -7505,7 +8008,7 @@ fn the_ebs_binder_checks_reads_and_resolves_through_the_binding_file_s_items() {
     assert_eq!(binder.resolved(unplanted), host.resolved(unplanted));
 }
 
-/// `tenures` calls `of.binder.bound` once during admission, before `driven` starts the first stretch. From `staged`
+/// `tenures_by` calls `of.binder.bound` once during admission, before `driven` starts the first stretch. From `staged`
 /// onward, `command` uses `binder` only to initialize `Tenures::binder` and to call `release` after `tenures`.
 #[test]
 fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loop() {
@@ -7552,7 +8055,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "gated(bench,&inputs.state,&plan,tape,clock_us,step.as_mut())",
+        "gated(bench.under(budget),&inputs.state,&plan,tape,clock_us,step.as_mut(),)",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {
@@ -7614,7 +8117,9 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
     let command = body("fn measured(");
     let gate = [
         concat!(
-            "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
+            "lethost=Host::system();",
+            "ifletSome(handed)=inputs.step{unsafe{handed_closed(handed)};}",
+            "ifunsafe{libc::geteuid()}!=0",
             "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
             "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
             "Ok(binder)=>binder,Err(status)=>returnstatus,};letmanifest",
@@ -7882,7 +8387,7 @@ fn the_measure_command_s_admission_holds_the_lifecycle_lock_or_refuses_ahead_of_
     assert_eq!(held(), Ok(()), "the lock ends with the returned file");
 
     let source = include_str!("measure.rs");
-    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &source[source.find("\nunsafe fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
@@ -8112,6 +8617,10 @@ fn a_tenure_reads_and_writes_its_stop_mark_in_the_directory_its_lock_holds_behin
             assert!(refused.why().starts_with("arena "), "{refused:?}");
             assert!(!refused.is_marked(), "{refused:?}");
             assert!(!held.exists(), "a tenure that drove nothing writes no mark");
+            println!(
+                "not run: the stop mark's write in the held directory, since the arena was refused: {}",
+                refused.why()
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -8195,7 +8704,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     let claim = claimed_under(OwnerLock::acquire(&state).unwrap());
     let stored = |dir: &Path| state::read(dir, "cell-samples").unwrap();
 
-    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES.to_owned()));
     let copy = copy.expect("the published samples' copy");
     assert!(sealing.is_some(), "the lock taken again seals");
     assert_eq!(copy.sha256(), sha256_of(SAMPLES.as_bytes()));
@@ -8222,11 +8731,9 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     stand_in(&inputs, &copied);
     drop(sealing);
     drop(quiet);
-    let mut now = super::measure::clock_us;
-    let limit_us = now().map(|now| now.saturating_add(60_000_000));
-    let limit_us = limit_us.expect("the monotonic clock");
     let handed = copy.path();
-    let lines = super::tools::judged((&inputs, &sh()), "made", &handed, (&mut now, limit_us));
+    let limit: super::tools::Clock<'_> = (&mut clock(), u64::MAX);
+    let lines = super::tools::judged((&inputs, &sh()), "made", &handed, limit);
     assert_eq!(lines, Ok(Vec::new()));
     let judged = std::fs::read(&seen).ok();
     assert_eq!(
@@ -8244,7 +8751,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     assert_eq!(copy.err(), unpublished, "a cut run has no copy");
     drop(sealing);
     let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES));
+    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES.to_owned()));
     let ((sealing, copy), reached) =
         super::owner_tests::scripted(vec![failed], Box::new(|_| {}), publish);
     assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
@@ -8253,7 +8760,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     assert_eq!(stored(&state), None, "and no samples file");
     drop(sealing);
     let absent = scratch.path().join("absent");
-    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES.to_owned()));
     assert!(sealing.is_none(), "an unlocked seal");
     assert_eq!(copy.err(), unpublished, "an unlocked seal has no copy");
 }
@@ -8273,7 +8780,7 @@ fn the_stop_mark_behind_an_unproven_stop_is_written_in_the_directory_the_custody
     std::fs::rename(&path, &aside).unwrap();
     super::owner_tests::private(&path);
     let mut custody = Some(OwnerLock::acquire(&path).unwrap());
-    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES.to_owned()));
     assert!(
         sealing.is_none() && copy.is_err() && custody.is_some(),
         "the custody lock holds another directory than the admitted one"
@@ -8614,8 +9121,9 @@ fn a_refused_sealed_copy_publishes_no_samples_and_names_its_error_s_kind() {
     let lock = OwnerLock::acquire(&path).unwrap();
     let claim = Claim::of(&lock).unwrap();
     drop(lock);
-    let refused = |_: &[u8]| Err(io::Error::from_raw_os_error(libc::ENOMEM));
-    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, Some(SAMPLES), refused);
+    let refused = |_: String| Err(io::Error::from_raw_os_error(libc::ENOMEM));
+    let samples = Some(SAMPLES.to_owned());
+    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, samples, refused);
     assert!(sealing.is_some(), "the record keeps its lock");
     let why = copy.err().expect("a refused copy");
     assert_eq!(

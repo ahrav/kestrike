@@ -30,12 +30,12 @@ use crate::failover::takeover::tests::{c_host, c_pair, designate, stored_c, take
 use crate::host::recover::{Role, role};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::gate_fixture::encode_report;
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, NAMESPACE, Shared};
 use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Watermark,
     WatermarkLog, Write,
 };
-use crate::storage::store_tests::{client, shard};
+use crate::storage::store_tests::{client, other_namespace, shard};
 use crate::storage::{DeviceStatus, Fenced, LineagePreempt, SelfPreempt};
 
 #[path = "refusal_marker_resume_tests.rs"]
@@ -98,6 +98,7 @@ enum Answer {
     Refuse(Refusal),
     Unknown,
     Garble,
+    Foreign,
     Name,
     NameOutside,
     Depose,
@@ -155,6 +156,7 @@ impl Store for Wire {
                     }
                     Some(Answer::Unknown) => return Outcome::Unknown,
                     Some(Answer::Garble) => raw(&self.inner, |_| vec![0; 3]),
+                    Some(Answer::Foreign) => raw(&self.inner, |record| foreign(record).encode()),
                     Some(Answer::Name) => raw(&self.inner, |record| named(record, 0).encode()),
                     Some(Answer::NameOutside) => {
                         let slots = layout_of(&self.inner).slots;
@@ -208,6 +210,13 @@ fn layout_of(store: &Shared) -> crate::failover::records::Layout {
         .read::<VolumeRecord>(Key::Volume(holder().volume))
         .unwrap();
     volume.value().layout
+}
+
+fn foreign(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        namespace: other_namespace(),
+        ..record
+    }
 }
 
 fn named(record: ShardRecord, slot: u32) -> ShardRecord {
@@ -320,6 +329,15 @@ impl fresh::Device for Plug<'_> {
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
         self.command("report")?;
         Ok(self.listed())
+    }
+
+    fn look(
+        &mut self,
+        _: &Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        Ok(None)
     }
 
     fn write(&mut self, _: &Fenced, _: u64, bytes: &[u8; RECORD_LEN]) -> Result<(), Failed> {
@@ -583,8 +601,8 @@ impl World {
             Err(error) => {
                 return Ran {
                     end: End::Unopened(error.kind()),
-                    trace: Vec::new(),
-                    late: 0,
+                    trace: life.trace.borrow().clone(),
+                    late: life.late.get(),
                     hold: None,
                 };
             }
@@ -854,42 +872,56 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
 
 type Judge = fn(&Check) -> bool;
 
-fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
+#[derive(Clone, Copy)]
+enum Left {
+    Readable,
+    Undecoded,
+    Foreign,
+}
+
+fn flipping_rows() -> Vec<(&'static str, Start, Judge, Left, usize)> {
     let status = Failed(Some(DeviceStatus::Nvme(0x02 << 1)));
     vec![
         (
             "a write with no completion",
             Start::failing_write(Failed(None)),
             |check| *check == Check::Write(Failed(None)),
-            true,
+            Left::Readable,
             1,
         ),
         (
             "a write with a status that does not end the tenure",
             Start::failing_write(status),
             |check| matches!(check, Check::Write(Failed(Some(_)))),
-            true,
+            Left::Readable,
             1,
         ),
         (
             "a Confirm the store acknowledges at the version its condition names",
             Start::confirming(Answer::Misreport),
             |check| matches!(check, Check::Confirm(StoreError::Regression(_))),
-            true,
+            Left::Readable,
             2,
         ),
         (
             "a Confirm whose reread does not decode",
             Start::confirming(Answer::Garble),
             |check| matches!(check, Check::Confirm(StoreError::Codec(_))),
-            false,
+            Left::Undecoded,
+            2,
+        ),
+        (
+            "a Confirm whose reread reads a shard record of another store instance",
+            Start::confirming(Answer::Foreign),
+            |check| *check == Check::Confirm(StoreError::Namespace),
+            Left::Foreign,
             2,
         ),
         (
             "a Confirm whose reread names a checkpoint",
             Start::confirming(Answer::Name),
             |check| *check == Check::Named,
-            true,
+            Left::Readable,
             2,
         ),
     ]
@@ -899,7 +931,7 @@ fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
 fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_before_the_run_returns()
  {
     for (kind, shard_of) in ORIGINS {
-        for (row, start, judge, readable, writes) in flipping_rows() {
+        for (row, start, judge, left, writes) in flipping_rows() {
             let name = format!("{kind}, {row}");
             let mut world = World::over(shard_of());
             let own = bumped_target(&world.store);
@@ -925,12 +957,41 @@ fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_bef
             let marker = std::fs::read(marker_path(&world.setup, &local_record())).unwrap();
             assert_eq!(LocalRecord::decode(&marker), Ok(local_record()), "{name}");
             assert_eq!(world.local(), Err(Local::Retained), "{name}");
-            if !readable {
-                assert!(
-                    matches!(world.role(), Err(StoreError::Codec(_))),
-                    "{name}: a role read of the shard record the Confirm left refuses it as Codec"
-                );
-                continue;
+            match left {
+                Left::Readable => {}
+                Left::Undecoded => {
+                    assert!(
+                        matches!(world.role(), Err(StoreError::Codec(_))),
+                        "{name}: a role read of the shard record the Confirm left refuses it as Codec"
+                    );
+                    continue;
+                }
+                Left::Foreign => {
+                    assert_eq!(
+                        world.role(),
+                        Err(StoreError::Namespace),
+                        "{name}: a role read of the shard record the Confirm left refuses it as Namespace"
+                    );
+                    let commits = world.commits();
+                    let unread = world.start(Start::default());
+                    assert!(
+                        matches!(unread.end, End::Unread(StoreError::Namespace)),
+                        "{name}: {:?}",
+                        unread.end
+                    );
+                    assert_eq!(
+                        (unread.trace.len(), world.commits(), world.marked()),
+                        (0, commits, true),
+                        "{name}: the start selects no sequence, writes nothing and keeps the marker"
+                    );
+                    raw(&world.store, |record| {
+                        let own = ShardRecord {
+                            namespace: NAMESPACE,
+                            ..record
+                        };
+                        own.encode()
+                    });
+                }
             }
             let second = world.start(Start::default());
             let End::Restart(again) = &second.end else {
@@ -1077,6 +1138,11 @@ fn failing(log: &MemLog) -> Plant {
 fn moving(store: &Shared) -> Plant {
     let store = store.clone();
     Box::new(move || raw(&store, |record| record.encode()))
+}
+
+fn timing_out(store: &Shared, commit: bool) -> Plant {
+    let store = store.clone();
+    Box::new(move || store.schedule(Arm::Timeout { commit }))
 }
 
 fn landed(store: &Shared) -> Outcome {
@@ -1258,6 +1324,39 @@ fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps
                 created + commits + 1,
                 "{name}: the restart's bump is the one commit behind the first start's"
             );
+        }
+    }
+}
+
+#[test]
+fn a_confirm_whose_write_behind_the_reread_ends_unknown_requests_nothing_and_the_restart_completes_at_e_2()
+ {
+    for (kind, shard_of) in ORIGINS {
+        for commit in [false, true] {
+            let name = format!("{kind}, the second write unknown, landed: {commit}");
+            let mut world = World::over(shard_of());
+            let (created, bumped) = (world.commits(), bumped_target(&world.store));
+            let start =
+                Start::confirming(Answer::Moved).planting(3, timing_out(&world.store, commit));
+            let first = refused_confirm(&mut world, start, StoreError::Unknown, &name);
+            assert_eq!(
+                (
+                    locals(&first.trace),
+                    first.trace.last().map(String::as_str),
+                    shard_writes(&first.trace)
+                ),
+                (vec!["local record"], Some("store shard"), 3),
+                "{name}: the run ends at the unknown write with no retention"
+            );
+            let commits = created + 2 + usize::from(commit);
+            assert_eq!(
+                (world.commits(), own_target(&world.store)),
+                (commits, bumped),
+                "{name}: the commits the store holds behind the run, under the bumped tenure"
+            );
+            let second = world.start(Start::default());
+            restarted(&world, &second, &name);
+            assert_eq!(world.commits(), commits + 1, "{name}");
         }
     }
 }

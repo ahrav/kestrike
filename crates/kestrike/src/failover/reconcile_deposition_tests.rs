@@ -1839,26 +1839,40 @@ fn a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
     let held =
         cases.map(|(what, .., refused)| (what, refused, refused.is_none(), refused.is_some()));
     assert_eq!(read, held);
-    let newest_rows: [(&str, &[Peer], Option<ReconcileError>); 2] = [
-        ("the newest listing under no statement", &[], None),
+    type Newest<'a> = (&'a str, [bool; 3], &'a [Peer], Option<ReconcileError>);
+    let newest_rows: [Newest<'_>; 3] = [
+        (
+            "the newest listing under no statement",
+            [false, false, true],
+            &[],
+            None,
+        ),
         (
             "the newest listing under the contradicting statement",
+            [false, false, true],
+            &[row(d_host(), moved)],
+            mismatch,
+        ),
+        (
+            "the second settled listing alone under the contradicting statement",
+            [false, true, false],
             &[row(d_host(), moved)],
             mismatch,
         ),
     ];
-    for (what, stated, refused) in newest_rows {
+    for (what, shows, stated, refused) in newest_rows {
         let (store, mut steps, rows, listed) = row_accounted();
         let first = witness(&mut steps, &store).unwrap();
         let ended = steps.end_deposed(&gate, &first, Some(wrong), &rows, &listed, (&[], &[]));
         assert_eq!(ended, Ok(()), "{what}");
         let behind = witness(&mut steps, &store).unwrap();
         let before = volume_now(&store);
-        let settled = [15, 20].map(|at| Listing {
+        let listing = |shows: bool| if shows { &listed[..] } else { &listed[1..] };
+        let settled = [(15, shows[0]), (20, shows[1])].map(|(at, shows)| Listing {
             at,
-            instances: &listed[1..],
+            instances: listing(shows),
         });
-        let newest = || Ok(listed.to_vec());
+        let newest = || Ok(listing(shows[2]).to_vec());
         let wrote = steps.mark_deposed(&gate, &behind, &rows, &settled, stated, SETTLE, newest);
         let unwritten = volume_now(&store) == before;
         assert_eq!(
@@ -2669,7 +2683,16 @@ fn a_fenced_end_takes_no_standby_row_that_another_host_s_report_contradicts() {
     };
     assert_eq!(ended(&[]), (Ok(()), false));
     let mismatch = Err(ReconcileError::RowMismatch);
-    assert_eq!(ended(&[row(b_host(), named)]), (mismatch, true));
+    let contradicting = [row(b_host(), named)];
+    assert_eq!(ended(&contradicting), (mismatch, true));
+
+    let held = volume_now(&planted().0);
+    let proves = |report: &[Peer]| {
+        let own = Some(own);
+        crate::failover::reconcile::standby_listed(&held, c_host(), own, &rows, &listing, report)
+    };
+    assert!(proves(&[]));
+    assert!(!proves(&contradicting));
 }
 
 #[test]
@@ -3786,6 +3809,7 @@ fn loss_attempt(store: &Shared, change: impl FnOnce(&mut crate::failover::loss::
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     change(&mut receipt);

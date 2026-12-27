@@ -218,6 +218,8 @@ pub(crate) struct Card {
     pub(crate) torn: u32,
     pub(crate) read_status: Option<DeviceStatus>,
     pub(crate) write_status: Option<DeviceStatus>,
+    pub(crate) held: Option<Unwritten>,
+    pub(crate) look_status: Option<DeviceStatus>,
     pub(crate) report_override: Option<Vec<u8>>,
     pub(crate) on: Option<OnCommand>,
     pub(crate) skip: usize,
@@ -245,6 +247,8 @@ impl Card {
             torn: 0,
             read_status: None,
             write_status: None,
+            held: None,
+            look_status: None,
             report_override: None,
             on: None,
             skip: 0,
@@ -329,6 +333,15 @@ impl Device for Card {
             .report_override
             .clone()
             .unwrap_or_else(|| encode_report(self.rtype, &self.entries)))
+    }
+
+    fn look(&mut self, fenced: &Fenced, _: u64, _: &Session) -> Result<Option<Unwritten>, Failed> {
+        assert_eq!(Some(fenced.own()), self.own.or(self.registered));
+        self.command("look")?;
+        match self.look_status.take() {
+            Some(status) => Err(Failed(Some(status))),
+            None => Ok(self.held),
+        }
     }
 
     fn write(
@@ -441,8 +454,8 @@ fn restart_run(
     restart::tests::restart_of(shard(), holder()).run(&mut client(store), local, card)
 }
 
-const FULL: [&str; 8] = [
-    "record", "bump", "host", "register", "acquire", "report", "write", "read",
+const FULL: [&str; 9] = [
+    "record", "bump", "host", "register", "acquire", "report", "look", "write", "read",
 ];
 
 /// A refused coverage fence refuses the fresh attempt with no flip, whatever its cause: a page past the tenure's
@@ -883,6 +896,8 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
+    // An inherited page holds an activated predecessor's session: the first attempt of the generation before.
+    let inherited = crate::storage::session_at(2, 0).get();
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
@@ -890,7 +905,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             let mut key = [0; 32];
             key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
             let original = CoveragePage {
-                fence: 1,
+                fence: inherited,
                 saturated: saturated && page == 1,
                 entries: if saturated && page == 1 {
                     Vec::new()
@@ -916,7 +931,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             &mut Card::new(&log),
         )
         .unwrap();
-        let coverage = activated.fencing().coverage().unwrap();
+        let coverage = activated.fencing().shared().unwrap();
         for (page, (key, original)) in originals.into_iter().enumerate() {
             let read = client(&store)
                 .read::<CoveragePage>(Key::Page(shard(), page as u16))
@@ -1400,7 +1415,7 @@ fn cases() -> Vec<Case> {
                 }),
                 ..shard_record(0)
             },
-            ..case("named checkpoint", Check::Named, Flip::Own, 8)
+            ..case("named checkpoint", Check::Named, Flip::Own, 9)
         },
         Case {
             shard: ShardRecord {
@@ -1451,7 +1466,7 @@ fn cases() -> Vec<Case> {
                 "unknown Confirm",
                 Check::Confirm(StoreError::Unknown),
                 Flip::None,
-                8,
+                9,
             )
         },
         Case {
@@ -1473,7 +1488,7 @@ fn cases() -> Vec<Case> {
                 "fence timeout retried",
                 Check::UnresolvedPage { page: 0 },
                 Flip::None,
-                8,
+                9,
             )
         },
         Case {
@@ -1563,8 +1578,28 @@ fn cases() -> Vec<Case> {
             )
         },
         Case {
+            card: |card| card.held = Some(Unwritten::Guard(crate::storage::HeldBack::Signature)),
+            ..case(
+                "a look that holds",
+                Check::Activation(Fault::Held(Unwritten::Guard(
+                    crate::storage::HeldBack::Signature,
+                ))),
+                Flip::None,
+                7,
+            )
+        },
+        Case {
+            card: |card| card.look_status = Some(DeviceStatus::Nvme(0x02 << 1)),
+            ..case(
+                "a failed root slot read of the look",
+                Check::Read(Failed(Some(DeviceStatus::Nvme(0x02 << 1)))),
+                Flip::None,
+                7,
+            )
+        },
+        Case {
             card: |card| card.fail = Some("write"),
-            ..case("the activation write", Check::Write(failed), Flip::Own, 7)
+            ..case("the activation write", Check::Write(failed), Flip::Own, 8)
         },
         Case {
             card: |card| card.torn = 2,
@@ -1572,7 +1607,7 @@ fn cases() -> Vec<Case> {
                 "two torn read-backs",
                 Check::Activation(Fault::Damaged(Damage::Torn)),
                 Flip::None,
-                9,
+                10,
             )
         },
         Case {
@@ -1581,7 +1616,7 @@ fn cases() -> Vec<Case> {
                 "an unavailable Confirm write",
                 Check::Confirm(StoreError::Unknown),
                 Flip::None,
-                8,
+                9,
             )
         },
         Case {
@@ -1590,7 +1625,7 @@ fn cases() -> Vec<Case> {
                 "a Confirm write that returns Unsent",
                 Check::Confirm(StoreError::Refused(Refusal::Unsent)),
                 Flip::None,
-                8,
+                9,
             )
         },
         Case {
@@ -1611,7 +1646,7 @@ fn cases() -> Vec<Case> {
                     fence: u64::MAX,
                 }),
                 Flip::None,
-                8,
+                9,
             )
         },
     ]
@@ -1690,7 +1725,7 @@ fn refuses_at_each_check_with_no_later_command() {
                 case.name
             );
         }
-        let retained = case.flip == Flip::Own && case.log.len() > 6
+        let retained = case.flip == Flip::Own && case.log.len() > 7
             || refused.check == Check::Bump(StoreError::Unknown);
         assert_eq!(local.refused, retained, "{}", case.name);
         let phase = match case.log.len() {
@@ -2788,6 +2823,7 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         down: 0,
     };
     let store = store(shard_record(0), unactivated_record());
+    let received = store.0.borrow().received();
     let log = Log::default();
     let mut local = records(&log);
     let mut traced = fresh_client(&store, &mut local);
@@ -2815,9 +2851,9 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     assert!(!local.refused, "the refusal retains no marker");
     assert_eq!(shard_now(&store).attempts, 0);
     assert_eq!(
-        store.0.borrow().commit_count(&Key::Volume(volume_id())),
-        1,
-        "no enrollment write"
+        store.0.borrow().received(),
+        received,
+        "no enrollment write: the store received no write behind its seeding"
     );
     assert_eq!(
         monitor,
@@ -3253,7 +3289,7 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
             .unwrap();
         assert_eq!(read.value().fence, activated.session().get());
     }
-    let coverage = activated.fencing().coverage().unwrap();
+    let coverage = activated.fencing().shared().unwrap();
     let layout = unactivated_record().layout;
     let warm = crate::storage::WarmSource::new(&confirmed, layout, activated.session(), coverage);
     assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
@@ -3328,9 +3364,9 @@ fn created() -> ShardRecord {
 
 /// `one_host` returns a store in which the reconciler created [`shard`] on [`volume_id`] and recorded the owner's
 /// attach. `one_host` also returns the next shard's record, which names the same owner and active volume.
-fn one_host() -> (Shared, ShardRecord) {
+fn one_host(named: Option<InstanceId>) -> (Shared, ShardRecord) {
     let store = Shared::new();
-    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA);
+    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA, named);
     assert_eq!(made.map(|read| *read.value()), Ok(created()));
     let theirs = ShardRecord {
         shard: Shard::new(shard().get() + 1).unwrap(),
@@ -3345,8 +3381,14 @@ fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
 
 #[test]
 fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s_poll_continues() {
+    for named in [None, Some(holder().instance)] {
+        a_second_act_over_a_served_volume(named);
+    }
+}
+
+fn a_second_act_over_a_served_volume(named: Option<InstanceId>) {
     use crate::failover::poll::{Reads, Verdict, poll};
-    let (store, theirs) = one_host();
+    let (store, theirs) = one_host(named);
     let log = Log::default();
     let (mut local, mut card) = (records(&log), Card::new(&log));
     let activated = run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 serves");
@@ -3356,7 +3398,7 @@ fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s
         sim.keys().map(item).collect::<Vec<_>>()
     };
     let before = held();
-    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA);
+    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA, named);
     assert_eq!(
         refused.map(drop),
         Err(ReconcileError::VolumeRecorded(volume_id()))
@@ -3385,18 +3427,36 @@ fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s
         &reads,
         &bounds,
     );
-    assert_eq!(verdict, Verdict::Continue);
+    assert_eq!(verdict, Verdict::Continue, "{named:?}");
+}
+
+#[test]
+fn a_first_attach_bound_to_another_instance_refuses_the_start_ahead_of_every_write_and_command() {
+    let other = InstanceId::new("i-0000beef").unwrap();
+    let (store, _) = one_host(Some(other));
+    let received = store.0.borrow().received();
+    let log = Log::default();
+    let mut local = records(&log);
+    let refused = run(&store, &mut plane(), &mut local, &mut Card::new(&log));
+    let binding = Refused {
+        check: Check::Local(Local::Binding),
+        flip: None,
+    };
+    assert_eq!(refused.map(drop), Err(binding));
+    assert_eq!(*log.borrow(), [""; 0], "no local record and no command");
+    assert_eq!(store.0.borrow().received(), received, "no write");
 }
 
 #[test]
 fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_created_on() {
-    let (store, theirs) = one_host();
+    let (store, theirs) = one_host(None);
     let over = Reconciler::new(client(&store)).provision_first(
         theirs.shard,
         theirs.active,
         volume_record().layout,
-        theirs.owner,
-        ERA,
+        (theirs.owner, ERA),
+        theirs.reach,
+        None,
     );
     assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
     let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));
@@ -3505,7 +3565,7 @@ fn no_sequence_of_starts_of_two_shards_of_one_host_leaves_both_a_right_to_serve_
             let starts: Vec<_> = (0..length)
                 .map(|step| STARTS[code / 4_usize.pow(step) % 4])
                 .collect();
-            let (store, theirs) = one_host();
+            let (store, theirs) = one_host(None);
             client(&store).create_shard(theirs).unwrap();
             let (served_first, served_both) = served(&store, theirs.shard, &starts);
             sequences += 1;

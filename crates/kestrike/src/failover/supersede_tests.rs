@@ -6,7 +6,7 @@ use super::loss::tests::single_reach::{self as evidence_of, committed, single};
 use super::loss::tests::{Plant, with_plant};
 use super::loss::{
     CreateError, Evidence, JudgedTenure, ListedLayout, Phase, Provider, Receipt,
-    Request as Replacement,
+    Request as Replacement, SettleError,
 };
 use super::reconcile::{AttachRecorded, ReconcileError, Reconciler, StandbyGate};
 use super::records::{
@@ -15,11 +15,9 @@ use super::records::{
     VolumeRecord, VolumeState,
 };
 use super::retire::Target;
-use super::zone_loop::evidence::InstanceState;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::host::duties::tests::rewrite;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::MetadataOutcome;
 use crate::storage::store::sim::{
     Arm, AsReconciler, MemLog, Point, Recorder, Request, Shared, hooked,
 };
@@ -154,7 +152,7 @@ pub(crate) fn replace(
     }
     steps.create_replacement(&gate, shard(), 0, &mut Pick(&zone(store, &[disk])))?;
     steps.record_attach_bound(shard(), disk.volume, (disk.host, disk.era), disk.instance)?;
-    Ok(Some(steps.supersede(&gate, shard())?))
+    Ok(Some(steps.supersede(&gate, shard(), disk.volume)?))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +212,7 @@ fn turn<S: Store>(
     let disk = zone.disks.iter().find(|disk| disk.volume == volume);
     let disk = disk.expect("premise: each caller lists the volume that a receipt records");
     steps.record_attach_bound(at, volume, (disk.host, disk.era), disk.instance)?;
-    steps.supersede(&gate, at)?;
+    steps.supersede(&gate, at, volume)?;
     steps.retire(at, record.active)?;
     Ok(Turn::Rests)
 }
@@ -389,8 +387,9 @@ fn successor_checks() -> Result<(), &'static str> {
     if bytes.len() != crate::failover::records::SINGLE_REACH_LEN || commits(&store) != before + 1 {
         return Err("one write of format 4 commits");
     }
-    if written.is_err() {
-        return Err("the writing client admits its successor write");
+    let witness = written.map(|flipped| (flipped.shard(), flipped.generation()));
+    if witness != Ok((read.shard, expected(&read, next).generation)) {
+        return Err("the witness names the shard and the generation its write made");
     }
     let store = store_of(read);
     let inner = store.clone();
@@ -638,6 +637,7 @@ fn receipt_of(ahead: u64, layout: Layout, phase: Phase) -> Receipt {
         layout,
         attempt: 1,
         phase,
+        cause: crate::failover::loss::Cause::Loss,
         held: false,
         released: false,
         fence: None,
@@ -1091,7 +1091,7 @@ impl Told {
         let record = shard_at(&self.store, shard());
         let receipt = receipt_at(&self.store, shard());
         let marked = receipt.is_some_and(|receipt| stands(&receipt, &record));
-        (!marked).then(|| lost(&record))
+        (record.generation.get() == self.from && !marked).then(|| lost(&record))
     }
 }
 
@@ -1182,6 +1182,7 @@ enum Cut {
     Ahead,
     Lost,
     Kept,
+    Parked,
 }
 
 struct Cuts {
@@ -1207,9 +1208,14 @@ impl Store for Cuts {
             Some((last, cut)) if at == last => match cut {
                 Cut::Ahead => Outcome::NotCommitted(Refusal::Unsent),
                 Cut::Lost => Outcome::Unknown,
+                Cut::Parked => {
+                    self.inner.schedule(Arm::Hold);
+                    self.inner.write(key, write)
+                }
                 Cut::Kept => {
                     let kept = self.inner.write(key, write);
-                    assert!(matches!(kept, Outcome::Committed(_)), "{kept:?}");
+                    let judged = Outcome::NotCommitted(Refusal::Condition);
+                    assert!(matches!(kept, Outcome::Committed(_)) || kept == judged);
                     Outcome::Unknown
                 }
             },
@@ -1233,7 +1239,7 @@ fn cut_at(told: &Told, cut: Option<(usize, Cut)>) -> (Result<(), ReconcileError>
 
 #[test]
 fn a_caller_with_empty_memory_finishes_behind_every_cut_and_every_lost_reply() {
-    for story in [Story::Whole, Story::Next, Story::Abandon, Story::Raised] {
+    for story in STORIES {
         let table = rows(story);
         let whole = told(story, Reach::Instance);
         let (ended, written) = cut_at(&whole, None);
@@ -1248,7 +1254,7 @@ fn a_caller_with_empty_memory_finishes_behind_every_cut_and_every_lost_reply() {
                 let (ended, written) = cut_at(&told, Some((at, cut)));
                 let error = match cut {
                     Cut::Ahead => StoreError::Refused(Refusal::Unsent),
-                    Cut::Lost | Cut::Kept => StoreError::Unknown,
+                    Cut::Lost | Cut::Kept | Cut::Parked => StoreError::Unknown,
                 };
                 assert_eq!(ended, Err(ReconcileError::Store(error)), "{case}");
                 assert_eq!(written, keys[..=at], "{case}");
@@ -1256,6 +1262,180 @@ fn a_caller_with_empty_memory_finishes_behind_every_cut_and_every_lost_reply() {
                 settled(&told.zone(), told.from + 1, &case);
             }
         }
+    }
+}
+
+const STORIES: [Story; 4] = [Story::Whole, Story::Next, Story::Abandon, Story::Raised];
+
+#[test]
+fn a_third_caller_finishes_behind_two_that_stopped_over_one_receipt() {
+    for (story, first) in STORIES
+        .into_iter()
+        .flat_map(|story| (0..rows(story).len()).map(move |at| (story, at)))
+    {
+        for (ended, again) in [
+            (Cut::Lost, Cut::Lost),
+            (Cut::Lost, Cut::Kept),
+            (Cut::Kept, Cut::Lost),
+            (Cut::Kept, Cut::Kept),
+        ] {
+            for second in 0.. {
+                let case = format!("{story:?}, {ended:?} at {first}, {again:?} at {second}");
+                let told = told(story, Reach::Instance);
+                assert!(cut_at(&told, Some((first, ended))).0.is_err(), "{case}");
+                let (stopped, written) = cut_at(&told, Some((second, again)));
+                if stopped.is_ok() {
+                    assert_eq!(written.len(), second, "{case}: each write was a stop");
+                    break;
+                }
+                finish(&told.zone(), told.from);
+                settled(&told.zone(), told.from + 1, &case);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_write_in_flight_lands_at_any_request_of_the_next_caller_and_one_generation_follows() {
+    for (story, parked) in STORIES
+        .into_iter()
+        .flat_map(|story| (0..rows(story).len()).map(move |at| (story, at)))
+    {
+        for at in 0.. {
+            let case = format!("{story:?}, write {parked} in flight, landing at request {at}");
+            let told = told(story, Reach::Instance);
+            assert!(
+                cut_at(&told, Some((parked, Cut::Parked))).0.is_err(),
+                "{case}"
+            );
+            let store = told.store.clone();
+            let evidence = told.evidence();
+            let (_, landed) = paused(&told, evidence.as_ref(), at, move || {
+                assert_eq!(store.release().len(), 1);
+            });
+            if !landed {
+                let late = told.store.release();
+                let refused = [Outcome::NotCommitted(Refusal::Condition)];
+                assert_eq!(late, refused, "{case}: behind the next caller's end");
+            }
+            finish(&told.zone(), told.from);
+            settled(&told.zone(), told.from + 1, &case);
+            if !landed {
+                break;
+            }
+        }
+    }
+}
+
+struct Ends(Result<VolumeId, CreateError>, Option<LayoutRefusal>, usize);
+
+impl Provider for Ends {
+    fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
+        self.2 += 1;
+        self.0
+    }
+
+    fn admits(&self, _layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.1.map_or(Ok(()), Err)
+    }
+}
+
+#[test]
+fn under_a_mark_each_end_of_a_create_leaves_the_receipt_that_the_next_attempt_reads() {
+    let gate = StandbyGate::qualified();
+    let refusal = LayoutRefusal::TooWide { units: 9, max: 8 };
+    let disk = successor("vol-0c").volume;
+    let (failed, unknown) = (CreateError::Failed, CreateError::Unknown);
+    let open = receipt_of(1, layout(), Phase::Open);
+    let raised = Receipt {
+        attempt: 2,
+        ..open.clone()
+    };
+    let issued = receipt_of(1, layout(), Phase::Issued);
+    let wide = Some(refusal);
+    for (case, (held, attempt), (ends, admits), error, (left, calls)) in [
+        (
+            "another attempt",
+            (&open, 2),
+            (Ok(disk), None),
+            ReconcileError::Stale,
+            (&open, 0),
+        ),
+        (
+            "a refused layout",
+            (&open, 1),
+            (Ok(disk), wide),
+            ReconcileError::Layout(refusal),
+            (&open, 0),
+        ),
+        (
+            "an issued one",
+            (&issued, 1),
+            (Ok(disk), wide),
+            ReconcileError::Settle(SettleError::Unread),
+            (&issued, 0),
+        ),
+        (
+            "a refused create",
+            (&open, 1),
+            (Err(failed), None),
+            ReconcileError::Create(failed),
+            (&raised, 1),
+        ),
+        (
+            "a lost reply",
+            (&open, 1),
+            (Err(unknown), None),
+            ReconcileError::Create(unknown),
+            (&issued, 1),
+        ),
+    ] {
+        for reach in REACHES {
+            let case = format!("{case}, {reach:?}");
+            let store = world(reach);
+            put_receipt(&store, held.clone());
+            let before = all_commits(&store);
+            let mut provider = Ends(ends, admits, 0);
+            let admitted = (open.request, attempt);
+            let (made, wrote) =
+                reconciler(&store).create_attempt(&gate, admitted, 0, &mut provider);
+            assert_eq!(made.map(drop), Err(error), "{case}");
+            assert_eq!(receipt_at(&store, shard()).as_ref(), Some(left), "{case}");
+            assert_eq!(provider.2, calls, "{case}");
+            assert_eq!(wrote, all_commits(&store) > before, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_repeat_over_a_created_receipt_returns_its_volume_with_no_create_and_no_write() {
+    let gate = StandbyGate::qualified();
+    let (disk, other) = (successor("vol-0c"), successor("vol-0d"));
+    for (reach, attach) in REACHES
+        .into_iter()
+        .flat_map(|reach| [(reach, false), (reach, true)])
+    {
+        let store = world(reach);
+        match attach {
+            true => raised(&store, disk),
+            false => created(&store, disk),
+        }
+        let before = all_commits(&store);
+        let request = receipt_at(&store, shard()).unwrap().request;
+        let mut provider = Ends(Ok(other.volume), None, 0);
+        let (made, wrote) =
+            reconciler(&store).create_attempt(&gate, (request, 1), 0, &mut provider);
+        let case = format!("{reach:?}, an attach event {attach}");
+        assert_eq!(
+            made.unwrap().value(),
+            &volume_now(&store, disk.volume),
+            "{case}"
+        );
+        assert_eq!(
+            (provider.2, wrote, all_commits(&store)),
+            (0, false, before),
+            "{case}"
+        );
     }
 }
 
@@ -1330,7 +1510,7 @@ fn paused(
 
 #[test]
 fn a_caller_paused_at_each_request_changes_nothing_of_a_later_generation() {
-    for story in [Story::Whole, Story::Next, Story::Abandon, Story::Raised] {
+    for story in STORIES {
         let mut pauses = 0;
         for at in 0.. {
             let case = format!("{story:?}, paused at request {at}");
@@ -1405,7 +1585,9 @@ fn a_retirement_paused_behind_its_write_back_is_refused_once_the_shard_names_the
         Point::AfterWrite,
         move || {
             let gate = StandbyGate::qualified();
-            reconciler(&store).supersede(&gate, shard()).unwrap();
+            reconciler(&store)
+                .supersede(&gate, shard(), one.volume)
+                .unwrap();
         },
     );
     let mut paused = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
@@ -1437,7 +1619,7 @@ fn a_shard_write_paused_behind_its_volume_fence_is_refused_once_the_volume_retir
     );
     let mut paused = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
     let gate = StandbyGate::qualified();
-    assert_eq!(paused.supersede(&gate, shard()), condition());
+    assert_eq!(paused.supersede(&gate, shard(), one.volume), condition());
     assert_eq!(stored(&told.store).1, read, "the shard stays at g");
     let left = volume_now(&told.store, one.volume);
     assert_eq!(left.state, VolumeState::Retired);
@@ -1455,7 +1637,7 @@ fn a_sweep_on_a_shard_read_ahead_of_the_shard_write_is_refused_at_its_write_back
     let hook = hooked(&told.store, at, Point::BeforeWrite, move || {
         armed.schedule(Arm::Hold)
     });
-    let sent = over(hook).supersede(&gate, shard());
+    let sent = over(hook).supersede(&gate, shard(), one.volume);
     assert_eq!(sent, Err(StoreError::Unknown.into()));
     let fenced = version_of(&told.store, Key::Volume(one.volume));
     let store = told.store.clone();
@@ -1536,7 +1718,7 @@ fn stays(store: &Shared, disk: Disk, case: &str) {
     assert_eq!(made.map(drop), Err(ReconcileError::Stale), "{case}");
     let attached = attached(store, disk, disk.host, disk.era, disk.instance);
     assert_eq!(attached, Err(ReconcileError::Stale), "{case}");
-    let moved = steps.supersede(&gate, shard());
+    let moved = steps.supersede(&gate, shard(), disk.volume);
     assert_eq!(moved, Err(ReconcileError::Stale), "{case}");
     let receipt = receipt_at(store, shard()).unwrap();
     let left = steps.retire_created(&gate, &receipt);
@@ -1592,7 +1774,7 @@ fn a_pending_label_leaves_the_mark_and_a_bump_ahead_of_the_shard_write_refuses_i
     });
     let read = stored(&store).1;
     let mut paused = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
-    assert_eq!(paused.supersede(&gate, shard()), condition());
+    assert_eq!(paused.supersede(&gate, shard(), disk.volume), condition());
     let now = stored(&store).1;
     assert_eq!(
         (now.generation, now.active, now.attempts),
@@ -1605,7 +1787,11 @@ fn a_pending_label_leaves_the_mark_and_a_bump_ahead_of_the_shard_write_refuses_i
     let store = unlabeled(Reach::Instance);
     raised(&store, disk);
     relabel(&store, Some(LabelState::Pending));
-    assert!(reconciler(&store).supersede(&gate, shard()).is_ok());
+    assert!(
+        reconciler(&store)
+            .supersede(&gate, shard(), disk.volume)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -1713,9 +1899,13 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
     let gate = StandbyGate::qualified();
     let disk = successor("vol-0c");
     for phase in [Phase::Open, Phase::Issued, Phase::Created(disk.volume)] {
-        for held in [false, true] {
+        for (held, state) in [
+            (false, VolumeState::Fresh),
+            (true, VolumeState::Fresh),
+            (true, VolumeState::Provisioning),
+        ] {
             let store = world(Reach::Instance);
-            put_volume(&store, made(disk, VolumeState::Fresh));
+            put_volume(&store, made(disk, state));
             let marked = receipt_of(1, layout(), phase);
             let receipt = Receipt {
                 held,
@@ -1724,17 +1914,19 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
             };
             put_receipt(&store, receipt.clone());
             let before = all_commits(&store);
-            let case = format!("{phase:?}, held {held}");
+            let case = format!("{phase:?}, held {held}, {state:?}");
             let mut steps = reconciler(&store);
             let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
             let made = steps.create_replacement(&gate, shard(), 0, &mut pick);
-            let moved = steps.supersede(&gate, shard());
+            let moved = steps.supersede(&gate, shard(), disk.volume);
             let (creates, moves) = match held {
                 true => (ReconcileError::Held, ReconcileError::Held),
                 false => (ReconcileError::SingleReach, ReconcileError::Stale),
             };
             assert_eq!(made.map(drop), Err(creates), "{case}");
             assert_eq!(moved, Err(moves), "{case}");
+            let bound = attached(&store, disk, disk.host, disk.era, disk.instance);
+            assert_eq!(bound, Err(moves), "{case}");
             assert_eq!(all_commits(&store), before, "{case}");
             let evidence = lost(&shard_at(&store, shard()));
             let claimed = steps.claim(&gate, shard(), &evidence);
@@ -1752,6 +1944,147 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
         before,
         "a create beside an impaired volume"
     );
+}
+
+#[test]
+fn a_claim_takes_no_layout_from_an_active_volume_that_names_another_shard() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    for (named, opens) in [(Shard::new(8), false), (None, true), (Some(shard()), true)] {
+        let store = world(Reach::Instance);
+        rewrite::<VolumeRecord>(&store, Key::Volume(active), |held| VolumeRecord {
+            shard: named,
+            ..held
+        });
+        let prior = receipt_of(0, layout(), Phase::Created(active));
+        put_receipt(&store, prior.clone());
+        let before = all_commits(&store);
+        let evidence = lost(&shard_at(&store, shard()));
+        let claimed = reconciler(&store).claim(&gate, shard(), &evidence);
+        let now = receipt_at(&store, shard()).unwrap();
+        match opens {
+            true => {
+                assert!(matches!(claimed, Ok(Some(_))), "{named:?}: {claimed:?}");
+                assert_eq!(now, receipt_of(1, layout(), Phase::Open), "{named:?}");
+            }
+            false => {
+                assert_eq!(claimed, Err(ReconcileError::ForeignVolume));
+                assert_eq!((now, all_commits(&store)), (prior, before));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_latch_over_a_marked_receipt_writes_nothing() {
+    let disk = successor("vol-0c");
+    let made_of = receipt_of(1, layout(), Phase::Created(disk.volume));
+    for reach in REACHES {
+        let store = world(reach);
+        put_volume(&store, made(disk, VolumeState::Fresh));
+        put_receipt(&store, made_of.clone());
+        let before = all_commits(&store);
+        let latched = reconciler(&store).latch(&StandbyGate::qualified(), made_of.request);
+        assert_eq!(latched, Err(ReconcileError::SingleReach), "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+    }
+}
+
+#[test]
+fn an_abandon_beside_another_impaired_volume_holds_the_next_attempt_until_a_release() {
+    let gate = StandbyGate::qualified();
+    let (one, two) = (successor("vol-0c"), successor("vol-0d"));
+    let made_of = receipt_of(1, layout(), Phase::Created(one.volume));
+    for reach in REACHES {
+        let store = world(reach);
+        put_volume(&store, made(one, VolumeState::Fresh));
+        put_receipt(&store, made_of.clone());
+        let mut steps = reconciler(&store);
+        let retired = steps.retire_created(&gate, &made_of).unwrap();
+        let next = steps.abandon(&gate, shard(), &made_of, &retired, 1);
+        let opened = Receipt {
+            attempt: 2,
+            phase: Phase::Open,
+            held: true,
+            ..made_of.clone()
+        };
+        assert_eq!(next.unwrap().value(), &opened, "{reach:?}");
+        let before = all_commits(&store);
+        let disks = [one, two];
+        let zone = zone(&store, &disks);
+        let held = steps.create_replacement(&gate, shard(), 0, &mut Pick(&zone));
+        assert_eq!(held.map(drop), Err(ReconcileError::Held), "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+        let release = super::reconcile::OperatorRelease::diagnosed();
+        steps.release_hold(&release, made_of.request).unwrap();
+        let beside = steps.create_replacement(&gate, shard(), 1, &mut Pick(&zone));
+        assert_eq!(beside.unwrap().value().volume, two.volume, "{reach:?}");
+    }
+}
+
+fn parked_retirement(store: &Shared, disk: Disk, observed: Option<&Receipt>) {
+    let armed = store.clone();
+    let hook = hooked(
+        store,
+        Key::Volume(disk.volume),
+        Point::BeforeWrite,
+        move || armed.schedule(Arm::Hold),
+    );
+    let mut steps = over(hook);
+    let sent = match observed {
+        Some(receipt) => steps.retire_created(&StandbyGate::qualified(), receipt),
+        None => steps.retire(shard(), disk.volume),
+    };
+    assert_eq!(sent, Err(StoreError::Unknown.into()));
+}
+
+fn landing(store: &Shared, disk: Disk) -> crate::storage::store::sim::Hook {
+    let parked = store.clone();
+    hooked(
+        store,
+        Key::Volume(disk.volume),
+        Point::BeforeWrite,
+        move || {
+            let landed = parked.release();
+            assert!(matches!(landed[..], [Outcome::Committed(_)]), "{landed:?}");
+        },
+    )
+}
+
+#[test]
+fn a_retirement_that_lands_ahead_of_the_volume_fence_ends_the_step_ahead_of_its_shard_write() {
+    let told = told(Story::Abandon, Reach::Instance);
+    let one = told.disks[0];
+    let receipt = receipt_at(&told.store, shard()).unwrap();
+    parked_retirement(&told.store, one, Some(&receipt));
+    let before = stored(&told.store);
+    let moved =
+        over(landing(&told.store, one)).supersede(&StandbyGate::qualified(), shard(), one.volume);
+    assert_eq!(moved, condition());
+    assert_eq!(stored(&told.store), before, "no shard write is sent");
+    let left = volume_now(&told.store, one.volume);
+    assert_eq!(left.state, VolumeState::Retired);
+    finish(&told.zone(), told.from);
+    settled(&told.zone(), told.from + 1, "the next attempt");
+}
+
+#[test]
+fn a_create_whose_disk_a_late_sweep_retires_picks_another_disk() {
+    let (one, two) = (successor("vol-0c"), successor("vol-0d"));
+    let store = world(Reach::Instance);
+    let from = record().generation.get();
+    put_volume(&store, made(one, VolumeState::Provisioning));
+    parked_retirement(&store, one, None);
+    let disks = [one, two];
+    let zone = zone(&store, &disks);
+    let evidence = lost(&shard_at(&store, shard()));
+    let ended = run(&mut over(landing(&store, one)), &zone, Some(&evidence));
+    assert_eq!(ended, Err(ReconcileError::Conflict));
+    let receipt = receipt_at(&store, shard()).unwrap();
+    assert_eq!((receipt.attempt, receipt.phase), (1, Phase::Issued));
+    finish(&zone, from);
+    assert_eq!(stored(&store).1.active, two.volume);
+    settled(&zone, from + 1, "the disk that the sweep left");
 }
 
 #[test]
@@ -1861,47 +2194,48 @@ fn a_shard_that_loses_a_disk_to_another_shard_or_to_an_unnamed_record_takes_anot
 #[test]
 fn a_created_volume_whose_record_reads_otherwise_than_the_receipt_ends_in_conflict() {
     let disk = successor("vol-0c");
-    let blank = made(disk, VolumeState::Provisioning);
     let wider = Layout {
         entries: layout().entries + 1,
         ..layout()
     };
     let gate = StandbyGate::qualified();
-    for (case, held) in [
-        (
-            "another shard",
-            VolumeRecord {
-                shard: Shard::new(8),
-                ..blank.clone()
-            },
-        ),
-        (
-            "no shard",
-            VolumeRecord {
-                shard: None,
-                ..blank.clone()
-            },
-        ),
-        (
-            "another layout",
-            VolumeRecord {
-                layout: wider,
-                ..blank.clone()
-            },
-        ),
-    ] {
-        let store = world(Reach::Instance);
-        put_volume(&store, held.clone());
-        put_receipt(&store, receipt_of(1, layout(), Phase::Created(disk.volume)));
-        let before = all_commits(&store);
-        let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
-        let mut steps = reconciler(&store);
-        let made = steps.create_replacement(&gate, shard(), 0, &mut pick);
-        assert_eq!(made.map(drop), Err(ReconcileError::Conflict), "{case}");
-        let moved = steps.supersede(&gate, shard());
-        assert_eq!(moved, Err(ReconcileError::Conflict), "{case}");
-        assert_eq!(all_commits(&store), before, "{case}");
-        assert_eq!(volume_now(&store, disk.volume), held, "{case}");
+    for blank in [VolumeState::Provisioning, VolumeState::Fresh].map(|state| made(disk, state)) {
+        for (case, held) in [
+            (
+                "another shard",
+                VolumeRecord {
+                    shard: Shard::new(8),
+                    ..blank.clone()
+                },
+            ),
+            (
+                "no shard",
+                VolumeRecord {
+                    shard: None,
+                    ..blank.clone()
+                },
+            ),
+            (
+                "another layout",
+                VolumeRecord {
+                    layout: wider,
+                    ..blank.clone()
+                },
+            ),
+        ] {
+            let store = world(Reach::Instance);
+            put_volume(&store, held.clone());
+            put_receipt(&store, receipt_of(1, layout(), Phase::Created(disk.volume)));
+            let before = all_commits(&store);
+            let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
+            let mut steps = reconciler(&store);
+            let made = steps.create_replacement(&gate, shard(), 0, &mut pick);
+            assert_eq!(made.map(drop), Err(ReconcileError::Conflict), "{case}");
+            let moved = steps.supersede(&gate, shard(), disk.volume);
+            assert_eq!(moved, Err(ReconcileError::Conflict), "{case}");
+            assert_eq!(all_commits(&store), before, "{case}");
+            assert_eq!(volume_now(&store, disk.volume), held, "{case}");
+        }
     }
 }
 
@@ -1929,7 +2263,7 @@ fn the_shard_write_takes_only_a_fresh_volume_with_one_attach_that_binds_an_insta
         put_volume(&store, held.clone());
         put_receipt(&store, receipt_of(1, layout(), Phase::Created(disk.volume)));
         let before = all_commits(&store);
-        let moved = reconciler(&store).supersede(&gate, shard());
+        let moved = reconciler(&store).supersede(&gate, shard(), disk.volume);
         assert_eq!(moved, Err(ReconcileError::Conflict), "{case}");
         assert_eq!(all_commits(&store), before, "{case}");
         assert_eq!(volume_now(&store, disk.volume), held, "{case}");
@@ -1955,14 +2289,20 @@ fn of_two_deciders_on_one_read_version_one_commits_and_the_loser_rereads_and_ret
     let winner = store.clone();
     let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
         reconciler(&winner)
-            .supersede(&StandbyGate::qualified(), shard())
+            .supersede(&StandbyGate::qualified(), shard(), disk.volume)
             .unwrap();
     });
-    assert_eq!(over(hook).supersede(&gate, shard()), condition());
+    assert_eq!(
+        over(hook).supersede(&gate, shard(), disk.volume),
+        condition()
+    );
     assert_eq!(commits(&store), before + 1);
     assert_eq!(stored(&store).1, expected(&read, disk));
     let mut loser = reconciler(&store);
-    assert_eq!(loser.supersede(&gate, shard()), Err(ReconcileError::Stale));
+    assert_eq!(
+        loser.supersede(&gate, shard(), disk.volume),
+        Err(ReconcileError::Stale)
+    );
     let stale = evidence_of::ended(&read);
     assert_eq!(loser.claim(&gate, shard(), &stale), Ok(None));
     assert_eq!(commits(&store), before + 1);
@@ -2167,7 +2507,7 @@ fn the_step_ends_exhausted_at_the_last_generation_with_no_write() {
 }
 
 #[test]
-fn the_successor_takes_the_host_the_caller_names_and_a_rerun_for_another_host_retains() {
+fn the_successor_takes_the_host_of_its_volume_s_attach_and_an_attach_for_another_host_conflicts() {
     for reach in REACHES {
         let store = world(reach);
         let read = stored(&store).1;
@@ -2180,7 +2520,9 @@ fn the_successor_takes_the_host_the_caller_names_and_a_rerun_for_another_host_re
         let elsewhere = attached(&store, disk, record().owner, disk.era, disk.instance);
         assert_eq!(elsewhere, Err(ReconcileError::Conflict), "{reach:?}");
         let gate = StandbyGate::qualified();
-        reconciler(&store).supersede(&gate, shard()).unwrap();
+        reconciler(&store)
+            .supersede(&gate, shard(), disk.volume)
+            .unwrap();
         assert_eq!(stored(&store).1, expected(&read, disk), "{reach:?}");
     }
 }
@@ -2204,7 +2546,7 @@ fn a_rerun_after_a_crash_inside_the_creation_records_the_attach_on_the_provision
 }
 
 #[test]
-fn an_unknown_successor_write_behind_the_owner_s_bump_retains_and_creates_nothing() {
+fn an_unknown_successor_write_behind_the_owner_s_bump_commits_nothing_and_a_claim_retains() {
     let gate = StandbyGate::qualified();
     for arm in [Arm::Hold, Arm::Failure { commit: false }] {
         let store = world(Reach::Instance);
@@ -2216,7 +2558,7 @@ fn an_unknown_successor_write_behind_the_owner_s_bump_retains_and_creates_nothin
             started(&owner, b"incarn-8");
             owner.schedule(arm);
         });
-        let moved = over(hook).supersede(&gate, shard());
+        let moved = over(hook).supersede(&gate, shard(), successor("vol-0c").volume);
         assert_eq!(moved, Err(StoreError::Unknown.into()), "{arm:?}");
         let parked: &[Outcome] = match arm {
             Arm::Hold => &[Outcome::NotCommitted(Refusal::Condition)],
@@ -2293,7 +2635,8 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         (disk.host, super::records::MIN_ERA - 1),
         disk.instance,
     );
-    assert!(early.is_err(), "{early:?}");
+    let field = StoreError::Codec(super::records::CodecError::Field);
+    assert_eq!(early, Err(field.into()));
     assert!(requests(&recorder).iter().all(|(writes, _)| !writes));
     assert_eq!(all_commits(&store), before);
 }
@@ -2324,10 +2667,12 @@ fn a_second_call_behind_an_unsettled_unknown_write_commits_its_successor_and_the
     let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
         armed.schedule(Arm::Hold)
     });
-    let first = over(hook).supersede(&gate, shard());
+    let first = over(hook).supersede(&gate, shard(), disk.volume);
     assert_eq!(first, Err(StoreError::Unknown.into()));
     assert_eq!(commits(&store), before, "the first write is in flight");
-    reconciler(&store).supersede(&gate, shard()).unwrap();
+    reconciler(&store)
+        .supersede(&gate, shard(), disk.volume)
+        .unwrap();
     assert_eq!(
         store.release(),
         [Outcome::NotCommitted(Refusal::Condition)],
@@ -2424,7 +2769,7 @@ fn a_rerun_refuses_an_attached_volume_record_that_a_receipt_s_create_named_for_a
     let before = all_commits(&store);
     let attached = attached(&store, disk, disk.host, disk.era, disk.instance);
     assert_eq!(attached, Err(ReconcileError::Conflict));
-    let moved = reconciler(&store).supersede(&gate, shard());
+    let moved = reconciler(&store).supersede(&gate, shard(), disk.volume);
     assert_eq!(moved, Err(ReconcileError::Conflict));
     assert_eq!(all_commits(&store), before);
 }
@@ -2540,7 +2885,7 @@ fn every_entry_refuses_a_format_7_shard_record_ahead_of_its_first_write() {
         let attached = steps.record_attach_bound(shard(), disk.volume, attach, disk.instance);
         assert_eq!(attached.map(drop), refused, "{phase:?}");
         assert_eq!(
-            steps.supersede(&gate, shard()).map(drop),
+            steps.supersede(&gate, shard(), disk.volume).map(drop),
             refused,
             "{phase:?}"
         );
@@ -2552,5 +2897,21 @@ fn every_entry_refuses_a_format_7_shard_record_ahead_of_its_first_write() {
         assert_eq!(left.map(drop), abandoned, "{phase:?}");
         assert!(requests(&recorder).iter().all(|(writes, _)| !writes));
         assert_eq!(all_commits(&store), before, "{phase:?}");
+    }
+}
+
+#[test]
+fn the_shard_write_takes_only_the_created_volume_that_its_caller_names() {
+    let gate = StandbyGate::qualified();
+    let (judged, recorded) = (successor("vol-0c"), successor("vol-0d"));
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = world(reach);
+        raised(&store, recorded);
+        let before = all_commits(&store);
+        let moved = reconciler(&store).supersede(&gate, shard(), judged.volume);
+        assert_eq!(moved, Err(ReconcileError::Stale), "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}: no write");
+        let moved = reconciler(&store).supersede(&gate, shard(), recorded.volume);
+        assert!(moved.is_ok(), "{reach:?}: {moved:?}");
     }
 }

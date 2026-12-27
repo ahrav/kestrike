@@ -22,6 +22,22 @@ ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/
 the identity values `--principal`, `--endpoint`, `--key-file` and `--slots`:
 each host states its own.
 
+`--peer` and `--endpoint` name one owner process: its address, its base port
+and its endpoint identifier. A shard that moves to its standby, behind a
+takeover, a planned handoff or a drain of its owner's host, answers at the
+standby's address from then on, and the unit keeps the words it was started
+with. Where the former owner is gone or has closed its endpoint, the unit's
+requests for the shard fail until the shard returns to the owner at `--peer`,
+or the unit is started again with the successor's `--peer` and `--endpoint`
+over mappings that record a next hop for that address. A second unit of the
+same service, started toward the standby as one more client process with a
+network interface of its own, bound ahead of the host's first client start in
+the boot, and with a `client.<n>` line of its own in the standby's
+configuration, stands ready for that one move:
+its requests end `OwnerUnavailable` until the standby serves as the shard's
+owner. `docs/runbooks/failover/RB-handoff.md` lists under step C1 what a
+start toward a successor needs and which of it this tree gives no place for.
+
 `--mappings` names the file `kestrike-bind` wrote on this instance during
 the present boot. A start refuses mappings of another instance and of
 another boot. Its line for another boot clears no release and no bind: the
@@ -37,7 +53,8 @@ them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
 `/proc/sys/kernel/random/boot_id`, each only where no mount covers the file
 by the mount table of the unit's mount namespace. A unit whose mount
 namespace puts a mount over either file, or whose start cannot read that
-table, is refused ahead of its first stage.
+table or reads one that fails the bind's check of it, is refused ahead of
+its first stage.
 
 On AArch64 the executable's CPU check runs ahead of `serve`
 (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU
@@ -78,6 +95,42 @@ pool keeps its size (`nr_hugepages`), holds and allows no surplus page
 (`surplus_hugepages` and `nr_overcommit_hugepages` of 0), and no other user
 of hugepages takes, returns or reserves a page between the start's first
 count and its `check`.
+
+A second hosted client on the host is such a user. A host runs one client
+for each shard its service reaches (`docs/agents/hosted-client.md`, under
+"One owner a process, and what one owner holds"), and each takes its
+arena's pages and its environment's share from the same pools. Where
+another client takes or returns its pages between a start's first count and
+its `check`, that `check` answers `check:unequal`, and the start ends at 1
+where those pages moved a count its rule reads:
+
+| The other client | The start's fact | The host's count at `check` |
+| --- | --- | --- |
+| comes up behind this start's ready and is up at its release | `the third count is lower than the first less the environment's share` | below the first while the other is up |
+| was up at this start's first count and exited ahead of its release | `the third count is above the first`, where the other's pages are more than this start's share | above the first |
+| maps its arena while this start maps its own | `the count behind the arena's stage is not the first less the arena's backing pages` | below the first while the other is up |
+
+Each row is the host's count and no page of this start's: a start in any of
+them can have come up, served and released every stage. So where a start
+ends at 1 or its `check` answers `check:unequal` on a host of several
+clients, read `held` in its `end` record and the other units' `READY` and
+`END` lines for the span from this start's first count to its `check`.
+With `held=none` and another client's start or exit inside that span, the
+counts do not show a page of this start's kept: they are the host's, and
+the other client moved them. The stop is then not unresolved for the count
+alone, and no unit is stopped or started again to change the count. An `end`
+record that names a held stage, and a start with no `end` record, are read
+as "The stop timeout" says, whatever the other client did.
+
+The counts are a start's own under one order of the host's client units.
+They start one behind another, each behind the `READY` of the one before.
+They stop in the reverse order. Each unit's `check` runs behind its exit
+and ahead of the next unit's stop. The client started last is then stopped
+and checked while every earlier one stands between its ready and its
+release, where the start's rule takes a client's pages to stand still. Two
+units stopped in the order of their starts each end at 1, by the first two
+rows, and two whose arena stages run together, as at a boot that starts
+them at one moment, can each end at 1 by the third.
 
 ## The stop timeout
 
@@ -140,6 +193,34 @@ or its mappings and one that ended by its own exit with nothing held among
 them. Its step 3 has the reads and the escalation for the host's
 containment, and the owner of that escalation lifts the bar.
 
+One reading of the two records refuses a start. A `serve` or a `start-fail`
+whose state directory holds a whole `end` record that names a held stage
+is refused under its locks, at status 1, with one line that names the
+record's `run` and the stage. It removes nothing of the records: `end`,
+`ready` and their staged files `end.tmp` and `ready.tmp` stand, whichever
+boot wrote them, so no start removes an `end` record that it reads as
+whole with a held stage. The owner of that escalation removes the `end`
+record and, with it, the `ready` record of the same run, once the host is
+contained, and a start begins in that directory only then. A `ready`
+record left alone is itself read as an unresolved stop. A start whose
+read of the `end` entry fails for another cause than the entry's absence,
+as it does over an entry that is a symbolic link, cannot tell whether that
+record names a held stage. It is refused the same way, with one line that
+holds the read's error, and removes nothing; a start begins in that
+directory once the record reads or is gone. No other reading
+of the two records refuses a start, so the rest of the list is the
+operator's to hold. The records are not all a start reads there: a kill of
+a served client, the one at the unit's stop timeout among them, also leaves that
+client's mark of the boot in the directory of `--mappings`, and the mark
+refuses each start over that mappings' directory until the reboot, with
+the line of `cell-unstopped` that "The day's lines" has. So a start goes
+on over a `ready` record with no `end` record, which every kill of a
+served client leaves, only where no mark of the boot stands in its
+mappings' directory, and over an `end` record that reads as none the same
+way. It sweeps a whole staged `end.tmp`, whatever
+its `held` reads. It reads no journal and no other client's directory,
+and a service that links the library has no state directory.
+
 ## The directories
 
 `--state`, the directory of `--mappings` and every directory above them are
@@ -159,7 +240,11 @@ these file system types, by the `f_type` that `fstatfs` reports:
 A refusal names the entry and the check it failed, with the owner, the mode
 or the `f_type` the step read. The table is that check alone: the records
 are also staged in a file with no name, so the state directory's file system
-takes `O_TMPFILE`, with procfs mounted at `/proc`.
+takes `O_TMPFILE`, with procfs mounted at `/proc`. A start also writes in the
+directory of `--mappings`: it lays its mark of the boot there as a file with
+no name that it links, and lifts it by a rename and a removal. So that
+directory's file system takes `O_TMPFILE` as well, and the unit's mount
+namespace lets the start create, link, rename and remove an entry there.
 
 A step works in the directory that check judged and holds it open from the
 check on. `serve`, `start-fail` and `check` take their lock in that
@@ -191,25 +276,29 @@ ran.
 | Line | What it asks |
 | --- | --- |
 | `READY ... run=<id>` | Nothing. `run` is this start's identity: keep it. |
-| `END ... run=<id> ... ok=true` | Read the unit's exit status. `ok=true` states the start's and the release's facts. The status is 0 only where the `end` record's publication was confirmed as well. With status 1 the record may be absent or may stand unconfirmed, and a line `the end record: <error>`, where it went out, says why. |
+| `END ... run=<id> ... ok=true` | Read the unit's exit status. `ok=true` states the start's and the release's facts. The status is 0 only where the `end` record's publication was confirmed as well and the start's mark of the boot was lifted. With status 1 the record may be absent or may stand unconfirmed, and a line `the end record: <error>`, where it went out, says why; or the record stands and the mark was not lifted, which the row of `the mark of the boot was not lifted` below has. |
 | `END ... ok=false`, behind `the start ended otherwise than at 0: <fact>` | Read the fact. Where the lines name a release that held, the stop is unresolved (see "The stop timeout"). Run `check` once the process has exited. |
 | `check: ok: the end record names run=<id> word=<word> ok=<bool> ...` | `check` judged the record that stands, with the host's count in the third count's place, and exits 0 for either answer once `RESULT` went out. Hold `run` against the `READY` or `END` line of the start you ran. With another `run`, or with no such line to hold it against, the answer says nothing of your start: read the lines that start printed. `ok=false (<fact>)` is the record's own verdict, which the start's exit status keeps. The answer is about pages and does not show the device contained. |
 | `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run, and the records do not say why. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line with no held stage. |
-| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start refused under its locks removes an earlier start's records. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
-| `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, or it could not be read, and the line names the rule it fails or the read's error. Leave the entry for whoever reads the fault, and read the journal of the start you ran. |
+| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start that is refused behind its removal of the records, as one refused for its mappings is, has removed an earlier start's. A whole `end` record that names a held stage, an `end` entry whose read failed and a mark of the boot that refuses the start under its locks are the exceptions: each refuses the start ahead of the removal, and the records stand. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
+| `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, or it could not be read, and the line names the rule it fails or the read's error. Leave the entry for whoever reads the fault, and read the journal of the start you ran. A start is refused over an `end` entry it could not read and leaves it; it goes on to its removal over one that is no record the program wrote. |
 | `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | `the state directory <state> and the mappings' directory <directory> are one directory on two mounts ...` | `--state` and the directory of `--mappings` reach one directory through two mounts, as a bind mount of the directory gives. The start took no lock and removed no record. Give both words paths that reach the directory through one mount: `findmnt -T <path>` prints the mount each path leads through. |
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
-| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
+| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
-| `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
+| `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. On a host that runs another hosted client, read "Hugepages" for `check:unequal`. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
+| `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. A `ready` record left alone is itself read as an unresolved stop. `check` judges the same record. |
+| `the state directory: the end record could not be read: <error>: this start removes nothing ...` | The start was refused under its locks, at status 1, and removed no record: its read of the `end` entry failed for another cause than the entry's absence, as it does over an entry that is a symbolic link, so the start could not tell whether that record names a held stage. The line holds the read's error. Leave both records where they are for whoever reads the fault. A start begins in that directory once the record reads or is gone; where it reads and names a held stage, the row above holds. `check` answers `check:record: the end record could not be read: ...` over the same entry. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
+| `the mappings' directory: cell-unstopped ...; reboot the host before the next start` | The mark of the boot refused the start under its locks: an earlier start over this mappings' directory kept memory its network device may still reach in this boot, or the mark holds no boot's ID, or the host's boot ID is malformed or does not read while a mark stands. The start removed no record, read no count and called no stage. Start no hosted client on the host, over this directory or another, and run no bind and no release, as "The stop timeout" has it for an unresolved stop: the program itself refuses only the starts that name this mappings' directory. Do not remove the file to pass it: no word of the program lifts the mark. Step 3's Deviation of the bind runbook has the reads of a parked client and the escalation for the host's containment. A start in the next boot removes a mark that holds this boot's ID; a mark that holds no boot's ID stays until it is removed behind the reboot. |
+| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name, where it refuses the next start over that directory, or at the name `cell-unstopped.<pid>.aside`. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, or its own read of the mark refused as the row above has it. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked; where that removal failed too, the mark can stand, and it then refuses the next start over that directory. Hold the first as the row above has it. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
 

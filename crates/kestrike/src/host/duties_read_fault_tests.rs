@@ -240,6 +240,8 @@ struct Plan {
     keys: u8,
     fill_to: u8,
     one: Option<One>,
+    periodic: bool,
+    step: u64,
     gets: Gets,
 }
 
@@ -251,6 +253,8 @@ impl Plan {
             keys: *KEYS.end(),
             fill_to: 0,
             one: None,
+            periodic: true,
+            step: 8,
             gets: Gets::Plain,
         }
     }
@@ -320,9 +324,10 @@ fn duties_of<'w>(
             flush_ns: 1,
             ..wide().limits
         },
+        step: plan.step,
         ..wide()
     };
-    let duties = Duties::new(
+    let mut duties = Duties::new(
         (
             &HostGate::qualified(),
             crate::failover::reconcile::StandbyGate::qualified(),
@@ -335,6 +340,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
+    duties.period_only = plan.periodic;
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -1112,11 +1118,19 @@ fn cold(held: &Held) -> Tally {
 const NONE: [(&str, usize); 0] = [];
 
 fn held_rows(end: &ShortEnd) -> Vec<(&'static str, usize)> {
-    let report = end.warm.as_ref();
-    let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
-    let rows = ["load-refused", "retention-damage"];
-    let fired = rows[..1 + usize::from(damaged)].iter();
-    fired.map(|id| (*id, 1)).collect()
+    let warm = end.warm.as_ref().map(|report| report.warm);
+    let (damaged, units, blocks) = warm.map_or((false, 0, 0), |warm| {
+        let damaged = warm.first_damage.is_some();
+        (damaged, warm.disputed_units, warm.disputed_blocks)
+    });
+    let rows = [
+        ("load-refused", true),
+        ("retention-damage", damaged),
+        ("unit-disputed", units != 0),
+        ("block-disputed", blocks != 0),
+    ];
+    let fired = rows.iter().filter(|(_, fired)| *fired);
+    fired.map(|(id, _)| (*id, 1)).collect()
 }
 
 const SEEDS: [u64; 3] = [1, 2, 3];
@@ -1174,47 +1188,67 @@ fn refusal_of(inc: &Inc) -> &RecoveryReport {
     inc.end().warm.as_ref().expect("the held load's report")
 }
 
+const BY_NEED: Plan = Plan {
+    periodic: false,
+    step: 16,
+    ..BUILD
+};
+
+const NEED_SEEDS: [u64; 3] = [1, 5, 6];
+
+fn failed_once_holds(base: &Base, seed: u64) {
+    let loaded: Vec<u64> = (base.slot.iter().copied())
+        .chain(base.certified.iter().copied())
+        .chain(base.later.iter().copied())
+        .chain([base.last, base.unwritten])
+        .collect();
+    assert!(
+        loaded.iter().all(|unit| base.reads.contains(unit)),
+        "{loaded:?}"
+    );
+    for (unit, bad) in
+        (loaded.iter()).flat_map(|unit| [Bad::Failed, Bad::Short].map(|bad| (*unit, bad)))
+    {
+        let what = format!("seed {seed} unit {unit} {bad:?}");
+        let mut world = base.world.fork();
+        let incs = recover(&mut world, (unit, Form::Once(bad)), [2, 0]);
+        assert_eq!(incs.len(), 2, "{what}");
+        held_and_nothing_written(&incs[0], &what);
+        assert_eq!(
+            (incs[0].applied, issues(&incs[0], unit)),
+            (1, 1),
+            "{what}: the failed read is not issued again"
+        );
+        let slot = class_of(unit) == Class::Unit;
+        let warm = refusal_of(&incs[0]).warm;
+        assert_eq!(
+            (warm.unread_units, warm.suffix_missed),
+            if slot { (1, 0) } else { (0, 1) },
+            "{what}"
+        );
+        assert_eq!(
+            (warm.disputed_units, warm.disputed_blocks),
+            (0, 0),
+            "{what}"
+        );
+        base.located(&incs[0], unit, false, &what);
+        serves_warm(&incs[1], base, &what);
+    }
+}
+
+#[test]
+fn a_read_that_fails_once_behind_a_tenure_of_steps_by_need_holds_the_start_and_the_next_start_opens_warm()
+ {
+    for seed in NEED_SEEDS {
+        failed_once_holds(&built(seed, BY_NEED), seed);
+    }
+}
+
 #[test]
 fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_opens_warm() {
     for seed in SEEDS {
         let base = base(seed);
-        let loaded: Vec<u64> = (base.slot.iter().copied())
-            .chain(base.certified.iter().copied())
-            .chain(base.later.iter().copied())
-            .chain([base.last, base.unwritten])
-            .collect();
-        assert!(
-            loaded.iter().all(|unit| base.reads.contains(unit)),
-            "{loaded:?}"
-        );
-        for (unit, bad) in
-            (loaded.iter()).flat_map(|unit| [Bad::Failed, Bad::Short].map(|bad| (*unit, bad)))
-        {
-            let what = format!("seed {seed} unit {unit} {bad:?}");
-            let mut world = base.world.fork();
-            let incs = recover(&mut world, (unit, Form::Once(bad)), [2, 0]);
-            assert_eq!(incs.len(), 2, "{what}");
-            held_and_nothing_written(&incs[0], &what);
-            assert_eq!(
-                (incs[0].applied, issues(&incs[0], unit)),
-                (1, 1),
-                "{what}: the failed read is not issued again"
-            );
-            let slot = class_of(unit) == Class::Unit;
-            let warm = refusal_of(&incs[0]).warm;
-            assert_eq!(
-                (warm.unread_units, warm.suffix_missed),
-                if slot { (1, 0) } else { (0, 1) },
-                "{what}"
-            );
-            assert_eq!(
-                (warm.disputed_units, warm.disputed_blocks),
-                (0, 0),
-                "{what}"
-            );
-            base.located(&incs[0], unit, false, &what);
-            serves_warm(&incs[1], &base, &what);
-        }
+        failed_once_holds(&base, seed);
         for (unit, what) in [
             (base.slot[1], "a slot unit"),
             (base.certified[0], "a block"),
@@ -1390,6 +1424,13 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
                 disputed,
                 "{what}"
             );
+            let row = match class_of(unit) {
+                Class::Unit => "unit-disputed",
+                _ => "block-disputed",
+            };
+            let fired = firing(&incs[0].end().entries);
+            let rows = fired.iter().filter(|(id, _)| id.ends_with("-disputed"));
+            assert_eq!(rows.collect::<Vec<_>>(), [&(row, 1)], "{what}");
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
             base.located(&incs[0], unit, true, &what);
             assert!(

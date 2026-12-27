@@ -29,11 +29,11 @@ use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
 use super::child::{Child, Launch, launch};
-use super::record::Record;
+use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, Waited,
-    newest, supervise, word,
+    EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
+    Supervision, Waited, newest, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -236,7 +236,7 @@ fn supervised_with(
     let stop = AtomicBool::new(false);
     let mut err = Vec::new();
     let started = Cell::new(0);
-    let words = |incarnation: Incarnation, ended: Option<Ended>| {
+    let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool| {
         ahead(started.get());
         let act = acts[started.get().min(acts.len() - 1)];
         started.set(started.get() + 1);
@@ -493,7 +493,8 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
                 .map(|start| (start.incarnation.get(), start.pid));
             assert_eq!(started, Some((second.incarnation, second.pid)));
             let ended = (reading.end).map(|end| (end.incarnation.get(), end.waited, end.label));
-            let stop = (second.incarnation, Waited::Exit(0), Some(Ended::Stopped));
+            let stopped = EndLabel::Known(Some(Ended::Stopped));
+            let stop = (second.incarnation, Waited::Exit(0), stopped);
             assert_eq!(ended, Some(stop));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
             let line = format!(
@@ -810,7 +811,7 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let stop = AtomicBool::new(false);
     let asked = RefCell::new(Vec::new());
-    let words = |incarnation: Incarnation, ended: Option<Ended>| {
+    let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool| {
         let mut asked = asked.borrow_mut();
         asked.push((incarnation.get(), ended));
         if asked.len() == 2 {
@@ -913,6 +914,68 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
                 assert!(*wait >= least * BACKOFF_US, "{waits_us:?}");
             }
             assert_eq!(waits_us.len(), 4);
+        },
+    );
+}
+
+#[test]
+fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
+    exact_child::run(
+        "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unsettled");
+            let stop = AtomicBool::new(false);
+            let asked = RefCell::new(Vec::new());
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let labelled = |code: i32, carried: Option<Ended>| {
+                let label = match code {
+                    11 => Some(Ended::RoleChanged),
+                    12 => Some(Ended::Takeover),
+                    code => return exited(code, carried),
+                };
+                Exited {
+                    label,
+                    last: false,
+                    planned: false,
+                }
+            };
+            let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool| {
+                let mut asked = asked.borrow_mut();
+                asked.push((ended, unsettled));
+                if asked.len() == acts.len() {
+                    stop.store(true, Ordering::Release);
+                }
+                let act = acts[asked.len().min(acts.len()) - 1];
+                let dir = stage.dir.as_os_str().to_owned();
+                let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+                let incarnation = incarnation.get().to_string();
+                let own = [&incarnation, word(ended), act].map(OsString::from);
+                words.chain([dir]).chain(own).collect()
+            };
+            let mut err = Vec::new();
+            let ended = supervise(Supervision {
+                state: &stage.state,
+                volume: VolumeId::new("vol-0a").unwrap(),
+                program: Program {
+                    path: Path::new("/bin/sh"),
+                    words: &words,
+                    exited: &labelled,
+                },
+                policy: policy(),
+                time: &Source::INITIAL,
+                stop: &stop,
+                err: &mut err,
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let expected = [
+                (None, true),
+                (Some(Ended::RoleChanged), false),
+                (Some(Ended::Takeover), true),
+                (Some(Ended::Held), true),
+            ];
+            assert_eq!(asked.into_inner(), expected);
+            assert_eq!(no_child_stands(&stage), Ok(()));
         },
     );
 }
@@ -1026,7 +1089,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                     volume,
                     program: Program {
                         path: Path::new("/bin/sh"),
-                        words: &|_, _| panic!("a refused supervisor starts no child"),
+                        words: &|_, _, _| panic!("a refused supervisor starts no child"),
                         exited: &exited,
                     },
                     policy: policy(),
@@ -1063,7 +1126,7 @@ fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
         volume: VolumeId::new("vol-0a").unwrap(),
         program: Program {
             path: Path::new("/bin/sh"),
-            words: &|_, _| panic!("a refused supervisor starts no child"),
+            words: &|_, _, _| panic!("a refused supervisor starts no child"),
             exited: &exited,
         },
         policy: policy(),
@@ -1434,10 +1497,6 @@ fn the_drain_behind_an_end_takes_what_the_child_left_whole_and_tells_where_its_b
     );
 }
 
-/// The table of the labels' words holds one word for each of the eight exit labels, the label's own name in
-/// lower case, and `none` for an end that names no label; its nine words differ. The match below names
-/// every label, so a ninth fails the build of this case until the table and the case hold it. A table that
-/// lacked a label would spell it `none`.
 #[test]
 fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     let spelled = |label: Ended| match label {
@@ -1449,6 +1508,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused => "refused",
         Ended::Retired => "retired",
         Ended::Fault => "fault",
+        Ended::RoleChanged => "role-changed",
+        Ended::Takeover => "takeover",
     };
     let labels = [
         Ended::Stopped,
@@ -1459,6 +1520,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused,
         Ended::Retired,
         Ended::Fault,
+        Ended::RoleChanged,
+        Ended::Takeover,
     ];
     for label in labels {
         assert_eq!(word(Some(label)), spelled(label));
@@ -1467,7 +1530,23 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     let mut words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 9, "{words:?}");
+    assert_eq!(words.len(), 11, "{words:?}");
+    for listed in words {
+        assert!(label_form(listed), "{listed}");
+    }
+    for formed in ["x", "role-changed", "handed-over"] {
+        assert!(label_form(formed), "{formed}");
+    }
+    for other in [
+        "",
+        "Held",
+        "role_changed",
+        "held2",
+        "held again",
+        "halt\u{e9}",
+    ] {
+        assert!(!label_form(other), "{other:?}");
+    }
 }
 
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or

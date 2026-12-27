@@ -717,15 +717,24 @@ fn unit_load(first: &[u8], unit: &[u8]) -> (Option<UnitDamage>, GuardedLoad) {
 fn a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row()
 {
     let (_, root) = headed_root();
-    assert_eq!(read_root(SEALED, &root), Err(Undecodable::Invalid));
+    let read = read_root(SEALED, &root);
     assert_eq!(
-        read_block(SEALED, 9, &headed_block().2),
-        Err(BlockHole::Chunk)
+        read,
+        Err(Undecodable::Invalid),
+        "the root block's reader reads the mixed landing as {read:?}"
+    );
+    let read = read_block(SEALED, 9, &headed_block().2);
+    assert_eq!(
+        read,
+        Err(BlockHole::Chunk),
+        "the delta block's reader reads the mixed landing as {read:?}"
     );
     let (first, unit) = headed_unit();
+    let damage = unit_damage(&first, &unit);
     assert_eq!(
-        unit_damage(&first, &unit),
-        Some(UnitDamage::Chunk { unit: 1 })
+        damage,
+        Some(UnitDamage::Chunk { unit: 1 }),
+        "the checkpoint unit's load reads the mixed landing as {damage:?}"
     );
 }
 

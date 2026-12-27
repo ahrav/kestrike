@@ -157,11 +157,10 @@ fn rechecks_its_own_reading<D: Disk>(
         (None, "absent"),
         (Some(sample - 1), "below the latest deadline sample"),
     ];
-    // Each reading is the first one tried for two of the six command kinds.
     readings.rotate_left(match expect {
         Target::Probe { .. } | Target::Delta(_) => 0,
-        Target::Root | Target::UnitWrite { .. } => 1,
-        Target::Slot | Target::UnitRead { .. } => 2,
+        Target::Root | Target::Clear | Target::UnitWrite { .. } => 1,
+        Target::Slot | Target::Survey | Target::UnitRead { .. } => 2,
     });
     if admitted == Admitted::Inside {
         readings.retain(|(reading, _)| *reading != Some(end));
@@ -226,6 +225,7 @@ fn by_the_step<D: Disk>(volume: &mut Tested<'_, '_, D>) {
 enum Stage {
     ProbeA,
     ProbeB,
+    Survey,
     Root,
     UnitWrite,
     UnitRead,
@@ -288,7 +288,19 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::Unformatted)
     });
     volume.format_from(fixture_format).expect("fresh media");
-    assert!(matches!(volume.metadata.phase, Phase::Reset { .. }));
+    assert!(matches!(volume.metadata.phase, Phase::Survey { .. }));
+    if stage == Stage::Survey {
+        return rechecks_its_own_reading(
+            volume,
+            &control,
+            &time,
+            (Target::Survey, case.0, case.1),
+            by_the_step,
+        );
+    }
+    settle(volume, &control, "the RESET of slot A", |volume| {
+        matches!(volume.metadata.phase, Phase::Reset { .. })
+    });
     if stage == Stage::Root {
         return rechecks_its_own_reading(
             volume,
@@ -356,11 +368,13 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
     }
 }
 
-const ARRIVALS: [(Arrival, Admitted); 4] = [
+const ARRIVALS: [(Arrival, Admitted); 6] = [
     (Arrival::Immediate, Admitted::Inside),
     (Arrival::Immediate, Admitted::Renewed),
     (Arrival::Retained, Admitted::Inside),
     (Arrival::Retained, Admitted::Renewed),
+    (Arrival::Immediate, Admitted::SteppedBack),
+    (Arrival::Retained, Admitted::SteppedBack),
 ];
 
 /// A staged probe of either root slot is submitted only on a serving-clock reading taken for that submission and inside the Report window: a reading at the window's exclusive end, a failed reading or one below the latest deadline sample submits nothing and keeps the probe staged.
@@ -369,6 +383,14 @@ fn a_staged_probe_is_submitted_only_on_its_own_reading_inside_the_window() {
     for case in ARRIVALS {
         over_the_reserving_driver(Stage::ProbeA, case, reading);
         over_the_reserving_driver(Stage::ProbeB, case, reading);
+    }
+}
+
+/// During a first format, the volume submits the staged survey read only when the serving-clock reading for that submission falls inside the Report window.
+#[test]
+fn a_staged_survey_read_is_submitted_only_on_its_own_reading_inside_the_window() {
+    for case in ARRIVALS {
+        over_the_reserving_driver(Stage::Survey, case, reading);
     }
 }
 

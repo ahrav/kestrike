@@ -1,9 +1,9 @@
 use super::*;
 use crate::failover::poll::Holder;
-use crate::failover::supersede_tests::{Disk, replace};
+use crate::failover::supersede_tests::replace;
 use crate::host::duties::Records;
 use crate::host::recover::Recovery;
-use crate::host::recover_reach_tests::recovered_under;
+use crate::host::recover_reach_tests::{recovered_past_the_wait, recovered_under};
 use crate::host::serve::record_tests::label_tests::generation_tests::{
     Locals, successor, successor_inputs, successor_volume,
 };
@@ -145,7 +145,7 @@ fn successor_stage<R>(
         |store, device, arena, serving| {
             let sources = (&successor_inputs(), |_| local.clone());
             let (recovery, control) =
-                recovered_under(store, (device, true), (arena, serving), sources);
+                recovered_past_the_wait(store, (device, true), (arena, serving), sources);
             held.replace(Some(control.clone()));
             (crate::host::recover_reach_tests::tenure(recovery), control)
         },
@@ -442,7 +442,6 @@ enum Phase {
 }
 
 struct Plan {
-    next: Disk,
     views: u64,
     delay: u64,
     early: Option<u8>,
@@ -476,14 +475,20 @@ fn names(answer: &Answer, generation: u64) -> bool {
     matches!(answer, Answer::Read(Some(named)) if *named > generation)
 }
 
+fn evidence_of(held: &ShardRecord) -> crate::failover::loss::Evidence {
+    use crate::failover::loss::tests::single_reach::{ended, opened};
+    match held.reach {
+        Reach::Instance => ended(held),
+        _ => opened(held),
+    }
+}
+
 fn superseded_tenure(
     base: &Enrolled,
     (blank, local): (&Media, &Locals),
     plan: &Plan,
     fills: &mut u64,
 ) -> Result<Late, String> {
-    use crate::failover::loss::tests::single_reach::{ended, opened};
-    use crate::failover::zone_loop::evidence::InstanceState;
     let (store, old) = (base.store.clone(), base.old.clone());
     let stood = stored_record(&store);
     let _named = NamesAny;
@@ -521,6 +526,7 @@ fn superseded_tenure(
         let shown = Cell::new(None::<(u64, Shown)>);
         let mut phase = Phase::Serving;
         let (mut views, mut writes, mut waited) = (0_u64, 0_usize, 0);
+        let mut turns = 0;
         let mut late_fills = Vec::<(u8, u64)>::new();
         let mut acked = Vec::<u8>::new();
         let mut pages = 0_usize;
@@ -573,6 +579,10 @@ fn superseded_tenure(
                 let exit = duties.turn(owner, now);
                 tick_fills(storage, now);
                 acked.extend(covered_by(duties.acknowledged()));
+                turns += 1;
+                if turns > CYCLE_TURNS {
+                    failure.replace(Some(format!("the old owner stalled in {phase:?}")));
+                }
                 for answer in heard.take() {
                     let named = names(&answer, stood.generation.get());
                     match answer {
@@ -595,12 +605,9 @@ fn superseded_tenure(
                     Phase::Serving => {}
                     Phase::Delayed(0) => {
                         let held = stored_record(&store);
-                        let evidence = match held.reach {
-                            Reach::Instance => ended(&held),
-                            _ => opened(&held),
-                        };
+                        let evidence = evidence_of(&held);
                         let stood = store.0.borrow().current(&Key::Shard(shard())).cloned();
-                        let started = replace(&store, &evidence, plan.next);
+                        let started = replace(&store, &evidence, successor());
                         if !matches!(started, Ok(Some(_))) {
                             failure.replace(Some(format!("the successor write ended {started:?}")));
                         }
@@ -955,7 +962,6 @@ fn plan_of(base: &Enrolled, draws: &mut Choices) -> Result<Plan, String> {
         acts.swap(at, pick(&[0, 1, 2, 3, 4][..=at]) as usize);
     }
     Ok(Plan {
-        next: successor(),
         views: 1 + u64::from(pick(&[0, 1])),
         delay: u64::from(pick(&[0, 1, 2, 3])),
         early,
@@ -1456,4 +1462,184 @@ fn control_coverage_pages_rolled_back_ahead_of_the_successor_admit_a_covered_fil
 fn control_an_acknowledging_tenure_stopped_ahead_of_its_workload_fails_the_history() {
     let failure = told(Planted::Stopped).expect_err("a workload stopped short fails the history");
     assert!(failure.contains("ahead of its workload's end"), "{failure}");
+}
+
+const TRUE_ROUND_US: u64 = 50_000;
+
+struct Rated {
+    true_us: Rc<Cell<u64>>,
+    ppm: u64,
+}
+
+impl crate::storage::ServingClock for Rated {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.true_us.get() * self.ppm / 1_000_000)
+    }
+}
+
+struct Moving;
+
+impl Moving {
+    fn over(true_us: &Rc<Cell<u64>>) -> Self {
+        let true_us = Rc::clone(true_us);
+        let moved: crate::host::serve::loop_tests::RoundObserver =
+            Box::new(move |_, _| true_us.set(true_us.get() + TRUE_ROUND_US));
+        crate::host::serve::loop_tests::ROUND_START.set(Some(moved));
+        Self
+    }
+}
+
+impl Drop for Moving {
+    fn drop(&mut self) {
+        crate::host::serve::loop_tests::ROUND_START.set(None);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Overlap {
+    superseded: Cell<Option<u64>>,
+    last_get: Cell<u64>,
+    live: Cell<u64>,
+}
+
+fn slow_old_owner(kind: Kind, waits: bool) -> Result<Overlap, String> {
+    let _facts = facts_of(kind.1);
+    let (mut choices, mut draws, mut fills) = (Choices::of(3), Choices::of(4), 0);
+    let base = enrolled(kind, &mut choices, &mut fills)?;
+    let plan = plan_of(&base, &mut draws)?;
+    let (n, held) = base.held.iter().next().expect("an object of generation g");
+    let (blank, local) = (media(MEDIA), Locals::default());
+    let true_us = Rc::new(Cell::new(0));
+    let _moving = Moving::over(&true_us);
+    let rated = |ppm| {
+        let true_us = Rc::clone(&true_us);
+        Box::new(Rated { true_us, ppm }) as Box<dyn crate::storage::ServingClock>
+    };
+    let overlap = Overlap::default();
+    let succeed = |fills: &mut u64| {
+        staged_single_reach(
+            (base.store.clone(), blank.clone()),
+            plain_storage,
+            |store, device, arena, _| {
+                let sources = (&successor_inputs(), |_| local.clone());
+                let clocked = (arena, rated(1_226_000));
+                let (recovery, control) = match waits {
+                    true => recovered_under(store, (device, true), clocked, sources),
+                    false => recovered_past_the_wait(store, (device, true), clocked, sources),
+                };
+                (crate::host::recover_reach_tests::tenure(recovery), control)
+            },
+            |staged| {
+                overlap.live.set(true_us.get());
+                let stage = staged.map_err(|short| format!("the successor ended {short:?}"))?;
+                acknowledging(stage, (&base.covered, &plan.fresh), fills)
+            },
+        )
+    };
+    let served = staged_single_reach(
+        (base.store.clone(), base.old.clone()),
+        plain_storage,
+        |store, old, arena, _| single_tenure((store, old), arena, rated(774_000)),
+        |staged| {
+            let mut stage = staged.map_err(|short| format!("the old owner ended {short:?}"))?;
+            let heard = Heard::new(&stage.store);
+            let mut duties = step_duties_on(&stage, heard.clone(), None, STEP_US);
+            duties.records.instance = &no_instance;
+            let mut asked = None::<(RequestId, Vec<u8>)>;
+            let refused = Cell::new(false);
+            let failure = RefCell::new(None::<String>);
+            let (served, _) = stage.serve_until(
+                |rounds, _, stop| {
+                    if let Some((id, bytes)) = asked.as_mut()
+                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                    {
+                        match outcome == Fetched::Complete && bytes == held {
+                            true => overlap.last_get.set(true_us.get()),
+                            false => refused.set(true),
+                        }
+                        asked = None;
+                    }
+                    if asked.is_none() && !refused.get() {
+                        asked = rounds.try_get(*n).ok().map(|id| (id, Vec::new()));
+                    }
+                    if failure.borrow().is_some() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let requests = heard.take().len();
+                    if exit.is_some() || duties.open != Open::Opened {
+                        return exit;
+                    }
+                    if overlap.superseded.get().is_none() {
+                        if requests == 0 {
+                            return None;
+                        }
+                        duties.lane.inline_mut().defer();
+                        let written = true_us.get();
+                        overlap.superseded.set(Some(written));
+                        let evidence = evidence_of(&stored_record(&base.store));
+                        let started = replace(&base.store, &evidence, successor());
+                        assert!(matches!(started, Ok(Some(_))), "{started:?}");
+                        failure.replace(succeed(&mut fills).err());
+                        true_us.set(written);
+                    } else if requests > 0 {
+                        failure.replace(Some("the old owner's view was answered".to_owned()));
+                    } else if refused.get() {
+                        assert!(
+                            duties.lane.inline_mut().release_deferred(),
+                            "premise: the old owner's view stood outstanding"
+                        );
+                        heard.take();
+                    }
+                    None
+                },
+            );
+            failure.take().map_or(Ok(served.exit), Err)
+        },
+    )?;
+    if served != Exit::Deposed {
+        return Err(format!("the old owner's tenure ended {served:?}"));
+    }
+    let (ended, marks) = presented(&base, (&blank, &local), false)?;
+    match marks.is_empty() {
+        true => Ok(overlap),
+        false => Err(format!("the old device ended {ended}: {marks:?}")),
+    }
+}
+
+fn last_get_ahead_of_live(kind: Kind, waits: bool) -> u64 {
+    let overlap = crate::host::serve::tests::inline(|| slow_old_owner(kind, waits))
+        .unwrap_or_else(|failure| panic!("{kind:?}: {failure}"));
+    let written = overlap.superseded.get().expect("the successor write");
+    let last_get = overlap.last_get.get() - written;
+    let live = overlap.live.get() - written;
+    assert!(
+        (10_000_000..13_500_000).contains(&last_get),
+        "{kind:?}: the slow clock stretches the old owner's 10 s window past 10 s: {last_get}"
+    );
+    assert!(
+        last_get < live,
+        "{kind:?}: the old owner answers its last GET at {last_get}, behind its successor's Live at {live}"
+    );
+    live
+}
+
+#[test]
+fn an_old_owner_on_the_slowest_clock_answers_its_last_get_ahead_of_the_successor_s_first_acknowledgment()
+ {
+    for kind in [INSTANCE, ATTACHED] {
+        let live = last_get_ahead_of_live(kind, true);
+        assert!(
+            live >= 16_313_000,
+            "{kind:?}: the fast clock's 20 s take 16.313 s: {live}"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "behind its successor's Live")]
+fn negative_control_a_successor_whose_clock_jumps_the_wait_is_live_while_the_old_owner_answers() {
+    last_get_ahead_of_live(INSTANCE, false);
 }

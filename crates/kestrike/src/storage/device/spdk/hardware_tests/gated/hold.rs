@@ -14,6 +14,7 @@
 //!   caller's that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal. The read at a hold is the wrapper's own and
 //!   has no line: the hold's line, or the line of the arming's end, states what came of it.
+//!   An unwind that leaves the read outstanding latches the record before either line.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
 //!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
@@ -71,7 +72,8 @@
 //!   publish's return: the command says, past a deferral of its lines, that
 //!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
 //!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
-//!   write over the held range that a driver still holds, a held write the
+//!   write over the held range that a driver still holds,
+//!   a driver lost by the completion of that read or of the held write, a held write the
 //!   driver refuses, a completion that states no whole transfer and a stop of the driver ahead of that
 //!   completion end the
 //!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
@@ -114,7 +116,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Attacher, Gated, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Gated, Inside, Restarting, Stored, Tenured};
 use super::reading::{Attached, Owed};
 use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
@@ -291,8 +293,8 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
 /// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
 /// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The first four are the cell's own list for its admission
-/// of an owner. The list is not every record that an owner alone writes: the gated start's record
+/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
+/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
 const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 
@@ -720,6 +722,10 @@ const RANGE_HELD: SubmitRefusal = SubmitRefusal {
 /// Why an arming is void behind a write's submit that unwound in the driver, as the arming's `unheld`
 /// line states it.
 const UNWOUND: &str = "the submit of an earlier write unwound, and the driver may hold that write";
+
+/// If the driver loses its device while the read at the hold is outstanding, the owner reports `LOST` and the
+/// held write's submit unwinds with `LOST` as the payload.
+const LOST: &str = "the driver lost its device with the read at the hold outstanding";
 
 /// One write the wrapper passed on whose completion it has not handed to its caller.
 #[derive(Debug, Clone, Copy)]
@@ -1153,7 +1159,7 @@ fn marked(dir: &Path, of: &Header) -> bool {
             ));
             false
         }
-        Err(error) => {
+        Err(state::Unlodged { error, .. }) => {
             told(format_args!(
                 "{TRIP} is not published: {PENDING}, which marks its publish as pending, is not \
                  proven durable: {:?}; the owner does not park",
@@ -1479,6 +1485,7 @@ impl Hold {
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
     /// last. The header's take the first payload write that starts below the payload write before it. The
     /// suffix's take the first write of one unit inside the delta region behind a payload write.
+    /// A point's hold ([`Behind`]) requires `Behind::published` to be nonzero before it can take a write.
     fn takes(&self, range: (u64, u32)) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
@@ -1937,11 +1944,13 @@ impl<D: Disk> HoldAt<D> {
     /// The arming ends behind its `unheld` line, and the write passes on, where the tenure's layout is
     /// not the one the hold was armed by, where the submit of an earlier write unwound in the driver,
     /// where an earlier write over the range is still with a driver,
+    /// where the read's completion finds the driver lost,
     /// where the driver refuses the read or the device fails it, and where the trip record's line would
     /// pass the bytes its readers take. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
     /// passes no later command on, with no line of a hold, and the read's token with the wrapper, which
     /// takes that read's completion as its own at a later pick ([`HoldAt::handed`]).
+    /// If a look finds the driver lost before the read completes, the wait unwinds with [`LOST`].
     ///
     /// # Safety
     ///
@@ -2075,6 +2084,8 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
+    /// If a look finds the driver lost before the read completes, `stood` unwinds with [`LOST`], and the read
+    /// stays outstanding until a later pick takes its completion or the driver's stop is proven.
     ///
     /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
     /// bytes read. `stood` derives both lists from the buffer before `held` restores the write's bytes.
@@ -2082,6 +2093,7 @@ impl<D: Disk> HoldAt<D> {
     /// # Errors
     ///
     /// The reason, for a read the driver refuses and for one whose completion states no whole transfer.
+    /// If the read's completion finds the driver lost, the reason says so.
     ///
     /// # Safety
     ///
@@ -2108,13 +2120,17 @@ impl<D: Disk> HoldAt<D> {
                 Some(read) if read.token == token => break read.status,
                 Some(other) => self.picked.push_back(other),
                 None if self.disk.lost() => {
-                    panic!("the driver lost its device with the read at the hold outstanding")
+                    told(format_args!("{WRITES}: {LOST}; the record stays latched"));
+                    std::panic::resume_unwind(Box::new(LOST));
                 }
                 None => turn(),
             }
         };
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));
+        }
+        if self.disk.lost() {
+            return Err("the driver lost its device by the read's completion".to_owned());
         }
         // SAFETY: The read's completion is picked, so the driver no longer holds the buffer, whose mapped
         // and initialized bytes are the caller's alone for this call. The slice ends with this function.
@@ -2243,13 +2259,18 @@ impl<D: Disk> HoldAt<D> {
                 continue;
             }
             if let Some((trip, hold)) = self.landing(Some(completion.token)) {
-                if completion.status.classify(trip.len) == Classification::Success {
-                    return self.tripped(&trip, Some(completion.status), hold);
-                }
-                let why = format!(
-                    "the held write's completion states no whole transfer: {:?}",
-                    completion.status
-                );
+                let why = match completion.status.classify(trip.len) {
+                    Classification::Success if !self.disk.lost() => {
+                        return self.tripped(&trip, Some(completion.status), hold);
+                    }
+                    Classification::Success => {
+                        "the driver lost its device by the held write's completion".to_owned()
+                    }
+                    _ => format!(
+                        "the held write's completion states no whole transfer: {:?}",
+                        completion.status
+                    ),
+                };
                 self.unheld(trip.of.instant, (trip.start, trip.len), &why);
             }
             let entry = (self.passed.iter()).find(|passed| passed.token == completion.token);
@@ -2598,13 +2619,24 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -2630,8 +2662,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.unwrap(inner)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
-        self.inner.single(rig)
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Result<Option<crate::host::incarnation::Single<'s>>, String> {
+        self.inner.single(rig, local)
     }
 
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).
