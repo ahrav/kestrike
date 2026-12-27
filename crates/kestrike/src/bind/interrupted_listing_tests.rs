@@ -165,7 +165,10 @@ enum Read {
     Neighbors,
 }
 
-/// `Ended` classifies a stand-in run's result for the case's property.
+/// `Ended` classifies a stand-in run's result for the case's property. For
+/// a [`Torn`] stand-in it classifies the whole settled listing run, which
+/// is several runs of the stand-in, by the listing or the error that run
+/// handed the binder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ended {
     /// The run returned the listing the stand-in was fed.
@@ -173,6 +176,10 @@ enum Ended {
     /// The run failed as `InvalidData` with an error that shows what the
     /// stand-in wrote to its standard error.
     Flagged,
+    /// A settled listing run ended behind the most runs it takes with no
+    /// two runs in a row that agree and hold each line of the runs before
+    /// them: it failed as `InvalidData` in the settled read's own line.
+    Unsettled,
     /// The run's error carries the runner's [`Stopped`] record for this
     /// bound.
     Stopped(tool::Bound),
@@ -195,6 +202,13 @@ impl Ended {
                         .starts_with("the listing run wrote to its standard error: ") =>
                 {
                     Self::Flagged
+                }
+                None if error.kind() == io::ErrorKind::InvalidData
+                    && (error.to_string()).starts_with(
+                        "the settled listing run printed no two outputs in a row that agree",
+                    ) =>
+                {
+                    Self::Unsettled
                 }
                 None => Self::Other(format!("{error:?}")),
             },
@@ -362,7 +376,12 @@ impl Started for Relisted<'_> {
                 listing,
             }),
             (Ok(listing), None, Some(torn)) => match torn.start(self.settled) {
-                Ok(stand_in) => stand_in.feed(&listing),
+                Ok(stand_in) => Box::new(Noted {
+                    kernel: self.kernel,
+                    read,
+                    run: stand_in.feed(&listing),
+                    listing,
+                }),
                 Err(error) => Box::new(Listed(Err(error))),
             },
             (listing, _, _) => Box::new(Listed(listing)),
@@ -932,6 +951,16 @@ fn bound_beside(
     (bound, ran)
 }
 
+/// What a case of a [`Torn`] stand-in shows of how its listing runs ended,
+/// through [`failure`]: a stand-in stopped at its deadline makes the case
+/// inconclusive.
+fn settled(ended: &[(Read, Ended)]) -> String {
+    failure(
+        ended,
+        "each listing run through the torn stand-in, with how it ended",
+    )
+}
+
 /// A stand-in stopped at its deadline makes the case inconclusive about
 /// `property`.
 fn failure(ended: &[(Read, Ended)], property: &str) -> String {
@@ -1206,6 +1235,12 @@ fn a_bind_whose_capture_s_first_run_leaves_out_a_held_route_reads_again_and_is_r
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside_a_held_route("first");
         assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Listed)],
+            "{}",
+            settled(&seen.ended)
+        );
+        assert_eq!(
             (
                 seen.answer,
                 seen.wrote,
@@ -1235,6 +1270,12 @@ fn a_bind_whose_capture_never_prints_one_listing_twice_in_a_row_is_refused_at_th
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside_a_held_route("odd");
         assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Unsettled)],
+            "{}",
+            settled(&seen.ended)
+        );
+        assert_eq!(
             (
                 seen.answer,
                 seen.wrote,
@@ -1261,6 +1302,12 @@ fn a_bind_whose_capture_prints_every_run_whole_is_judged_behind_two_runs() {
               a_bind_whose_capture_prints_every_run_whole_is_judged_behind_two_runs";
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside_a_held_route("never");
+        assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Listed)],
+            "{}",
+            settled(&seen.ended)
+        );
         assert_eq!(
             (
                 seen.answer,
@@ -1289,6 +1336,12 @@ fn a_bind_whose_capture_agrees_on_its_fifth_and_sixth_run_is_judged_behind_six_r
               a_bind_whose_capture_agrees_on_its_fifth_and_sixth_run_is_judged_behind_six_runs";
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside_a_held_route("second-fourth");
+        assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Listed)],
+            "{}",
+            settled(&seen.ended)
+        );
         assert_eq!(
             (
                 seen.answer,
@@ -1325,6 +1378,12 @@ fn a_release_whose_route_read_s_first_run_leaves_out_another_device_s_route_read
               a_release_whose_route_read_s_first_run_leaves_out_another_device_s_route_reads_again_and_appends";
     exact_child::run(id, ALONE, || {
         let (seen, ran) = released_beside_another_gateway("first");
+        assert_eq!(
+            seen.ended,
+            [(Read::Routes, Ended::Listed)],
+            "{}",
+            settled(&seen.ended)
+        );
         let routes: Vec<&str> = (seen.writes().into_iter())
             .filter(|run| run.starts_with("ip route "))
             .collect();
@@ -1365,6 +1424,12 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_first_run_alone_is_refused_at_
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside_a_held_route("later");
         assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Unsettled)],
+            "{}",
+            settled(&seen.ended)
+        );
+        assert_eq!(
             (
                 seen.answer,
                 seen.wrote,
@@ -1397,6 +1462,12 @@ fn a_release_whose_route_read_lists_another_device_s_route_on_its_first_run_alon
               a_release_whose_route_read_lists_another_device_s_route_on_its_first_run_alone_fails_its_step";
     exact_child::run(id, ALONE, || {
         let (seen, ran) = released_beside_another_gateway("later");
+        assert_eq!(
+            seen.ended,
+            [(Read::Routes, Ended::Unsettled)],
+            "{}",
+            settled(&seen.ended)
+        );
         let routes: Vec<&str> = (seen.writes().into_iter())
             .filter(|run| run.starts_with("ip route "))
             .collect();
@@ -1461,6 +1532,12 @@ fn a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_re
               a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_refused_at_the_bound";
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside_a_held_route("ticking-odd");
+        assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Unsettled)],
+            "{}",
+            settled(&seen.ended)
+        );
         assert_eq!(
             (
                 seen.answer,
