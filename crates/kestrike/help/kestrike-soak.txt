@@ -678,7 +678,9 @@ that error in the failure's place. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted
-again 60 seconds behind the return of each attempt. A parked process ignores
+again 60 seconds behind the return of each attempt. Where the host refuses
+the thread's timed wait, the thread keeps its custody and makes no later
+attempt until its park returns. A parked process ignores
 SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit do
 not end it, and it takes SIGTERM without closing. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on

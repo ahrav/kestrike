@@ -2149,7 +2149,10 @@ What the read does not see:
   A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and
   again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as
   its process lives. A write that never returns holds the thread at that attempt, and the thread keeps the
-  custody all the same; a line the stream took need not stand in a unit's journal. So lines that hold no
+  custody all the same; a line the stream took need not stand in a unit's journal.
+  Where the host refuses the thread's timed wait, the thread keeps its custody and makes no later attempt
+  until its park returns, and this step's read of the processes still bars the release there.
+  So lines that hold no
   notice do not show that no thread parked: the read of the processes, the confirmation and the account stand
   beside them. Second, the owner's processes, once `{bind_wait}` has passed
   behind the refusal: `ps -o pid,user,lstart,comm -p <pid>`, with the PID the owner's operator named, prints
@@ -2829,6 +2832,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   place. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
   and `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`;
   the notice is attempted again 60 seconds behind the return of each attempt.
+  Where the host refuses the thread's timed wait, the thread keeps its custody and makes no later attempt
+  until its park returns.
   A parked soak ignores SIGINT, SIGHUP and SIGQUIT as well, so the terminal's interrupt, hangup and quit do not
   end it. SIGKILL, another fatal signal or a unit's stop timeout ends its
   custody, and none of them proves the device contained, so no timeout fences a park. A proven stop can end in a park as well: the unregistration, the detach

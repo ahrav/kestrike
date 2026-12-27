@@ -627,7 +627,9 @@ const NOTICE_PERIOD: Duration = Duration::from_secs(60);
 /// network hardware runner (`stopped_or_held` in `crates/kestrike/src/net/ena_hardware_tests.rs`), the hardware
 /// cases and the cases that read a park. It parks the calling
 /// thread for good and attempts its notice on standard error at once and again behind each [`NOTICE_PERIOD`], for
-/// as long as the process lives, so an attempt that standard error refused is followed by another. [`parked`]
+/// as long as the process lives, so an attempt that standard error refused is followed by another. Where the host
+/// refuses the thread's timed wait, the thread keeps its custody and makes no later attempt until its park
+/// returns. [`parked`]
 /// states what every park does.
 pub(crate) fn hold(why: &str) -> ! {
     parked(why, Some(NOTICE_PERIOD))

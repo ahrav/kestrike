@@ -64,7 +64,9 @@
 //! its notice on standard error at once and again 60 seconds behind the
 //! return of each attempt, for as long as the process lives, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. The runner's claim and its reading are the network
+//! from outside. Where the host refuses the thread's timed wait, the
+//! thread keeps its custody and makes no later attempt until its park
+//! returns. The runner's claim and its reading are the network
 //! function's alone: it claims over its start's inventory with no
 //! controller recorded, a controller beside the port is its role's stage
 //! to stop, and the runner shows nothing of that stop.
