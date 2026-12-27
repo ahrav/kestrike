@@ -66,7 +66,8 @@ impl Fence {
 
 impl Inputs {
     /// The seeded wait of `trial`, 1.0 to 3.0 seconds: from the first Report that shows the holder holding to
-    /// the issuer's Register, and from the earlier incarnation's first completed write to its disable.
+    /// the issuer's Register, from the earlier incarnation's first completed write to its disable, and from the
+    /// own key's first completed write to the closing of its writer ahead of its fence.
     pub(super) fn wait(&self, trial: u32) -> u64 {
         let mut seeded = crate::storage::seeded::SplitMix64::new(self.seed ^ u64::from(trial));
         1_000_000_000 + seeded.below(2_000_000_001)

@@ -93,8 +93,8 @@ pub(super) const HISTORY_MOST: u64 = 1 << 31;
 ///
 /// Unmeasured, and no part of the sum: what the allocator adds to each block; a trial's Reports, notes and
 /// fence while its line is written; the arena and the driver's own memory; and, in the restart's form, the
-/// earlier incarnation's writes, which the writer's budget bounds and which stand until the trial's line is
-/// written.
+/// earlier incarnation's writes, and in the own key's form its trial's writes, which the writer's budget bounds
+/// and which stand until the trial's line is written.
 pub(super) const fn history(slots: u64, trials: u64, region_bytes: u64) -> u64 {
     let kept = (slots + TRIAL_AS_SLOTS) * trials * SLOT_KEPT;
     let scans = 2 * region_bytes + region_bytes / UNIT as u64 * (2 * 24 + 16);
@@ -476,9 +476,9 @@ pub(super) fn write_until<'a, D: Disk>(
 /// One trial of the holder: [`take`], then stamped writes in flight on `in_flight` units until the fence meets
 /// the writer at its first refused completion, then the collection of every terminal still owed. A trial whose
 /// writing ended by a fault collects its terminals the same way, with no further write set up, so the trial
-/// holds the end of every write the device answers within the collection's bound; a write silent past that bound
-/// takes its end from the case's stop, by [`settle`]. A run whose regions do not lie whole on the volume takes
-/// no step: its trial reads `failure` with neither the reservation nor the medium touched.
+/// holds the end of every write whose terminal a poll admitted by the collection's bound returns; a write silent
+/// past that bound takes its end from the case's stop, by [`settle`]. A run whose regions do not lie whole on the
+/// volume takes no step: its trial reads `failure` with neither the reservation nor the medium touched.
 pub(super) fn hold<'a, D: Disk>(
     side: &mut Side<'_>,
     table: &mut CommandTable<'a, D>,

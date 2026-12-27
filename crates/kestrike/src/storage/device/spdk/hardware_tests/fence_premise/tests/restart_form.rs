@@ -646,8 +646,10 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// The life of a child of the finish cases that no parent reaps. A parent that a signal ended leaves its parked
 /// children behind, and each then ends by itself.
 const STRAY: Duration = Duration::from_secs(600);
-/// The ends of the restart's form that its last stop takes: a successor's driver, the driver of a restart that
-/// failed, a fencer released unconnected, and no stop.
+/// Four of the five ends of the restart's form that its last stop takes: a successor's driver, the driver of a
+/// restart that failed, a fencer released unconnected, and no stop. The fifth, a restart that failed and released
+/// a table that still owns a command, shares the failed release's arm of the last stop and has no child here, and
+/// no child runs an unregistration that outlasts its deadline.
 const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
 
 /// Ends the calling child with status 4 behind [`STRAY`], from a thread of its own.
@@ -687,7 +689,8 @@ fn last_stop_at(
     }
 }
 
-/// A finish of the restart's form that outlasts its deadline ends parked, at each end of the form: behind a
+/// A finish of the restart's form that outlasts its deadline ends parked, at each of the four ends of
+/// [`ENDS`]: behind a
 /// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer released
 /// unconnected, and where no stop stands. A child for each end gives that end to the form's last stop, over
 /// the scripted driver where the end holds one, waits until the watchdog it got back has expired, and runs
@@ -763,12 +766,15 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
     assert_eq!(read, ENDS.map(|end| (end, true, true)), "{ended:?}");
 }
 
-/// The form's last stop ends what its end holds, at each end: behind it no driver of the process holds the
+/// The form's last stop ends what its end holds, at each of the four ends of [`ENDS`]: behind it no driver
+/// of the process holds the
 /// scripted address, and the stand-in environment, which counts its registrations, finishes under the
 /// watchdog returned, whose deadline has time left, with no native finalizer run. An unconnected arm that left
 /// its registration standing, where the form ends it through the connect module's unregistration, would have
 /// that finish refused as registered. The finish case does not tell such an arm: each of its children finishes
-/// under an expired watchdog, whose drop parks ahead of the finish's result.
+/// under an expired watchdog, whose drop parks ahead of the finish's result. This control runs in the test
+/// process under the watchdog the last stop returned, which parks where it expires: a pause of the process past
+/// that watchdog's bound between the last stop and the finish parks the test binary where the case should fail.
 #[test]
 fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_each_end() {
     const BDF: &str = "scripted:restart-last-stop-ends";

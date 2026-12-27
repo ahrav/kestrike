@@ -587,7 +587,8 @@ impl Supervisor for Waits {
 }
 
 /// A finish under a watchdog that expired joins the watchdog's supervisor ahead of the guard's abort. The
-/// holder's and the issuer's case finish their environment under the watchdog their stop returned, whose
+/// holder's, the issuer's and the own key's case finish their environment under the watchdog their stop
+/// returned, and the restart's form under the one its last stop returned, whose
 /// supervisor parks where it expires: the case then ends in that park, with its driver stopped and detached.
 /// A child runs the cases' finish over a stand-in environment, which makes no native call, under a watchdog
 /// that has expired and whose supervisor waits half a second in its containment and then reports its return.
