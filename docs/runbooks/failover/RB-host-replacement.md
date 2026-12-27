@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
-| Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
+| Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
 | Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. For step 3, the hand-over of the host directory to each host agent of the zone and the reading of the version each agent holds: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -44,9 +44,10 @@
   the record names a standby with an enrolled live attach that does not read lost, the loop needs nothing for
   the shard and enrolls no host for it: its recovery is left to that standby's takeover. A shard at `E = 0`,
   whose fresh first acquisition has not run, reads no need (`need` in `failover/standbys.rs`). A shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`) reads no need: the volume-loss decision
-  (`loss::decide`) retains it and the flip (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays
-  with the host and takes no replacement.
+  states single reach (`Reach::Instance` or `Reach::Attached`) reads no need, and the flip
+  (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays with the host. A `retired` directory row is no
+  evidence that its disk is lost, for however long it stands. The end of the host's instance is, on `Instance` reach:
+  a zone loop whose gate is open then replaces the disk ([RB-retirement](RB-retirement.md#a-single-reach-shard)).
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles, each
   attach whose enrolled pair the record holds once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`), releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
@@ -367,12 +368,14 @@
   for good, since behind the mark their takeover would commit, and escalate with the same two records. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
-  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
-  the flip refuses it, so that shard would have no owner that can act; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
+  the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
+  for as long as the instance stands; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
-  host only once no record names it owner.
+  host only once no record names it owner. A shard of single reach on such a host has neither: take it by
+  [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number; the machine may return under a new number.
 - **Evidence:** the version and the record reads.
@@ -526,18 +529,22 @@ For the shard of each role, the named host:
    shows that set: do not count a host whose attach of the volume is live and unenrolled;
 4. sits in another partition and another color than the owner in `{directory_file}`, unless it is the shard's
    incumbent;
-5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
+5. holds no device-failure hold for the shard's active volume in its last accepted report, as the planner's
+   reservation rules read one (`holds_at_device` over `device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
    `entries.recovery.check` reads `recorded-holder` or `unfenced` and whose `entries.recovery.kind` is not `lineage`), one whose
    withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
-   held after a bump whose reply is unknown or that was not sent, and one that reads `entries.metadata`
+   held after a bump whose reply is unknown or that was not sent, a held restart's diagnostic entry whose
+   `entries.recovery.check` reads `bump` or `coverage`, a step of the store behind the restart's first Report
+   that holds no device command, and one that reads `entries.metadata`
    `collided` or `metadata-failed`
    with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
    [RB-hold-device](RB-hold-device.md) step D1. `hold-device` pages on
    nine of the checks only. A held entry outside
    them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
-   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, in each
+   pages on, a held entry beside a store label that `hold-store` pages on, other than the `bump` or `coverage`
+   refusal above, and a held entry with no check, in each
    case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
    instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than

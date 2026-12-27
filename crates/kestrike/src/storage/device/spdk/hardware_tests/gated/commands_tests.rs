@@ -21,7 +21,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
+use super::owner_tests::{Doubled, Paced, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -247,6 +247,7 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = {
