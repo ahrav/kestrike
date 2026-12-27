@@ -152,9 +152,10 @@ pub fn relay(cell: &StatusCell, pipe: &mut impl Write, ended: Receiver<Infallibl
 
 /// Writes the last frames of a publisher that has ended and whose relay has returned: each status `cell`
 /// still holds, in the order of its takes, and behind them `unpublished`, the final status the publisher
-/// kept out of the cell. The cell holds the final status of a bring-up held on a load that ended `collided`
-/// or `metadata-failed` beside a status of the incarnation, so two takes leave it empty. A frame the pipe
-/// refuses is dropped.
+/// kept out of the cell. The cell holds a final status that follows its incarnation's statuses beside a
+/// status of the incarnation (`StatusCell` of `host::link`), that of a bring-up held on a load that ended
+/// `collided` or `metadata-failed` among them, so two takes leave it empty. A frame the pipe refuses is
+/// dropped.
 pub fn finish(cell: &StatusCell, pipe: &mut impl Write, unpublished: Option<&Status>) {
     let left = [cell.take(), cell.take()];
     for status in left.iter().flatten().chain(unpublished) {
