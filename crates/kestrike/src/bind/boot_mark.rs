@@ -31,13 +31,15 @@
 //!   such names of every process and judges each entry there as it judges the mark: it refuses the start
 //!   unless the entry is stale, by a refusal that names the entry, and it leaves a stale one where it stands,
 //!   since it writes at no name of another process. A stale entry gives no refusal of its own; one at this
-//!   process's own name still refuses this process's removals (REMOVES-ITS-FILE). The listing stands first,
-//!   so an entry that a removal returns to the mark's name between the two reads is read at that name. The
-//!   two reads are no state of the whole directory: an entry that a removal sets aside behind the listing,
-//!   and that is not back at the mark's name at the look, is read at neither, whether the removal returns it
-//!   later, fails to return it or ends between its two renames, and a mark that reaches the mark's name
-//!   behind the look is not read. Each takes a writer that holds no owner lock of the directory, and an
-//!   owner's own acts hold it; an entry that stays aside is judged by the next admission.
+//!   process's own name still refuses this process's removals (REMOVES-ITS-FILE). A state directory that
+//!   does not list refuses the start, ahead of the look at the mark's name: a listing that was not made shows
+//!   no such name free of a mark. The listing stands first, so an entry that a removal returns to the mark's
+//!   name between the two reads is read at that name. The two reads are no state of the whole directory: an
+//!   entry that a removal sets aside behind the listing, and that is not back at the mark's name at the look,
+//!   is read at neither, whether the removal returns it later, fails to return it or ends between its two
+//!   renames, and a mark that reaches the mark's name behind the look is not read. Each takes a writer that
+//!   holds no owner lock of the directory, and an owner's own acts hold it; an entry that stays aside is
+//!   judged by the next admission.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
@@ -325,10 +327,10 @@ fn removed(
 
 impl OwnerLock {
     /// Admits a start in the boot whose id reads `boot`, or `None` where the host's boot id was not read
-    /// (REFUSED-BY-BOOT). A state directory with no mark, at the mark's name and at every process's name of a
-    /// removal, admits every start. A stale mark is removed, with the directory synced, and the start is
-    /// admitted where that removal succeeds: it needs this process's own name free, as every removal does. A
-    /// stale entry at a process's name of a removal gives no refusal and stays as it stands.
+    /// (REFUSED-BY-BOOT). A state directory that lists and holds no mark, at the mark's name and at every
+    /// process's name of a removal, admits the start. A stale mark is removed, with the directory synced, and
+    /// the start is admitted where that removal succeeds: it needs this process's own name free, as every
+    /// removal does. A stale entry at a process's name of a removal gives no refusal and stays as it stands.
     ///
     /// # Errors
     ///
