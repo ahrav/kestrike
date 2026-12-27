@@ -1413,7 +1413,7 @@ pub(crate) const COPIED: &[Copied] = &[
         sites: &[Site {
             file: "takeover.rs",
             owner: "Takeover",
-            function: "run",
+            function: "run_vetted",
         }],
     },
 ];

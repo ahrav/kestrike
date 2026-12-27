@@ -4,7 +4,9 @@
 //! Half the seeds build the core with no last incarnation. Beside the runs stand the scripted cases of rules 1, 2
 //! and 4 and the controls that run the planted cores over the same seeds.
 
-use super::table_tests::{Plant, Run, S, end, inc, judged, policy, published, start, tick, wake};
+use super::table_tests::{
+    Plant, Run, S, end, inc, judged, policy, published, start, started, tick, wake,
+};
 use super::{Core, EVENTS, Event, Output, STATES, State, Terms};
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Incarnation;
@@ -39,6 +41,8 @@ struct Model {
     /// Behind an end, the time the next start is due: `Some(None)` for a time past the clock's last reading.
     due: Option<Option<u64>>,
     stop: Stop,
+    sent: bool,
+    unknown: bool,
 }
 
 impl Model {
@@ -52,6 +56,8 @@ impl Model {
             handing: None,
             due: None,
             stop: Stop::Unasked,
+            sent: false,
+            unknown: true,
         }
     }
 
@@ -84,6 +90,7 @@ impl Model {
                     && serves
                 {
                     *served = true;
+                    (self.sent, self.unknown) = (false, false);
                 }
                 None
             }
@@ -105,7 +112,16 @@ impl Model {
                     true => 0,
                     false => self.failures + 1,
                 };
-                self.ended = label;
+                match label {
+                    Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
+                    Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
+                    None | Some(Ended::Rerun) if !self.sent && !served => self.unknown = true,
+                    _ => {}
+                }
+                self.ended = match label {
+                    None | Some(Ended::Rerun) if self.sent => Some(Ended::Takeover),
+                    _ => label,
+                };
                 let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {
                     wait_us = (wait_us * 2).min(self.terms.cap_us);
@@ -159,6 +175,7 @@ impl Model {
                 Some(Output::Start {
                     incarnation,
                     ended: self.ended,
+                    unsettled: self.sent || self.unknown,
                 })
             }
         }
@@ -461,7 +478,7 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
             run.step(end(5 * S, 901 * S, fault, None)),
             Ok(wake(902 * S))
         );
-        assert_eq!(run.step(tick(902 * S)), Ok(start(902 * S, fault)));
+        assert_eq!(run.step(tick(902 * S)), Ok(started(902 * S, fault, false)));
     }
 }
 

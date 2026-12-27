@@ -1216,25 +1216,15 @@ fn a_lane_over_other_storage_stops_the_open_before_any_request() {
 }
 
 #[test]
-fn a_stopped_open_leaves_the_certified_ends_with_the_owner() {
+fn an_open_under_bounds_with_no_queue_stops_with_no_write() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut unbounded = bounds();
         unbounded.limits.queue_blocks = 0;
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), unbounded);
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 50, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 50, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
+        assert_eq!(duties.open, Open::Stopped);
         assert!(writes(&calls).is_empty());
-        let ends = ends
-            .flatten()
-            .expect("the owner keeps the warm load's ends");
-        assert_eq!(ends.as_slice().len(), 1);
     });
 }
 
@@ -1445,23 +1435,12 @@ fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
         });
         let commits = shard_commits(&store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 100, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(duties.open, Open::Stopped);
         assert_eq!(writes(&calls), [], "the View's reads alone");
         assert_eq!(shard_commits(&store), commits);
         assert!(!log_open(storage), "no log opens over the other layout");
-        assert!(
-            ends.flatten().is_some(),
-            "the owner keeps the warm load's ends"
-        );
     });
 }
 

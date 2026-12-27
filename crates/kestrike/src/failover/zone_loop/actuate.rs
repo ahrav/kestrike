@@ -239,9 +239,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
-use crate::failover::loss::{Health, Phase, Provider, Request, settles_by_read};
+use crate::failover::loss::{Cause, Decision, Health, Phase, Provider, Request, settles_by_read};
 use crate::failover::reconcile::{
-    Binding, Readiness, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold,
+    self, Binding, Readiness, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold,
     contradicted_rows, foreign, misstated, nameable, reservable,
 };
 use crate::failover::records::{
@@ -260,9 +260,12 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, attacher, closed_by_takeover, complete_loss, created, displaced, drained,
-    listed_layout, next_generation, outgrown, peers, pending, refuses, stated, unissuable,
+    exit_admits, listed_layout, next_generation, outgrown, peers, pending, refuses, stated,
+    unfenced_exit, unissuable,
 };
-use crate::failover::zone_loop::reclaim::{Fresh, Marks, NO_ENTRY, relisted_steps, seen, serves};
+use crate::failover::zone_loop::reclaim::{
+    Fresh, Marks, NO_ENTRY, Sent, relisted_steps, seen, serves,
+};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::silent::UNHEALTHY_REPORTS;
 use crate::failover::zone_loop::sources::{
@@ -444,9 +447,20 @@ pub(crate) struct Requested {
     turn_us: u64,
     pub(super) returned_us: Option<u64>,
     pub(super) refusals: u32,
+    undated: bool,
 }
 
 impl Requested {
+    fn date(&mut self, now_us: u64) {
+        if std::mem::take(&mut self.undated) {
+            let first = self.first_us == self.last_us;
+            self.last_us = self.last_us.max(now_us);
+            if first {
+                self.first_us = self.last_us;
+            }
+        }
+    }
+
     pub(super) fn wait_us(&self, settle_us: u64, stuck_us: u64) -> u64 {
         backoff_us(settle_us, stuck_us, self.refusals)
     }
@@ -746,6 +760,7 @@ pub(crate) struct Staged {
     recorded: Option<(VolumeState, usize)>,
     hold: bool,
     kept: bool,
+    witnessed: bool,
     landed: Option<bool>,
     health: Option<Health>,
 }
@@ -760,6 +775,7 @@ impl Staged {
         }
         let records = (self.receipt, self.recorded, self.hold, self.kept)
             == (read.receipt, read.recorded, read.hold, read.kept);
+        let records = records && self.witnessed == read.witnessed;
         let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
         let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
         records && landed && health
@@ -803,18 +819,20 @@ fn stage(
     let made = receipt.phase.volume();
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
-    let flags = [receipt.held, receipt.released, named];
     let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
     let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
+    let witnessed = owing && (owed.get(&shard)).is_some_and(|owing| owing.retired.is_some());
+    let flags = [receipt.held, receipt.released, named && !witnessed];
     let listed = made.filter(|_| !kept && !hold);
     let health = listed.and_then(|made| volumes.health(made, tick));
     let settled = volume.is_some_and(|volume| volume.state >= VolumeState::Retired);
     let rowed = listed.filter(|_| health != Some(Health::Lost) && !settled);
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
-        recorded: volume.map(|volume| (volume.state, volume.events.len())),
+        recorded: (volume.filter(|_| !witnessed)).map(|volume| (volume.state, volume.events.len())),
         hold,
         kept,
+        witnessed,
         landed: rowed.and_then(|made| landed(view, held, made)),
         health,
     })
@@ -853,6 +871,42 @@ enum Turn {
     Retire(Shard, VolumeId),
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Early {
+    waiting: Vec<Shard>,
+    given: bool,
+}
+
+impl Early {
+    fn owe(&mut self, shard: Shard) {
+        if !self.waiting.contains(&shard) {
+            self.waiting.push(shard);
+        }
+    }
+
+    fn take(&mut self, view: &ZoneView, steps: &[Step], turns: &mut Vec<Turn>) -> Option<Shard> {
+        let replaces = |step: &Step, shard: Shard| matches!(*step, Step::Replace { shard: of, .. } if of == shard);
+        let planned = |shard: Shard| steps.iter().any(|step| replaces(step, shard));
+        (self.waiting).retain(|&shard| planned(shard) || unsurveyed(view, shard));
+        if std::mem::take(&mut self.given) {
+            return None;
+        }
+        let runs = |shard: Shard| {
+            let found =
+                |turn: &Turn| matches!(*turn, Turn::Step(at) if replaces(&steps[at], shard));
+            turns.iter().position(found)
+        };
+        let waiting = self.waiting.iter().enumerate();
+        let (slot, at) = waiting
+            .clone()
+            .find_map(|(slot, &shard)| Some((slot, runs(shard)?)))?;
+        let turn = turns.remove(at);
+        turns.insert(0, turn);
+        self.given = true;
+        Some(self.waiting.remove(slot))
+    }
+}
+
 /// Whether `step` is the release the plan gives a census entry whose shard is outside `view` (DIRECTORY-SCOPE in
 /// `zone_loop::plan`). The plan releases a shard of the view only by the shard's read records.
 fn outside(view: &ZoneView, step: &Step) -> bool {
@@ -882,12 +936,12 @@ impl Budget<'_> {
 
     /// CALL-IN-TICK: returns `Overrun` when the clock reads `ends_us` or later, or returns no reading.
     pub(super) fn in_tick(&mut self) -> Result<u64, Reason> {
-        match self.clock.elapsed_us() {
-            Some(now_us) if (self.read_us..self.ends_us).contains(&now_us) => {
-                self.read_us = now_us;
-                Ok(now_us)
-            }
-            _ => {
+        let read = self.clock.elapsed_us();
+        let ahead = read.filter(|now_us| *now_us >= self.read_us);
+        self.read_us = ahead.unwrap_or(self.read_us);
+        match ahead.filter(|now_us| *now_us < self.ends_us) {
+            Some(now_us) => Ok(now_us),
+            None => {
                 self.late = true;
                 Err(Reason::Overrun)
             }
@@ -896,14 +950,19 @@ impl Budget<'_> {
 
     /// `behind` timestamps a request's return: the clock's reading when it is at least `ahead_us`, the reading
     /// that admitted the request's spend, and `ends_us` otherwise.
-    pub(super) fn behind(&mut self, ahead_us: u64) -> u64 {
-        match self.clock.elapsed_us() {
-            Some(now_us) if now_us >= ahead_us => {
-                self.read_us = now_us;
-                now_us
-            }
-            _ => self.ends_us,
+    pub(super) fn behind(&mut self, ahead_us: u64) -> Sent {
+        let read = self.clock.elapsed_us();
+        let behind = read.filter(|now_us| *now_us >= ahead_us);
+        self.read_us = behind.unwrap_or(self.read_us);
+        Sent {
+            at_us: behind.unwrap_or(ahead_us),
+            returned_us: None,
+            undated: behind.is_none(),
         }
+    }
+
+    pub(super) fn next_entry_us(&self, tick_us: u64) -> u64 {
+        self.ends_us.saturating_add(tick_us).saturating_sub(1)
     }
 
     pub(super) fn shared_calls_left(&self) -> bool {
@@ -1119,10 +1178,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if unsurveyed(view, shard) {
                 return true;
             }
-            let stands = match (
-                staged.as_mut(),
-                stage(view, shard, listed, due.contains(&shard)),
-            ) {
+            let hold = due.contains(&shard);
+            let read = stage(view, shard, listed, hold);
+            let latched = match (&*staged, &read) {
+                (Some(Some(marked)), Some(read)) => {
+                    (marked.hold && read.hold) || (marked.witnessed && read.witnessed)
+                }
+                (Some(None), None) => hold,
+                _ => false,
+            };
+            let stands = match (staged.as_mut(), read) {
                 (None, _) => true,
                 (Some(Some(marked)), Some(read)) if marked.stands(&read) => {
                     marked.landed = marked.landed.or(read.landed);
@@ -1131,25 +1196,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 (Some(marked), read) => marked.is_none() && read.is_none(),
             };
-            stands && steps.iter().any(|held| tried_key(*held) == *tried)
+            let mut keys = steps.iter().copied().map(tried_key);
+            let planned = keys.find(|held| match latched {
+                true => held.shard() == shard && matches!(held, Step::Replace { .. }),
+                false => *held == *tried,
+            });
+            *tried = planned.unwrap_or(*tried);
+            stands && planned.is_some()
         });
         let order = self.order(survey, view, now_us);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
-        let ahead = std::mem::take(&mut self.deferred);
-        let marked = |step: Step| {
-            self.tried
-                .iter()
-                .any(|(tried, ..)| *tried == tried_key(step))
-        };
-        let first = |turn: &Turn| match *turn {
-            Turn::Step(at) => match steps[at] {
-                Step::Replace { shard, .. } => ahead.contains(&shard) && !marked(steps[at]),
-                _ => false,
-            },
-            Turn::Retire(..) => false,
-        };
         let mut turns = self.yielding(survey, view, order);
-        turns.sort_by_key(|turn| !first(turn));
+        let early = self.early.take(view, steps, &mut turns);
         for turn in turns {
             let at = match turn {
                 Turn::Step(at) => at,
@@ -1174,6 +1232,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ if writes(&step) => budget.writes == 0,
                 _ => budget.calls == 0,
             };
+            let first = early == Some(shard) && matches!(step, Step::Replace { .. });
+            let withheld = match first {
+                true => budget.calls.saturating_sub(1),
+                false => 0,
+            };
+            budget.calls -= withheld;
             let (left, calls) = (budget.writes, budget.calls);
             budget.late = false;
             let holds = matches!(step, Step::Replace { .. })
@@ -1230,11 +1294,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if budget.calls < calls {
                     self.called.insert(shard, now_us);
                     budget.kept = 0;
+                    self.early.waiting.retain(|owed| *owed != shard);
                 }
-                if verdict == Verdict::Wait(Reason::Overrun) && !ahead.contains(&shard) {
-                    self.deferred.insert(shard);
+                if budget.late && budget.calls == calls && !first {
+                    self.early.owe(shard);
                 }
             }
+            budget.calls += withheld;
             if ran && self.charged(view, &step) {
                 let key = tried_key(step);
                 let refused = budget.late && budget.writes == left;
@@ -1370,8 +1436,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// A `free` result keeps `shard`'s `Replace` step eligible when both `budget.writes` and `budget.calls` are
     /// zero.
-    fn free(&self, view: &ZoneView, shard: Shard) -> bool {
-        records(view, shard).is_some_and(|held| self.hold_due(held))
+    pub(super) fn free(&self, view: &ZoneView, shard: Shard) -> bool {
+        let starts_held = |held: &ShardRecords| {
+            let decision = unfenced_exit(&self.bounds, view, held);
+            pending(held).is_none() && matches!(decision, Decision::Hold(Some(_)))
+        };
+        records(view, shard).is_some_and(|held| self.hold_due(held) || starts_held(held))
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)
@@ -1410,7 +1480,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// volume spare under that host, and `Moves::holds` is false for that host. When the host is moving, `promote`
     /// returns `Wait(Attacher)` before requesting any detaches, and the `Attach` and `Detach` steps use the call.
     /// A step whose survey records already show its witness's refusal (`disowned`) is `Self::free` and keeps none.
-    fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
+    pub(super) fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
             return false;
@@ -1425,7 +1495,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return false;
         }
         let needed = loss_run(self.bounds.config().loss_ticks);
-        let admitted = complete_loss(&held.judgement, needed);
+        let caused = receipt.cause != Cause::Loss;
+        let sealed = !caused || held.page() == Some(reconcile::PageZero::Sealed);
+        let admitted = complete_loss(&held.judgement, needed)
+            || (caused && exit_admits(&self.bounds, view, held));
         match receipt.phase {
             Phase::Issued => admitted || settles_by_read(provider, &receipt.layout),
             Phase::Open => admitted,
@@ -1442,7 +1515,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let named = (held.record.spare).is_some_and(|(spare, host)| {
                     spare == made && attacher == Some(host) && !self.moving().holds(host)
                 });
-                admitted && available && live && kept && ((requests && !landed) || named)
+                admitted
+                    && available
+                    && live
+                    && kept
+                    && ((requests && !landed) || (named && sealed))
             }
         }
     }
@@ -1515,7 +1592,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let displaced: Vec<_> = (self.displaced.iter())
             .filter(|&(&pair, _)| due(view, pair))
             .collect();
-        let contended = planned.saturating_add(displaced.len()) > budget;
+        let owed: BTreeSet<(Shard, VolumeId)> = (steps.iter())
+            .filter_map(|step| match *step {
+                Step::Detach { shard, host } => {
+                    let active = &records(view, shard)?.active;
+                    let (seq, _) = active.latest_entry(host)?;
+                    let confirmed = self.confirmed.contains(&(shard, active.volume, seq));
+                    (!confirmed).then_some((shard, active.volume))
+                }
+                _ => None,
+            })
+            .collect();
+        let asked = planned
+            .saturating_add(displaced.len())
+            .saturating_add(owed.len());
+        let contended = asked > budget;
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
         for (step, tick, _) in self.tried.iter().filter(|_| contended) {
             let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
@@ -1534,12 +1625,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let mark = self.tried.iter().find(|(tried, ..)| *tried == key);
             mark.map(|&(_, tick, _)| tick)
         };
+        let retried = |shard: Shard| {
+            let volume = records(view, shard)?.active.volume;
+            Some(self.retried.get(&(shard, volume))?.failed)
+        };
+        let detaches = |shard: Shard| {
+            let of = |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard);
+            steps.iter().any(of)
+        };
         // A yielding `Replace` step takes its place in `last` from its own mark's tick.
         let turn = |at: usize| {
             let first = yields.get(&steps[at].shard());
             let first = first.filter(|_| self.charged(view, &steps[at]));
             match steps[at] {
                 Step::Replace { .. } => first.and(own(at)),
+                Step::Detach { shard, .. } => retried(shard),
+                Step::Release { shard, .. } if detaches(shard) && retried(shard).is_some() => {
+                    retried(shard)
+                }
                 _ => first
                     .filter(|&&(_, first)| at >= first)
                     .map(|&(tick, _)| tick),
@@ -1592,7 +1695,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let turn = |shard: Shard, host: Host| {
             let entry = detaching(view, shard, host)?;
-            let &(_, at) = self.detach_turns.get(&entry)?;
+            let &(_, at, _) = self.detach_turns.get(&entry)?;
             Some((entry, at))
         };
         let detached = |shard: Shard, host: Host| turn(shard, host).map(|(_, at)| at);
@@ -1911,8 +2014,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let listed = view.shards.iter().any(|held| held.shard == shard);
             !listed && now_us.saturating_sub(at) < delisted_us
         };
-        self.detach_turns.retain(|entry, &mut (shard, at)| {
-            planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, at)
+        self.detach_turns.retain(|entry, &mut (shard, _, sent)| {
+            planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, sent.at_us)
         });
     }
 
@@ -1985,6 +2088,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (self.confirmed).retain(|(shard, volume, seq)| match by_shard.get(shard) {
             Some(held) => held.volume == *volume && held.event(*seq).is_some(),
             None => listed.contains(shard),
+        });
+        (self.retried).retain(|(shard, volume), retry| {
+            let (read, omitted) = (by_shard.get(shard), !listed.contains(shard));
+            if omitted {
+                return recent(retry.listed_us);
+            }
+            retry.listed_us = now_us;
+            read.is_none_or(|held| held.volume == *volume)
         });
         self.deposing.retain(
             |(shard, target, volume, seq), _| match records(view, *shard) {
@@ -2199,11 +2310,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// survey, or the request's own time when that is later.
     pub(super) fn returned(&mut self, now_us: u64) {
         for requested in self.requests.values_mut() {
+            requested.date(now_us);
             let returned = now_us.max(requested.last_us);
             requested.returned_us.get_or_insert(returned);
         }
         for sent in self.detached.values_mut() {
-            sent.returned_us.get_or_insert(now_us.max(sent.at_us));
+            sent.returned_at(now_us);
+        }
+        for (_, _, sent) in self.detach_turns.values_mut() {
+            sent.returned_at(now_us);
         }
         for create in self.creates.values_mut() {
             create.stamp(now_us);
@@ -2213,7 +2328,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fencing.stamp(now_us, tick_us);
         }
         for sent in self.deposing.values_mut() {
-            sent.returned_us.get_or_insert(now_us.max(sent.at_us));
+            sent.returned_at(now_us);
         }
         for kept in self.clean.values_mut() {
             kept.date(now_us);
@@ -2404,8 +2519,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(reason) => return (Verdict::Wait(reason), None),
         };
         let reply = effects.attach(volume, instance);
-        let sent_us = budget.behind(ahead_us);
-        let requested = self.request(volume, seq, shard, (now_us, sent_us));
+        let sent = budget.behind(ahead_us);
+        let requested = self.request(volume, seq, shard, (now_us, sent));
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {
                 requested.refusals = 0;
@@ -2427,18 +2542,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         volume: VolumeId,
         seq: u32,
         shard: Shard,
-        (turn_us, sent_us): (u64, u64),
+        (turn_us, sent): (u64, Sent),
     ) -> &mut Requested {
         let requested = self.requests.entry((volume, seq)).or_insert(Requested {
             shard,
-            first_us: sent_us,
-            last_us: sent_us,
+            first_us: sent.at_us,
+            last_us: sent.at_us,
             turn_us,
             returned_us: None,
             refusals: 0,
+            undated: sent.undated,
         });
-        (requested.last_us, requested.turn_us) = (sent_us, turn_us);
-        requested.returned_us = None;
+        (requested.last_us, requested.turn_us) = (sent.at_us, turn_us);
+        (requested.returned_us, requested.undated) = (None, sent.undated);
         requested
     }
 
