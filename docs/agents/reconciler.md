@@ -2519,7 +2519,7 @@ The files:
     [RB-wave](../runbooks/failover/RB-wave.md) lists.
   - `rows_max`: the bound that `unreleased` and `abandoned_rows` count
     against together, 4,096. At it the gate refuses each new restart and
-    handoff `receipts`.
+    handoff `receipts`, or `host-cap` where `unreleased` alone reads it.
   - `release`: `null` while the gate holds no installed release. Else the
     release's `id` as a decimal string, since an id is a 64-bit identity
     and a reader that takes JSON numbers as binary64 cannot tell two ids
@@ -2798,7 +2798,7 @@ written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
 member as unread and never as zero. Builds of both schemas wrote `format`
 7, a build of schema 7 writes `format` 8, a build of schema 8 writes
-`format` 9 and a build of schema 9 writes `format` 11: the `format` of
+`format` 9 and a build of schema 9 wrote `format` 11 and writes `format` 12: the `format` of
 `status.json`
 numbers the document's other members and does not step with the schema.
 
