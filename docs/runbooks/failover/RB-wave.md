@@ -699,8 +699,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### The code at step 8
 
 - **Precondition:** While the directory lists the shard and a tick reads its record at the action's tenure, the loop sends the abandoned action's owner its cancel request (POSITIVE-RELEASE, What the code does), so a host in service ends the request by its answer; behind the change the loop sends no further copy.
-- **Expected invariant:** the gate accepts the removal only where its own tick reads the directory at that version without the shard, every listed host fresh, and no name of a volume of the shard: none that a fresh report of the tick lists as able to hold a role, none that a retired host's held report lists so, unless a fresh report read that volume retired or deleted under the shard on this tick or on an earlier one whose reading the gate kept, and none that the gate kept from an earlier tick (REMOVED, What the code does).
-  The gate reads those checks ahead of every `Accepted`, also for a shard it holds neither a kept owner nor a membership for.
+- **Expected invariant:** The gate reads those checks ahead of every `Accepted`, also for a shard it holds neither a kept owner nor a membership for.
   An accepted removal ends the shard's kept owner and its place in the membership of the installed wave, with a wave installed or with none (`Gate::removed`).
   It changes no action row, no canary and no name of a volume.
   The gate refuses the removal `busy` while an action of the gate stands unreleased on the shard, so no action log brings the removed shard's owner back at a rebuild.
@@ -2004,7 +2003,12 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
      the removal whatever its instance reads.
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Command::Removed { shard, directory }` through the
   controller's command path, with `directory` the version of proof 1.
-- **Expected invariant:** Beside an abandoned action of a shard that the directory omits the gate accepts the removal: a refusal there would hold the installed wave `inventory` for a shard whose record no tick reads again. That action keeps its host in the flight until a tick reads one of three ends, and no passage of time is one: the host's fresh report shows the action's operation, or its cancel request, `resumed-*` on an entry of the shard at the action's tenure; the tick's whole instance listing reads the host's instance terminated while the loop reads the host lost and its last statement names no other instance; or the directory retires the host (`spent` in `failover/rollout/gate.rs`). Where the removed shard is the shard of the release's canary and the canary holds no
+- **Expected invariant:** the gate accepts the removal only where its own tick reads the directory at that
+  version without the shard, every listed host fresh, and no name of a volume of the shard: none that a
+  fresh report of the tick lists as able to hold a role, none that a retired host's held report lists so,
+  unless a fresh report read that volume retired or deleted under the shard on this tick or on an earlier
+  one whose reading the gate kept, and none that the
+  gate kept from an earlier tick (REMOVED, What the code does). Beside an abandoned action of a shard that the directory omits the gate accepts the removal: a refusal there would hold the installed wave `inventory` for a shard whose record no tick reads again. That action keeps its host in the flight until a tick reads one of three ends, and no passage of time is one: the host's fresh report shows the action's operation, or its cancel request, `resumed-*` on an entry of the shard at the action's tenure; the tick's whole instance listing reads the host's instance terminated while the loop reads the host lost and its last statement names no other instance; or the directory retires the host (`spent` in `failover/rollout/gate.rs`). Where the removed shard is the shard of the release's canary and the canary holds no
   full evidence, the color reads `Held` with `moved` behind the removal, and the way on is the `Start` of
   another release id (step 4).
 - **Timeout:** the decision of the tick that takes the command.
