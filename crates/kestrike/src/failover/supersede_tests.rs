@@ -2915,3 +2915,65 @@ fn the_shard_write_takes_only_the_created_volume_that_its_caller_names() {
         assert!(moved.is_ok(), "{reach:?}: {moved:?}");
     }
 }
+
+#[test]
+fn a_hold_that_a_claim_latches_on_a_created_receipt_refuses_a_shard_write_parked_ahead_of_it() {
+    let gate = StandbyGate::qualified();
+    let disk = successor("vol-0c");
+    let store = world(Reach::Attached);
+    raised(&store, disk);
+    let read = stored(&store).1;
+    let peer = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        let beside = evidence_of::failed(&shard_at(&peer, shard()), 1);
+        let held = reconciler(&peer).claim(&StandbyGate::qualified(), shard(), &beside);
+        let held = held.unwrap().unwrap();
+        assert_eq!(
+            (held.value().held, held.value().phase),
+            (true, Phase::Created(disk.volume)),
+            "premise: the claim latches the created receipt"
+        );
+    });
+    let parked = over(hook).supersede(&gate, shard(), disk.volume);
+    assert_eq!(
+        stored(&store).1,
+        read,
+        "the shard write commits behind a latched hold: {parked:?}"
+    );
+    assert!(receipt_at(&store, shard()).unwrap().held);
+}
+
+#[test]
+fn a_shard_write_in_flight_refuses_behind_a_hold_that_the_next_claim_latches() {
+    let gate = StandbyGate::qualified();
+    let disk = successor("vol-0c");
+    let store = world(Reach::Attached);
+    raised(&store, disk);
+    let (read, before) = (stored(&store).1, commits(&store));
+    let armed = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        armed.schedule(Arm::Hold)
+    });
+    let first = over(hook).supersede(&gate, shard(), disk.volume);
+    assert_eq!(first, Err(StoreError::Unknown.into()));
+    assert_eq!(commits(&store), before, "the shard write is in flight");
+    let mut steps = reconciler(&store);
+    let beside = evidence_of::failed(&read, 1);
+    let held = steps.claim(&gate, shard(), &beside).unwrap().unwrap();
+    assert_eq!(
+        (held.value().held, held.value().phase),
+        (true, Phase::Created(disk.volume)),
+        "premise: the claim latches the created receipt"
+    );
+    assert_eq!(
+        steps.supersede(&gate, shard(), disk.volume),
+        Err(ReconcileError::Held),
+        "a shard write that reads the receipt behind the hold"
+    );
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition)],
+        "the write in flight lands behind the hold"
+    );
+    assert_eq!(stored(&store).1, read, "the shard stays at g");
+}

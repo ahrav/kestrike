@@ -3097,7 +3097,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         }
                         let created = matches!(current.phase, Phase::Created(_));
                         if current.held && !current.released && created {
-                            self.bar_hold(gate, request, &mut false)?;
+                            self.bar_hold(gate, current, &mut false)?;
                         }
                         return Ok(Some(read.clone()));
                     }
@@ -3141,7 +3141,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 None => self.client.create(Key::Replacement(shard), next)?,
             };
             if created && written.value().held {
-                self.bar_hold(gate, request, &mut false)?;
+                self.bar_hold(gate, written.value(), &mut false)?;
             }
             return Ok(Some(written));
         }
@@ -3214,7 +3214,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 self.client.replace(&read, next)?
             }
         };
-        self.bar_hold(gate, request, &mut false)?;
+        self.bar_hold(gate, latched.value(), &mut false)?;
         Ok(latched)
     }
 
@@ -3226,21 +3226,24 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
     ) -> Result<bool, ReconcileError> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(read.value())?;
         self.write_back(gate, &read)
     }
 
+    /// HOLD-BARRIER: `bar_hold` advances the version of the shard record whose reach `held` drives.
     fn bar_hold(
         &mut self,
         gate: &StandbyGate,
-        request: Request,
+        held: &Receipt,
         wrote: &mut bool,
     ) -> Result<(), ReconcileError> {
+        let request = held.request;
         for _ in 0..HOLD_ROUNDS {
             let read = self.client.read::<ShardRecord>(Key::Shard(request.shard))?;
             if read.value().generation >= request.generation {
                 return Err(ReconcileError::HoldLost);
             }
-            shared(read.value())?;
+            drives(held, read.value())?;
             *wrote = true;
             if self.write_back(gate, &read)? {
                 return Ok(());
@@ -3254,7 +3257,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         read: &Read<ShardRecord>,
     ) -> Result<bool, ReconcileError> {
-        shared(read.value())?;
         match self.client.replace(read, *read.value()) {
             Ok(_) => Ok(true),
             Err(StoreError::Refused(Refusal::Condition)) => Ok(false),
@@ -3386,7 +3388,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         };
         if current.held {
             if !current.released && matches!(current.phase, Phase::Created(_)) {
-                self.bar_hold(gate, current.request, wrote)?;
+                self.bar_hold(gate, current, wrote)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -3398,7 +3400,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             };
             self.client.replace(&read, next)?;
             if matches!(current.phase, Phase::Created(_)) {
-                self.bar_hold(gate, current.request, wrote)?;
+                self.bar_hold(gate, current, wrote)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -3799,7 +3801,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     pub fn claim(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         evidence: &Evidence,
     ) -> Result<Option<Read<Receipt>>, ReconcileError> {
@@ -3864,10 +3866,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 }
             }
         };
-        Ok(Some(match read {
+        let created =
+            (read.as_ref()).is_some_and(|read| matches!(read.value().phase, Phase::Created(_)));
+        let written = match read {
             Some(read) => self.client.replace(&read, next)?,
             None => self.client.create(Key::Replacement(shard), next)?,
-        }))
+        };
+        // HOLD-BARRIER: Advancing the shard version invalidates pending shard writes conditioned on the previous
+        // version.
+        if created && written.value().held {
+            self.bar_hold(gate, written.value(), &mut false)?;
+        }
+        Ok(Some(written))
     }
 
     pub fn supersede(
