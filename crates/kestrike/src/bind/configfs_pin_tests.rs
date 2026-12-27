@@ -39,6 +39,7 @@ const WALK_REACHED: i32 = 12;
 const ANSWERED: i32 = 13;
 const IDLE: i32 = 14;
 const IN_USE: i32 = 15;
+const PREMISE_SHORT: i32 = 17;
 
 #[test]
 fn a_conventional_configfs_directory_whose_parent_is_absent_refuses() {
@@ -461,8 +462,14 @@ fn live_pins(fixture: &Fixture) -> i32 {
         file_nodes: false,
         ..fixture.host.clone()
     };
-    if live.check_unused("nvme1n1").map(drop) == REFUSED {
+    let first = live.check_unused("nvme1n1").map(drop);
+    if first == REFUSED {
         return PIN_REFUSED;
+    }
+    // With each alias kept the check passes the opening pin and the swap table's read, and ends at
+    // the walk's test of its caller: the copy stands in a user namespace of its own.
+    if first != Err(IdentityError::Unverifiable("processes-capability")) {
+        return PREMISE_SHORT;
     }
     // SAFETY: `gettid` takes no argument.
     let descriptors = format!("/proc/self/task/{}/fd", unsafe { libc::gettid() });
@@ -494,6 +501,10 @@ fn a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_stat
                 PIN_REFUSED => panic!(
                     "premise: the pin of a mount's root whose ID its configfs record carries, \
                      read by statx, passes while each alias reaches the held descriptor"
+                ),
+                PREMISE_SHORT => panic!(
+                    "premise: with each alias kept the check passes the opening pin and the swap \
+                     table's read and ends at the walk's test of its caller"
                 ),
                 ANSWERED => panic!(
                     "each alias reaches a bind of the held mount, of equal device and inode \
