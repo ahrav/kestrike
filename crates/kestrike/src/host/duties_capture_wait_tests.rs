@@ -62,11 +62,15 @@ fn staging(pass: &Pass) -> Option<Unit> {
 /// `keeps` says, and ends once the pass has ended and every INVALIDATE has run. The storage's clock reads each
 /// poll's own time, so a record a turn appended is one round old at the next poll, past the suffix's flush interval
 /// of one nanosecond, and that poll seals its block. A suffix step every second round keeps the log's reserved end
-/// ahead of a block a turn. The count rises by at most one a turn, and only on a turn that kept a command to stage.
+/// ahead of a block a turn. The duties step at the period alone (`period_only`): the case holds the period's
+/// schedule, and under the deployed schedule an early suffix step can hold the set on a turn the pass keeps its
+/// command, which the count leaves out by its own text. The count rises by at most one a turn, and only on a turn
+/// that kept a command to stage.
 fn pass_with(keeps: Keeps) -> Waits {
     staged_over(warm_volume_certified(0), |mut stage| {
         let policy = Some(policy_every(NEVER));
         let mut duties = step_duties_on(&stage, stage.store.clone(), policy, 2 * ROUND_US);
+        duties.period_only = true;
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
         let (mut filled, mut removed, mut holds) = (0u8, 0u8, 0u64);
