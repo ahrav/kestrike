@@ -1149,7 +1149,7 @@ fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volum
     let (disk, control) = over(&store);
     let mut volume = attach(&storage, &arena, disk);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    volume.format().unwrap();
+    volume.format_from(fixture_format).unwrap();
     let (a, b) = (Slot::A.block() * 4096, Slot::B.block() * 4096);
     let at = a as usize;
     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
