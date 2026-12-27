@@ -52,6 +52,8 @@
 //!   An `Enrolling` shard in `EnrollPhase::Reserved` whose census slot host `Zone::opens` refuses carries
 //!   `NoEligibleHost`, after `ControlPlaneUnavailable`, that host's `DeviceFailureHold` and the `refused` blocker
 //!   `Zone::choose` returns for a displacing slot host.
+//!   A standby need for which `self.slots.bound(shard)` returns `true` reads `NoCandidate` (`MoveBound`), ahead of
+//!   `OwnerUnknown` (`OwnerNotReady`) in the planner's order.
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
 //!   `Shared` shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live
@@ -74,7 +76,7 @@ use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::GateReading;
 use crate::failover::standbys::{Closed, Need};
 use crate::failover::zone_loop::config::CapBelowShards;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -235,11 +237,13 @@ pub enum Blocker {
     StandbySilent,
     ForeignVolume,
     StandbyStalled,
+    /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
+    MoveBound,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 22;
+    pub const COUNT: usize = 23;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -265,6 +269,7 @@ impl Blocker {
         Self::StandbySilent,
         Self::ForeignVolume,
         Self::StandbyStalled,
+        Self::MoveBound,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -294,6 +299,7 @@ impl Blocker {
             standby_silent,
             foreign_volume,
             standby_stalled,
+            move_bound,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -318,6 +324,7 @@ impl Blocker {
             Self::StandbySilent => standby_silent,
             Self::ForeignVolume => foreign_volume,
             Self::StandbyStalled => standby_stalled,
+            Self::MoveBound => move_bound,
         }
     }
 }
@@ -397,6 +404,14 @@ pub struct Unserved {
     pub judged: bool,
 }
 
+/// The owner changes the loop counts for an unserved shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub count: u32,
+    /// The loop time of the last counted change.
+    pub last_us: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStatus {
     pub shard: Shard,
@@ -417,6 +432,8 @@ pub struct ShardStatus {
     pub overdue: bool,
     /// `Some` means the loop holds a clock for the shard.
     pub unserved: Option<Unserved>,
+    /// The shard's counted owner changes while it is unserved.
+    pub moved: Option<Moved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,7 +466,7 @@ pub struct ZoneStatus {
     /// `None` without one.
     pub unnamed: Option<u32>,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
-    pub gate: Option<(State, Option<Reason>)>,
+    pub gate: Option<GateReading>,
     /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.
     pub owed: usize,
     /// The survey's sequence number in this loop, 1 for the first survey.

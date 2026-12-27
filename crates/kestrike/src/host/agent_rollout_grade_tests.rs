@@ -333,7 +333,7 @@ struct Read {
     read_defects: Option<u64>,
     load_refused: bool,
     /// The entry's retention account as `(installed, omitted)`.
-    retained: Option<(u64, u64)>,
+    retained: Option<(Option<u64>, Option<u64>)>,
     grade: Grade,
     state: State,
     reason: Option<Reason>,
@@ -391,6 +391,7 @@ fn world_of(sealed: &Sealed, digest: [u8; 32]) -> World {
             fresh: true,
             reported: true,
             recovery: crate::failover::report::Gauge::known(0, 1),
+            schema: crate::failover::report::SCHEMA,
         };
         world.hosts.insert(number, hosted);
     }
@@ -1020,7 +1021,10 @@ fn a_restart_under_a_refused_clock_halts_the_wave_on_its_omitted_entries_whateve
         assert_eq!(saved_reads(&waved, &FILLED), (0, 0, 6));
         assert_eq!(fresh_reads(&waved, &FILLED), (1, 1));
         for read in &waved.reads {
-            assert_eq!((read.load_refused, read.retained), (false, Some((0, 6))));
+            assert_eq!(
+                (read.load_refused, read.retained),
+                (false, Some((Some(0), Some(6))))
+            );
             assert_eq!(read.grade, Grade::Unhealthy(Reason::LoadDamage));
         }
         assert_eq!(release_failures(&waved), Vec::<&str>::new());

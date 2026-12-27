@@ -7,8 +7,8 @@ use std::num::{NonZeroU16, NonZeroU32};
 use super::super::super::seeded::SplitMix64;
 use super::{
     Coverage, Draft, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash, Limits,
-    Marks, Progress, REMOVAL_SHARE, decode_entries, encode_entries, loaded_within, merge,
-    merge_each, merged, page_len, page_of,
+    Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
+    loaded_within, merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
@@ -684,6 +684,38 @@ fn a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates() {
         let blocked = Err(SuccessorRule::Blocked);
         assert_eq!(verdicts, [Ok(()), Ok(()), Ok(()), blocked]);
     }
+}
+
+/// A planted merge keeps the new entry alone, and the plant is off again ahead of the store call. So the successor
+/// rule meets the page that a coverage write of the fencing itself built: the write sends no request, the tenure
+/// withdraws on `Blocked`, and the stored page keeps the first entry.
+#[test]
+fn a_coverage_write_whose_merge_drops_an_entry_is_refused_ahead_of_its_request() {
+    let mut rng = SplitMix64::new(0xC29);
+    let (first, second) = (key(&mut rng, 0), key(&mut rng, 0));
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(record()).unwrap();
+    let mut fencing = Fencing::new(&record(), &session_at(3, 0), 4).unwrap();
+    for at in 0..record().pages.get() {
+        assert_eq!(fencing.fence(&mut host, at), Ok(Progress::Done));
+    }
+    let stored = fencing.cover_page(&mut host, &[(first, interval(1, 2))]);
+    assert_eq!(stored, Ok(Progress::Done));
+    let before = page(&store, 0);
+    SHRINKS.with(|plant| plant.set(true));
+    let request = fencing.cover_begin(&[(second, interval(5, 9))]);
+    SHRINKS.with(|plant| plant.set(false));
+    let request = request.unwrap().expect("every page is fenced");
+    let asked = store.0.borrow().asked();
+    let ended = fencing.cover_end(request.run(&mut host));
+    let blocked = Withdraw::Store(StoreError::Successor(SuccessorRule::Blocked));
+    assert!(
+        matches!(ended, Err(answer) if answer == blocked),
+        "{ended:?}"
+    );
+    assert_eq!(store.0.borrow().asked(), asked, "no request left");
+    assert_eq!(page(&store, 0), before);
 }
 
 #[test]

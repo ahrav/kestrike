@@ -490,19 +490,59 @@ pub(crate) fn echo(log: &str) {
         unsafe { funlockfile(stderr) };
         return;
     }
-    // SAFETY: The shim keeps `stream` open through `echoed`'s call to `funlockfile`.
-    unsafe { echoed(stream, log.split_inclusive('\n')) };
+    let lines = log.split_inclusive('\n');
+    #[cfg(test)]
+    let lines = lines.enumerate().map(|(at, line)| {
+        if at != 0 {
+            BETWEEN.with_borrow_mut(|between| {
+                if let Some(between) = between {
+                    between();
+                }
+            });
+        }
+        line
+    });
+    // SAFETY: `stream` is the shim's DPDK log stream, which the shim opens for byte writes and keeps open for the rest of the process.
+    unsafe { echoed(stream, lines) };
 }
 
-/// `echoed` writes `lines` to `stream` under the stream's lock.
+#[cfg(test)]
+thread_local! {
+    /// When set, the calling thread's `BETWEEN` callback runs under the stream lock before `echoed` writes each line after the first.
+    pub(super) static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `Locked` owns a C stream's lock and releases it on drop, including during an unwind.
+struct Locked(*mut libc::FILE);
+
+impl Locked {
+    /// # Safety
+    ///
+    /// `stream` is an open C stream and stays open until the guard drops.
+    unsafe fn new(stream: *mut libc::FILE) -> Self {
+        // SAFETY: the caller keeps `stream` open.
+        unsafe { flockfile(stream) };
+        Self(stream)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // SAFETY: `new` took the lock on this thread, and its caller keeps the stream open until this drop.
+        unsafe { funlockfile(self.0) };
+    }
+}
+
+/// `echoed` writes `lines` to `stream` under the stream's lock. If `lines` unwinds, `echoed` releases the lock.
 ///
 /// # Safety
 ///
-/// `stream` is an open C stream and stays open through the call.
+/// `stream` is an open, writable, byte-oriented C stream and stays open through the call.
 pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<Item = &'a str>) {
-    // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
+    // SAFETY: The caller keeps the writable, byte-oriented `stream` open through this call, which covers the guard's drop. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
-        flockfile(stream);
+        let _locked = Locked::new(stream);
         // The added newline separates pending output from the echo's first line.
         if __fpending(stream) != 0 {
             libc::fputc(libc::c_int::from(b'\n'), stream);
@@ -511,7 +551,6 @@ pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<It
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
         libc::fflush(stream);
-        funlockfile(stream);
     }
 }
 

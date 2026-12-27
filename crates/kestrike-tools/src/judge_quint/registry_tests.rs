@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 44] = [
+const CITED: [(&str, &str, &str); 53] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -625,6 +625,31 @@ const CITED: [(&str, &str, &str); 44] = [
         "mint-single-reach-tenure-model",
         "mint-mutant-write-skips-a-version-at-the-write",
         "violation InDomain",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-lock",
+        "violation lockExcludes",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-noHold-H3",
+        "violation noH3",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-noHold-H4",
+        "violation noH4",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-shortHold-H3",
+        "violation noH3",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-failedReadReplaces-H3",
+        "violation noH3",
     ),
     (
         "tenure-ended-attach-slot-reuse-model",
@@ -800,6 +825,26 @@ const CITED: [(&str, &str, &str); 44] = [
         "binding-end-model",
         "endbind-mutant-end-counts-a-gone-instance",
         "ok unreached",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-retrack-keeps-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-ends-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-keeps-declared-on-healthy",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-empty-window-declares-behind-reattempt",
+        "violation DeclaredNeedsOnsetCount",
     ),
 ];
 
