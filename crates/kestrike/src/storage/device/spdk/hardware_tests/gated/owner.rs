@@ -1090,7 +1090,9 @@ fn refused(
         Some(Fell::Back(Fallback::Dropped(_))) => Some("dropped"),
         Some(Fell::Back(Fallback::Held(_))) => Some("held"),
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
-        Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unknown | StoreError::Throttled | StoreError::Regression(_),
+        )))
         | Some(Fell::Unwound) => Some("unknown"),
         Some(Fell::Back(Fallback::Refused(
             StoreError::Unavailable

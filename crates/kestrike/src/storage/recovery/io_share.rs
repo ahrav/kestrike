@@ -27,6 +27,7 @@
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
+//! First-format clear commands run outside the share. Each failed command permits up to `metadata_retries` retries with identical bytes.
 //! During a sealed cold bootstrap or at a sealed warm bootstrap's gate under a label other than `Labeled::Shared`, `Volume::submit` charges the recovery I/O share the submitted byte length for each later piece of a longer slot A, each piece of slot B read at the offset a verified longer slot A names, and each piece of a slot B candidate.
 //! The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
@@ -62,6 +63,7 @@ pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
 /// owners' charges in any span of one interval sum to at most `bytes` plus the owners' bucket capacities, at most
 /// `2 * bytes`. The gate's two nominal root probes and the root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
 /// the share.
+/// First-format clear commands also run outside the share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostShare {
     /// The host's recovery device bytes per interval, across all its owners.

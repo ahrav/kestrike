@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -190,8 +190,10 @@ process has started again.
 - **Timeout:** `{owner_wait}`.
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of
-  step 3 as owner: that process holds the new keys, so go on to step 5 at that owner; the former owner's next
-  start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
+  step 3 as owner: that process holds the new keys, so go on to step 5 at that owner behind
+  [RB-handoff](RB-handoff.md) step C1, since the service's process names the former owner: its start toward the
+  new owner carries the new key, and the `miss` that then exits 0 is the proof, with no first request under the
+  leaked key. The former owner's next start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
   the stop: restart nothing and take step 1 again for this shard.
 - **Retry or reconcile:** read the shard record and the row first.
 - **Rollback or roll-forward:** roll forward. No step publishes the leaked key again.
