@@ -330,6 +330,248 @@ fn the_authority_report_names_a_refusal_only_while_the_read_gate_refuses() {
     volume.close();
 }
 
+/// The reserve's two buffers under two timed-out Reports. A serving tenure's first periodic Report passes its
+/// deadline with no terminal: the window closes, the state stays `Serving`, and the table keeps the Report's slot
+/// and its quarantined buffer. The second Report goes out on the second buffer and passes its deadline too. At each
+/// of three later samples a Report is due and the table refuses it for a full table, with no driver call and no
+/// loss, while the read gate refuses. The late terminal of the first Report ends its custody and renews nothing;
+/// the next Report goes out in that turn on the freed buffer. The second Report's late terminal then comes alone,
+/// beside that Report outstanding, and renews nothing either; the Report's own certified terminal inside the
+/// deadline renews the window from its own submission.
+#[test]
+fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for_the_next_report() {
+    use super::super::device::{Admission, PoolKind, Refusal};
+    use super::authority::Unsent;
+    use super::gate_fixture::{arena, attach_reserving, storage, ticks};
+    use crate::failover::serving::{Denial, Operation, Readiness};
+    let arena = arena();
+    let storage = storage();
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let time = Rc::new(Cell::new(10));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    ticks(&mut volume, &control, 8);
+    let token = volume.serving_token().expect("the fixture holds a token");
+    volume
+        .authority
+        .machine
+        .step(Event::Readiness(Readiness::ReadReady { token }));
+    volume.authority_effects();
+    let period = volume.authority.bounds.report_period();
+    let deadline = volume.authority.bounds.report_deadline();
+    let stale = volume.report().stale;
+
+    /// What the tenure and its table show at one sample.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Shown {
+        /// `AuthorityReport::state`, `AuthorityReport::refusal` and the read gate's answer.
+        state: State,
+        refusal: Option<AuthorityRefusal>,
+        read: Result<crate::failover::serving::Token, Denial>,
+        /// The submission reading of the Report the volume holds out.
+        out: Option<u64>,
+        /// Reservation commands the driver logged; the gate logs three.
+        logged: usize,
+        /// The table's timed-out Reports that wait for their late terminals, its attached reservation commands
+        /// and its admission.
+        detached: u32,
+        attached: u32,
+        admission: Admission,
+        /// The reserve's quarantined buffers.
+        quarantined: u32,
+        /// Whether the volume is lost, and the late terminals it counted since the gate.
+        lost: bool,
+        late: u64,
+    }
+    let shown = |volume: &super::Volume<'_, '_, _, _>| {
+        let report = volume.authority_report();
+        let table = volume.table.report();
+        Shown {
+            state: report.state,
+            refusal: report.refusal,
+            read: volume.admit_authority(Operation::Read, Some(token)),
+            out: volume.authority.report.map(|(_, _, at)| at),
+            logged: registry.borrow().log.len(),
+            detached: table.abandoned,
+            attached: table.reservations,
+            admission: table.admission,
+            quarantined: arena.report(PoolKind::Reservation).quarantined,
+            lost: volume.lost,
+            late: volume.report().stale - stale,
+        }
+    };
+    let serving = Shown {
+        state: State::Serving,
+        refusal: None,
+        read: Ok(token),
+        out: None,
+        logged: 3,
+        detached: 0,
+        attached: 0,
+        admission: Admission::Open,
+        quarantined: 0,
+        lost: false,
+        late: 0,
+    };
+    let refusing = Shown {
+        refusal: Some(AuthorityRefusal::ReportTimeout),
+        read: Err(Denial::WindowExpired),
+        ..serving
+    };
+    assert_eq!(
+        shown(&volume),
+        serving,
+        "premise: the tenure serves reads behind the gate's three commands"
+    );
+
+    registry.borrow_mut().budget = Some(0);
+    let first = 10 + period;
+    time.set(first);
+    ticks(&mut volume, &control, 1);
+    let out = Shown {
+        out: Some(first),
+        logged: 4,
+        attached: 1,
+        ..serving
+    };
+    assert_eq!(
+        shown(&volume),
+        out,
+        "premise: the first periodic Report is out and its terminal withheld"
+    );
+    let timed = first + deadline + 1;
+    time.set(timed);
+    ticks(&mut volume, &control, 1);
+    let one = Shown {
+        logged: 4,
+        detached: 1,
+        quarantined: 1,
+        ..refusing
+    };
+    assert_eq!(
+        shown(&volume),
+        one,
+        "the first Report timed out: the window closed, the state stands, and the table keeps the Report's \
+         slot and its quarantined buffer"
+    );
+    // A Report renews a closed window only from a submission reading above the close, so the next one waits for
+    // the next sample.
+    let second = timed + 1;
+    time.set(second);
+    ticks(&mut volume, &control, 1);
+    let both = Shown {
+        out: Some(second),
+        logged: 5,
+        attached: 1,
+        ..one
+    };
+    assert_eq!(
+        shown(&volume),
+        both,
+        "the second Report went out on the other buffer"
+    );
+    let full = second + deadline + 1;
+    time.set(full);
+    ticks(&mut volume, &control, 1);
+    let filled = Shown {
+        logged: 5,
+        detached: 2,
+        quarantined: 2,
+        ..refusing
+    };
+    assert_eq!(
+        shown(&volume),
+        filled,
+        "both Reports hold their slots and their buffers behind their timeouts"
+    );
+    for later in [full + 1, full + period, full + 2 * period + deadline] {
+        time.set(later);
+        ticks(&mut volume, &control, 1);
+        assert_eq!(shown(&volume), filled, "{later}");
+        assert!(volume.authority_report_due(), "{later}: a Report is due");
+        assert_eq!(
+            volume.submit_report(),
+            Err(Unsent::Refused(Refusal::TableFull { abandoned: 2 })),
+            "{later}: the table refuses the Report for its full reserve"
+        );
+        assert_eq!(
+            shown(&volume),
+            filled,
+            "{later}: the refusal changed nothing"
+        );
+    }
+
+    let third = full + 2 * period + deadline + 1;
+    time.set(third);
+    registry.borrow_mut().budget = Some(1);
+    let closed = volume.authority.machine.window_start();
+    ticks(&mut volume, &control, 1);
+    let freed = Shown {
+        out: Some(third),
+        logged: 6,
+        detached: 1,
+        attached: 1,
+        quarantined: 1,
+        late: 1,
+        ..refusing
+    };
+    assert_eq!(
+        shown(&volume),
+        freed,
+        "the first Report's late terminal freed its slot and buffer, and the next Report went out at once"
+    );
+    assert_eq!(
+        volume.authority.machine.window_start(),
+        closed,
+        "the late terminal renewed nothing"
+    );
+
+    // The second Report's late terminal comes alone, inside the third Report's deadline: it meets the third Report
+    // outstanding, ends its own custody and is no terminal of that Report.
+    registry.borrow_mut().budget = Some(1);
+    time.set(third + deadline / 2);
+    ticks(&mut volume, &control, 1);
+    let alone = Shown {
+        detached: 0,
+        quarantined: 0,
+        late: 2,
+        ..freed
+    };
+    assert_eq!(
+        shown(&volume),
+        alone,
+        "the second Report's late terminal ended the last detached custody and left the third Report out, \
+         with reads refused"
+    );
+    assert_eq!(
+        volume.authority.machine.window_start(),
+        closed,
+        "a late terminal beside an outstanding Report renewed nothing"
+    );
+
+    registry.borrow_mut().budget = None;
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.authority.machine.window_start(),
+        Some(third),
+        "the third Report's own terminal, inside its deadline, renewed the window from its submission"
+    );
+    let renewed = Shown {
+        logged: 6,
+        late: 2,
+        ..serving
+    };
+    assert_eq!(
+        shown(&volume),
+        renewed,
+        "the read gate admits again behind the third Report's terminal alone"
+    );
+    volume.close();
+}
+
 #[test]
 fn expiry_withholds_hits_reads_fills_and_replies_and_rtype_zero_withdraws() {
     use crate::failover::{
@@ -2312,11 +2554,15 @@ fn an_owner_poll_takes_no_pair_of_a_volume_record_that_names_another_shard() {
             true => Verdict::Continue,
             false => Verdict::Unobserved,
         };
-        for (kept, name) in [(unnamed, "no shard"), (own_name, "the session's shard")] {
+        let rows: [(Name, &str, Verdict); 2] = [
+            (unnamed, "no shard", Verdict::Deposed),
+            (own_name, "the session's shard", clean),
+        ];
+        for (kept, name, judged) in rows {
             let (verdict, pairs, _) = polled(kept, shard_read, true);
             assert_eq!(
                 (verdict, pairs),
-                (clean.clone(), full.clone()),
+                (judged, full.clone()),
                 "naming {name}, shard read {shard_read}: the record's pairs replace the held one"
             );
         }
@@ -8430,10 +8676,10 @@ fn lapse_records(
     (record, admitting)
 }
 
-/// LAPSE-UNVERIFIED's absence cutoff follows the sightings of the pending pairs. The lapse's Report lists the expired
-/// pair beside a newcomer it anchors. An owner poll sent after a conclusive Report that lists neither, and judged
-/// after a later Report listed the newcomer alone inside its own window, verifies nothing: the later sighting moves
-/// the cutoff past the earlier Report. Without the later sighting the same poll verifies.
+/// LAPSE-UNVERIFIED's absence cutoff follows every sighting of a pending pair, whichever Report anchored the pair.
+/// An owner poll verifies the lapse only if its conclusive Report omits the pending pairs and was submitted after
+/// the cutoff. A later Report of the withdrawn machine that lists a newcomer moves the cutoff past the conclusive
+/// Report, so the poll keeps the lapse open.
 #[test]
 fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
     use super::gate_fixture::{arena, attach_reserving, limits, own};
@@ -8451,8 +8697,8 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
         exhid: crate::failover::identity::Exhid::new([4; 16]).unwrap(),
         key: crate::failover::identity::Key::decode((2 << 32) | 10).unwrap(),
     };
-    for sighted in [true, false] {
-        let row = format!("sighted {sighted}");
+    for (anchored, sighted) in [(true, true), (true, false), (false, true), (false, false)] {
+        let row = format!("anchored {anchored}, sighted {sighted}");
         let bounds = crate::storage::gate_fixture::bounds_with(limits(), WINDOW, 0);
         let session = super::ServingAuthority::fixture().session;
         let mut authority = super::ServingAuthority::new(
@@ -8484,14 +8730,24 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
         time.set(1_000);
         super::gate_fixture::ticks(&mut dev, &device, 8);
         let lapsed = 1_000 + WINDOW;
-        listing(&[expired, newcomer]);
+        let listed: &[Pair] = if anchored {
+            &[expired, newcomer]
+        } else {
+            &[expired]
+        };
+        listing(listed);
         time.set(lapsed);
         super::gate_fixture::ticks(&mut dev, &device, 8);
         let report = dev.authority_report();
         assert_eq!(
             (report.withdrawal, report.flip, report.pending),
             (Some(Cause::Unverified), None, true),
-            "{row}: the lapse anchors the newcomer beside the expired pair"
+            "{row}: the lapse withdraws with no flip request"
+        );
+        assert_eq!(
+            dev.authority.pending.len(),
+            listed.len(),
+            "{row}: the lapse anchors each pair it lists"
         );
         let alone = [own_entry];
         let absent = Report {
@@ -8509,6 +8765,11 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
                 dev.authority_report().withdrawal,
                 Some(Cause::Unverified),
                 "{row}: the newcomer inside its own window keeps the withdrawal"
+            );
+            assert_eq!(
+                dev.authority.pending.len(),
+                2,
+                "{row}: the newcomer holds a deferral behind its sighting"
             );
         }
         let shard = serving();

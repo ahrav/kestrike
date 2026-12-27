@@ -48,16 +48,23 @@
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
 //!   runtime up and no release step run; where the release begins for every
-//!   other start that got behind the caller's attach), and behind the
+//!   other start that got behind the caller's attach), between the
+//!   bring-up's finish and the arena's release (view: behind the view's
+//!   drop, where the start made a view, and ahead of the arena's unmap,
+//!   with every release step run but that one), and behind the
 //!   release (third: behind the stop's return, or the failed start's). The
 //!   starter's thread reads the first count, the second of a start that
 //!   came up and the third. The polling thread of the start's runtime,
 //!   which runs the stages, reads the count behind the arena's and the
-//!   environment's stage, and the second where the release begins. The
+//!   environment's stage, the second where the release begins, and the
+//!   count ahead of the arena's release. The
 //!   starter is inside the start's call or the stop's whenever the polling
 //!   thread reads, so the reads stand in one order.
 //!   A start refused ahead of the caller's attach holds no
-//!   device and asks for no second count; a start the hosted
+//!   device and asks for no second count; a start refused at its arena's
+//!   stage or ahead of it, and one whose release holds at the environment's
+//!   finish or ahead of it, makes no reading ahead of the arena's release;
+//!   a start the hosted
 //!   configuration's checks refuse calls no stage and reads its first and
 //!   third count alone. The counts are the host's: they
 //!   are evidence of this start only while no other user of hugepages
@@ -68,12 +75,13 @@
 //!   that time), since a surplus page leaves the free count where it was.
 //!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) is the drop across the environment's stage, which the rule takes for the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay.
 //!   The arena's stage maps the validated configuration's backing and populates every page of it, in pages of the words' size, so the first count less the arena count is the backing pages for that size and nothing for every other size; the end record holds the size as `page` and the pages as `backing`.
-//!   No count stands between the view's drop and the arena's release, so which pages return ahead of the final unmap and which at it is subtraction over these counts and no reading.
-//!   The rule cannot tell a page the environment keeps from another stage's page within that share.
+//!   One count stands between the view's drop and the arena's release: it shows the pages still out with every release step run but the arena's unmap, so a deficit that `check` reports behind the exit can be told to the arena's unmap, or to the stages ahead of it together: that reading less the second count, where the start asked for one, is what the release steps ahead of the unmap returned, and the third count less that reading is what came back from the unmap on.
+//!   That reading is one observation and no bound: no status, no verdict and no `check` reads it, an unread or unasked reading changes none, and the rule still cannot tell a page the environment keeps from another stage's page within that share.
 //!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //!   The level equals the first count minus the environment's share.
 //!   After process exit, `check` compares the host's count with the first count.
 //!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
+//!   It holds the reading ahead of the arena's release between `second` and `third`, as `view` for a start that made a view and as `noview` for one that made none, and `view` as `unasked` for a start whose release made no such reading; a record of this format that holds neither key, as a program that makes no such reading writes it, reads as unasked.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the arena count is the first count less the arena's backing pages, the third count is at or above the level and the second count is lower than the level.
 //!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
 //!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
@@ -115,7 +123,35 @@
 //!   it under its locks, ahead of the removal, and leaves it and the records
 //!   as they are. So it is with the socket's staging name, `requests.new`:
 //!   what an earlier start left of its bind there goes, and any other entry
-//!   under that name refuses the start, unchanged. A start
+//!   under that name refuses the start, unchanged. Ahead of these checks,
+//!   of the removal and of its sweep of the records' staging names, which
+//!   removes a whole or empty file at `ready.tmp` or `end.tmp`, a start
+//!   reads the state directory's end record under its locks, as `check`
+//!   and `stop` read it. A whole end record whose release held is the
+//!   durable word of an unresolved stop. A start that parked behind its
+//!   attempt at that record prints no `END` line, and the one notice it
+//!   attempts names no run and no stage, so the record is the one word
+//!   such a start leaves that names the run and the stage. A start that
+//!   reads such a record is refused with one line that names the record's
+//!   run and the stage, and the `end` record, the `ready` record and
+//!   their staged files stand as they are. So no start removes an end
+//!   record that its read takes as whole and that names a held release,
+//!   and such a record stands until a person removes it. The locks the
+//!   refused start took ahead of the read can have made the lock file or
+//!   set its mode, and their acquisition swept the bind's staging names,
+//!   as for every start. A start whose read of the end record fails for
+//!   another cause than the entry's absence, as it does over a symbolic
+//!   link under that name, cannot tell whether that record names a held
+//!   release. It is refused as well, under its locks and ahead of the
+//!   sweep and the removal, with one line that holds the read's error,
+//!   and both records and their staged files stand: a start begins there
+//!   once the record reads or is gone.
+//!   No other reading refuses: an end record that
+//!   reads as none, no end record, a whole one whose release ran to its
+//!   end and a `ready` record with no end record go on to the sweep and
+//!   the removal. The read is of the published record alone, so a start
+//!   still sweeps a whole staged end record, whatever its `held` reads.
+//!   A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -136,14 +172,22 @@
 //!   its last pair, so a record cut at a pair's end holds none, and one
 //!   cut inside a pair, its last line feed alone included, does not end
 //!   as the writer ends it: each reads as no
-//!   record. No step judges the stages' times, which are for the record's
+//!   record. An end record that holds neither key of the reading ahead of
+//!   the arena's release is taken: a writer of this format that makes no
+//!   such reading leaves it, and it reads as unasked; one that holds both
+//!   keys is none. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
 //!   mode, on the descriptor its bytes are read from, and the inventory
 //!   it decodes to is held to a client's: it records the client's network
 //!   interface and no storage controller, so a start refuses an owner's
 //!   inventory ahead of its first count. The program holds both
-//!   locks itself, to its process's exit, and gives its start's runtime the
-//!   mappings it read under them and no lock. The names of the bring-up's stages and release
+//!   locks to its process's exit. It gives its start's runtime the
+//!   mappings it read under them and, with them, the lock of their
+//!   directory, which is the polling thread's from there on: the owner
+//!   lock stays on one thread at a time. The starter keeps a share of that
+//!   lock, so the process holds it whatever the polling thread gives
+//!   back, and a handle of its own of the state directory for its
+//!   records. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
 //!   spell them. `failed` also spells the three stages the hosted start
 //!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
@@ -154,8 +198,42 @@
 //!   `Service` there beside `ready=true`: ready is a fact of the start's
 //!   history, and the verdict is held to both. `start_us` runs from
 //!   behind the first count to the end of the bring-up's last stage, and so
-//!   holds the configuration's checks, the table's allocation and the
-//!   polling thread's start ahead of the first stage.
+//!   holds the configuration's checks, the table's allocation, the
+//!   polling thread's start, the function's claim and the mark's read and
+//!   lay, with the lay's two syncs, ahead of the first stage; no `us.` key
+//!   holds them.
+//! - MARK: a start is refused in a boot in which an earlier start left a
+//!   network function in reach of memory. The record is the mark of the
+//!   boot, the entry `cell-unstopped` of the mappings' directory, which
+//!   holds a boot's ID and which the owner lock's three methods read, lay
+//!   and lift (`crate::bind`'s `BootMarkRefusal` names each refusal). It
+//!   stands in the mappings' directory, so it binds every start that
+//!   names that directory, whatever state directory the start names. A
+//!   start reads it in its admission, under both locks and ahead of the
+//!   sweep of staged records, the removal of the earlier run's records,
+//!   the guard and the first count. The read of the state directory's
+//!   end record stands ahead of it and removes nothing, so a start that
+//!   either read refuses has removed no record and no mark. A mark that
+//!   holds the running boot's ID refuses the start,
+//!   and so do a mark that holds no boot's ID and any mark on a host
+//!   whose boot ID is malformed or does not read: the start ends at 1
+//!   with a line that names the reboot, removes no record, reads no
+//!   count, calls no stage, keeps the mark and gives both locks back. A
+//!   mark that holds the well-formed ID of another boot is stale, and
+//!   the admission removes it. No word of the program lifts a mark of
+//!   the running boot: the reboot is the operator's act. The start's
+//!   polling thread reads the mark again and lays the start's own ahead
+//!   of the arena's stage, on every host, whatever `--no-iommu` reads,
+//!   and lifts it only behind a release that ran to its end with no
+//!   network function in reach, as the runtime's THE BOOT IS MARKED
+//!   AHEAD OF THE ARENA states. A start that cannot lay its mark ends
+//!   unstarted, at 1. A park, an end by a signal, a held release and an
+//!   unwind each leave the mark. A lift that fails can leave it too, at
+//!   its name or at the name its removal took the entry aside to: the
+//!   start then ends at 1 with a line that names the reboot, behind an
+//!   end record that reads the release as it ran and holds no word of
+//!   the mark, so `stop` and `check` answer from that record as they do
+//!   behind a lifted mark.
 //! - SIGNAL: a start holds SIGTERM through `Serving` from ahead of its
 //!   first count until its end line is written or its wait for that line
 //!   has ended, on its starter's thread, so the service manager's
@@ -187,7 +265,10 @@
 //!   starter's thread publishes both records, and the release and the end
 //!   record's publication stand inside a bound that no reader of the
 //!   start's two output streams can extend: each wait of the starter on a
-//!   stream is bounded.
+//!   stream is bounded, and so is the one wait on the error stream that a
+//!   refused environment stage, or else the release's finish, makes for
+//!   the native libraries' queued lines: at most `SAID`, where the polling
+//!   thread polls no port.
 //!   Between its first stage and its end record's
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
@@ -207,16 +288,16 @@
 //!   holds the process and its locks no longer than that. The
 //!   environment's native log of its initialization goes out there too,
 //!   ahead of the start's own lines: the start has its environment stage
-//!   keep that log in place of the stage's write of it to the error
-//!   stream, which waits on its reader without bound while the start
-//!   holds its arena and its locks. A start whose supervisor is asked to
+//!   keep that log in place of the stage's echo of it, so that it stands
+//!   with the start's own lines, behind the end record. A start whose supervisor is asked to
 //!   contain publishes no end record and none of the lines behind it, so
 //!   a contained start writes none of that log. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
-//!   its function's bus mastering shown off on its polling thread:
+//!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
-//!   function, and read, with nothing written, where it is not. Where
+//!   function, and read, with nothing written, where it is not, and
+//!   behind either no request of the function's own pending. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -224,14 +305,19 @@
 //!   process hands back at its exit. It writes none
 //!   of the lines behind the record either, and keeps its memory and its
 //!   locks, so a `check` beside it reads `check:running`. These bounds
-//!   cover the lines this module writes for a start under its guard, and
-//!   nothing the native libraries write to the process's streams. A start
+//!   cover the lines this module writes for a start under its guard. A
+//!   log line of a native library is no line of this module: it goes to
+//!   the environment's destination for those lines, which takes it
+//!   without a wait and writes it on a thread of its own, so no thread of
+//!   a start waits on the error stream's reader for it beyond the one
+//!   bounded wait named above. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal. The helper threads that write
-//!   the lines of a start behind its guard, its ready line and its last
-//!   lines, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
-//!   their first write and for their lives, whatever dispositions the
+//!   a write and ends no start by a signal. The helper threads write
+//!   three kinds of line: the two of a start behind its guard, its ready
+//!   line and its last lines, and the usage of refused words. Each helper
+//!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
+//!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
 //!   write, and such a line of a background job goes to its terminal
 //!   under the terminal's `TOSTOP`, so the write of such a line stops or
@@ -240,15 +326,24 @@
 //!   [`run_client`], with SIGPIPE and SIGTTOU as that caller left them.
 //!   A helper that could not block the three writes nothing, and its
 //!   line counts as one that did not go out: for the ready line, a ready
-//!   that went unreported. A `check`, and a step whose
+//!   that went unreported. The polling thread of a start blocks the same
+//!   three on itself as the first act of its body (`spawn` of
+//!   `hosted/runtime.rs`) and for its life, so what that thread writes to
+//!   the process's streams stops or ends no thread of the process either:
+//!   the native log of the port driver's reset, in a recovery of the port
+//!   in place, and a line a native library writes on it. A polling thread
+//!   that could not block the three runs nothing, and its start is
+//!   refused at its `Thread` stage. A `check`, and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
 //!   step ends at 1 or at 2. The usage of refused words is a best effort
-//!   as a start's last lines are: a helper thread, which starts with the
-//!   calling thread's mask, writes it through a duplicate of the error
+//!   as a start's last lines are: a helper thread, which blocks the three
+//!   signals on itself ahead of its write as those lines' helper does,
+//!   writes it through a duplicate of the error
 //!   stream, and the step waits on it for at most `SAID`, so a line no
-//!   reader takes is lost and the step still ends at 2. A `stop` that runs keeps the disposition and
+//!   reader takes is lost and the step still ends at 2, as it does where
+//!   the helper could not block the three and wrote nothing. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -272,7 +367,8 @@
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
-//! function's bus mastering was not shown off parks its starter
+//! function was not shown stopped, its bus mastering off and no request
+//! of its own pending, parks its starter
 //! the same way, behind its attempt at its end record, whether or not
 //! that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling
@@ -305,14 +401,14 @@ use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use super::write_signals_blocked;
 use crate::bind::{
-    Alias, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
-    OtherDirectory, OwnerLock, Trusted,
+    Alias, BootMarkRefusal, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError,
+    Misplaced, OtherDirectory, OwnerLock, Trusted,
 };
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
-use crate::storage::device::connect::{file_size_signal_blocked, hold};
+use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
 };
@@ -330,7 +426,7 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
-mod trust;
+pub(crate) mod trust;
 mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
@@ -352,7 +448,7 @@ use trust::{
 };
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -385,6 +481,10 @@ const RECORDS: [crate::bind::Family<'static>; 2] = [
     },
 ];
 
+pub(crate) fn state_record(name: &[u8]) -> bool {
+    RECORDS.iter().any(|family| (family.names)(name))
+}
+
 fn staged_pairs(
     file: &std::fs::File,
 ) -> std::io::Result<Option<(BTreeMap<String, String>, String)>> {
@@ -404,8 +504,10 @@ const TURN: Duration = Duration::from_millis(50);
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
 /// streams that take its last lines, and how long a step whose words are
-/// refused waits on the error stream that takes its usage.
-const SAID: Duration = Duration::from_secs(2);
+/// refused waits on the error stream that takes its usage: the time the
+/// environment gives the native libraries' last lines as well, and one
+/// value for all three.
+const SAID: Duration = super::log::LAST_LINES;
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
 /// How long a start waits for the state directory's lock while another
@@ -433,11 +535,9 @@ const BOOTSTRAP_RETRY_US: u64 = 5_000;
 const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2;
 /// The session policy of the program's client, in microseconds: the
 /// backoff ceiling at four of the client's opening times, its bootstrap
-/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart, and the silence
-/// floor at [`UPLOAD_RETRY_US`], the larger retry interval of its fetch and
-/// its upload.
+/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart.
 const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US;
-const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
+pub(crate) const SILENCE_FLOOR_US: u64 = 150_000;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 21] = [
@@ -809,8 +909,19 @@ impl Words {
     }
 }
 
+/// `number` parses `0` or a sequence of ASCII digits starting with `1` through `9`.
 fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
-    text.parse().ok()
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let canonical = digits && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
+/// `deadline` accepts millisecond values from one second through one day, inclusive.
+const DEADLINE_MS: std::ops::RangeInclusive<u64> = 1_000..=86_400_000;
+
+fn deadline(text: &str) -> Option<Duration> {
+    let millis = number(text).filter(|millis| DEADLINE_MS.contains(millis))?;
+    Some(Duration::from_millis(millis))
 }
 
 /// A pool as `<kind>:<count>x<bytes>`.
@@ -828,7 +939,7 @@ fn pool(word: &str) -> Option<PoolSpec> {
 /// A peer as `<IPv4>:<port>`.
 fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
     let (address, port) = word.split_once(':')?;
-    Some((number(address)?, number(port)?))
+    Some((address.parse().ok()?, number(port)?))
 }
 
 /// The step a command line names.
@@ -854,8 +965,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         }
         // A WATCHED DEADLINE IS POSITIVE: the two deadline words are read by the rule the hosted configuration's validation holds their fields to, so a zero is a value its word does not take and is refused here, ahead of every effect of a start.
         let deadline = |text: &str| {
-            let millis = number(text).map(Duration::from_millis);
-            millis.filter(|deadline| config::watchable(*deadline))
+            let ranged = deadline(text);
+            ranged.filter(|deadline| config::watchable(*deadline))
         };
         let start = Start {
             state: words.path("--state")?,
@@ -988,7 +1099,7 @@ fn less(count: &Free, taken: &Free) -> Option<Free> {
 
 /// A count as one record value: `<size>kB:<pages>` for each page size,
 /// joined by commas, or `unread`. An end record writes `unasked` for a
-/// second count its start never asked for.
+/// count its start never asked for.
 fn counted(free: Option<&Free>) -> String {
     let Some(free) = free else {
         return "unread".to_owned();
@@ -1097,7 +1208,8 @@ impl Record {
     /// # Errors
     ///
     /// `read` returns [`Unread::Absent`] for a missing entry.
-    /// `read` returns [`Unread::Unmade`] with the reason for a non-regular file, an owner or mode violation, a size above [`RECORD_BYTES`], a read failure, invalid UTF-8, or a [`pairs`](Self::pairs) error.
+    /// `read` returns [`Unread::Failed`] with the read's error where the read fails for another cause than the entry's absence.
+    /// `read` returns [`Unread::Unmade`] with the reason for a non-regular file, an owner or mode violation, a size above [`RECORD_BYTES`], a size that changed under the read, invalid UTF-8, or a [`pairs`](Self::pairs) error.
     /// On an owner or mode violation, `read` reports the evaluated owner and mode and returns before reading file contents.
     fn read(
         state: &HeldDirectory,
@@ -1124,10 +1236,13 @@ impl Record {
         ruled: Option<(bool, u64, String)>,
     ) -> Unread {
         let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        let failed = |cause: &dyn std::fmt::Display| {
+            Unread::Failed(format!("the {name} record could not be read: {cause}"))
+        };
         match (error.kind(), ruled) {
             (std::io::ErrorKind::NotFound, None) => Unread::Absent,
             (std::io::ErrorKind::InvalidData, None) => match Misplaced::of(error) {
-                Some(cause) => unmade(format!("could not be read: {cause}")),
+                Some(cause) => failed(cause),
                 None => unmade("is no regular file".to_owned()),
             },
             (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
@@ -1141,7 +1256,7 @@ impl Record {
             (std::io::ErrorKind::InvalidData, Some((true, len, _))) => unmade(format!(
                 "held {len} bytes when it was opened, and the read took another count"
             )),
-            _ => unmade(format!("could not be read: {error}")),
+            _ => failed(error),
         }
     }
 
@@ -1176,11 +1291,13 @@ impl Record {
     }
 }
 
-/// `Unread` distinguishes a missing state-directory entry from a record that `read` rejects.
+/// `Unread` distinguishes a missing state-directory entry, an entry whose read failed and a record that `read` rejects.
 #[derive(Debug)]
 pub(crate) enum Unread {
     /// The named entry is missing from the state directory.
     Absent,
+    /// The read of the named entry failed for another cause than the entry's absence, so what the entry holds is unknown. The string states the read's error.
+    Failed(String),
     /// The string states why `read` rejects the entry.
     Unmade(String),
 }
@@ -1269,6 +1386,12 @@ pub(crate) struct End {
     /// `None` for a start that asked for no second count; `Some(None)` for
     /// one whose second count was unreadable.
     second: Option<Option<Free>>,
+    /// The count read between the finish and the arena's release, beside
+    /// whether the start made a view, which the record's key tells: `view`
+    /// or `noview`. The count is `None` where it was unreadable, and the
+    /// whole is `None` for a start whose release made no such reading. No
+    /// verdict reads it.
+    view: Option<(bool, Option<Free>)>,
     third: Option<Free>,
 }
 
@@ -1386,6 +1509,12 @@ impl End {
             Some(count) => counted(count.as_ref()),
             None => "unasked".to_owned(),
         };
+        // COUNTS: the key tells a start that made a view from one that made none, and a start whose release made no reading writes `view` as unasked.
+        let (key, view) = match &self.view {
+            Some((false, count)) => ("noview", counted(count.as_ref())),
+            Some((true, count)) => ("view", counted(count.as_ref())),
+            None => ("view", "unasked".to_owned()),
+        };
         Record::default()
             .with("format", FORMAT)
             .with("word", self.kind.word())
@@ -1404,6 +1533,7 @@ impl End {
             .with("environment", asked(&self.environment))
             .with("share", self.share())
             .with("second", asked(&self.second))
+            .with(key, view)
             .with("third", counted(self.third.as_ref()))
             .with("stayed", self.stayed())
             .timed(times)
@@ -1446,6 +1576,15 @@ impl End {
             let value = text(key)?;
             value.parse::<bool>().map_err(|_| spelled(key, value))
         };
+        // RECORDS: the writer writes the reading under one of its two keys. A record of this format may hold neither, as a program that makes no such reading writes it, and reads as a start that made none.
+        let viewed = || match (pairs.contains_key("view"), pairs.contains_key("noview")) {
+            (true, true) => {
+                Err("holds view and noview, where the writer writes one of the two".to_owned())
+            }
+            (true, false) => Ok(asked("view")?.map(|count| (true, count))),
+            (false, true) => Ok(Some((false, count("noview")?))),
+            (false, false) => Ok(None),
+        };
         let (size, word, run) = (text("page")?, text("word")?, text("run")?);
         let page = page_of(size).ok_or_else(|| spelled("page", size))?;
         if run.is_empty() {
@@ -1467,6 +1606,7 @@ impl End {
             arena: asked("arena")?,
             environment: asked("environment")?,
             second: asked("second")?,
+            view: viewed()?,
             third: count("third")?,
         };
         let ok = flag("ok")?;
@@ -1523,10 +1663,14 @@ struct Seen {
     environment: Option<Option<Free>>,
     /// The second count once asked for; an unreadable count reads `Some(None)`.
     second: Option<Option<Free>>,
+    /// The count read between the finish and the arena's release, once read, beside whether the start had made a view; an unreadable count reads `None` beside it.
+    view: Option<(bool, Option<Free>)>,
     /// The time from behind the first count to the end of the last stage that completed.
     took: Option<Duration>,
     /// The environment's native log, where the stages kept it and the release has run or holds.
     native: Option<String>,
+    /// Why the polling thread could not lift the start's mark of the boot, where its lift failed.
+    unlifted: Option<String>,
 }
 
 /// COUNTS: the second count, read at the first call, by whichever thread asks first.
@@ -1540,8 +1684,12 @@ fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
 
 /// The program's observer of its start, on the polling thread. It reads
 /// the start's clock behind each acquisition stage, the count behind the
-/// arena's and the environment's stage, and the second count where the
-/// release begins, for a start whose starter read none.
+/// arena's and the environment's stage, the second count where the
+/// release begins, for a start whose starter read none, and one count
+/// between the finish and the arena's release, for a start whose release
+/// got that far. That last count shows what is still out with every
+/// release stage run but the arena's unmap; it is one observation, and no
+/// verdict reads it.
 struct Probe {
     /// The starter's clock read behind its first count.
     began: Instant,
@@ -1567,8 +1715,18 @@ impl Observer for Probe {
         second_count(&self.seen, &self.counts);
     }
 
+    /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line.
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        let read = count(&self.counts);
+        shared(&self.seen).view = Some((view, read));
+    }
+
     fn released(&mut self, native_log: Option<String>) {
         shared(&self.seen).native = native_log;
+    }
+
+    fn unlifted(&mut self, refused: &BootMarkRefusal) {
+        shared(&self.seen).unlifted = Some(refused.to_string());
     }
 }
 
@@ -1581,7 +1739,7 @@ struct Parked;
 
 impl Supervisor for Parked {
     fn contain(&self) {
-        hold("a stop of the client's dataplane stayed unproven or passed its deadline");
+        hold_once("a stop of the client's dataplane stayed unproven or passed its deadline");
     }
 }
 
@@ -1622,9 +1780,11 @@ thread_local! {
     /// The witness of the case whose steps this thread runs.
     pub(crate) static JUDGED: std::cell::RefCell<Option<Witness>> =
         const { std::cell::RefCell::new(None) };
-    /// Whether the next lines' helper the calling thread starts finds its
-    /// block of the write signals refused: the seam through which a case
-    /// has a helper that cannot set its mask.
+    /// Whether the next thread the calling thread starts that blocks the
+    /// write signals as its first act finds that block refused, a start's
+    /// polling thread ([`runtime::spawn`]) or a lines' helper ([`within`]),
+    /// whichever the calling thread starts first: the seam through which a
+    /// case has such a thread that cannot set its mask.
     pub(crate) static UNBLOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What a case runs once on the calling thread at that thread's next
     /// step of a handoff of [`within`]: on a helper's thread ahead of its
@@ -1659,6 +1819,7 @@ pub(crate) type Stream = Box<dyn Write + Send>;
 pub(crate) struct Streams {
     pub(crate) out: Stream,
     pub(crate) err: Stream,
+    pub(crate) swept: Stream,
 }
 
 impl Streams {
@@ -1672,9 +1833,11 @@ impl Streams {
     fn standard() -> std::io::Result<Self> {
         let out = std::io::stdout().as_fd().try_clone_to_owned()?;
         let err = std::io::stderr().as_fd().try_clone_to_owned()?;
+        let swept = err.try_clone()?;
         Ok(Self {
             out: Box::new(File::from(out)),
             err: Box::new(File::from(err)),
+            swept: Box::new(File::from(swept)),
         })
     }
 }
@@ -1845,8 +2008,10 @@ pub(crate) struct Bench<S, P> {
     pub(crate) crossed: Box<dyn FnMut(super::burst::BurstReport, Option<runtime::Tally>)>,
 }
 
-/// What one start showed: its end record, whether that record is
-/// published and reads `ok`, the start's lines for the error stream, in
+/// What one start showed: its end record, whether the start ended by its
+/// rule for 0 (that record is published and reads `ok`, and no lift of the
+/// start's mark of the boot failed), the start's lines
+/// for the error stream, in
 /// the order its caller writes them, and the environment's native log
 /// where the stages kept it.
 pub(crate) struct Ran {
@@ -1901,6 +2066,13 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
         MappingsError::Version => {
             "the file holds no line of the format this build reads and writes".to_owned()
         }
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            let crossing = crate::bind::CROSSING;
+            format!(
+                "the file {formats}; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; {crossing} states the crossing, in which the build that wrote the record releases it"
+            )
+        }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => {
             "the boot identity the record names differs from the one this host reads now".to_owned()
@@ -1929,7 +2101,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     }
     told("host").then(|| {
         format!(
-            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings {file:?} were held against no identity: "
         )
     })
 }
@@ -1946,7 +2118,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// start's polling thread: COUNTS around the start and its stop, then the
 /// end record. The client is the words' own, [`Start::hosted`] under the
 /// key file's credential, and its driver is lent the transport `bench`
-/// names, the port's for the process's native stages. `reserve` gives the start's reservation of the process's
+/// names, the port's for the process's native stages. `lock` is the lock of
+/// the mappings' directory, which the start's rig takes: the polling thread
+/// holds it from there on and reads, lays and lifts the mark of the boot
+/// under it (MARK). `reserve` gives the start's reservation of the process's
 /// one environment, which the runtime's start takes on the calling thread
 /// ahead of what it builds. `at_ready` gets the
 /// ready record of a `serve` that came up, once it is published, and a
@@ -1962,8 +2137,9 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 ///
 /// A start that the runtime reads as leaving its network function in
 /// reach does not return, whether it stopped or was refused: no stop of a
-/// port is proven, and the function's bus mastering was not shown off
-/// where the start ended, so the device may
+/// port is proven, and the function was not shown stopped where the start
+/// ended, its bus mastering off and no request of its own pending, so the
+/// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
 /// returns has them, and the calling thread then parks for good whether or not
@@ -1974,9 +2150,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// `at_ready`.
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
-/// port's stop is proven, and one whose function's bus mastering was
-/// shown off, by a clear that read back or by a read where the start
-/// wrote nothing. A supervisor asked to contain, by the port or by the
+/// port's stop is proven, and one whose function was shown stopped: its
+/// bus mastering off, by a clear that read back or by a read where the
+/// start wrote nothing, and no request of its own pending behind that. A
+/// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, keeps that call from returning;
 /// such a start reaches neither this rule nor its end record. Where a
 /// start that returns held its release it
@@ -1984,6 +2161,7 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// release that ran to its end.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
+    lock: OwnerLock,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
@@ -2005,7 +2183,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         counts: Arc::clone(counts),
         seen: Arc::clone(&seen),
     };
-    // RECORDS: the program holds its locks itself, to its process's exit, so the rig gets the mappings read under them and no lock.
+    // RECORDS: the rig gets the mappings read under the lock of their directory and that lock, which the starter gave up for it.
     let mappings = mappings.clone();
     // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. The runtime's stop, and its drop in an unwind, join the polling thread, which arms the hold.
     let (owed, pays) = runtime::starter_hold();
@@ -2017,7 +2195,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             platform: bench.platform,
             supervisor: bench.supervisor,
             mappings,
-            guard: None,
+            guard: Some(lock),
             wire: bench.wire,
             observer: Box::new(probe),
             hold: Some(owed),
@@ -2088,6 +2266,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         arena: seen.arena,
         environment: seen.environment,
         second: seen.second,
+        view: seen.view,
         third,
     };
     let record = end.record(&times);
@@ -2121,9 +2300,15 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Some(unmet) = end.unmet() {
         unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
+    // MARK: a lift that failed can leave the mark, and the start ends at 1 whatever its record reads.
+    if let Some(refused) = &seen.unlifted {
+        unsaid.push(format!(
+            "the mark of the boot was not lifted from the mappings' directory: {refused}; reboot the host before the next start"
+        ));
+    }
     Ran {
         end: record,
-        ok: published.is_ok() && end.ok(),
+        ok: published.is_ok() && end.ok() && seen.unlifted.is_none(),
         unsaid,
         native: seen.native,
     }
@@ -2178,6 +2363,7 @@ pub(crate) struct Locked<'a> {
     pub(crate) run: &'a str,
     pub(crate) mappings: &'a Mappings,
     pub(crate) locks: Locks,
+    pub(crate) swept: Vec<String>,
 }
 
 /// The error of a ready that went unreported for the reason `error`.
@@ -2230,35 +2416,60 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     notify: Option<&OsStr>,
     streams: Streams,
 ) -> u8 {
-    let _serving = match Serving::try_installed() {
-        Ok(serving) => serving,
-        Err(error) => {
-            // The refused start's locks are given back ahead of its line.
-            drop(locked);
-            return failed(format_args!("SIGTERM: {error}"));
-        }
-    };
     let Locked {
         kind,
         words,
         credential,
         run,
         mappings,
-        locks,
+        locks: (lock, own),
+        swept,
     } = locked;
-    let locks = std::mem::ManuallyDrop::new(locks);
-    let (lock, own) = &*locks;
+    // RECORDS: the lock of the mappings' directory goes to the start's polling thread, the one thread that holds it from here on. A share of that lock stays with the starter, so the process keeps the lock to its exit whatever the polling thread gives back, and so does a handle of its own of the state directory, whose records the starter writes. Both are taken ahead of the guard, so the guard stays the last thing that can refuse the start ahead of its first count.
+    let kept = lock.share().and_then(|share| {
+        let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+        Ok((share, state.try_clone()?))
+    });
+    let (share, state) = match kept {
+        Ok(kept) => kept,
+        Err(error) => {
+            // The refused start's locks are given back ahead of its line.
+            drop((lock, own));
+            swept.iter().for_each(complain);
+            return failed(format_args!("the start's locks: {error}"));
+        }
+    };
+    let _serving = match Serving::try_installed() {
+        Ok(serving) => serving,
+        Err(error) => {
+            // The refused start's locks are given back ahead of its line.
+            drop((lock, own, share));
+            swept.iter().for_each(complain);
+            return failed(format_args!("the stop signals: {error}"));
+        }
+    };
+    let _kept = std::mem::ManuallyDrop::new((share, own));
     let given = Given {
         kind,
         words,
         credential,
         run,
-        state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
+        state: &state,
         mappings,
     };
-    let Streams { out, err } = streams;
+    let Streams {
+        out,
+        err,
+        swept: reports,
+    } = streams;
     // The output stream, and `None` behind a ready line whose helper did not give it back.
     let mut out = Some(out);
+    if !swept.is_empty() {
+        let lines: String = (swept.iter())
+            .map(|line| format!("{PROGRAM}: {line}\n"))
+            .collect();
+        let _ = printed(&mut Some(reports), lines, SAID);
+    }
     // The requests of a loaded stop, with the connection that awaits their reply.
     let mut loaded = None;
     let held = given.state;
@@ -2287,7 +2498,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         ok,
         unsaid,
         native,
-    } = started(given, reserve, bench, counts, at_ready);
+    } = started(given, lock, reserve, bench, counts, at_ready);
     // A LOADED STOP REPLIES BEHIND THE END RECORD: the release ran and the record is published, or `ok` is false; the reply's write is bounded.
     if let Some((loaded, asker)) = loaded {
         let _ = words::told(&asker, &loaded.reply(&end, ok));
@@ -2357,6 +2568,19 @@ fn unlocked(directory: &Path, error: &std::io::Error) -> String {
     }
 }
 
+/// `what` labels `directory` in both sweep diagnostics and refusal messages.
+fn swept(
+    report: &[crate::bind::KeptStaging],
+    what: &str,
+    directory: &Path,
+    lines: &mut Vec<String>,
+) {
+    for line in report {
+        let line = line.located(directory, crate::bind::KEPT_ACT);
+        lines.push(format!("{what}: {line}"));
+    }
+}
+
 /// Sets SIGTERM to its default action and opens it on the calling thread,
 /// which a start does ahead of its first lock: a process started with
 /// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
@@ -2392,29 +2616,32 @@ fn stoppable() -> std::io::Result<()> {
 
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, the mappings file's entry held to the
-/// proc rule, their locks, RECORDS under the locks,
+/// proc rule, their locks, MARK and RECORDS under the locks,
 /// the mappings, held to the rule of owner and to a client's inventory,
 /// and the start's identity. The state directory's lock is
-/// waited for up to `wait`.
+/// waited for up to `wait`. `host` is the host whose mount table names the
+/// proc file systems that neither directory's path, nor the mappings
+/// file's entry in its admitted directory, may read an entry of, and whose
+/// boot ID a standing mark is read against.
 ///
 /// # Errors
 ///
 /// Why the start cannot run, as a line for the error stream: among them
-/// the line of mappings that are no client's inventory, which record a
-/// storage controller, as an owner's do, or no network interface. The
+/// the line of a mark of the boot that refuses the start, which names the
+/// reboot, the line of mappings that are no client's inventory, which
+/// record a storage controller, as an owner's do, or no network interface, and the
+/// line of a state directory whose whole end record names a held release
+/// and the line of one whose end record's read failed for another cause
+/// than the entry's absence, each of
+/// which stands under the locks and ahead of the sweep and the removal and
+/// leaves both records and their staged files as they are. The
 /// locks the refused start took are given back as this returns, ahead of
 /// that line.
-pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
-    admitted_on(&Host::system(), words, wait)
-}
-
-/// [`admitted`] with `host` as the host whose mount table names the proc
-/// file systems that neither directory's path, nor the mappings file's
-/// entry in its admitted directory, may read an entry of.
 pub(crate) fn admitted_on(
     host: &Host,
     words: &Start,
     wait: Duration,
+    lines: &mut Vec<String>,
 ) -> Result<(Locks, Mappings, String), String> {
     let found = std::fs::metadata(&words.state);
     if found.as_ref().is_ok_and(|entry| !entry.is_dir()) {
@@ -2448,8 +2675,14 @@ pub(crate) fn admitted_on(
         }
     };
     let patience = if one { wait } else { Duration::ZERO };
-    let lock = taken(&bound, directory, "the mappings' directory", patience)?;
-    let own = match one {
+    let mut lock = taken(&bound, directory, "the mappings' directory", patience)?;
+    swept(
+        &lock.take_kept(),
+        "the mappings' directory",
+        directory,
+        lines,
+    );
+    let mut own = match one {
         false => Some(taken(&state, &words.state, "the state directory", wait)?),
         true => {
             // `taken` checked the mappings' path. Sharing its lock requires `words.state` to reach the same directory.
@@ -2461,9 +2694,34 @@ pub(crate) fn admitted_on(
             None
         }
     };
+    if let Some(own) = &mut own {
+        swept(&own.take_kept(), "the state directory", &words.state, lines);
+    }
     let pin = pinned(&lock, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    let kept = crate::bind::sweep(state, &RECORDS);
+    // RECORDS: a whole end record whose release held is the durable word of an unresolved stop. A start that parked behind its attempt at that record printed no `END` line, and the one notice it attempted names no run and no stage, so the record is the one word it left that names the run and the stage. The sweep and the removal below would take it with its staged file, so a start that reads one is refused here, under its locks, with both records and their staged files as they stand. A start whose read of the end record failed for another cause than the entry's absence cannot tell whether such a word stands there, so it is refused the same way and removes nothing. An end record that reads as none goes on to the removal.
+    match End::read(state, trusted) {
+        Ok(end) if end.held != "none" => {
+            let (held, rest) = clipped(&end.held, SHOWN);
+            return Err(format!(
+                "the state directory: its end record names run={}, whose release held at {}{rest}: that stop is unresolved, and a start begins here only once that record is gone",
+                end.run,
+                held.escape_debug()
+            ));
+        }
+        Err(Unread::Failed(why)) => {
+            return Err(format!(
+                "the state directory: {why}: this start removes nothing, and a start begins here only once that record reads or is gone"
+            ));
+        }
+        Ok(_) | Err(Unread::Absent | Unread::Unmade(_)) => {}
+    }
+    // MARK: the mark of the boot is read here, under both locks and ahead of the sweep, the removal of the earlier run's records, the guard and the first count. The end record's read stands ahead of it and removes nothing, so a start that either read refuses has removed no record and no mark: only a start that neither refuses removes a stale mark. The host's boot ID is the one the bind stamps its record by, read only where no mount covers it. A refused start leaves the mark and the records as they stand.
+    let boot = host.shown_instance_and_boot().map(|(_, boot)| boot);
+    lock.admit_boot(boot.as_deref())
+        .map_err(|refused| format!("the mappings' directory: {refused}"))?;
+    let (removed, kept) = crate::bind::KeptStaging::parted(crate::bind::sweep(state, &RECORDS));
+    swept(&removed, "the state directory", &words.state, lines);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
         return Err(format!("the state directory: {kept}"));
@@ -2523,7 +2781,7 @@ pub(crate) fn admitted_on(
     Ok(((lock, own), mappings, run))
 }
 
-/// A start over the process's native stages: what [`admitted`] gives, with
+/// A start over the process's native stages: what [`admitted_on`] gives on the running host, with
 /// `wait` as the bound of its wait for the state directory's lock, then
 /// the guarded start over [`native_bench`] with `streams` as its
 /// output. A start refused ahead of its first count, the guard's refusal
@@ -2536,14 +2794,46 @@ pub(crate) fn native(
     counts: &Counts,
     streams: Streams,
 ) -> u8 {
+    let bench = || native_bench(spdk_sys::RTE_MAX_LCORE);
+    let stages = (Environment::reserve, bench);
+    native_on(
+        &Host::system(),
+        (kind, words),
+        wait,
+        stages,
+        counts,
+        notify,
+        streams,
+    )
+}
+
+/// [`native`] on `host`, the host of [`admitted_on`], over `stages`: the
+/// start's reservation of the process's one environment and the bench its
+/// polling thread builds, as [`guarded`] takes them.
+pub(crate) fn native_on<P: Platform, S: Stages<P>>(
+    host: &Host,
+    (kind, words): (Kind, &Start),
+    wait: Duration,
+    (reserve, bench): (
+        impl FnOnce() -> Option<Reservation<'static>>,
+        impl FnOnce() -> Bench<S, P> + Send + 'static,
+    ),
+    counts: &Counts,
+    notify: Option<&OsStr>,
+    streams: Streams,
+) -> u8 {
     // WORDS: the credential is read first, so a key file the loader refuses costs no lock, no record and no count.
     let credential = match credential(words) {
         Ok(credential) => credential,
         Err(refused) => return failed(refused),
     };
-    let (locks, mappings, run) = match admitted(words, wait) {
+    let mut swept = Vec::new();
+    let (locks, mappings, run) = match admitted_on(host, words, wait, &mut swept) {
         Ok(admitted) => admitted,
-        Err(refused) => return failed(refused),
+        Err(refused) => {
+            swept.iter().for_each(complain);
+            return failed(refused);
+        }
     };
     let locked = Locked {
         kind,
@@ -2552,15 +2842,9 @@ pub(crate) fn native(
         run: run.trim(),
         mappings: &mappings,
         locks,
+        swept,
     };
-    guarded(
-        locked,
-        Environment::reserve,
-        || native_bench(spdk_sys::RTE_MAX_LCORE),
-        counts,
-        notify,
-        streams,
-    )
+    guarded(locked, reserve, bench, counts, notify, streams)
 }
 
 /// What the polling thread of a start over the process's native stages
@@ -2655,7 +2939,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             end.record(&[]).line("END").escape_debug()
         ))),
         Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
-        Err(Unread::Unmade(why)) => failed(bounded(format!(
+        Err(Unread::Failed(why) | Unread::Unmade(why)) => failed(bounded(format!(
             "the state directory holds no whole end record: {why}"
         ))),
     }
@@ -2689,7 +2973,7 @@ pub(crate) fn check(
 ) -> (String, Option<String>) {
     let end = state.map(|(state, trusted)| {
         End::read(state, trusted).map_err(|unread| match unread {
-            Unread::Unmade(why) => why,
+            Unread::Failed(why) | Unread::Unmade(why) => why,
             Unread::Absent => unended(state, trusted),
         })
     });
@@ -2769,7 +3053,9 @@ fn judged(end: &End) -> String {
 fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
     match Record::read(state, READY, trusted) {
         Err(Unread::Absent) => "no end record and no ready record stand".to_owned(),
-        Err(Unread::Unmade(why)) => format!("no end record stands, and {why}"),
+        Err(Unread::Failed(why) | Unread::Unmade(why)) => {
+            format!("no end record stands, and {why}")
+        }
         Ok((pairs, last)) => match served(&pairs, &last) {
             Some(run) => format!("no end record stands, and the ready record names run={run}"),
             None => "no end record stands, and the ready record is none a `serve` published whole"
@@ -2791,6 +3077,7 @@ pub(crate) fn checked(
     out: &mut dyn Write,
 ) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
+    let mut report = Vec::new();
     let lock = trust()
         .and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)))
         .map_err(|refused| (refused, "check:state"))
@@ -2798,7 +3085,7 @@ pub(crate) fn checked(
             let lock = admitted
                 .held
                 .and_then(|held| OwnerLock::acquire_held(&held, state));
-            let lock = lock.map_err(|error| match error.kind() {
+            let mut lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
                     "another holder has the lock: a start of this client has not exited, or another check runs"
                         .to_owned(),
@@ -2806,6 +3093,7 @@ pub(crate) fn checked(
                 ),
                 _ => (unlocked(state, &error), "check:state"),
             })?;
+            report = lock.take_kept();
             Ok((lock, trusted))
         });
     let held = lock
@@ -2815,6 +3103,9 @@ pub(crate) fn checked(
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    let mut lines = Vec::new();
+    swept(&report, "--state", state, &mut lines);
+    lines.iter().for_each(complain);
     if let Some((refused, code)) = refused {
         complain(format_args!(
             "{code}: --state: {refused}; no record was read"
@@ -2846,8 +3137,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
-            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, whose mask the line's helper thread starts with, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
-            // STATUS: the line is a best effort, as a start's last lines are. A helper thread writes it through a duplicate of the error stream, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
+            // SIGNAL: the usage goes out on a helper thread that blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of its write (`within`), behind the block of SIGXFSZ on this thread: a line that meets the file size limit, or a pipe whose reader closed, fails as a write, a line of a background job goes to its terminal, and the refused words end at 2. A thread whose mask the kernel did not change writes no line, and neither does a helper that could not block the three.
+            // STATUS: the line is a best effort, as a start's last lines are. The helper writes it through a duplicate of the error stream, its handle goes to `HELPERS`, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
             if file_size_signal_blocked()
                 && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
             {

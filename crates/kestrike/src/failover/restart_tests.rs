@@ -139,6 +139,23 @@ pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 
+pub(crate) fn rename(store: &Shared, named: Option<Shard>) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Write};
+    let key = Key::Volume(volume_id());
+    let held = store.0.borrow().current(&key).cloned().unwrap();
+    let renamed = VolumeRecord {
+        shard: named,
+        ..VolumeRecord::decode(&held.value).unwrap()
+    };
+    let write = Write::Exact {
+        expect: held.version,
+        value: renamed.encode(),
+    };
+    let written = store.clone().write(&key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
 pub(crate) fn restart() -> Restart<'static> {
     restart_of(shard(), restart_holder())
 }
@@ -210,6 +227,24 @@ pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> Shar
         checkpoint: later
             .checkpoint
             .map(|named| NamedCheckpoint { units, ..named }),
+        ..later
+    }
+}
+
+pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let later = named_later_at(record, slot);
+    let named = later.checkpoint.expect("the record names a checkpoint");
+    let start = end - 16;
+    let suffix = Suffix {
+        session: named.session,
+        start,
+        certified: end,
+        end,
+    };
+    ShardRecord {
+        cut: start,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
         ..later
     }
 }
@@ -569,6 +604,14 @@ fn step_one_rows() -> Vec<Case> {
                 0,
                 Check::Volume(Trigger::VolumeState),
             )
+        },
+        Case {
+            volume: VolumeRecord {
+                shard: None,
+                ..volume_record()
+            },
+            flip: Flip::None,
+            ..case("the volume record names no shard", 0, Check::Deposed)
         },
         Case {
             shard: ShardRecord {
@@ -1339,15 +1382,22 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());
-    let mut restarting = client(&store);
+    let log = MemLog::default();
+    let mark = || log.held().shard_mark(shard()).map(|(_, value)| value);
+    let mut restarting = Client::open(store.clone(), log.clone()).unwrap();
     assert_eq!(
         crate::host::recover::role(&mut restarting, shard(), &restart_holder()),
         Ok(crate::host::Role::Restart),
         "premise: the role read of the owned record at E > 0 selects the restart"
     );
+    let generation = shard_record(4).generation.get();
+    assert_eq!(
+        mark(),
+        Some((generation, 4)),
+        "premise: the role read left its mark in the client's log"
+    );
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
-        generation: crate::net::ownership::ShardGeneration::new(record.generation.get() + 1)
-            .unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(generation + 1).unwrap(),
         attempts: 0,
         ..record
     });
@@ -1372,6 +1422,11 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
     assert!(
         !restarting.withdrawn(),
         "the raised record stands above the mark the role read left"
+    );
+    assert_eq!(
+        mark(),
+        Some((generation + 1, 0)),
+        "the restart's read raised the mark in the client's log to the raised record"
     );
     assert_eq!(shard_now(&store), raised, "no store write");
     assert_eq!(
@@ -3423,6 +3478,11 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
         assert_eq!(restarted.warm().is_some(), names);
         if let Some(source) = restarted.warm() {
             assert_eq!(*source.layout(), volume_record().layout);
+            let fenced = restarted.fencing().shared().expect("every page is fenced");
+            assert!(
+                source.shares(fenced),
+                "the source reads the fencing's own table"
+            );
         }
     }
     a_page_cap_below_the_empty_page_refuses_before_any_command();
@@ -3500,8 +3560,10 @@ pub(crate) fn past_limit(attempts: u32) -> PastLimit {
 
 #[test]
 fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_device_command() {
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = store(shard_record(2), volume_record());
     let past = ending_at(shard_record(2), LSN_LIMIT + 9);
     plant_chain(&store, &past);
@@ -3550,16 +3612,34 @@ fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_devi
         (3, 3),
         "a chain that ends at the last LSN's successor bumps and reaches the fencing boundary"
     );
+
+    drop(narrow);
+    let store = self::store(shard_record(2), volume_record());
+    plant_chain(&store, &past);
+    let restarted = reach_fb(&store, &mut Card::new(), &sample());
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (bumped.attempts, restarted.session().target().attempts),
+        (3, 3),
+        "this build bumps the same chain and reaches the fencing boundary"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (5, past.cut, past.ancestry),
+        "the bump stores the chain in the wide version of its length"
+    );
 }
 
 #[test]
 fn negative_control_a_restart_without_the_limit_check_sends_device_commands_and_holds_on_its_bump()
 {
     use crate::failover::records::{CodecError, UNLIMITED};
-    use crate::storage::LSN_LIMIT;
     use crate::storage::store::StoreError;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
     let store = store(shard_record(2), volume_record());
+    let _narrow = narrow_writer();
     plant_chain(&store, &ending_at(shard_record(2), LSN_LIMIT + 9));
     let mut card = Card::new();
     UNLIMITED.with(|plant| plant.set(true));

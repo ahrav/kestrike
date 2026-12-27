@@ -127,6 +127,7 @@ mod short_stack {
     /// `FRAME` marks the child that tests the stack budget with a `MAX_DEPTH * ENTRY`-byte frame.
     const FRAME: &str = "KESTRIKE_RUN_RECORD_SHORT_STACK_FRAME";
 
+    /// `on_budget` leaves its `work` at most `STACK` bytes of stack.
     const STACK: usize = 32 << 10;
 
     // A frame of `MAX_DEPTH` entries exceeds `STACK` but fits within `SMALL_STACK` even with `STACK`

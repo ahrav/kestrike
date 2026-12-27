@@ -20,7 +20,8 @@ use std::vec::Vec;
 
 use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members,
-    check_ena_queue_release, check_env_init_log, check_spdk_version, link_plan, modules_link_from,
+    check_doorbell_request, check_ena_metrics_result, check_ena_queue_release, check_env_init_log,
+    check_kept_controllers, check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -638,6 +639,229 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
     );
 }
 
+/// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
+#[test]
+fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_env_dpdk.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let handler = |records: &str| member("sigbus_handler.o", records);
+    let pci = member(
+        "pci.o",
+        "sigbus_range_add U         \nspdk_pci_device_map_bar T 0 1c0\n",
+    );
+    let patched = handler(
+        "sigbus_fault_sighandler t 0 204\nsigbus_range_add T 204 c4\nsigbus_range_remove T 2c8 74\n",
+    );
+    for admitted in [
+        std::format!("{pci}{patched}"),
+        std::format!("{patched}{pci}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_sigbus_chain(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a defines no sigbus_range_add, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch \
+                 and its SIGBUS handler returns to a fault outside every mapped BAR; rebuild it \
+                 with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or \
+                 empty prefix";
+    let unpatched = handler("g_sigbus_handler d 0 10\nsigbus_fault_sighandler t 0 54\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{pci}{unpatched}"),
+        handler("sigbus_range_add t 204 c4\n"),
+        handler("sigbus_range_add D 204 c4\n"),
+        handler("sigbus_range_add U         \n"),
+        handler("sigbus_range_add_all T 204 c4\n"),
+        handler("a_sigbus_range_add T 204 c4\n"),
+        handler("sigbus_range_remove T 2c8 74\n"),
+        handler("T sigbus_range_add 204 c4\n"),
+    ] {
+        assert_eq!(
+            check_sigbus_chain(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_sigbus_chain(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_nvme.a`.
+#[test]
+fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_its_patch_and_prefix()
+{
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let sender = member(
+        "nvme_ctrlr_cmd.o",
+        "nvme_ctrlr_cmd_doorbell_buffer_config T 10c0 134\nnvme_allocate_request_null U         \n",
+    );
+    let caller = |records: &str| member("nvme_ctrlr.o", records);
+    let patched = caller("nvme_ctrlr_process_init T 5a10 9f4\nspdk_zmalloc U         \n");
+    for admitted in [
+        std::format!("{patched}{sender}"),
+        std::format!("{sender}{patched}"),
+        sender.clone(),
+        std::format!(
+            "{sender}{}",
+            caller("nvme_ctrlr_cmd_doorbell_buffer_config t 0 134\n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("nvme_ctrlr_cmd_doorbell_buffer_config_done U \n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("a_nvme_ctrlr_cmd_doorbell_buffer_config U \n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("U nvme_ctrlr_cmd_doorbell_buffer_config\n")
+        ),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a calls nvme_ctrlr_cmd_doorbell_buffer_config, so the \
+                 install under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and \
+                 its attach gives a controller that offers Doorbell Buffer Config two pages that a \
+                 disconnect or a detach frees while the controller is enabled; rebuild it with \
+                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
+                 prefix";
+    let unpatched = caller(
+        "nvme_ctrlr_cmd_doorbell_buffer_config U         \n\
+         nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
+    );
+    for refused in [
+        std::format!("{sender}{unpatched}"),
+        std::format!("{unpatched}{sender}"),
+        std::format!("{patched}{sender}{unpatched}"),
+        unpatched.clone(),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let merged = member(
+        "nvme.o",
+        "nvme_ctrlr_cmd_doorbell_buffer_config T 10c0 134\n\
+         nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
+    );
+    let callback = named.replacen(
+        "calls nvme_ctrlr_cmd_doorbell_buffer_config",
+        "defines nvme_ctrlr_set_doorbell_buffer_config_done",
+        1,
+    );
+    assert_eq!(
+        check_doorbell_request(archive, b"/opt/spdk\n", &merged),
+        Err(callback),
+        "{merged}"
+    );
+    let undefined = "/opt/spdk/lib/libspdk_nvme.a defines no nvme_ctrlr_cmd_doorbell_buffer_config";
+    for refused in [
+        String::new(),
+        patched.clone(),
+        caller("nvme_ctrlr_cmd_doorbell_buffer_config t 10c0 134\n"),
+        caller("nvme_ctrlr_cmd_doorbell_buffer_config_all T 10c0 134\n"),
+        caller("T nvme_ctrlr_cmd_doorbell_buffer_config 10c0 134\n"),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &refused),
+            Err(undefined.to_string()),
+            "{refused}"
+        );
+    }
+    let listing = std::format!("{sender}{unpatched}");
+    let reason = |prefix: &[u8]| check_doorbell_request(archive, prefix, &listing).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+#[test]
+fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let controller = |records: &str| member("nvme_ctrlr.o", records);
+    let patched = controller(
+        "g_nvme_kept_ctrlrs b 0 8\nspdk_nvme_kept_ctrlr_count T 3aa8 10\n\
+         nvme_ctrlr_destruct_poll_async T 3b00 1a4\n",
+    );
+    let other = member("nvme.o", "spdk_nvme_connect T 1f00 14c\n");
+    for admitted in [
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_kept_controllers(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_kept_ctrlr_count, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
+                 connect that fails frees its admin queue rings while the controller is enabled; \
+                 rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an \
+                 absent or empty prefix";
+    let unpatched = controller("nvme_ctrlr_destruct_poll_async T 3a40 138\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{other}{unpatched}"),
+        controller("spdk_nvme_kept_ctrlr_count t 3aa8 10\n"),
+        controller("spdk_nvme_kept_ctrlr_count D 3aa8 10\n"),
+        controller("spdk_nvme_kept_ctrlr_count U         \n"),
+        controller("spdk_nvme_kept_ctrlr_count_all T 3aa8 10\n"),
+        controller("a_spdk_nvme_kept_ctrlr_count T 3aa8 10\n"),
+        controller("g_nvme_kept_ctrlrs b 0 8\n"),
+        controller("T spdk_nvme_kept_ctrlr_count 3aa8 10\n"),
+    ] {
+        assert_eq!(
+            check_kept_controllers(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_kept_controllers(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
 fn disassembled(function: &str, test: &[&str]) -> String {
     let mut body =
         std::format!("0000000000000000 <{function}>:\n   0:\tldr\tx19, [x0, x1, lsl #3]\n");
@@ -758,6 +982,111 @@ fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_r
         Err(std::format!(
             "/opt/spdk/lib/librte_net_ena.a defines no {rx}"
         ))
+    );
+}
+
+/// The fixtures model AArch64 disassembly and AT&T x86-64 disassembly. A body of
+/// `ena_copy_customer_metrics`, or of a dot-suffixed part of it, that moves -22 as a 32-bit
+/// immediate passes the check.
+#[test]
+fn an_ena_archive_whose_metrics_copy_returns_no_einval_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/librte_net_ena.a");
+    let copy = "ena_copy_customer_metrics";
+    let failed_command = "mov\tw20, #0xfffffffb            \t// #-5";
+    let moves = [
+        "mov\tw20, #0xffffffea            \t// #-22",
+        "mov\tw0, #0xffffffea",
+        "mov    $0xffffffea,%eax",
+        "mov    $0xffffffea,%r12d",
+        "movl   $0xffffffea,-0x4(%rbp)",
+    ];
+    let by_id = disassembled(
+        "ena_xstats_get_by_id",
+        &["bl\t4510 <ena_copy_customer_metrics>"],
+    );
+    for held in moves {
+        for label in [
+            copy,
+            "ena_copy_customer_metrics.cold",
+            "ena_copy_customer_metrics.part.0",
+        ] {
+            let listing = std::format!("{by_id}{}", disassembled(label, &[failed_command, held]));
+            assert_eq!(
+                check_ena_metrics_result(archive, b"/opt/spdk\n", &listing),
+                Ok(()),
+                "{listing}"
+            );
+        }
+        let split = std::format!(
+            "{}{}",
+            disassembled(copy, &["cmp\tx2, #0x6"]),
+            disassembled("ena_copy_customer_metrics.cold", &[held])
+        );
+        assert_eq!(
+            check_ena_metrics_result(archive, b"/opt/spdk\n", &split),
+            Ok(()),
+            "{split}"
+        );
+    }
+    let named = "/opt/spdk/lib/librte_net_ena.a's ena_copy_customer_metrics moves no -22 into a \
+                 32-bit register, the -EINVAL that 0004-ena-report-failed-metrics-copy.patch \
+                 returns for a count of metrics that is not the capability's, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a \
+                 read of a metric by its ID behind a failed copy counts bytes of the stack as the \
+                 metric; rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which \
+                 takes an absent or empty prefix";
+    let unpatched = disassembled(copy, &[failed_command]);
+    let elsewhere = |function: &str| disassembled(function, &[moves[0]]);
+    for refused in [
+        unpatched.clone(),
+        std::format!(
+            "{}{unpatched}{}",
+            elsewhere("ena_com_get_customer_metrics"),
+            elsewhere("ena_xstats_get_by_id")
+        ),
+        std::format!(
+            "{unpatched}{}",
+            elsewhere("ena_copy_customer_metrics_legacy")
+        ),
+        disassembled(copy, &["mov\tw20, #0xffffffeb            \t// #-21"]),
+        disassembled(copy, &["mov\tw20, #0x16"]),
+        disassembled(copy, &["mov\tx20, #0xffffffffffffffea    \t// #-22"]),
+        disassembled(copy, &["cmn\tw0, #0x16"]),
+        disassembled(copy, &["mov\tw20, w0"]),
+        disassembled(copy, &["mov    $0xffffffeb,%eax"]),
+        disassembled(copy, &["mov    $0x16,%eax"]),
+        disassembled(copy, &["cmp    $0xffffffea,%eax"]),
+        disassembled(copy, &["mov    %eax,%ebx"]),
+    ] {
+        assert_eq!(
+            check_ena_metrics_result(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    for absent in [
+        String::new(),
+        by_id.clone(),
+        elsewhere("ena_copy_customer_metrics_legacy"),
+        elsewhere("eth_ena_copy_customer_metrics"),
+    ] {
+        assert_eq!(
+            check_ena_metrics_result(archive, b"/opt/spdk\n", &absent),
+            Err(std::format!(
+                "/opt/spdk/lib/librte_net_ena.a defines no {copy}"
+            )),
+            "{absent}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_ena_metrics_result(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
     );
 }
 

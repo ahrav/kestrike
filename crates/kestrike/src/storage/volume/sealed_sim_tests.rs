@@ -29,7 +29,7 @@ use super::metadata::scan_step;
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
 use super::warm::sim_tests::{
-    PREFIX, first_write, predecessor_session, storage as suffix_storage, tenure,
+    first_write, predecessor_session, prefix, storage as suffix_storage, tenure,
 };
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
@@ -63,22 +63,31 @@ const SLOTS: Slots = Slots {
 
 const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
-fn sealed_area() -> Area {
+fn sealed_area_of(units: u64) -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
     let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");
-    Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed")
+    Area::new(profile, units, BlockWrite::Sealed).expect("sealed")
+}
+
+pub(super) fn sectored(units: u64, format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
+    let mut block = vec![0; 4096];
+    let area = sealed_area_of(units);
+    encode_in(Crc32c::detect(), &area, format, root, slot, &mut block);
+    block
 }
 
 pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
-    let mut block = vec![0; 4096];
-    encode_in(
-        Crc32c::detect(),
-        &sealed_area(),
-        format,
-        root,
-        slot,
-        &mut block,
-    );
+    place_sectored_over(store, LAYOUT.metadata_units, format, root, slot);
+}
+
+pub(super) fn place_sectored_over(
+    store: &Media,
+    units: u64,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+) {
+    let block = sectored(units, format, root, slot);
     let at = slot.block() as usize * 4096;
     store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
 }
@@ -342,7 +351,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     seen.count(&bytes, (&old, false), &new, whole)?;
     let roots = Layout {
         unit: 4096,
-        metadata_units: PREFIX,
+        metadata_units: prefix(),
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
     if held != [Some(predecessor_session().get()); 2] {
@@ -1834,7 +1843,9 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
 fn a_scan_whose_candidates_ran_out_ends_by_its_pair_its_label_and_its_bootstrap() {
     use super::super::recovery::Labeled;
     use super::metadata::{ScanEnd, scan_end};
-    let blank = (Some(invalid_probe()), Some(invalid_probe()));
+    let zeroed = || Some(Err(Undecodable::Blank));
+    let blank = (zeroed(), zeroed());
+    let damaged = (Some(invalid_probe()), Some(invalid_probe()));
     let own = (Some(valid_probe()), Some(valid_probe()));
     let refused = |outcome| ScanEnd::Refused(outcome);
     let rows = [
@@ -1843,6 +1854,12 @@ fn a_scan_whose_candidates_ran_out_ends_by_its_pair_its_label_and_its_bootstrap(
             &blank,
             Labeled::Committed(FORMAT),
             refused(MetadataOutcome::BlankDevice),
+        ),
+        (
+            "a damaged pair under a committed label",
+            &damaged,
+            Labeled::Committed(FORMAT),
+            refused(MetadataOutcome::SlotUnreadable { slot: Slot::A }),
         ),
         (
             "a blank pair under a pending label",

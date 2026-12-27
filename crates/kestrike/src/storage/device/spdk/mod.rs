@@ -115,7 +115,7 @@ mod native;
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 mod quiet;
 #[cfg(test)]
 mod reach_tests;
@@ -152,7 +152,7 @@ pub(crate) use attach_tests::{
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
-pub(crate) use connect_tests::isolated;
+pub(crate) use connect_tests::{isolated, scripted_park};
 #[cfg(any(test, kestrike_lab))]
 pub use disk::BoundClaim;
 #[cfg(test)]
@@ -180,5 +180,5 @@ pub(crate) use outstanding_tests::{
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{
     EbsStatistics, LatencyBin, LatencyHistogram, Reading, StatisticsError, StatisticsFailure,
-    StatisticsHandle,
+    StatisticsHandle, StatisticsReceipt,
 };

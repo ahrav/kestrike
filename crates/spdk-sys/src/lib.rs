@@ -62,10 +62,32 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for three patches of `native/patches`: the
-//! NVMe archive's symbols for `0001`, the ENA driver's code for the
-//! null-queue release branch of `0002`, and the environment archive's
-//! symbols for `0003`.
+//! The build checks the install for the seven patches of `native/patches`,
+//! using `nm --format=posix` for archive symbols and `objdump --disassemble
+//! --no-show-raw-insn` for archive code:
+//!
+//! - `0001-nvme-skip-pci-uevent-listener.patch`: the build rejects
+//!   `libspdk_nvme.a` if its symbol table lists `spdk_pci_event_listen`.
+//! - `0002-ena-skip-null-queue-release.patch`: the code of
+//!   `ena_rx_queue_release` and `ena_tx_queue_release` in
+//!   `librte_net_ena.a`, each with a branch on a 64-bit zero test.
+//! - `0003-env-dpdk-log-openssl-init-failures.patch`: the build rejects
+//!   `libspdk_env_dpdk.a` if the member that defines `spdk_env_init` lists
+//!   `ERR_print_errors_fp`.
+//! - `0004-ena-report-failed-metrics-copy.patch`: the code of
+//!   `ena_copy_customer_metrics` in `librte_net_ena.a`, with a move of -22,
+//!   the value of `-EINVAL`, as a 32-bit immediate.
+//! - `0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch`: the symbols of
+//!   `libspdk_env_dpdk.a`, with a definition of `sigbus_range_add`.
+//! - `0006-nvme-ask-for-no-doorbell-buffers.patch`: the build rejects
+//!   `libspdk_nvme.a` if its symbol table lists an undefined
+//!   `nvme_ctrlr_cmd_doorbell_buffer_config` or
+//!   `nvme_ctrlr_set_doorbell_buffer_config_done`.
+//! - `0007-nvme-keep-what-a-controller-holds.patch`: the symbols of
+//!   `libspdk_nvme.a`, with a definition of `spdk_nvme_kept_ctrlr_count`.
+//!
+//! The build accepts a mismatch between `INSTALL_PATCHES` and
+//! `COMMIT_PATCHES` when all seven patch checks pass.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -121,6 +143,48 @@
 //! `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`. Its
 //! flags name `-march=x86-64-v2`, so it selects its own install record; the
 //! include prefix is normalized away during selection.
+//!
+//! # CPU check
+//!
+//! For an AArch64 Linux target the build compiles `native/cpu.c` for the base
+//! architecture and links its object whole into each executable and shared
+//! library that links the archives. The object's entry is in
+//! `.init_array.00100`. The archives' constructor priorities start at 101, so
+//! the entry runs first. It compares the kernel's `AT_HWCAP` word with the
+//! features the install requires:
+//!
+//! - the features DPDK lists for its core, `RTE_COMPILE_TIME_CPUFLAGS` of the
+//!   installed `rte_build_config.h`;
+//! - FEAT_LSE (`atomics`) for all three supported cores;
+//! - FEAT_LRCPC2 (`ilrcpc`) for `neoverse-v1` and `neoverse-v2`.
+//!
+//! `native/cpu.c` supports the cores `neoverse-n1`, `neoverse-v1` and
+//! `neoverse-v2`, which it reads from `RTE_MACHINE` of the installed header,
+//! and a static assertion fails its compile for any other value. DPDK's
+//! `generic` platform sets `RTE_MACHINE` to `armv8a`. The static assertion
+//! rejects `armv8a` when compiling `native/cpu.c`. For `neoverse-v1` and
+//! `neoverse-v2`, the cores of the two AArch64 install records, the required
+//! features are `asimd`, `crc32`, `atomics`, `sve` and `ilrcpc`, in the
+//! kernel's `/proc/cpuinfo` names. For `neoverse-n1`, the core of Graviton2,
+//! the required features are `asimd`, `crc32` and `atomics`.
+//!
+//! The check compares these features alone. SPDK's own sources compile for
+//! `-march=native`, so an install built on a newer core than its flags name,
+//! or by a later compiler, can hold instructions of another feature.
+//! Executing an instruction that requires an unavailable feature raises
+//! `SIGILL`.
+//!
+//! On a CPU that lacks a required feature the process writes one
+//! line to standard error and calls `_exit` with status 126, before `main` or
+//! inside the `dlopen` that loads the library:
+//!
+//! ```text
+//! <program>: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU
+//! ```
+//!
+//! Graviton2's `Features` line holds neither `sve` nor `ilrcpc`, so the check
+//! refuses a build for `neoverse-v1` or `neoverse-v2` there. The check treats
+//! a feature as unavailable when the kernel omits its `AT_HWCAP` bit.
 //!
 //! # Address-sanitized install
 //!
@@ -189,6 +253,35 @@
 //! The layout tests compare named structures' size, alignment and field
 //! offsets, plus the listed reservation and status enums' size and alignment,
 //! with the values the C compiler reports for the shim.
+//!
+//! # Updating the pinned SPDK release
+//!
+//! 1. The configure options: `CONFIGURE` of `native/install.sh` and the
+//!    manual `./configure` line under "Prerequisite install". The pinned
+//!    `configure` reports `Unrecognized option`, names the option, and
+//!    exits with status 1 when it encounters an unknown option.
+//! 2. The programs and Python modules of `make`: `HOST_PROGRAMS` of
+//!    `native/install.sh` and the module `elftools` that `README.md` names.
+//!    Use the new release's `scripts/pkgdep.sh` to install build
+//!    dependencies.
+//! 3. The install step: `make install setup_cmd=true` of
+//!    `native/install.sh`. The install step of the pinned `python/Makefile`
+//!    runs `$(setup_cmd)`.
+//! 4. The patches of `native/patches`. Remove patches whose fixes the new
+//!    release includes. Port patches for defects that persist in the new
+//!    release. When porting a patch, verify that its archive still
+//!    satisfies the symbol or instruction check listed under "Prerequisite
+//!    install".
+//! 5. The version pin: `SPDK_VERSION` of `native/metadata.rs` and the
+//!    versions that `PREREQUISITE` of `build.rs` names.
+//! 6. The header digest of the install's record under
+//!    `src/generated/installs`, which `regenerate.sh` writes.
+//! 7. The shims: `native/shim.c` includes the generated `layout.inc`, which
+//!    names members by `offsetof`. An `offsetof` reference to a renamed or
+//!    removed member causes shim compilation to fail. Run `regenerate.sh`
+//!    to regenerate `layout.inc`.
+//! 8. The tools of `regenerate.sh`: `bindgen 0.73.2`, `clang version 15.0.7
+//!    (AWS 15.0.7-3.amzn2023.0.4)` and `rustfmt 1.10.0`.
 
 #![no_std]
 
@@ -208,6 +301,8 @@ mod bindings {
 pub use bindings::*;
 
 unsafe extern "C" {
+    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
+
     /// # Safety
     ///
     /// The caller must keep `dev` valid for the duration of the call.
@@ -287,10 +382,19 @@ pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 #[cfg(test)]
 extern crate std;
 
+#[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
+mod cpu_tests;
+
 #[cfg(test)]
 mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod doorbell_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod kept_tests;
 
 #[cfg(test)]
 mod generated_tests;
@@ -334,3 +438,6 @@ mod select_tests;
 
 #[cfg(test)]
 mod shim_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod sigbus_tests;

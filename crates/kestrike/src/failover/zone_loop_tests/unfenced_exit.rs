@@ -1,0 +1,1121 @@
+use crate::failover::loss::tests::{Plant, with_plant};
+use crate::failover::loss::{Cause, Health, Phase, Receipt, WriterHeld};
+use crate::failover::reconcile::{
+    OperatorRelease, PageZero, ReconcileError, Reconciler, StandbyGate,
+};
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeState};
+use crate::failover::report::alarm_tests::fired_on_parts;
+use crate::failover::report::status::verdict_at;
+use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::failover::sim::{host, layout};
+use crate::failover::zone_loop::Tick;
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::config::ZoneBounds;
+use crate::failover::zone_loop::deploy::Predecessor;
+use crate::failover::zone_loop::evidence::{
+    HostEvidence, InstanceState, ListedVolumeState, VolumeStatus,
+};
+use crate::failover::zone_loop::observe::ShardRecords;
+use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::storage::store::sim::PageZeroGranted;
+use crate::storage::store::{Key, Refusal, StoreError};
+
+use super::actuate::{Cell, fence, owner, reconciler_client, shard, stored};
+use super::config::{bounds, config_of};
+use super::directory::instance;
+use super::observe::{S, condition, error, in_use, reconciler, volume};
+use super::replace::{FLIP_TICKS, receipt, record_of};
+use super::spend::foreign_instance;
+use super::unfenced::{create_unstarted, round, row_of};
+use super::world::Event;
+
+const HOSTS: u64 = 8;
+
+fn released() -> ZoneBounds {
+    let mut config = config_of(8);
+    config.unfenced_exit = Some(OperatorRelease::diagnosed());
+    config.validate().unwrap()
+}
+
+fn open() -> (WriterHeld, PageZeroGranted) {
+    (WriterHeld::caused(), PageZeroGranted::set())
+}
+
+fn replace(cell: &mut Cell, number: u32) -> ShardRecord {
+    let first = cell.shard(number);
+    cell.fixture.world.volume(volume(number), error());
+    cell.run_until(FLIP_TICKS, |cell| {
+        cell.shard(number).generation > first.generation
+    });
+    let named = cell.shard(number);
+    assert_eq!((named.attempts, named.standby), (0, None));
+    named
+}
+
+fn replaced_zone(bounds: ZoneBounds) -> (Cell, ShardRecord) {
+    let mut cell = Cell::with(HOSTS, 2, true, bounds);
+    cell.run_until(80, Cell::designated);
+    let named = replace(&mut cell, 1);
+    (cell, named)
+}
+
+fn unfenced_zone(bounds: ZoneBounds) -> (Cell, ShardRecord) {
+    let (mut cell, named) = replaced_zone(bounds);
+    cell.lose(named.owner.get());
+    (cell, named)
+}
+
+fn returns(cell: &mut Cell, number: u64) {
+    let mut found = cell.fixture.world.instances.iter_mut();
+    let listed = found.find(|listed| listed.instance == instance(number));
+    listed.unwrap().state = InstanceState::Running;
+    cell.silent.retain(|&silent| silent != number);
+}
+
+fn first_acquisition(cell: &Cell, number: u32) {
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(number)));
+    client.bump(&read.unwrap()).unwrap();
+    fence(cell.store(), number);
+}
+
+fn effects(outcomes: &[Outcome]) -> Vec<Replaced> {
+    let advanced = outcomes
+        .iter()
+        .filter(|outcome| outcome.verdict == Verdict::Advance);
+    advanced.filter_map(|outcome| outcome.replaced).collect()
+}
+
+fn kind(effect: Replaced) -> &'static str {
+    match effect {
+        Replaced::Decided(_) => "decide",
+        Replaced::Created(_) => "create",
+        Replaced::Recorded => "record",
+        Replaced::Requested(_) => "attach",
+        Replaced::Named => "name",
+        Replaced::Sealed => "seal",
+        Replaced::Flipped => "flip",
+        Replaced::Abandoned => "abandon",
+        Replaced::Fenced(_) | Replaced::Settled(_) | Replaced::Latched | Replaced::Rejected => {
+            "other"
+        }
+    }
+}
+
+fn replaces(tick: &Tick, number: u32) -> bool {
+    let steps = &tick.survey.plan().steps;
+    let of = |step: &Step| matches!(step, Step::Replace { shard, .. } if shard.get() == number);
+    steps.iter().any(of)
+}
+
+fn creates(cell: &Cell) -> usize {
+    cell.fixture.world.provider.created.len()
+}
+
+fn detaches(cell: &Cell, of: &ShardRecord) -> usize {
+    let events = cell.fixture.world.events();
+    let detach = |event: &&Event| matches!(event, Event::Detach(volume, _) if *volume == of.active);
+    events.iter().filter(detach).count()
+}
+
+fn page_fence(cell: &Cell, number: u32) -> u64 {
+    stored::<CoveragePage>(cell.store(), Key::Page(shard(number), 0)).fence
+}
+
+fn exit_of(owner: &ShardRecord, run: u32) -> Cause {
+    Cause::OwnerLostUnfenced {
+        owner: owner.owner,
+        attempts: owner.attempts,
+        run,
+    }
+}
+
+fn until(cell: &mut Cell, wanted: Replaced) -> Vec<&'static str> {
+    let mut kinds = Vec::new();
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(cell);
+        let made = effects(&outcomes);
+        kinds.extend(made.iter().map(|&effect| kind(effect)));
+        if made.contains(&wanted) {
+            return kinds;
+        }
+    }
+    panic!("no {wanted:?} within {FLIP_TICKS} ticks: {kinds:?}");
+}
+
+#[test]
+fn a_lost_first_owner_of_a_replaced_shard_is_replaced_behind_the_seal() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    let made = creates(&cell);
+    let units = round(&mut cell).0.survey.plan().inflight;
+    let mut kinds = until(&mut cell, Replaced::Sealed);
+    assert_eq!(detaches(&cell, &named), 0, "the seal precedes every detach");
+    let sealed = (named.generation.get() + 1) << 32;
+    assert_eq!(page_fence(&cell, 1), sealed);
+    assert_eq!(cell.shard(1).generation, named.generation);
+    kinds.extend(until(&mut cell, Replaced::Flipped));
+    let order = [
+        "decide", "create", "record", "attach", "name", "seal", "flip",
+    ];
+    assert_eq!(kinds, order);
+    assert!(detaches(&cell, &named) > 0);
+    let after = cell.shard(1);
+    let moved = (
+        after.generation.get(),
+        after.attempts,
+        after.standby,
+        after.spare,
+    );
+    assert_eq!(moved, (named.generation.get() + 1, 0, None, None));
+    assert_ne!(after.owner, named.owner);
+    let kept = receipt(&cell, 1).unwrap();
+    let read = (kept.phase, kept.held, kept.attempt, kept.cause);
+    let wanted = (Phase::Created(after.active), false, 1, exit_of(&named, 1));
+    assert_eq!(read, wanted);
+    assert_eq!(page_fence(&cell, 1), sealed);
+    assert_eq!(creates(&cell), made + 1);
+    assert_eq!(record_of(&cell, named.active).state, VolumeState::Retired);
+    for _ in 0..10 {
+        let (tick, _) = round(&mut cell);
+        assert!(!replaces(&tick, 1));
+        assert_eq!(tick.survey.plan().inflight, units);
+    }
+    assert_eq!((cell.shard(1), creates(&cell)), (after, made + 1));
+}
+
+fn idle(cell: &mut Cell, named: &ShardRecord) {
+    let made = creates(cell);
+    for _ in 0..40 {
+        let (tick, _) = round(cell);
+        assert!(!replaces(&tick, 1));
+        assert_eq!(row_of(&tick, 1), (ShardState::Initial, None));
+        assert_eq!(read(&tick, 1).page_zero, None, "a page read, exit closed");
+    }
+    let kept = receipt(cell, 1).unwrap();
+    assert_eq!(kept.request.generation, named.generation);
+    assert_eq!((cell.shard(1), creates(cell)), (*named, made));
+}
+
+#[test]
+fn the_exit_stays_closed_without_its_release_its_receipt_format_or_its_page_grant() {
+    {
+        let _open = open();
+        let (mut cell, named) = unfenced_zone(bounds());
+        idle(&mut cell, &named);
+    }
+    for marks in [false, true] {
+        let _granted = PageZeroGranted::set();
+        let _held = (!marks).then(WriterHeld::set);
+        let (mut cell, named) = unfenced_zone(released());
+        idle(&mut cell, &named);
+    }
+    let _raised = WriterHeld::caused();
+    let (mut cell, named) = unfenced_zone(released());
+    let fenced = page_fence(&cell, 1);
+    until(&mut cell, Replaced::Named);
+    let denied = ReconcileError::Store(StoreError::Refused(Refusal::Denied));
+    let alarm = Verdict::Alarm(Reason::Step(denied));
+    for _ in 0..40 {
+        let (_, outcomes) = round(&mut cell);
+        assert!(outcomes.iter().any(|outcome| outcome.verdict == alarm));
+    }
+    let record = cell.shard(1);
+    assert_eq!(record.generation, named.generation);
+    assert!(record.spare.is_some());
+    assert_eq!((detaches(&cell, &named), page_fence(&cell, 1)), (0, fenced));
+}
+
+#[test]
+fn a_silent_owner_is_a_wait_and_a_lost_owner_starts_the_exit() {
+    let _open = open();
+    let (mut cell, named) = replaced_zone(released());
+    cell.silent.push(named.owner.get());
+    let mut unknown = 0;
+    for _ in 0..12 {
+        let (tick, _) = round(&mut cell);
+        assert!(!replaces(&tick, 1));
+        unknown += tick.part.hosts.verdicts[verdict_at(HostEvidence::Unknown)];
+        assert_eq!(tick.part.hosts.verdicts[verdict_at(HostEvidence::Lost)], 0);
+    }
+    assert!(unknown > 0, "the silent owner reads unknown");
+    assert_eq!(
+        receipt(&cell, 1).unwrap().request.generation,
+        named.generation
+    );
+    cell.lose(named.owner.get());
+    until(&mut cell, Replaced::Created(Ok(())));
+    assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
+}
+
+#[test]
+fn a_host_lost_behind_a_fenced_generation_is_never_replaced() {
+    let _open = open();
+    for plant in [None, Some(Plant::ExitIgnoresFence)] {
+        let (mut cell, _) = replaced_zone(released());
+        first_acquisition(&cell, 1);
+        let named = cell.shard(1);
+        assert_eq!(named.attempts, 1);
+        cell.lose(named.owner.get());
+        let run = |cell: &mut Cell| (0..60).filter(|_| replaces(&round(cell).0, 1)).count();
+        let planned = match plant {
+            None => run(&mut cell),
+            Some(plant) => with_plant(plant, || run(&mut cell)),
+        };
+        let started = receipt(&cell, 1).unwrap().request.generation > named.generation;
+        let breaks = plant.is_some();
+        assert_eq!((planned > 0, started), (breaks, breaks), "{plant:?}");
+        assert_eq!(cell.shard(1).active, named.active);
+    }
+}
+
+#[test]
+fn a_new_shard_whose_first_owner_is_lost_stays_a_wait() {
+    let _open = open();
+    for plant in [None, Some(Plant::ExitIgnoresReplacement)] {
+        let mut cell = Cell::with(4, 1, true, released());
+        let first = host(4);
+        create_unstarted(&mut cell, 2, first);
+        let named = cell.shard(2);
+        cell.lose(first.get());
+        let run = |cell: &mut Cell| (0..40).filter(|_| replaces(&round(cell).0, 2)).count();
+        let planned = match plant {
+            None => run(&mut cell),
+            Some(plant) => with_plant(plant, || run(&mut cell)),
+        };
+        assert_eq!(planned > 0, plant.is_some(), "{plant:?}");
+        assert!(receipt(&cell, 2).is_none());
+        assert_eq!((cell.shard(2), creates(&cell)), (named, 0));
+    }
+}
+
+#[test]
+fn a_lost_volume_is_replaced_on_the_first_flip_s_road_with_no_seal() {
+    let _open = open();
+    for plant in [None, Some(Plant::SealsEveryFlip)] {
+        let mut cell = Cell::with(HOSTS, 2, true, released());
+        cell.run_until(80, Cell::designated);
+        let first = cell.shard(1);
+        let fenced = page_fence(&cell, 1);
+        cell.fixture.world.volume(volume(1), error());
+        let run = |cell: &mut Cell| {
+            let mut kinds = Vec::new();
+            for _ in 0..FLIP_TICKS {
+                let made = effects(&round(cell).1);
+                kinds.extend(made.iter().map(|&effect| kind(effect)));
+            }
+            kinds
+        };
+        let kinds = match plant {
+            None => run(&mut cell),
+            Some(plant) => with_plant(plant, || run(&mut cell)),
+        };
+        let flipped = cell.shard(1).generation > first.generation;
+        assert_eq!(flipped, plant.is_none(), "{plant:?}");
+        assert_eq!(page_fence(&cell, 1), fenced);
+        if plant.is_none() {
+            let road = ["decide", "create", "record", "attach", "name", "flip"];
+            assert_eq!(kinds, road);
+            assert_eq!(receipt(&cell, 1).unwrap().cause, Cause::Loss);
+        }
+    }
+}
+
+#[test]
+fn a_second_exit_in_a_row_starts_held_and_pages_until_an_operator_releases_it() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Flipped);
+    let second = cell.shard(1);
+    assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
+    cell.lose(second.owner.get());
+    let made = creates(&cell);
+    let mut parts = Vec::new();
+    let mut rows = Vec::new();
+    for _ in 0..40 {
+        let (tick, _) = round(&mut cell);
+        rows.push(row_of(&tick, 1));
+        parts.push(tick.part);
+    }
+    let held = receipt(&cell, 1).unwrap();
+    let read = (held.phase, held.held, held.released, held.cause);
+    assert_eq!(read, (Phase::Open, true, false, exit_of(&second, 2)));
+    assert_eq!(held.request.generation.get(), second.generation.get() + 1);
+    assert_eq!((cell.shard(1), creates(&cell)), (second, made));
+    let holding = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+    assert_eq!(rows.last(), Some(&holding));
+    assert_eq!(fired_on_parts("replacement-held", &parts), 1);
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), held.request);
+    assert!(released.unwrap().value().released);
+    until(&mut cell, Replaced::Flipped);
+    let third = cell.shard(1);
+    assert_eq!(third.generation.get(), second.generation.get() + 1);
+    assert_eq!(creates(&cell), made + 1);
+    assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&second, 2));
+}
+
+fn pending(cell: &Cell, number: u32) -> Option<Receipt> {
+    let record = cell.shard(number);
+    receipt(cell, number).filter(|kept| kept.request.generation > record.generation)
+}
+
+#[test]
+fn one_lost_host_named_for_two_unfenced_shards_is_replaced_for_each_in_turn() {
+    let _open = open();
+    let mut cell = Cell::with(4, 5, true, released());
+    cell.run_until(200, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 5)];
+    assert_eq!(named[0].owner, named[1].owner);
+    cell.lose(named[0].owner.get());
+    let made = creates(&cell);
+    let flipped = |cell: &Cell| {
+        let after = [cell.shard(1), cell.shard(5)];
+        (after.iter().zip(&named)).all(|(after, named)| after.generation > named.generation)
+    };
+    for _ in 0..2 * FLIP_TICKS {
+        round(&mut cell);
+        let open = [pending(&cell, 1), pending(&cell, 5)];
+        let started = open.iter().flatten();
+        assert!(started.clone().all(|kept| !kept.held));
+        let units = started.filter(|kept| kept.phase != Phase::Open).count();
+        assert!(units <= 1, "one replacement unit in the zone");
+        if flipped(&cell) {
+            break;
+        }
+    }
+    assert!(flipped(&cell));
+    assert_eq!(creates(&cell), made + 2);
+    for (number, named) in [1, 5].into_iter().zip(&named) {
+        assert_eq!(receipt(&cell, number).unwrap().cause, exit_of(named, 1));
+        assert_eq!(record_of(&cell, named.active).state, VolumeState::Retired);
+    }
+}
+
+#[test]
+fn two_owners_lost_on_one_tick_hold_each_other_s_exit() {
+    let _open = open();
+    let mut cell = Cell::with(HOSTS, 2, true, released());
+    cell.run_until(80, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 2)];
+    assert_ne!(named[0].owner, named[1].owner);
+    let made = creates(&cell);
+    for owner in named {
+        cell.lose(owner.owner.get());
+    }
+    for _ in 0..60 {
+        round(&mut cell);
+    }
+    for (number, named) in [1, 2].into_iter().zip(&named) {
+        let held = pending(&cell, number).expect("a held start");
+        assert_eq!((held.phase, held.held), (Phase::Open, true));
+        assert_eq!(held.cause, exit_of(named, 1));
+        assert_eq!(cell.shard(number), *named);
+    }
+    assert_eq!(creates(&cell), made);
+}
+
+#[test]
+fn a_host_that_returns_behind_the_seal_changes_nothing_of_the_flip() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Sealed);
+    returns(&mut cell, named.owner.get());
+    let mut live = 0;
+    for _ in 0..FLIP_TICKS {
+        let (tick, _) = round(&mut cell);
+        let lost = tick.part.hosts.verdicts[verdict_at(HostEvidence::Lost)];
+        live += usize::from(lost == 0);
+        if cell.shard(1).generation > named.generation {
+            break;
+        }
+    }
+    assert!(live > 0, "the owner read live ahead of the flip");
+    let after = cell.shard(1);
+    assert_eq!(after.generation.get(), named.generation.get() + 1);
+    assert_eq!(
+        receipt(&cell, 1).unwrap().phase,
+        Phase::Created(after.active)
+    );
+}
+
+#[test]
+fn a_fence_of_the_generation_ahead_of_the_seal_ends_the_exit_and_withdraws_the_spare() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    let fenced = page_fence(&cell, 1);
+    assert_eq!(fenced, (named.generation.get() << 32) | 2);
+    let kinds = until(&mut cell, Replaced::Abandoned);
+    assert!(!kinds.contains(&"seal"));
+    let made = creates(&cell);
+    for _ in 0..30 {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+    }
+    let record = cell.shard(1);
+    assert_eq!((record.generation, record.spare), (named.generation, None));
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    let kept = receipt(&cell, 1).unwrap();
+    let read = (kept.attempt, kept.phase, kept.held, kept.cause);
+    assert_eq!(read, (2, Phase::Open, false, Cause::Loss));
+    let untouched = (
+        creates(&cell),
+        detaches(&cell, &named),
+        page_fence(&cell, 1),
+    );
+    assert_eq!(untouched, (made, 0, fenced));
+}
+
+#[test]
+fn an_exit_whose_owner_returns_unfenced_waits_and_pages_past_the_loss_stage_s_bound() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let from_us = cell.now_us;
+    until(&mut cell, Replaced::Named);
+    returns(&mut cell, named.owner.get());
+    let (fenced, bound_us) = (page_fence(&cell, 1), cell.bounds.fence_us());
+    let mut paged = None;
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+        let alarm = Verdict::Alarm(Reason::Fence);
+        if outcomes.iter().any(|outcome| outcome.verdict == alarm) {
+            paged.get_or_insert(cell.now_us - from_us);
+        }
+    }
+    let record = cell.shard(1);
+    assert_eq!(record.generation, named.generation);
+    assert!(record.spare.is_some());
+    assert_eq!((detaches(&cell, &named), page_fence(&cell, 1)), (0, fenced));
+    let paged = paged.expect("an alarm past the stage's bound");
+    let late_us = bound_us + 2 * cell.bounds.config().tick_us;
+    assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
+}
+
+#[test]
+fn a_seal_the_store_denies_pages_past_the_loss_stage_s_bound() {
+    let _raised = WriterHeld::caused();
+    let (mut cell, named) = unfenced_zone(released());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let from_us = cell.now_us;
+    until(&mut cell, Replaced::Named);
+    let (fenced, bound_us) = (page_fence(&cell, 1), cell.bounds.fence_us());
+    let denied = ReconcileError::Store(StoreError::Refused(Refusal::Denied));
+    let (mut refused, mut paged) = (0, None);
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+        let step = Verdict::Alarm(Reason::Step(denied));
+        refused += usize::from(outcomes.iter().any(|outcome| outcome.verdict == step));
+        let alarm = Verdict::Alarm(Reason::Fence);
+        if outcomes.iter().any(|outcome| outcome.verdict == alarm) {
+            paged.get_or_insert(cell.now_us - from_us);
+        }
+    }
+    assert!(refused > 0, "the denial ahead of the bound");
+    assert_eq!((detaches(&cell, &named), page_fence(&cell, 1)), (0, fenced));
+    let paged = paged.expect("an alarm past the stage's bound");
+    let late_us = bound_us + 2 * cell.bounds.config().tick_us;
+    assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
+}
+
+fn page_writes(cell: &Cell, number: u32) -> usize {
+    let key = Key::Page(shard(number), 0);
+    cell.store().0.borrow().versions(&key).len()
+}
+
+fn rejected(cell: &mut Cell) {
+    for _ in 0..20 {
+        let (_, outcomes) = round(cell);
+        let made = |outcome: &Outcome| outcome.replaced == Some(Replaced::Rejected);
+        if outcomes.iter().any(made) {
+            return;
+        }
+    }
+    panic!("no rejection within 20 ticks");
+}
+
+#[test]
+fn a_volume_loss_behind_the_exit_s_start_keeps_the_seal_ahead_of_every_detach() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    cell.fixture.world.volume(named.active, error());
+    let mut sealed = false;
+    for _ in 0..FLIP_TICKS {
+        let (tick, outcomes) = round(&mut cell);
+        if effects(&outcomes).contains(&Replaced::Sealed) {
+            let judged = read(&tick, 1).judgement;
+            assert_eq!(
+                (judged.health, judged.confirmed),
+                (Some(Health::Lost), true)
+            );
+            sealed = true;
+        }
+        assert!(sealed || detaches(&cell, &named) == 0, "{outcomes:?}");
+        if cell.shard(1).generation > named.generation {
+            break;
+        }
+    }
+    assert!(sealed);
+    let next = named.generation.get() + 1;
+    assert_eq!(cell.shard(1).generation.get(), next);
+    assert_eq!(page_fence(&cell, 1), next << 32);
+}
+
+#[test]
+fn a_spare_rejected_ahead_of_the_seal_takes_page_0_past_the_version_a_seal_read() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    let before = (page_fence(&cell, 1), page_writes(&cell, 1));
+    cell.fixture.world.attach(spare, foreign_instance());
+    rejected(&mut cell);
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    assert_eq!(
+        (page_fence(&cell, 1), page_writes(&cell, 1)),
+        (before.0, before.1 + 1)
+    );
+    let made = creates(&cell);
+    for _ in 0..20 {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), [], "{outcomes:?}");
+    }
+    let waits = (
+        cell.shard(1).generation,
+        page_fence(&cell, 1),
+        creates(&cell),
+    );
+    assert_eq!(waits, (named.generation, before.0, made));
+    assert_eq!(detaches(&cell, &named), 0);
+}
+
+#[test]
+fn a_spare_rejected_behind_the_seal_gives_way_to_the_next_attempt_s_and_the_flip_stands() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Sealed);
+    let spare = cell.shard(1).spare.unwrap().0;
+    let made = creates(&cell);
+    cell.fixture.world.attach(spare, foreign_instance());
+    rejected(&mut cell);
+    cell.run_until(2 * FLIP_TICKS, |cell| {
+        cell.shard(1).generation > named.generation
+    });
+    let after = cell.shard(1);
+    assert_eq!(after.generation.get(), named.generation.get() + 1);
+    assert_ne!(after.active, spare);
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    assert_eq!(creates(&cell), made + 1);
+    let kept = receipt(&cell, 1).unwrap();
+    let read = (kept.attempt, kept.phase, kept.cause);
+    assert_eq!(read, (2, Phase::Created(after.active), exit_of(&named, 1)));
+}
+
+#[test]
+fn spares_rejected_behind_one_seal_stop_at_the_attempts_bound_and_wait_for_a_person() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Sealed);
+    let max = cell.bounds.config().create_attempts_max;
+    let made = creates(&cell);
+    for attempt in 1..=max {
+        cell.run_until(FLIP_TICKS, |cell| {
+            let kept = receipt(cell, 1).unwrap();
+            kept.attempt == attempt && kept.phase.volume().is_some()
+        });
+        let spare = receipt(&cell, 1).unwrap().phase.volume().unwrap();
+        cell.fixture.world.attach(spare, foreign_instance());
+        rejected(&mut cell);
+        assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    }
+    let mut alarms = 0;
+    for _ in 0..40 {
+        let (_, outcomes) = round(&mut cell);
+        let raised = |outcome: &&Outcome| outcome.verdict == Verdict::Alarm(Reason::Attempts);
+        alarms += outcomes.iter().filter(raised).count();
+    }
+    let kept = receipt(&cell, 1).unwrap();
+    assert_eq!((kept.attempt, kept.phase), (max + 1, Phase::Open));
+    assert_eq!(creates(&cell), made + max as usize - 1);
+    assert!(alarms > 0);
+    let sealed = (named.generation.get() + 1) << 32;
+    let stands = (cell.shard(1).generation, page_fence(&cell, 1));
+    assert_eq!(stands, (named.generation, sealed));
+}
+
+#[test]
+fn a_sealed_exit_takes_no_hold_when_its_volume_reads_lost_beside_an_impaired_one() {
+    for respared in [false, true] {
+        let _open = open();
+        let (mut cell, named) = unfenced_zone(released());
+        until(&mut cell, Replaced::Sealed);
+        if respared {
+            let spare = cell.shard(1).spare.unwrap().0;
+            cell.fixture.world.attach(spare, foreign_instance());
+            rejected(&mut cell);
+        }
+        let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+        cell.fixture.world.volume(volume(2), impaired);
+        cell.fixture.world.volume(named.active, error());
+        let mut confirmed = false;
+        for _ in 0..2 * FLIP_TICKS {
+            let (tick, _) = round(&mut cell);
+            let judged = read(&tick, 1).judgement;
+            confirmed |= judged.confirmed && judged.others > 0;
+            let held = receipt(&cell, 1).unwrap().held;
+            assert!(!held, "a hold behind the seal, respared {respared}");
+            if cell.shard(1).generation > named.generation {
+                break;
+            }
+        }
+        assert!(confirmed, "the survey read the loss beside another");
+        let next = named.generation.get() + 1;
+        assert_eq!(cell.shard(1).generation.get(), next, "{respared}");
+    }
+}
+
+#[test]
+fn a_move_that_holds_the_spare_s_host_holds_the_seal_until_it_ends() {
+    use crate::failover::rollout::Bounds;
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let fence = page_fence(&cell, 1);
+    cell.bounds = cell.bounds.clone().served();
+    cell.restart();
+    for tick in 0..12 {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), [], "tick {tick}: {outcomes:?}");
+        assert_eq!(page_fence(&cell, 1), fence, "tick {tick}");
+    }
+    assert_eq!(detaches(&cell, &named), 0);
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    let opened = (cell.zone).open_deploy(&gate, bounds, deadline, 100, Predecessor::Read);
+    assert_eq!(opened, Ok(()));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let kinds = until(&mut cell, Replaced::Flipped);
+    assert!(kinds.contains(&"seal"), "{kinds:?}");
+    assert_eq!(cell.shard(1).generation.get(), named.generation.get() + 1);
+}
+
+#[test]
+fn a_volume_loss_behind_an_ended_exit_is_held_on_its_own_evidence() {
+    let _open = open();
+    let (mut cell, named) = replaced_zone(released());
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(volume(2), impaired);
+    cell.lose(named.owner.get());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let held = pending(&cell, 1).unwrap();
+    assert_eq!((held.held, held.cause), (true, exit_of(&named, 1)));
+    cell.fixture.world.volume(volume(2), in_use());
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), held.request);
+    assert!(released.unwrap().value().released);
+    until(&mut cell, Replaced::Named);
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    until(&mut cell, Replaced::Abandoned);
+    let ended = receipt(&cell, 1).unwrap();
+    let read = (ended.attempt, ended.phase, ended.held, ended.released);
+    assert_eq!(
+        (read, ended.cause),
+        ((2, Phase::Open, false, false), Cause::Loss)
+    );
+    let made = creates(&cell);
+    cell.fixture.world.volume(volume(2), impaired);
+    cell.fixture.world.volume(named.active, error());
+    for _ in 0..40 {
+        round(&mut cell);
+    }
+    let latched = receipt(&cell, 1).unwrap();
+    let read = (latched.attempt, latched.phase, latched.held, latched.cause);
+    assert_eq!(read, (2, Phase::Open, true, Cause::Loss));
+    assert_eq!(
+        (creates(&cell), cell.shard(1).generation),
+        (made, named.generation)
+    );
+}
+
+#[test]
+fn a_shard_behind_an_exit_that_its_owner_s_fence_ended_gets_its_standby_s_enrollment() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    until(&mut cell, Replaced::Abandoned);
+    let ended = receipt(&cell, 1).unwrap();
+    let left = (ended.attempt, ended.phase, ended.held, ended.cause);
+    assert_eq!(left, (2, Phase::Open, false, Cause::Loss));
+    let made = creates(&cell);
+    let (mut reserved, mut records) = (0, 0);
+    for _ in 0..40 {
+        let (_, outcomes) = round(&mut cell);
+        for outcome in &outcomes {
+            match outcome.step {
+                Step::Reserve { shard: at, .. } if at == shard(1) => {
+                    reserved += usize::from(outcome.verdict == Verdict::Advance);
+                }
+                Step::RecordAttach { shard: at, .. } if at == shard(1) => records += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(reserved, 1, "one reservation of the shard's standby");
+    assert!(records > 0, "the standby's attach record is planned");
+    let record = cell.shard(1);
+    let kept = (record.generation, record.owner, record.spare);
+    assert_eq!(kept, (named.generation, named.owner, None));
+    assert_eq!(receipt(&cell, 1).unwrap(), ended);
+    assert_eq!(creates(&cell), made);
+}
+
+fn read(tick: &Tick, number: u32) -> &ShardRecords {
+    let zone = tick.survey.observation().zone.as_ref().unwrap();
+    let view = zone.shards.iter().find(|view| view.shard == shard(number));
+    view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
+}
+
+#[test]
+fn two_owners_lost_beside_an_unread_shard_start_no_unheld_exit_and_start_held_once_it_reads() {
+    let _open = open();
+    let mut cell = Cell::with(HOSTS, 2, true, released());
+    cell.run_until(80, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 2)];
+    assert_ne!(named[0].owner, named[1].owner);
+    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
+    for owner in named {
+        cell.lose(owner.owner.get());
+    }
+    let mut lost = false;
+    for _ in 0..40 {
+        let (tick, _) = round(&mut cell);
+        lost |= read(&tick, 1).page_zero == Some(Ok(PageZero::Unfenced));
+        assert!(
+            pending(&cell, 1).is_none(),
+            "a start beside an unread shard"
+        );
+    }
+    assert!(lost, "the survey read the first shard's owner lost");
+    cell.faults.borrow_mut().unread = None;
+    for _ in 0..60 {
+        round(&mut cell);
+    }
+    for (number, named) in [1, 2].into_iter().zip(&named) {
+        let held = pending(&cell, number).expect("a held start");
+        assert_eq!((held.phase, held.held), (Phase::Open, true));
+        assert_eq!(held.cause, exit_of(named, 1));
+    }
+}
+
+#[test]
+fn an_impaired_volume_that_no_shard_names_holds_the_exit_s_start() {
+    let _open = open();
+    let (mut cell, named) = replaced_zone(released());
+    let orphan = VolumeId::new("vol-0e").unwrap();
+    reconciler(cell.store())
+        .provision(
+            shard(2),
+            orphan,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(orphan, impaired);
+    let made = creates(&cell);
+    for _ in 0..6 {
+        let (tick, _) = round(&mut cell);
+        assert_eq!(read(&tick, 1).page_zero, None, "a page read, owner live");
+    }
+    cell.lose(named.owner.get());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let started = pending(&cell, 1).unwrap();
+    let state = (started.phase, started.held, started.cause);
+    assert_eq!(state, (Phase::Open, true, exit_of(&named, 1)));
+    for _ in 0..20 {
+        let (tick, _) = round(&mut cell);
+        assert_eq!(read(&tick, 1).page_zero, None, "a page read, receipt held");
+    }
+    assert_eq!(creates(&cell), made);
+}
+
+#[test]
+fn a_failed_read_of_page_0_keeps_the_shard_s_records_and_another_shard_s_loss_confirmed() {
+    let _open = open();
+    let (mut cell, named) = replaced_zone(released());
+    let second = cell.shard(2);
+    cell.lose(named.owner.get());
+    cell.faults.borrow_mut().unread = Some(Key::Page(shard(1), 0));
+    cell.fixture.world.volume(second.active, error());
+    let mut failed = 0;
+    for _ in 0..FLIP_TICKS {
+        let (tick, _) = round(&mut cell);
+        if read(&tick, 1).page_zero == Some(Err(StoreError::Unavailable)) {
+            failed += 1;
+            assert!(!tick.survey.observation().complete.store);
+        }
+        assert!(pending(&cell, 1).is_none(), "a start with no page reading");
+        if cell.shard(2).generation > second.generation {
+            break;
+        }
+    }
+    assert!(failed > 0, "the survey asked for page 0");
+    let replaced = cell.shard(2).generation.get();
+    assert_eq!(replaced, second.generation.get() + 1);
+    cell.faults.borrow_mut().unread = None;
+    cell.run_until(2 * FLIP_TICKS, |cell| {
+        cell.shard(1).generation > named.generation
+    });
+    assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
+}
+
+#[test]
+fn a_loop_restarted_behind_the_spare_s_retirement_ends_the_fenced_out_exit() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    let fenced = page_fence(&cell, 1);
+    let target = Target::of(&cell.shard(1));
+    let request = Retirement::new(shard(1), spare, Role::Spare, target, Trigger::VolumeState);
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    other.retire_spare(shard(1), &request.unwrap()).unwrap();
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    let standing = receipt(&cell, 1).unwrap();
+    assert_eq!(standing.phase, Phase::Created(spare));
+    cell.restart();
+    assert!(cell.zone.owed.is_empty());
+    until(&mut cell, Replaced::Abandoned);
+    let ended = receipt(&cell, 1).unwrap();
+    let read = (ended.attempt, ended.phase, ended.held, ended.cause);
+    assert_eq!(read, (2, Phase::Open, false, Cause::Loss));
+    let record = cell.shard(1);
+    let kept = (record.generation, record.active, page_fence(&cell, 1));
+    assert_eq!(kept, (named.generation, named.active, fenced));
+    assert_eq!(detaches(&cell, &named), 0);
+}
+
+#[test]
+fn a_sealed_exit_flips_behind_a_withdrawn_release_and_behind_a_lowered_writer_s_limit() {
+    for lowered in [false, true] {
+        let (raised, _granted) = open();
+        let (mut cell, named) = unfenced_zone(released());
+        until(&mut cell, Replaced::Sealed);
+        let sealed = (page_fence(&cell, 1), page_writes(&cell, 1));
+        match lowered {
+            true => drop(raised),
+            false => {
+                cell.bounds = config_of(8).validate().unwrap();
+                cell.restart();
+            }
+        }
+        assert!(cell.bounds.unfenced_exit().is_none(), "lowered {lowered}");
+        cell.run_until(FLIP_TICKS, |cell| {
+            cell.shard(1).generation > named.generation
+        });
+        let next = named.generation.get() + 1;
+        assert_eq!(cell.shard(1).generation.get(), next, "lowered {lowered}");
+        assert_eq!((page_fence(&cell, 1), page_writes(&cell, 1)), sealed);
+        assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
+    }
+}
+
+#[test]
+fn an_open_exit_whose_owner_returns_ahead_of_the_create_pages_at_the_loss_stage_s_bound() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let (from_us, made) = (cell.now_us, creates(&cell));
+    returns(&mut cell, named.owner.get());
+    let bound_us = cell.bounds.fence_us();
+    let mut paged = None;
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+        let alarm = Verdict::Alarm(Reason::Fence);
+        if outcomes.iter().any(|outcome| outcome.verdict == alarm) {
+            paged.get_or_insert(cell.now_us - from_us);
+        }
+    }
+    let kept = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (kept.phase, kept.held, creates(&cell)),
+        (Phase::Open, false, made)
+    );
+    let paged = paged.expect("an alarm past the stage's bound");
+    let late_us = bound_us + 2 * cell.bounds.config().tick_us;
+    assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
+}
+
+fn zone_of(tick: &Tick) -> &crate::failover::zone_loop::observe::ZoneView {
+    tick.survey.observation().zone.as_ref().unwrap()
+}
+
+fn replace_step(tick: &Tick, number: u32) -> Option<Step> {
+    let steps = &tick.survey.plan().steps;
+    let of = |step: &&Step| matches!(step, Step::Replace { shard, .. } if shard.get() == number);
+    steps.iter().find(of).copied()
+}
+
+#[test]
+fn a_held_start_of_an_exit_runs_on_a_tick_whose_budgets_are_spent() {
+    let _open = open();
+    let mut cell = Cell::with(HOSTS, 2, true, released());
+    cell.run_until(80, Cell::designated);
+    let named = [replace(&mut cell, 1), replace(&mut cell, 2)];
+    for owner in named {
+        cell.lose(owner.owner.get());
+    }
+    let mut free = None;
+    for _ in 0..60 {
+        let (tick, _) = round(&mut cell);
+        let due = read(&tick, 1).page_zero == Some(Ok(PageZero::Unfenced));
+        if due && read(&tick, 1).receipt == Some(receipt(&cell, 1).unwrap()) {
+            continue;
+        }
+        if due {
+            free = Some(cell.zone.free(zone_of(&tick), shard(1)));
+            break;
+        }
+    }
+    assert_eq!(free, Some(true), "the survey that plans the held start");
+    let held = pending(&cell, 1).expect("a held start");
+    assert_eq!((held.phase, held.held), (Phase::Open, true));
+}
+
+#[test]
+fn an_exit_keeps_a_call_for_its_create_its_attach_and_its_detach_behind_the_seal() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    let mut kept = Vec::new();
+    for _ in 0..FLIP_TICKS {
+        let (tick, _) = round(&mut cell);
+        if let Some(step) = replace_step(&tick, 1) {
+            let records = read(&tick, 1);
+            let phase = records.receipt.as_ref().map(|kept| kept.phase);
+            let spare = records.record.spare.is_some();
+            let calls = cell.zone.calls(zone_of(&tick), &step, &cell.fixture.world);
+            kept.push((phase, spare, records.page(), calls));
+        }
+        if cell.shard(1).generation > named.generation {
+            break;
+        }
+    }
+    let at = |open: bool, spare: bool, page: PageZero| {
+        let of = |row: &&(Option<Phase>, bool, Option<PageZero>, bool)| {
+            let phase = row.0.is_some_and(|phase| (phase == Phase::Open) == open);
+            phase && row.1 == spare && row.2 == Some(page)
+        };
+        let rows: Vec<bool> = kept.iter().filter(of).map(|row| row.3).collect();
+        assert!(!rows.is_empty(), "{open} {spare} {page:?}: {kept:?}");
+        rows
+    };
+    assert_eq!(at(true, false, PageZero::Unfenced), [true], "the create");
+    assert!(
+        at(false, false, PageZero::Unfenced).contains(&true),
+        "the attach"
+    );
+    assert!(
+        !at(false, true, PageZero::Unfenced).contains(&true),
+        "the seal"
+    );
+    assert!(
+        at(false, true, PageZero::Sealed).contains(&true),
+        "the detach"
+    );
+}
+
+#[test]
+fn an_exit_s_attach_its_naming_and_its_flip_designate_and_its_seal_does_not() {
+    for unlisted in [false, true] {
+        let _open = open();
+        let (mut cell, named) = unfenced_zone(released());
+        let mut seen = Vec::new();
+        for _ in 0..FLIP_TICKS {
+            let (tick, outcomes) = round(&mut cell);
+            let designates = cell.zone.designates(&tick.survey);
+            for effect in effects(&outcomes) {
+                seen.push((kind(effect), designates));
+                if unlisted && effect == Replaced::Named {
+                    let owner = instance(named.owner.get());
+                    cell.fixture.world.detach(named.active, owner);
+                }
+            }
+            if cell.shard(1).generation > named.generation {
+                break;
+            }
+        }
+        let of = |wanted: &str| {
+            let found = seen.iter().find(|(kind, _)| *kind == wanted);
+            found.unwrap_or_else(|| panic!("no {wanted}: {seen:?}")).1
+        };
+        assert_eq!(
+            (of("attach"), of("name"), of("seal"), of("flip")),
+            (true, true, false, true),
+            "unlisted {unlisted}: {seen:?}"
+        );
+    }
+}
+
+/// LOST-VOLUME-LAYOUT and ADMIT-BEFORE-RECEIPT on the unfenced exit: a directory that states another layout than
+/// the active volume's record, and a provider that refuses the record's layout, each stop the exit ahead of its
+/// receipt. Once the cause is put right the receipt holds the record's layout. An exit that takes the directory's
+/// layout and passes neither stop writes its receipt at each stop.
+#[test]
+fn an_exit_at_a_layout_stop_writes_no_receipt_and_takes_the_record_s_layout_behind_it() {
+    let _open = open();
+    for refusing in [false, true] {
+        let (mut cell, named) = replaced_zone(released());
+        let held = record_of(&cell, named.active).layout;
+        if refusing {
+            cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout.units = 2 * held.units;
+        }
+        cell.lose(named.owner.get());
+        let made = creates(&cell);
+        let mut stopped = 0;
+        for _ in 0..30 {
+            let (_, outcomes) = round(&mut cell);
+            let layout = |outcome: &&Outcome| {
+                let refused = |reason| matches!(reason, Reason::Step(ReconcileError::Layout(_)));
+                matches!(outcome.verdict, Verdict::Alarm(reason) if refused(reason))
+            };
+            stopped += outcomes.iter().filter(layout).count();
+            assert!(pending(&cell, 1).is_none(), "refusing {refusing}");
+        }
+        assert!(
+            stopped > 0,
+            "refusing {refusing}: the exit reached its stop"
+        );
+        assert_eq!(creates(&cell), made, "refusing {refusing}");
+        if refusing {
+            cell.fixture.world.provider.volume_units = None;
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout = held;
+        }
+        until(&mut cell, Replaced::Created(Ok(())));
+        let kept = pending(&cell, 1).expect("the exit's receipt");
+        assert_eq!(kept.layout, held, "refusing {refusing}");
+    }
+}

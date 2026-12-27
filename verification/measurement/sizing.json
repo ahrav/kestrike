@@ -29,7 +29,7 @@
   "max_slots": {"kind": "structural", "unit": "slots", "path": "crates/kestrike/src/failover/standbys.rs", "symbol": "pub const MAX_SLOTS", "value": 4096},
   "min_slots": {"kind": "structural", "unit": "slots", "path": "crates/kestrike/src/failover/records.rs", "symbol": "pub const MIN_SLOTS", "value": 3},
   "first_slot_unit": {"kind": "structural", "unit": "units", "persisted": true, "path": "crates/kestrike/src/failover/records.rs", "symbol": "pub const FIRST_SLOT_UNIT", "value": 9},
-  "lsn_limit": {"kind": "structural", "unit": "lsn", "persisted": true, "path": "crates/kestrike/src/storage/recovery/durable.rs", "symbol": "pub const LSN_LIMIT", "value": 4294967294},
+  "lsn_limit": {"kind": "structural", "unit": "lsn", "persisted": true, "path": "crates/kestrike/src/storage/recovery/durable.rs", "symbol": "pub const LSN_LIMIT", "value": 281474976710654},
   "e_max": {"kind": "envelope", "unit": "extents"},
   "n_max": {"kind": "envelope", "unit": "objects"},
   "volume_size_bytes": {"kind": "envelope", "unit": "bytes"},

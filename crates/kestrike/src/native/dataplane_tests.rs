@@ -15,16 +15,22 @@ use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
 use super::env::PciAddress;
 use super::pci::Command;
-use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files};
+use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files, set_pending};
 use crate::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
+/// The boot ID of the fixtures' host and of the inventory [`mappings`] makes, in the kernel's form of one, so a start over them lays a mark of the boot that a later boot can tell stale.
+pub(super) const BOOT: &str = "3d9a51c4-7e02-4b68-9f1d-c05e8a2b6f47";
+
+/// The well-formed ID of another boot than [`BOOT`].
+pub(super) const OTHER_BOOT: &str = "9c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+
 pub(super) fn mappings(volume: bool) -> Mappings {
     Mappings {
         instance: "i-0123456789abcdef0".into(),
-        boot: "boot".into(),
+        boot: BOOT.into(),
         wc: WcManifest {
             kernel: "6.1.0-wc".into(),
             config_sha256: "aa".into(),
@@ -118,12 +124,17 @@ fn the_environment_allows_exactly_the_recorded_devices() {
     assert_eq!(allowed_devices(&mappings(false)), [eni]);
 }
 
-/// The stop of a start that attached no port tries every function and is proven only where every clear reads back. Behind a function whose command register reads all zeroes, so that its clear is refused, and behind one that did not open, the last function's bus mastering is cleared, and the stop is unproven: a stop that ended at its first refusal would leave that function enabled. A refusal behind a clear leaves the stop unproven too, so no one function's outcome stands for the others'. Over two functions that both clear, the stop is proven and both read clear.
+/// The stop of a start that attached no port tries every function and is proven only where every clear reads back with no request left pending. Behind a function whose command register reads all zeroes, so that its clear is refused, and behind one that did not open, the last function's bus mastering is cleared, and the stop is unproven: a stop that ended at its first refusal would leave that function enabled. A refusal behind a clear leaves the stop unproven too, so no one function's outcome stands for the others'. Over two functions that both clear, the stop is proven and both read clear. Behind a function whose clear reads back and whose Transactions Pending stays set, the stop is unproven and the function behind it is cleared all the same.
 #[test]
 fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_clear_reads_back() {
-    let (dead, behind) = (Dir::new(0, None), Dir::new(LIVE, None));
-    // Each function of this case is one the start is shown to control, so each is cleared.
-    let held = |dir: &Dir| Command::file_backed(&dir.0).map(|command| (command, true));
+    let (dead, behind) = (Dir::new(0, None), Dir::new(LIVE, Some(false)));
+    // Each function of this case is one the start is shown to control, so each is cleared. A wait's pauses run on this thread and take no time.
+    let held = |dir: &Dir| {
+        Command::file_backed(&dir.0).map(|command| {
+            command.pause_with(|| {});
+            (command, true)
+        })
+    };
     let unopened = Err(io::ErrorKind::NotFound.into());
     let tried = [held(&dead), unopened, held(&behind)];
     assert_eq!(stop_functions(tried), Err(Unproven));
@@ -132,18 +143,31 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
         QUIET,
         "the function behind two refusals is stopped"
     );
-    let (ahead, refusing) = (Dir::new(LIVE, None), Dir::new(0, None));
+    let (ahead, refusing) = (Dir::new(LIVE, Some(false)), Dir::new(0, None));
     let tried = [&ahead, &refusing].map(held);
     assert_eq!(
         stop_functions(tried),
         Err(Unproven),
         "a refusal behind a clear"
     );
-    let both = [Dir::new(LIVE, None), Dir::new(LIVE, None)];
+    let both = [Dir::new(LIVE, Some(false)), Dir::new(LIVE, Some(false))];
     let opened = both.each_ref().map(held);
     assert_eq!(stop_functions(opened), Ok(()));
     let commands = both.each_ref().map(Dir::command);
     assert_eq!(commands, [QUIET; 2]);
+    let waiting = [Dir::new(LIVE, Some(false)), Dir::new(LIVE, Some(false))];
+    set_pending(&waiting[0].0, true);
+    let opened = waiting.each_ref().map(held);
+    assert_eq!(
+        stop_functions(opened),
+        Err(Unproven),
+        "a request that stays pending"
+    );
+    let commands = waiting.each_ref().map(Dir::command);
+    assert_eq!(
+        commands, [QUIET; 2],
+        "the function behind one that stays pending is stopped"
+    );
 }
 
 /// The judged open of the command register, for the rows that show its refusal of a scratch host's ordinary files. It hands that refusal on. Where the open succeeds it drops the handle and fails the case, so the stop writes through nothing the judged open gave.
@@ -154,7 +178,7 @@ fn judged(host: &Host, bdf: &str) -> io::Result<Command> {
 
 /// Sets the command register of the scratch host's function at `bdf` as a probe leaves it, with bus mastering on.
 fn enable(host: &Host, bdf: &str) {
-    function_files(&host.pci(bdf), LIVE, None);
+    function_files(&host.pci(bdf), LIVE, Some(false));
 }
 
 /// The opener of a row whose function the stop does not open: it fails the case where the stop calls it.
@@ -236,7 +260,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         let scratch = Scratch::new("");
         let host = scratch.host();
         std::fs::create_dir_all(host.pci(&controller)).unwrap();
-        function_files(&host.pci(&controller), starts, None);
+        function_files(&host.pci(&controller), starts, Some(false));
         bound(host, &controller, VFIO);
         bound(host, BDF, VFIO);
         let port = |bdf: &str| {
@@ -595,16 +619,21 @@ pub(super) const COVERS: [(&str, &str); 2] = [
     ),
 ];
 
-/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
+/// Two whole records under one mount ID, each at a place beside both ID files and attached to the root mount of [`MOUNTS`] and of the plain table. Behind either table every record parses, and the table's check, which lists each mount ID once, rejects the table.
+pub(super) const SHARED_ID: &str =
+    "23 20 0:23 / /mnt rw - tmpfs tmpfs rw\n23 20 0:24 / /srv rw - tmpfs tmpfs rw\n";
+
+/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and [`BOOT`], in a directory of the test user's own under the crate's checked scratch base.
 pub(super) fn host() -> (Host, std::path::PathBuf) {
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "dataplane-host", 0o700);
+    let boot = format!("{BOOT}\n");
     for (file, text) in [
         (
             "sys/devices/virtual/dmi/id/board_asset_tag",
             "i-0123456789abcdef0\n",
         ),
-        ("proc/sys/kernel/random/boot_id", "boot\n"),
+        ("proc/sys/kernel/random/boot_id", boot.as_str()),
     ] {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -632,6 +661,26 @@ fn mounted(host: &Host, table: &str) {
     std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
 }
 
+/// A state of [`UNSHOWN`] by its name, with whether the state's table stands and each of its records parses, which is what a hosted start's check of its paths asks of the table ([`Host::proc_mounts`]) ahead of the host's check, and the step that takes a scratch host there from its plain table.
+type Unshown = (&'static str, bool, fn(&Host));
+
+/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: no mount table; the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects; and the plain table ahead of [`SHARED_ID`], whose records all parse and which the check rejects. The first state rejects a check that takes the files as they stand where the mount table cannot be read, the second one that takes them where a record does not parse, and the third one that takes them where every record parses and the table fails its check, as a reading of the table record by record does. A mount over an ID's file, under which a host shows no IDs as well, is a row of [`COVERS`].
+pub(super) const UNSHOWN: [Unshown; 3] = [
+    ("no mount table", false, |host| {
+        std::fs::remove_file(host.proc.join("thread-self/mountinfo")).unwrap();
+    }),
+    ("a mount table with a record cut short", false, |host| {
+        let records = crate::bind::fixture::mountinfo(TABLE, "/");
+        let table = host.proc.join("thread-self/mountinfo");
+        std::fs::write(table, format!("{records}23 20 0:23 / /mnt rw\n")).unwrap();
+    }),
+    ("a mount table with one ID in two records", true, |host| {
+        let records = crate::bind::fixture::mountinfo(TABLE, "/");
+        let table = host.proc.join("thread-self/mountinfo");
+        std::fs::write(table, format!("{records}{SHARED_ID}")).unwrap();
+    }),
+];
+
 /// Shows the function at `bdf` of the scratch `host` as an ENA device by its PCI id, bound to `driver`, under a mount table that lists a root, a `proc` and a whole `sysfs`: what the bind module's reading of a function's driver link and of its PCI id needs of a host.
 pub(super) fn bound(host: &Host, bdf: &str, driver: &str) {
     let function = host.pci(bdf);
@@ -655,14 +704,12 @@ const DECOY: &str = "0000:00:07.0";
 const LIVE: u16 = 0x0406;
 const QUIET: u16 = 0x0402;
 
-/// A scratch host that shows the recorded function and the decoy, each on `vfio-pci` with a `config` of its own whose command register reads `recorded` and [`LIVE`].
+/// A scratch host that shows the recorded function and the decoy, each on `vfio-pci` with a `config` of its own whose command register reads `recorded` and [`LIVE`] and whose capability list shows a PCI Express capability with nothing pending.
 fn two_functions(recorded: u16) -> (Host, std::path::PathBuf) {
     let (host, root) = host();
     for (bdf, command) in [(RECORDED, recorded), (DECOY, LIVE)] {
         bound(&host, bdf, VFIO);
-        let mut config = [0; 64];
-        config[4..6].copy_from_slice(&command.to_le_bytes());
-        std::fs::write(host.pci(bdf).join("config"), config).unwrap();
+        function_files(&host.pci(bdf), command, Some(false));
     }
     (host, root)
 }
@@ -797,9 +844,9 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood.
+/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood. Either way the function is shown stopped only where it has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear, and the stop with no port fails over a register that reads bus mastering off, with nothing written.
 ///
-/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, and one whose opener goes to a fixed address whatever the inventory records.
+/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, and one that waits for the pending request in its clear alone.
 #[test]
 fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let recorded = mappings(false);
@@ -810,9 +857,21 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
         ("no port, all zeroes", 0, false, false, 0),
         ("a held port, all zeroes", 0, true, false, 0),
     ];
-    for (what, register, held, shown, left) in rows {
+    // The two rows over a function whose Transactions Pending stays set, which the others' function never shows.
+    let waiting = [
+        ("a held port, a request pending", LIVE, true, false, QUIET),
+        ("no port, a request pending", QUIET, false, false, QUIET),
+    ];
+    let rows = rows.map(|row| (row, false));
+    let waiting = waiting.map(|row| (row, true));
+    for ((what, register, held, shown, left), pending) in rows.into_iter().chain(waiting) {
         let (host, root) = two_functions(register);
-        let claimed = claim(&host, &recorded, file_backed).expect("the function is claimed");
+        set_pending(&host.pci(RECORDED), pending);
+        // A wait's pauses run on this thread and take no time.
+        let unpaused = |host: &Host, bdf: &str| {
+            file_backed(host, bdf).inspect(|command| command.pause_with(|| {}))
+        };
+        let claimed = claim(&host, &recorded, unpaused).expect("the function is claimed");
         assert_eq!(claimed.stop(held).is_ok(), shown, "{what}");
         assert_eq!(registers(&host), [Some(left), Some(LIVE)], "{what}");
         let _ = std::fs::remove_dir_all(root);
@@ -832,7 +891,7 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The port attaches only from an inventory of this instance and boot that records an ENI, and the host's identity must be readable.
+/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each mount of [`COVERS`] and each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table reads record by record exactly where the state says so, which tells a table that fails its check from one that is gone or holds a cut record.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
@@ -869,7 +928,7 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         std::fs::write(&table, format!("{MOUNTS}{cover}")).unwrap();
         assert_eq!(
             host.instance_and_boot(),
-            Some(("i-0123456789abcdef0".to_owned(), "boot".to_owned())),
+            Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             "premise: {file} reads the recorded value under the mount"
         );
         assert_eq!(
@@ -878,14 +937,21 @@ fn only_a_current_inventory_with_an_eni_attaches() {
             "a mount over {file}"
         );
     }
-    std::fs::remove_file(&table).unwrap();
-    assert_eq!(
-        current_eni(&host, &current).err(),
-        Some(DataplaneError::Inventory("host")),
-        "no mount table"
-    );
     std::fs::write(&table, MOUNTS).unwrap();
     assert!(current_eni(&host, &current).is_ok(), "the table restored");
+    let unshown = Some(DataplaneError::Inventory("host"));
+    let recorded = Some((current.instance.clone(), current.boot.clone()));
+    for (state, parsed, enter) in UNSHOWN {
+        enter(&host);
+        assert_eq!(host.instance_and_boot(), recorded, "premise: {state}");
+        let records = host.proc_mounts().is_ok();
+        assert_eq!(
+            records, parsed,
+            "premise: {state}: the table reads record by record"
+        );
+        assert_eq!(current_eni(&host, &current).err(), unshown, "{state}");
+        mounted(&host, TABLE);
+    }
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(
         current_eni(&host, &current).err(),

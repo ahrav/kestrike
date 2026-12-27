@@ -41,7 +41,7 @@
    "region": [],
    "in": [
     "    clock_wait: START_WAIT,\n",
-    "        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    ) {"
+    "        wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )\n    .map_err(|error| format!(\"clock: {error:?}\"))"
    ],
    "count": {"SegmentV2::open_waiting(": 1}
   },

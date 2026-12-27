@@ -125,8 +125,8 @@
 //!   crate names that cfg nowhere.
 //! - Call path: the ungated steps `Reconciler::create_shard`, `provision`,
 //!   `record_attach`, `add_spare`, `retire` and `retire_spare`, and the
-//!   store client's writes `Client::create`, `create_shard`, `replace`,
-//!   `replace_all`, `bump` and `take_over`, are public. The service moves
+//!   store client writes callable independently of `HostGate`, including
+//!   `Client::create` and `Client::bump`, are public. The service moves
 //!   its `Client` into a `Reconciler` and the `Reconciler` into a
 //!   `ZoneLoop`, which exposes neither, and its `src/run.rs` calls
 //!   `ZoneLoop::tick` and `ZoneLoop::deadline` only; a tick makes the
@@ -165,6 +165,7 @@ use std::path::Path;
 
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
+    workspace_within,
 };
 
 /// The keys of the normal and build dependencies that Kestrike and
@@ -221,13 +222,15 @@ pub(crate) type Files = BTreeMap<String, String>;
 ///
 /// If a directory or file the guard reads cannot be read.
 pub(crate) fn workspace() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    files_within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+fn files_within(root: &Path) -> Files {
     let mut files = Files::new();
     files.insert(
         "Cargo.toml".to_owned(),
         fs::read_to_string(root.join("Cargo.toml")).unwrap(),
     );
-    let mut found = Vec::new();
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         let dir = entry.unwrap().path();
         let manifest = dir.join("Cargo.toml");
@@ -239,11 +242,8 @@ pub(crate) fn workspace() -> Files {
             format!("crates/{name}/Cargo.toml"),
             fs::read_to_string(manifest).unwrap(),
         );
-        if dir.join("src").is_dir() {
-            sources(&root, &dir.join("src"), &mut found);
-        }
     }
-    files.extend(found);
+    files.extend(workspace_within(root));
     files
 }
 
@@ -660,22 +660,25 @@ fn optional_forms(manifest: &str, refused: &mut Vec<String>) -> Vec<(String, boo
     let mut entries: Vec<(String, bool)> = Vec::new();
     let lines = manifest.lines().map(str::trim);
     for line in lines.filter(|line| !line.starts_with('#')) {
-        if let Some(header) = line.strip_prefix('[') {
+        if line.starts_with('[') {
             found.append(&mut entries);
-            let header = header.trim_start_matches('[');
-            let header = header.split(']').next().unwrap_or("").trim();
-            let kept = |table: &str| {
+            let names: Vec<&str> = (words(line).unwrap_or_default().into_iter())
+                .filter(|word| !["[", ".", "]"].contains(word))
+                .collect();
+            let kept = |table: &&&str| {
                 let table = table.replace('_', "-");
                 table.ends_with("dependencies") && !table.ends_with("dev-dependencies")
             };
-            table = match header.rsplit_once("dependencies.") {
-                Some((ahead, key)) if kept(&format!("{ahead}dependencies")) => {
-                    entries.push((key.trim_matches('"').to_owned(), false));
-                    Some(Some(key.trim_matches('"').to_owned()))
-                }
-                Some(_) => None,
-                None => kept(header).then_some(None),
+            let at = if names.first() == Some(&"target") {
+                2
+            } else {
+                0
             };
+            table = names.get(at).filter(kept).map(|_| {
+                let key = names.get(at + 1)?.trim_matches('"').to_owned();
+                entries.push((key.clone(), false));
+                Some(key)
+            });
             continue;
         }
         let (Some(owner), Some((key, _))) = (&table, line.split_once('=')) else {
@@ -1236,6 +1239,30 @@ fn planted(mut files: Files, plants: &[(&str, &str)]) -> Files {
     files
 }
 
+#[test]
+fn the_guards_read_ends_at_a_package_with_a_manifest_until_it_holds_a_src_directory() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "guard-manifest", 0o700);
+    fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+    fs::create_dir_all(root.join("crates/pack")).unwrap();
+    fs::write(root.join("crates/pack/Cargo.toml"), "[package]").unwrap();
+    let read = std::panic::catch_unwind(|| files_within(&root));
+    let message = read.expect_err("a package with a manifest alone");
+    let message = message.downcast_ref::<String>().unwrap();
+    assert_eq!(message, "crates/pack: a manifest and no src directory");
+    fs::create_dir(root.join("crates/pack/src")).unwrap();
+    fs::write(root.join("crates/pack/src/lib.rs"), "fn b(){}").unwrap();
+    let held = [
+        ("Cargo.toml", "[workspace]"),
+        ("crates/pack/Cargo.toml", "[package]"),
+        ("crates/pack/src/lib.rs", "fn b(){}"),
+    ];
+    let held: Files = (held.iter())
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    assert_eq!(files_within(&root), held);
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// Kestrike's manifest, and `spdk-sys`'s, declare exactly the
 /// normal and build dependencies their rows of [`DEPENDENCIES`] pin.
 #[test]
@@ -1376,7 +1403,7 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
     let other = |features: &str, key: &str| {
         format!("{MANIFEST}: the features {features} enable {key} by an entry other than dep:{key}")
     };
-    let rows: [(&str, &str, Vec<String>); 11] = [
+    let rows: [(&str, &str, Vec<String>); 12] = [
         (
             SERDE,
             "serde = { version = \"1.0\", features = [\"derive\"] }\n",
@@ -1434,6 +1461,13 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
             SERDE,
             "serde.version = \"1.0\"\nserde.optional = true\n",
             Vec::new(),
+        ),
+        (
+            MEASURE,
+            "measure = [\"dep:serde\", \"dep:serde_json\"]\n\n\
+             [target.'cfg(not(target_os = \"dependencies.example\"))'.dependencies]\n\
+             serde = \"1.0\"\n",
+            vec![behind("serde")],
         ),
     ];
     for (from, to, expected) in rows {

@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use super::super::actuate::{Cell, Faults, plant_record, plant_stored, shard};
 use super::super::directory::instance;
-use super::super::observe::{S, in_use};
+use super::super::observe::{S, in_use, unvalued};
 use super::super::turns::replace_of;
 use super::super::world::{DetachFault, Event};
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, peer, receipt, record_of};
@@ -979,7 +979,7 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     ];
     let gate = StandbyGate::qualified();
     let witness = peer(&cell)
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let timing = Settle {
         requested: 0,
@@ -1200,7 +1200,7 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         assert_eq!(versions(&cell, &keys), before, "{case}");
     }
     let witness = peer(&cell)
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     let fence = Fence {
@@ -1231,7 +1231,7 @@ fn flip_to_refuses_a_witness_whose_displaced_entries_moved_with_no_spare_record_
     ];
     let gate = StandbyGate::qualified();
     let witness = peer(&cell)
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     plant_record(&cell, lost.active, |held| {
@@ -1361,7 +1361,7 @@ fn a_binding_the_displaced_record_gains_ahead_of_the_flip_s_own_read_writes_no_f
     ];
     let gate = StandbyGate::qualified();
     let mut flipper = peer(&cell);
-    let witness = flipper.displacement(&gate, shard(1), target, named, &[]);
+    let witness = flipper.displacement(&gate, shard(1), target, named, &[], &[]);
     let witness = witness.unwrap();
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     let timing = Settle {
@@ -1458,7 +1458,7 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
     let mut peer = peer(&cell);
-    let witness = peer.displacement(&gate, shard(1), target, named, &peers);
+    let witness = peer.displacement(&gate, shard(1), target, named, &peers, &[]);
     let witness = witness.unwrap();
     assert!(witness.bound(owner.as_str()).is_some());
     let other = instance(9);
@@ -1472,7 +1472,7 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
         host,
         instance: other,
     });
-    let ambiguous = peer.displacement(&gate, shard(1), target, named, &doubled);
+    let ambiguous = peer.displacement(&gate, shard(1), target, named, &doubled, &[]);
     let ambiguous = ambiguous.unwrap();
     assert!(
         ambiguous.bound(owner.as_str()).is_none(),
@@ -1483,7 +1483,7 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
         "two instances of one host"
     );
     doubled.rotate_right(1);
-    let reversed = peer.displacement(&gate, shard(1), target, named, &doubled);
+    let reversed = peer.displacement(&gate, shard(1), target, named, &doubled, &[]);
     let reversed = reversed.unwrap();
     assert!(reversed.bound(owner.as_str()).is_none(), "the other order");
     assert!(reversed.bound(other.as_str()).is_none(), "the other order");
@@ -1492,7 +1492,7 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
         host,
         instance: owner,
     });
-    let same = peer.displacement(&gate, shard(1), target, named, &repeated);
+    let same = peer.displacement(&gate, shard(1), target, named, &repeated, &[]);
     assert!(
         same.unwrap().bound(owner.as_str()).is_some(),
         "one instance twice"
@@ -1502,12 +1502,14 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(returned),
+        undated: false,
     };
     zone.detached.insert((lost.active, owner), sent);
     let requested = zone.fence_requested(&witness, 0);
     assert!(requested.is_some_and(|at| at >= returned), "{requested:?}");
     let unreturned = Sent {
         returned_us: None,
+        undated: false,
         ..sent
     };
     zone.detached.insert((lost.active, owner), unreturned);
@@ -1531,6 +1533,7 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(cell.now_us + TICK_US),
+        undated: false,
     };
     cell.zone.detached.insert((lost.active, first), sent);
     let mut due = vec![first, second, first];
@@ -1550,10 +1553,15 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
     let witness = peer(&cell)
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let again = cell.now_us + SETTLE_US;
-    cell.zone.fence_sent(&witness, first, again);
+    let repeat = Sent {
+        at_us: again,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, first, repeat);
     cell.zone.detached.clear();
     let mut due = vec![first, second];
     cell.zone
@@ -1622,7 +1630,7 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
     let witness = peer(&cell)
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let seq = (witness.entries().iter())
         .find(|entry| entry.2 == Some(owner))
@@ -1632,7 +1640,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone.keep_clean((lost.active, seq), shard(1), owner);
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
-    cell.zone.fence_sent(&witness, owner, cell.now_us);
+    let request = crate::failover::zone_loop::reclaim::Sent {
+        at_us: cell.now_us,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, owner, request);
     assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
     assert!(
         cell.zone
@@ -1945,12 +1958,14 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                     generation,
                     ..request
                 },
-                layout: cell.bounds.config().replacement,
+                layout: crate::failover::sim::layout(),
                 attempt: 1,
                 phase: Phase::Created(spare),
                 held: false,
                 released: true,
                 fence: None,
+                cause: crate::failover::loss::Cause::Loss,
+                judged: None,
             };
             let key = Key::Replacement(shard(1));
             let stored = reconciler_client(cell.store()).create(key, receipt);
@@ -2019,7 +2034,7 @@ fn peer_fenced_flip(store: Shared, gate: StandbyGate) -> Box<dyn FnOnce()> {
         let record: crate::failover::records::ShardRecord =
             super::super::actuate::stored(&store, Key::Shard(shard(1)));
         let (target, named) = (Target::of(&record), record.spare.unwrap());
-        let witness = peer.displacement(&gate, shard(1), target, named, &[]);
+        let witness = peer.displacement(&gate, shard(1), target, named, &[], &[]);
         let witness = witness.unwrap();
         let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
         let timing = Settle {
@@ -2435,7 +2450,7 @@ fn flip_to_refuses_a_receipt_changed_behind_its_witness_with_no_write() {
         ];
         let gate = StandbyGate::qualified();
         let mut flipper = peer(&cell);
-        let witness = flipper.displacement(&gate, shard(1), target, named, &[]);
+        let witness = flipper.displacement(&gate, shard(1), target, named, &[], &[]);
         let witness = witness.unwrap();
         let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
         let timing = Settle {
@@ -2503,7 +2518,7 @@ fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let others = [1, 2].map(|number| cell.shard(number).active);
@@ -2578,7 +2593,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let owner = instance(before.owner.get());
@@ -2600,6 +2615,31 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     }
     let (spare, _) = cell.shard(3).spare.expect("a spare named within 20 ticks");
     plant_record(&cell, spare, |held| held.shard = None);
+    refuses_and_keeps_no_call(&mut cell);
+}
+
+#[test]
+fn a_lost_volume_under_another_shard_s_name_keeps_no_call_and_alarms_on_a_spent_tick() {
+    use super::super::observe::error;
+    use super::super::turns::two_attaches_requesting;
+    use crate::failover::zone_loop::plan::Step;
+    for issued in [false, true] {
+        let (mut cell, before, _) = two_attaches_requesting();
+        cell.fixture.world.volume(before.active, error());
+        plant_record(&cell, before.active, |held| held.shard = Some(shard(1)));
+        if issued {
+            let layout = crate::failover::sim::layout();
+            super::issued_at(&mut cell, &before, layout, true);
+        }
+        cell.planned(|step| matches!(step, Step::Replace { .. }));
+        refuses_and_keeps_no_call(&mut cell);
+        let phase = receipt(&cell, 3).map(|held| held.phase);
+        assert_eq!(phase, issued.then_some(Phase::Issued));
+        assert_eq!(cell.fixture.world.provider.calls, 0);
+    }
+}
+
+fn refuses_and_keeps_no_call(cell: &mut Cell) {
     let foreign = Some(Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)));
     let others = [1, 2].map(|number| cell.shard(number).active);
     let bounds = cell.bounds.clone();
@@ -2612,7 +2652,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
         let (_, outcomes) = cell.tick();
         let step = replace_of(&outcomes, 3).map(|step| step.verdict);
         assert_eq!(step, foreign, "spent {spent}");
-        let requests = attach_requests(&cell, from);
+        let requests = attach_requests(cell, from);
         let to_others = requests
             .iter()
             .filter(|(volume, _)| others.contains(volume));
@@ -2637,7 +2677,7 @@ fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_
     use crate::failover::rollout::{Bounds, MoveId};
     let (mut cell, before, _) = two_attaches_requesting();
     let others = [1, 2].map(|number| cell.shard(number).active);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let owner = instance(before.owner.get());
@@ -2864,7 +2904,7 @@ fn displacement_refuses_another_target_or_spare_an_unmade_or_held_receipt_and_a_
             Key::Replacement(shard(1)),
         ];
         let before = versions(cell, &keys);
-        let witness = peer(cell).displacement(&gate, shard(1), target, spare, &[]);
+        let witness = peer(cell).displacement(&gate, shard(1), target, spare, &[], &[]);
         assert_eq!(
             versions(cell, &keys),
             before,
@@ -2898,7 +2938,7 @@ fn displacement_refuses_another_target_or_spare_an_unmade_or_held_receipt_and_a_
         rewrite::<ShardRecord>(cell.store(), Key::Shard(shard(1)), single);
         let gate = StandbyGate::qualified();
         let (target, named) = (Target::of(&record), record.spare.unwrap());
-        let refused = peer(&cell).displacement(&gate, shard(1), target, named, &[]);
+        let refused = peer(&cell).displacement(&gate, shard(1), target, named, &[], &[]);
         assert_eq!(refused, Err(ReconcileError::SingleReach), "{reach:?}");
     }
     let Fenced { cell, .. } = fenced_zone();
@@ -2910,7 +2950,7 @@ fn displacement_refuses_another_target_or_spare_an_unmade_or_held_receipt_and_a_
     };
     rewrite::<ShardRecord>(cell.store(), Key::Shard(shard(1)), respare);
     let gate = StandbyGate::qualified();
-    let renamed = peer(&cell).displacement(&gate, shard(1), target, named, &[]);
+    let renamed = peer(&cell).displacement(&gate, shard(1), target, named, &[], &[]);
     assert_eq!(
         renamed,
         Err(ReconcileError::Conflict),
@@ -2974,7 +3014,7 @@ fn an_unbound_attach_or_ended_entry_binds_the_instance_the_directory_lists_for_i
     let record = cell.shard(1);
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
-    let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers);
+    let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers, &[]);
     let witness = witness.unwrap();
     for (host, kind) in [(owner, "attach"), (standby, "ended")] {
         let listed = instance(host.get());
@@ -2985,7 +3025,7 @@ fn an_unbound_attach_or_ended_entry_binds_the_instance_the_directory_lists_for_i
     }
     let unbound = witness.bound(instance(gone.get()).as_str());
     assert!(unbound.is_none(), "a gone entry that binds no instance");
-    let unlisted = peer(&cell).displacement(&gate, shard(1), target, named, &[]);
+    let unlisted = peer(&cell).displacement(&gate, shard(1), target, named, &[], &[]);
     let unlisted = unlisted.unwrap();
     for host in [owner, standby] {
         let listed = instance(host.get());
@@ -3177,7 +3217,7 @@ fn peer_barrier(cell: &Cell) {
     let gate = StandbyGate::qualified();
     let mut other = peer(cell);
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
-    let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+    let witness = other.displacement(&gate, record.shard, target, spare, &[], &[]);
     other.bar(&gate, &witness.unwrap()).unwrap();
 }
 
@@ -3353,10 +3393,10 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let record = cell.shard(1);
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
-    let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers);
+    let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers, &[]);
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
-    let waiting = BTreeSet::new();
+    let (waiting, timed, picks) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
     let tick = |fresh: BTreeMap<VolumeId, Vec<Vec<String>>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
@@ -3368,12 +3408,15 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         named: BTreeSet::new(),
         settling: BTreeSet::new(),
         fenced: BTreeSet::new(),
+        marks: BTreeSet::new(),
         silent: &waiting,
+        failed: &timed,
+        picks: &picks,
     };
     let mut clean = tick(BTreeMap::new());
     let waited = cell
         .zone
-        .fence(&mut clean, &witness, &mut cell.fixture.world);
+        .fence(&mut clean, &witness, false, &mut cell.fixture.world);
     let settling = Verdict::Wait(Reason::Settling);
     assert!(
         matches!(waited, Read::Stop(verdict) if verdict == settling),
@@ -3382,7 +3425,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let mut sighted = tick(BTreeMap::from([(lost.active, vec![vec![owner]])]));
     let listed = cell
         .zone
-        .fence(&mut sighted, &witness, &mut cell.fixture.world);
+        .fence(&mut sighted, &witness, false, &mut cell.fixture.world);
     assert!(
         matches!(&listed, Read::Listed { due, overdue: false, idle: Reason::Settling } if due.is_empty()),
         "{listed:?}"
@@ -3652,7 +3695,7 @@ fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_
         let Fenced { mut cell, lost, .. } = fenced_zone();
         let first = turn(&mut cell);
         assert!(!first.detaches.is_empty(), "{change}");
-        cell.fixture.world.volume(lost.active, in_use());
+        cell.fixture.world.volume(lost.active, unvalued());
         let mut other = super::super::actuate::owner(cell.store());
         let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
         match change {
@@ -3767,7 +3810,7 @@ fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
         let gate = StandbyGate::qualified();
         let mut other = peer(&cell);
         let (target, named) = (Target::of(&record), record.spare.unwrap());
-        let witness = (other.displacement(&gate, shard(1), target, named, &[])).unwrap();
+        let witness = (other.displacement(&gate, shard(1), target, named, &[], &[])).unwrap();
         let mark = FenceMark {
             volume: lost.active,
             streak: needed - u32::from(short),
@@ -3778,7 +3821,7 @@ fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
         assert!(!first.detaches.is_empty(), "{short}");
         let held = receipt(&cell, 1).unwrap();
         assert_eq!(held.fence, Some(mark), "{short}: the first mark stands");
-        cell.fixture.world.volume(lost.active, in_use());
+        cell.fixture.world.volume(lost.active, unvalued());
         if !short {
             turns_to_flip(&mut cell, &lost);
             generation_once(&cell, &lost);

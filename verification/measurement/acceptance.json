@@ -5,7 +5,7 @@
   "frame": {"version": 6, "sha256": "c8d0e69ff71b8ce170b02435d6e6dc307f9366a5aee698a2d99bb8a719b873be"},
   "statistics": {"version": 2, "sha256": "f63dd09e006737a43da7dfe66cb7f011b23dd3df32bcd6e21b90ec135279bf64"},
   "policy": {"version": 6, "sha256": "5294eff57a5ef348f7f8a99d77083297527dc28182c509c8f70995e311f24380"},
-  "sizing": "35397f8b7ddd4c5f4e8876079ffd0f23964c13295a8344b918121344ac9af9b1"
+  "sizing": "331f8c681d6596150959edce1a4fe400b51889f3c6a54acf44d7b67184b81ae6"
  },
  "columns": {
   "safety": {

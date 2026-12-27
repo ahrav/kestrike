@@ -120,6 +120,12 @@ impl World {
         ))
     }
 
+    fn first_generation() -> Self {
+        let record =
+            crate::failover::single_reach::tests::first_generation(fresh_tests::shard_record(0));
+        Self::over(fresh_tests::store(record, fresh_tests::volume_record()))
+    }
+
     fn over(store: Shared) -> Self {
         if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
             rewrite(&store, |record| {
@@ -241,7 +247,7 @@ fn tenure_over<'a>(
         let volume = client
             .read::<crate::failover::records::VolumeRecord>(Key::Volume(record.active))
             .expect("the volume record");
-        let coverage = fencing.coverage().expect("a complete fencing");
+        let coverage = fencing.shared().expect("a complete fencing");
         crate::storage::WarmSource::new(&record, volume.value().layout, &session, coverage)
             .expect("the record names a checkpoint")
     });
@@ -3047,3 +3053,6 @@ mod reach_fallback_tests;
 
 #[path = "serve_reach_spent_tests.rs"]
 mod reach_spent_tests;
+
+#[path = "serve_reach_roll_tests.rs"]
+mod reach_roll_tests;

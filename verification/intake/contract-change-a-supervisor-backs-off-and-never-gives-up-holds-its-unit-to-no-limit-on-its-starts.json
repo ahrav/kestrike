@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-backs-off-and-never-gives-up-holds-its-unit-to-no-limit-on-its-starts",
+  "kind": "contract-change",
+  "changed": "The invariant of a-supervisor-backs-off-and-never-gives-up gains one sentence and one limit, and no sentence it held changes. The sentence: the unit that runs the supervisor's process starts it directly and restarts it a second behind every end but its statuses 2 and 9, with no limit on its starts, so no count of the unit's starts ends the retries either; a stop sends SIGTERM to the unit's control group and waits above the 30 s drain of the owner's teardown and, with one status period, inside the 42 s the supervisor's policy states for a run behind its last status; the unit gives its processes no environment, a memory lock without limit and a core limit of 1 byte, and its one command line names the instance's configuration file. The limit: the unit's case reads the file as text, and no service manager runs it. The record's transition names the unit file and its four planted forms, its tests gain the unit-file case of the owner binary's package and its controls gain that case's control.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-backs-off-and-never-gives-up",
+    "reason": "The supervisor's core never gives up, and a process runs it under a unit of the service manager: a unit that limited its starts, or restarted behind no end, would end the retries the core never ends. The record now states the unit's settings beside the core's rule, and the unit-file case of the target owner_service holds them: it reads each setting from the unit's text against the literal the case states, and it compares the file's whole key set with those settings and the four keys that describe the unit. The case can fail: its control plants three units that each gain one key the unit does not hold, a unit with a start limit by an interval and a burst, one whose stop timeout stands at the 30 s drain of the owner's teardown and one whose stop timeout passes the policy's bound, and the judge refuses each on the lines the plant changed."
+  }
+}

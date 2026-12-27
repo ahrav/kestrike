@@ -14,12 +14,14 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
+use super::fake_links;
 use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, release};
 use super::host::{Kernel, Started, run_once_finished};
 
@@ -87,7 +89,7 @@ struct Reuse<'f> {
     commands: Cell<usize>,
     /// The ENI's name and, once it has returned, the other device's.
     names: RefCell<(String, Option<String>)>,
-    /// The other device's altname, which `ip -o link show` lists.
+    /// The other device's altname, which the release's first listing shows.
     altname: Option<&'static str>,
     /// What the batches set on the ENI and on the other device.
     devices: RefCell<[Device; 2]>,
@@ -158,27 +160,48 @@ impl Kernel for Reuse<'_> {
         Ok(run_once_finished(self, program, args, stdout))
     }
 
+    /// This kernel answers each listing itself, in [`run`](Self::run), from
+    /// its own devices and the fake kernel's one scripted table, which
+    /// nothing writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
-            ("ip", ["-o", "link", "show"]) => {
+            ("ip", ["-json", "-details", "link", "show"]) => {
                 let listing = self.inner.run(program, args, input)?;
                 let names = self.names.borrow();
                 let (Some(other), Some(altname)) = (names.1.as_deref(), self.altname) else {
                     return Ok(listing);
                 };
-                Ok(listing
-                    .lines()
-                    .map(|line| match line.split_whitespace().nth(1) {
-                        Some(name) if name.strip_suffix(':') == Some(other) => {
-                            format!("{line}\\    altname {altname}\n")
-                        }
-                        _ => format!("{line}\n"),
+                let links: Vec<fake_links::Link> = (self.inner.links().into_iter())
+                    .map(|link| match link.name == other {
+                        true => link.altname(altname),
+                        false => link,
                     })
-                    .collect())
+                    .collect();
+                Ok(fake_links::json(&links))
             }
             _ => self.inner.run(program, args, input),
         }
+    }
+
+    /// No process is started here, so no program holds the file: the run is [`run`](Self::run)'s.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        _: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.run(program, args, input)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

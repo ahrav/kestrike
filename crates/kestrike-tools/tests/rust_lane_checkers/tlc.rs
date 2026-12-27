@@ -61,7 +61,7 @@ fn tlc_run(identity: u32, run: &str, judgment: u32) -> Tlc {
     written(&entry.join("tla2tools.jar"), "");
     let sleep = tool("sleep");
     let launcher = format!(
-        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\n  *'/scripts/tool.sh lane-supervise '*)\n    {date} +%s >> \"$STUB_TIMER\"\n    printf \"%s\\n\" \"$3\" >> \"$STUB_LIMITS\"\n    shift\n    exec {supervisor} . \"$@\" ;;\nesac\nexec {} \"$@\"\n",
+        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc installed') exit 0 ;;\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\n  *'/scripts/tool.sh lane-supervise '*)\n    {date} +%s >> \"$STUB_TIMER\"\n    printf \"%s\\n\" \"$3\" >> \"$STUB_LIMITS\"\n    shift\n    exec {supervisor} . \"$@\" ;;\nesac\nexec {} \"$@\"\n",
         tool("bash"),
         date = tool("date"),
         supervisor = quoted(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
@@ -73,14 +73,20 @@ fn tlc_run(identity: u32, run: &str, judgment: u32) -> Tlc {
         .mtime();
     let home = lane.path("home");
     let (limits, stamps) = (lane.path("limits"), lane.path("timer"));
-    let env: [(&str, &OsStr); 3] = [
+    let no_repository = lane.path("no-repository");
+    let env: [(&str, &OsStr); 4] = [
         ("HOME", home.as_os_str()),
+        ("GIT_DIR", no_repository.as_os_str()),
         ("STUB_LIMITS", limits.as_os_str()),
         ("STUB_TIMER", stamps.as_os_str()),
     ];
     let started = Instant::now();
     let step = lane_run(&lane, top(), &["tlc", "pr"], &env, Duration::from_secs(60));
     let elapsed = started.elapsed();
+    assert!(
+        !lane.path("evidence/commit.txt").exists(),
+        "the lane read the checkout's own repository"
+    );
     let limits = read_file(&limits)
         .split_whitespace()
         .map(str::to_owned)

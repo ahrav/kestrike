@@ -1029,7 +1029,7 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
     fs::create_dir(dir.join("directory")).unwrap();
     std::os::unix::fs::symlink("record", dir.join("link")).unwrap();
     super::fixture::make_fifo(&dir.join("fifo"));
-    drop(std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap());
+    super::fixture::make_socket(&dir.join("socket"));
     let held = HeldDirectory::open(&dir).unwrap();
     let kind = |opened: std::io::Result<fs::File>| {
         opened
@@ -1075,7 +1075,9 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
         };
         seen.push((name, write, opened, answers));
     }
+    let tells = super::fixture::watch_tells_a_pin(&dir.join("fifo"));
     fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{}", super::fixture::NO_WATCH);
     let all = |answer: Result<(), &str>, write: bool| {
         let answer = answer.map_err(str::to_owned);
         match write {
@@ -1101,27 +1103,71 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
 }
 
 #[test]
-fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
+fn an_open_by_path_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
     use std::os::fd::AsRawFd;
 
-    use super::held_directory::path_descriptor;
+    use super::fixture::flags_of;
+    use super::held_directory::{CALLS, opened_path};
     let dir = scratch("path-descriptor");
     std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
     let held = |opened: std::io::Result<fs::File>| {
         opened.map_err(|error| error.raw_os_error()).map(|file| {
-            // SAFETY: `F_GETFL` takes no argument and reads the status flags of a descriptor this test owns.
-            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let flags = flags_of(file.as_raw_fd());
             let link = file.metadata().unwrap().file_type().is_symlink();
             (flags & libc::O_PATH != 0, link)
         })
     };
-    let directory = held(path_descriptor(&dir, libc::O_DIRECTORY));
-    let link = held(path_descriptor(&dir.join("link"), libc::O_NOFOLLOW));
+    CALLS.set(0);
+    let directory = held(opened_path(&dir, libc::O_PATH | libc::O_DIRECTORY, 0));
+    let pin = libc::O_PATH | libc::O_NOFOLLOW;
+    let link = held(opened_path(&dir.join("link"), pin, 0));
+    let by_path = CALLS.replace(0);
+    let held_directory = HeldDirectory::open(&dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let by_open = CALLS.replace(0);
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
-        (directory, link),
-        (Ok((true, false)), Ok((true, true))),
+        (directory, link, by_path),
+        (Ok((true, false)), Ok((true, true)), 2),
         "(the descriptor's status flags hold `O_PATH`, it holds a symbolic link) for [a directory under \
-         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`]: an open that lost `O_PATH` fails on the link with `ELOOP`"
+         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`], and the module's `openat` calls of the two opens: an \
+         open that lost `O_PATH` fails on the link with `ELOOP`, and an open through the standard library's \
+         options counts no call"
+    );
+    assert_eq!(
+        (held_directory, by_open),
+        (Ok(()), 1),
+        "(the held directory's open, the module's `openat` calls it made)"
+    );
+}
+
+/// `/proc/self/mountinfo` lists each mount's ID in its first field and its parent mount's ID in its second. The
+/// parent of the mount at `/proc` is the mount that holds the directory `/`.
+#[test]
+fn a_placement_refusal_prints_the_mount_id_of_the_entry_and_then_its_directory_s() {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let listed: Vec<[&str; 2]> = (table.lines())
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let ids = [fields.next()?, fields.next()?];
+            (fields.nth(2)? == "/proc").then_some(ids)
+        })
+        .collect();
+    let [[entry, directory]] = listed[..] else {
+        panic!("premise: the mount table lists one mount at /proc: {listed:?}");
+    };
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let refused = root.placed(OsStr::new("proc")).map(drop);
+    assert_eq!(
+        refused.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            ErrorKind::InvalidData,
+            format!(
+                "the file proc stands on another mount (mount ID {entry}) than its directory (mount ID \
+                 {directory})"
+            )
+        )),
+        "the placement of `/proc`, read through a descriptor of `/`"
     );
 }

@@ -741,6 +741,10 @@ fn a_history_that_differs_from_the_count_of_the_call_exits_15_and_starts_no_disp
             "holds no one row of finding f1",
         ),
         (
+            json!({"findings": [{"id": "f2", "dispositions": []}], "release_blockers": []}),
+            "holds no one row of finding f1",
+        ),
+        (
             json!({"findings": [{"id": "f1", "dispositions": []},
                                 {"id": "f1", "dispositions": []}],
                    "release_blockers": []}),
@@ -767,12 +771,17 @@ fn a_history_that_differs_from_the_count_of_the_call_exits_15_and_starts_no_disp
         assert_eq!((out.as_str(), err.as_str()), ("", ""), "{listed}");
         assert_eq!(fixture.started(), listings, "{listed}: dispose started");
     }
-    fixture.history("f1", &json!([]));
+    let beside = json!({
+        "findings": [{"id": "f2", "resolved": true, "dispositions": [blocker, resolved]},
+                     {"id": "f1", "resolved": false, "dispositions": []}],
+        "release_blockers": [],
+    });
+    std::fs::write(fixture.state.join("history"), beside.to_string()).expect("the listing");
     let (ended, out, _) = fixture.run(Some((&campaign, "f1")));
     assert_eq!(
         (ended, out.as_str()),
         (Ok(0), "the disposition\n"),
-        "the history the call names"
+        "the history the call names, behind the row of another finding"
     );
     assert_eq!(fixture.started().len(), listings.len() + 2);
     fixture.history("f1", &json!([blocker]));
@@ -969,22 +978,26 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
         !complete,
         "a document that left two roots out reads as complete"
     );
-    let past = |phrase: &str| {
+    let program = build::campaign(&fixture.state, &fixture.build);
+    let past = |phrase: &str, state: &Path| {
         json!(format!(
-            "the listings of this call hold 76 bytes {phrase}, past their total of 75: resolve \
-             the roots listed ahead of it and list again"
+            "the listings of this call hold 76 bytes {phrase}, past their total of 75: list \
+             this root by itself with {} findings --state {}",
+            program.display(),
+            state.display()
         ))
     };
     let rows = document["roots"].as_array().expect("the rows");
     assert_eq!(rows.len(), 3, "every root keeps its row");
     assert!(rows[0]["listing"].is_object() && rows[0]["error"].is_null());
-    for (row, phrase) in rows[1..]
+    for ((row, phrase), state) in rows[1..]
         .iter()
         .zip(["with this root's", "ahead of this root"])
+        .zip(&states[1..])
     {
         assert_eq!(
             (&row["error"], &row["listing"]),
-            (&past(phrase), &Value::Null),
+            (&past(phrase, state), &Value::Null),
             "a listing kept past the total"
         );
     }
@@ -995,6 +1008,33 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
             .map(|state| format!("findings --state {}", state.display()))
             .collect::<Vec<_>>(),
         "a child started for a root behind the one that passed the total"
+    );
+    fixture.remove();
+}
+
+#[test]
+fn a_listing_that_is_rejected_for_its_shape_takes_no_bytes_of_the_total() {
+    let bare = "1".repeat(32);
+    let body = format!("case \"$3\" in *{bare}*) echo '{{}}';; *) {NO_FINDINGS};; esac");
+    let fixture = Fixture::new("retire-total-shape", &body);
+    let roots = ['1', '2'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    fixture.record(Some(&fixture.copy), None, &roots);
+    for digit in ['1', '2'] {
+        fixture.confirm_state(&key(digit, INSTANCE));
+    }
+    let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
+    // The stand-in prints 38 bytes for the second root, the whole total.
+    let (document, complete) = listed(&checked, 38);
+    assert!(!complete, "the first root's listing lacks its arrays");
+    let rows = document["roots"].as_array().expect("the rows");
+    assert_eq!(
+        rows[0]["error"],
+        json!("campaign findings printed no findings and release_blockers arrays")
+    );
+    assert!(
+        rows[1]["listing"].is_object() && rows[1]["error"].is_null(),
+        "the bytes of a listing that the document leaves out count toward its total: {}",
+        rows[1]
     );
     fixture.remove();
 }
@@ -1236,6 +1276,40 @@ fn the_second_form_refuses_a_confirm_state_behind_a_link_or_open_to_other_writer
     );
     assert_eq!(fixture.started(), Vec::<String>::new());
     shared(&confirm.join("state"), 0o700);
+    fixture.remove();
+}
+
+#[test]
+fn a_cursor_that_its_group_can_write_is_refused_by_both_forms_and_starts_no_child() {
+    let fixture = Fixture::new("retire-cursor", "echo 'the disposition'");
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    let state = fixture.confirm_state(&campaign);
+    let cursor = state.parent().expect("confirm").join("confirmed");
+    crate::file::replace(&cursor, b"1").expect("the cursor");
+    shared(&cursor, 0o620);
+    let refusal = format!(
+        "{} is writable by its group or other users",
+        cursor.display()
+    );
+    let (ended, out, _) = fixture.run(None);
+    assert_eq!(ended, Ok(EXIT_UNLISTED));
+    let document: Value = serde_json::from_str(&out).expect("the document parses");
+    assert_eq!(document["roots"][0]["error"], json!(refusal));
+    let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+    assert_eq!(
+        (ended, out.as_str(), err.as_str()),
+        (Err(refusal), "", ""),
+        "the second form disposes a finding of a root that the first form refuses"
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    shared(&cursor, 0o600);
+    let (ended, out, _) = fixture.run(Some((&campaign, "f1")));
+    assert_eq!((ended, out.as_str()), (Ok(0), "the disposition\n"));
     fixture.remove();
 }
 

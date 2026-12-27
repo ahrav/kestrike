@@ -2,7 +2,7 @@
 
 use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
-    Directory, DirectoryState, HostEntry, MAX_HOSTS, ReconcilerProjection,
+    Directory, DirectoryState, DiskEntry, HostEntry, MAX_HOSTS, ReconcilerProjection,
 };
 
 use crate::directory::Keys;
@@ -82,6 +82,28 @@ fn host(next: &HostEntry, prior: &HostEntry, out: &mut Vec<String>) {
     }
 }
 
+fn held_by(entry: &DiskEntry, word: &str) -> String {
+    let (volume, host) = (entry.volume.as_str(), entry.host.get());
+    let (reach, units) = (entry.reach.word(), entry.units);
+    format!("disk {volume} {word}, host {host}, reach {reach}, units {units}")
+}
+
+fn disk(next: &DiskEntry, prior: &DiskEntry, out: &mut Vec<String>) {
+    let volume = next.volume.as_str();
+    if next.host != prior.host {
+        let (from, to) = (prior.host.get(), next.host.get());
+        out.push(format!("disk {volume} host {from} -> {to}"));
+    }
+    if next.reach != prior.reach {
+        let (from, to) = (prior.reach.word(), next.reach.word());
+        out.push(format!("disk {volume} reach {from} -> {to}"));
+    }
+    if next.units != prior.units {
+        let (from, to) = (prior.units, next.units);
+        out.push(format!("disk {volume} units {from} -> {to}"));
+    }
+}
+
 /// `phrases` always reports the version first, even when `next` and `prior` have the same version, and the host
 /// count of `next` last, even when the two list the same hosts.
 pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
@@ -136,6 +158,22 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
             out.push(format!("shard {} removed", entry.shard.get()));
         }
     }
+    let held = |directory: &Directory<ReconcilerProjection>, volume| {
+        let disks = directory.disks();
+        let at = disks.binary_search_by_key(&volume, |entry| entry.volume);
+        at.ok().map(|at| disks[at])
+    };
+    for entry in next.disks() {
+        match held(prior, entry.volume) {
+            Some(earlier) => disk(entry, &earlier, &mut out),
+            None => out.push(held_by(entry, "added")),
+        }
+    }
+    for entry in prior.disks() {
+        if held(next, entry.volume).is_none() {
+            out.push(format!("disk {} removed", entry.volume.as_str()));
+        }
+    }
     let hosts = next.hosts().len();
     out.push(format!("{hosts} of at most {MAX_HOSTS} hosts listed"));
     out
@@ -154,6 +192,7 @@ pub fn listing(first: &Keyed) -> Vec<String> {
         let number = entry.shard.get();
         out.push(format!("shard {number} listed, {}", values(entry.layout)));
     }
+    out.extend(first.disks().iter().map(|entry| held_by(entry, "listed")));
     out
 }
 

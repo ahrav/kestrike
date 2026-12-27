@@ -58,6 +58,34 @@ pub fn admit<T>(
     }
 }
 
+pub fn helps(os: &str, arch: &str, args: &[OsString]) -> bool {
+    supported(os, arch) && matches!(args, [word] if word == "--help")
+}
+
+/// `fault` returns `"{name}: {reason}"`, a line feed and the usage lines of the subcommand that
+/// `args` begins with. The usage lines of `usage` are its leading lines that begin with
+/// `usage: ` or seven spaces; a line with more spaces continues the line before it. When no
+/// usage line names the first argument as its subcommand, `fault` returns every usage line.
+pub fn fault(name: &str, usage: &str, args: &[OsString], reason: &str) -> String {
+    let leading = |line: &&str| line.starts_with("usage: ") || line.starts_with("       ");
+    let stated: Vec<&str> = usage
+        .lines()
+        .take_while(leading)
+        .map(|line| &line[7..])
+        .collect();
+    let word = args.first().and_then(|word| word.to_str());
+    let mut within = false;
+    let mut own = Vec::new();
+    for line in &stated {
+        if !line.starts_with(' ') {
+            within = word.is_some() && line.split(' ').nth(1) == word;
+        }
+        own.extend(within.then_some(*line));
+    }
+    let lines = if own.is_empty() { stated } else { own };
+    format!("{name}: {reason}\nusage: {}\n", lines.join("\n       "))
+}
+
 fn regular(meta: fs::Metadata, refusal: &'static str) -> io::Result<()> {
     match meta.is_file() {
         true => Ok(()),
@@ -109,12 +137,18 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 /// `filled` reads up to one extra byte to detect a source that yields more than `length` bytes.
 pub(crate) fn filled(source: impl Read, bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
-    bounded_into(source, bytes, length).map_err(|unfilled| match unfilled {
+    let held = bytes.len();
+    let bytes = bounded_into(source, bytes, length).map_err(|unfilled| match unfilled {
         Unfilled::Unread(error) => error,
         Unfilled::Longer => {
             io::Error::other("the file yields more bytes than the length it reported")
         }
-    })
+    })?;
+    if ((bytes.len() - held) as u64) < length {
+        let fewer = "the file yields fewer bytes than the length it reported";
+        return Err(io::Error::other(fewer));
+    }
+    Ok(bytes)
 }
 
 /// `Unfilled` tells why a bounded read returned no bytes: `Unread` holds the error of the read, and

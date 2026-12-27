@@ -124,7 +124,7 @@ fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leav
             (Vec::new(), 0, true),
             "(the command lines, the ip processes, no driver write) of a bind beside {files:?}"
         );
-        assert_eq!(binder.kernel.starts.get(), 0, "{files:?}");
+        assert_eq!(binder.kernel.starts.borrow().len(), 0, "{files:?}");
         assert_eq!(answer, Err(refusal.to_owned()));
         assert!(!mappings_path(&fixture.state_dir()).exists(), "{files:?}");
     }

@@ -39,13 +39,16 @@
 //!   ring can repost a buffer the device still holds. Receive bursts
 //!   return nothing until that check runs, whatever order the caller
 //!   receives and services in, so recovery runs before the next receive.
-//! - A stop clears the function's bus-master enable and confirms it on
-//!   read-back before the driver stops and frees its queues, so neither
+//! - A stop clears the function's bus-master enable, confirms it on
+//!   read-back and waits until the function shows no request of its own
+//!   pending before the driver stops and frees its queues, so neither
 //!   packet nor native queue memory is recycled while the device can still
-//!   reach it. A stop that cannot clear it, or whose driver stop fails, asks
-//!   the supervisor to contain the host and keeps the device lease, so the
-//!   arena stays registered and held.
-//!   The stop holds the polling thread while the driver's first queue-destroy
+//!   reach it or still waits for a read of it. A stop that cannot show that,
+//!   or whose driver stop fails, asks the supervisor to contain the host and
+//!   keeps the device lease, so the arena stays registered and held.
+//!   The stop holds the polling thread while the function's Transactions
+//!   Pending reads set, for the wait's bound of reads at most, about a
+//!   second, and then while the driver's first queue-destroy
 //!   admin command, whose completion the device cannot write with bus
 //!   mastering off, waits out one admin timeout (the device's, or 3 s when it
 //!   advertises none), plus the device reset's register-read timeouts when a
@@ -56,6 +59,13 @@
 //!   reconfigures and starts the driver; it requires function-level reset
 //!   and the port's lease. Every stop clears bus mastering before it reports
 //!   proof, so a failed restart is followed by a fresh proof.
+//! - Where the log of a re-initialization goes is the choice of the
+//!   bring-up that attached the port. Where it lent the port a writer, each
+//!   line is offered to that writer, which takes a line whole or refuses it
+//!   without a wait, so the polling thread writes no descriptor. Where it
+//!   lent none, as a hosted client's bring-up does, the log is echoed to the
+//!   stream the native libraries log to, whose write hands each line to a
+//!   bounded queue, so the thread waits on no reader there either.
 //! - At most one live port holds each PCI address: [`EnaPort::attach`] takes
 //!   the address's [`PortClaim`] before its port lookup and refuses an
 //!   address with a live claim. The claim lasts for the port's lifetime, so
@@ -70,7 +80,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::fmt;
-use std::io;
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
@@ -81,6 +91,7 @@ use spdk_sys as sys;
 
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::env::{Environment, capture, echo};
+use super::handoff::Handoff;
 use super::mempool::PacketMempool;
 use super::pci::Function;
 use super::registration::{
@@ -347,6 +358,9 @@ pub struct EnaPort<'e> {
     lease: Option<DeviceLease>,
     supervisor: Arc<dyn Supervisor>,
     driver: Driver,
+    /// The writer lent to the port for the driver's reset log by the bring-up that attached it
+    /// ([`replay_to`](Self::replay_to)); `None` where that bring-up lent none.
+    lines: Option<&'e Handoff>,
     _env: PhantomData<&'e Environment>,
 }
 
@@ -692,6 +706,7 @@ impl<'e> EnaPort<'e> {
             lease: None,
             supervisor,
             driver: Driver::Native,
+            lines: None,
             _env: PhantomData,
         };
         port.leased_behind(registration, Self::configure, |port| {
@@ -841,6 +856,15 @@ impl<'e> EnaPort<'e> {
     /// The PCI address the port attached at.
     pub fn bdf(&self) -> &str {
         self.address.as_ref().map_or("", PortClaim::address)
+    }
+
+    /// Makes `lines` the writer of the driver's reset log: from here each re-initialization's log goes to it
+    /// and none of it to the environment's stream ([`replay`](Self::replay)). `lines` takes a line whole or
+    /// refuses it without a wait, so a recovery that the polling thread runs waits on no reader of the log.
+    /// The bring-up calls this behind the attach and ahead of the port's start, where its caller lent it a
+    /// writer.
+    pub(crate) fn replay_to(&mut self, lines: &'e Handoff) {
+        self.lines = Some(lines);
     }
 
     /// Raises the reset flag as the driver's reset event does, for the host-pair recovery test; service reads it on its next counter-read turn.
@@ -1094,7 +1118,7 @@ unsafe impl Port for EnaPort<'_> {
             return Err(Unproven);
         }
         // A failed start can leave the driver started under the Configured or Reinitialized state, and a failed restart step leaves the port Restarting; the driver's stop returns zero for a port it never started.
-        // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear.
+        // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
             self.lost();
@@ -1182,7 +1206,7 @@ impl EnaPort<'_> {
             #[cfg(test)]
             Driver::Scripted { reset, .. } => reset(),
         };
-        echo(&log);
+        self.replay(&log);
         native("reset", rc)?;
         if llq(&log) != Some(self.report.llq) {
             return Err(PortError::Llq);
@@ -1199,6 +1223,26 @@ impl EnaPort<'_> {
         }
         self.leased_ready()?;
         self.run()
+    }
+
+    /// Replays `log`, the log the driver's re-initialization wrote, whatever the reset returned. Where the
+    /// bring-up that attached the port lent it a writer ([`replay_to`](Self::replay_to)), each line is
+    /// offered to that writer in the log's order, one `write` a line, and a last line that ends without a
+    /// line feed goes with one added, so the writer's next line is not joined to it. The writer takes a line
+    /// whole or refuses it without a wait and counts a refusal, so this thread writes to no descriptor and
+    /// waits on no reader; each answer is dropped here, as the step acts on the reset's own result. Where
+    /// the bring-up lent none, the log goes through [`echo`] to the stream the native libraries log to,
+    /// whose write hands each line to a bounded queue and waits on no reader.
+    fn replay(&self, log: &str) {
+        let Some(mut lines) = self.lines else {
+            return echo(log);
+        };
+        for line in log.split_inclusive('\n') {
+            let _ = match line.ends_with('\n') {
+                true => lines.write(line.as_bytes()),
+                false => lines.write(format!("{line}\n").as_bytes()),
+            };
+        }
     }
 
     /// `State` without the lease, `NotReady` while the leasing registration
@@ -1218,10 +1262,10 @@ impl EnaPort<'_> {
     ///
     /// # Safety
     ///
-    /// The caller must have cleared bus mastering and read the clear back.
+    /// The caller must have cleared bus mastering, read the clear back and then read the function with no request pending, as a `set_bus_master(false)` that returned `Ok` has.
     unsafe fn stop_driver(&mut self) -> c_int {
         match &mut self.driver {
-            // SAFETY: bus mastering is off, as the caller guarantees, so the driver's queue release recycles memory the device can no longer reach.
+            // SAFETY: bus mastering is off and the function has no request pending, as the caller guarantees, so the driver's queue release recycles memory that the device can no longer reach and that no read of the device's still waits on.
             Driver::Native => unsafe { sys::rte_eth_dev_stop(self.id) },
             #[cfg(test)]
             Driver::Scripted { stop, .. } => stop(&self.pci),
@@ -1288,6 +1332,7 @@ impl EnaPort<'_> {
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
                 close: Box::new(|| 0),
             },
+            lines: None,
             _env: PhantomData,
         }
     }

@@ -1,10 +1,13 @@
+use super::cause::Cause;
 use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
 use super::recover::{
-    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
+    restart_exit, role,
 };
+use super::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -229,7 +232,10 @@ fn a_failed_read_returns_the_store_error_and_no_role() {
 }
 
 pub(super) fn inputs() -> Inputs {
-    inputs_of(owner_host())
+    let fixed = inputs_of(owner_host());
+    let window = crate::failover::single_reach::WINDOW_MAX_US;
+    let bounds = crate::storage::gate_fixture::bounds_with(limits(), window, 0);
+    Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits(), 4).unwrap()
 }
 
 /// The fresh path's own pair, [`fresh_tests::own`]: its local record holds the key of the owner's attach, entry 0
@@ -341,7 +347,7 @@ where
     let mut local = fresh_tests::holding(&log, (identity.local)());
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
@@ -383,6 +389,22 @@ pub(super) fn recovered_on<'a>(
     serving: Box<dyn crate::storage::ServingClock>,
     (attempts, now_us): (&mut RecoveryStatus, u64),
 ) -> Recovery<'a, TestPlatform, Reserving> {
+    let (device, marks) = ((disk, arena, clock), (attempts, now_us));
+    recovered_through(role, (store, &mut client(store)), device, serving, marks)
+}
+
+/// Recovery sends store requests through `client`; `store` supplies the role's pair and selector.
+fn recovered_through<'a, S: crate::storage::store::Store>(
+    role: Role,
+    (store, client): (&Shared, &mut Client<S, MemLog>),
+    (disk, arena, clock): (
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+    ),
+    serving: Box<dyn crate::storage::ServingClock>,
+    (attempts, now_us): (&mut RecoveryStatus, u64),
+) -> Recovery<'a, TestPlatform, Reserving> {
     let log = fresh_tests::Log::default();
     let pair = role_pair(role, store);
     let mut local = match role {
@@ -392,11 +414,11 @@ pub(super) fn recovered_on<'a>(
     };
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
-            client: &mut client(store),
+            client,
             local: &mut local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
@@ -657,8 +679,10 @@ fn each_restart_refusal_class_ends_in_one_exit_with_no_later_device_command() {
 #[test]
 fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_command() {
     use crate::failover::restart::tests::{past_limit, writes};
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = store(shard_record(4), with_c());
     let past = ending_at(shard_record(4), LSN_LIMIT + 9);
     plant_chain(&store, &past);
@@ -708,6 +732,30 @@ fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_com
         (5, 5),
         "a chain that ends at the last LSN's successor bumps and acquires its tenure"
     );
+
+    drop(narrow);
+    let store = self::store(shard_record(4), with_c());
+    plant_chain(&store, &past);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (next.authority.session().target().attempts, bumped.attempts),
+        (5, 5),
+        "this build bumps the same chain and acquires its tenure"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (past.version(), past.cut, past.ancestry),
+        "the bump stores the chain in its wide version"
+    );
+    assert!(past.version() > 4, "premise: the chain is wide");
 }
 
 /// The lineage arm through the host fencer: Report #1 shows C's recorded pair holding while the record names this
@@ -996,7 +1044,7 @@ where
 {
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
@@ -1811,9 +1859,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let own = Target { attempts: 1, ..at };
     let late = [
         fresh::Check::Write(crate::failover::restart::Failed(None)),
-        fresh::Check::Confirm(StoreError::Refused(
-            crate::storage::store::Refusal::Rejected,
-        )),
+        fresh::Check::Confirm(StoreError::Codec(CodecError::Length)),
         fresh::Check::Named,
     ];
     let retiring = [
@@ -2022,7 +2068,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                 let disk = super::fencer_tests::host(&registry, pair, 1).0;
                 let fencer = fencer_of(disk, pair, &arena, &clock);
                 let recovery = recover(
-                    &HostGate::qualified(),
+                    (&HostGate::qualified(), &Source::INITIAL),
                     (read, reached_over(&store)),
                     (&inputs(), &[]),
                     Sources {
@@ -2208,10 +2254,35 @@ fn marked(
     clock: &dyn crate::storage::ServingClock,
     status: &mut RecoveryStatus,
 ) -> (Ending, crate::failover::report::Recovery) {
+    let stores = (store, &mut client(store));
+    marked_through(role, stores, (disk, control), clock, status)
+}
+
+type Labels = (
+    Option<RecoveryKind>,
+    Option<crate::failover::report::RecoveryOutcome>,
+    Option<RecoveryCheck>,
+    Option<RecoveryNext>,
+    Option<crate::failover::report::StoreClass>,
+);
+
+fn recovery_labels(part: &crate::failover::report::Recovery) -> Labels {
+    (part.kind, part.outcome, part.check, part.next, part.store)
+}
+
+/// Recovery sends store requests through the client of `stores`.
+fn marked_through<S: crate::storage::store::Store>(
+    role: Role,
+    stores: (&Shared, &mut Client<S, MemLog>),
+    (disk, control): (Reserving, SimControl),
+    clock: &dyn crate::storage::ServingClock,
+    status: &mut RecoveryStatus,
+) -> (Ending, crate::failover::report::Recovery) {
     let arena = arena_with(16, 9);
     let serving = Box::new(ZeroClock);
     let marks = (&mut *status, STARTED_US);
-    let ending = match recovered_on(role, store, disk, &arena, clock, serving, marks) {
+    let device = (disk, &arena, clock);
+    let ending = match recovered_through(role, stores, device, serving, marks) {
         Recovery::Tenure(tenure) => Ending::Tenure(tenure.target()),
         Recovery::Ended(ended) => {
             if let Release::Outstanding(table) = ended.device {
@@ -2531,7 +2602,7 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
     use crate::failover::report::{RecoveryOutcome, StoreClass};
-    let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
+    let labels = recovery_labels;
     let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let clock = Ticking::default();
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -2667,6 +2738,155 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
         0,
         "the narrow cap, one report short of the window"
     );
+}
+
+/// On shard write `at`, `Some(refusal)` yields `Outcome::NotCommitted(refusal)`; `None` enables watermark-log
+/// failure before `inner.write`.
+struct Unconfirmed {
+    inner: Shared,
+    at: usize,
+    refusal: Option<crate::storage::store::Refusal>,
+    fail: std::rc::Rc<std::cell::Cell<bool>>,
+    shard_writes: usize,
+}
+
+impl crate::storage::store::Store for Unconfirmed {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.shard_writes += usize::from(matches!(key, Key::Shard(_)));
+        if matches!(key, Key::Shard(_)) && self.shard_writes == self.at {
+            match self.refusal {
+                Some(refusal) => return crate::storage::store::Outcome::NotCommitted(refusal),
+                None => self.fail.set(true),
+            }
+        }
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+#[test]
+fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_a_restart_held_on_that_refusal_hands_over_a_status_for_an_unsent_bump_alone()
+ {
+    use crate::failover::report::alarm_tests::{fired_on_entries, report_rows_firing};
+    use crate::failover::report::{RecoveryOutcome, StoreClass};
+    use crate::storage::store::Refusal as Refused;
+    let fixed = inputs();
+    let key = (
+        fixed.holder(),
+        fixed.shard(),
+        crate::host::link::tests::run(2),
+    );
+    let read_us = STARTED_US + AGE_US;
+    let rows = [
+        (Some(Refused::Denied), StoreClass::Refused),
+        (Some(Refused::Rejected), StoreClass::Refused),
+        (Some(Refused::Unsent), StoreClass::Refused),
+        (None, StoreClass::Log),
+    ];
+    for (refusal, class) in rows {
+        let created = ShardRecord {
+            spare: None,
+            ..fresh_tests::shard_record(0)
+        };
+        let store = fresh_tests::store(created, fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        let incarnation = |role: Role, at: usize, refusal: Option<Refused>| {
+            let log = MemLog::default();
+            let wire = Unconfirmed {
+                inner: store.clone(),
+                at,
+                refusal,
+                fail: log.fail.clone(),
+                shard_writes: 0,
+            };
+            let mut client = Client::open(wire, log).unwrap();
+            let (disk, control) = fresh_driver(&registry);
+            let driving = super::fencer_tests::Driving::new(&control, []);
+            let mut status = RecoveryStatus::NO_ATTEMPT;
+            let stores = (&store, &mut client);
+            let (ending, _) = marked_through(role, stores, (disk, control), &driving, &mut status);
+            (ending, status)
+        };
+        let (ending, status) = incarnation(Role::Fresh, 2, refusal);
+        let rerun = Exit::Rerun(Rerun::Unactivated);
+        assert_eq!(ending, Ending::Exit(rerun.clone()), "{refusal:?}");
+        assert_eq!(shard_now(&store).attempts, 1, "{refusal:?}");
+        let handed = fresh_rerun_status(key, &rerun, &status, read_us);
+        let entry = handed.and_then(|status| status.entry);
+        let entry = entry.unwrap_or_else(|| panic!("{refusal:?}: the rerun's final status"));
+        assert_eq!(
+            recovery_labels(&entry.recovery),
+            (
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Confirm),
+                Some(RecoveryNext::Restart),
+                Some(class),
+            ),
+            "{refusal:?}: the labels of the final status's entry"
+        );
+        let (firing, _) = report_rows_firing(entry);
+        assert_eq!(
+            firing,
+            [],
+            "{refusal:?}: the report rows that fire on the final status's entry"
+        );
+        let Some(refusal) = refusal else {
+            continue;
+        };
+        for bump in [refusal, Refused::Condition] {
+            let (ending, status) = incarnation(Role::Restart, 1, Some(bump));
+            let held = Exit::Held {
+                recovery: Target::of(&fresh_tests::shard_record(1)),
+            };
+            assert_eq!(ending, Ending::Exit(held.clone()), "{refusal:?}, {bump:?}");
+            let held_labels = (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Bump),
+                Some(RecoveryNext::Hold),
+                Some(StoreClass::Refused),
+            );
+            assert_eq!(
+                recovery_labels(&status.recovery(read_us)),
+                held_labels,
+                "{refusal:?}, {bump:?}"
+            );
+            let handed = held_status(key, &held, &status, read_us);
+            match bump {
+                Refused::Unsent => {
+                    let entry = handed.and_then(|status| status.entry);
+                    let entry =
+                        entry.expect("the final status of a restart held on an unsent bump");
+                    assert_eq!(
+                        recovery_labels(&entry.recovery),
+                        held_labels,
+                        "the labels of the final status's entry"
+                    );
+                    assert_eq!(fired_on_entries("hold-store", &[entry]), 1);
+                }
+                _ => assert_eq!(
+                    handed, None,
+                    "{refusal:?}, {bump:?}: a restart held on a bump the store denied, rejected or \
+                     refused on its version condition hands over no final status"
+                ),
+            }
+        }
+    }
 }
 
 /// A serving clock whose drop unwinds, as an end with no tenure drops the clock that no authority took and as the
@@ -3137,6 +3357,215 @@ fn a_waiting_role_connects_nothing_and_ends_unwound_beside_a_connector_whose_dro
             waited(unwinds),
             Some((Exit::Rerun(Rerun::Unwound), None, None)),
             "{unwinds:?}"
+        );
+    }
+}
+
+struct Recovered {
+    ended: Option<(Exit, Option<Cause>, Option<RecoveryRefusal>, bool)>,
+    calls: Vec<(bool, Key)>,
+    commands: Vec<&'static str>,
+    connected: bool,
+    attempts: RecoveryStatus,
+}
+
+fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) -> Recovered {
+    let (store, mut local) = owned(role == Role::Fresh);
+    let (registry, pair) = match role {
+        Role::Fresh => (shared_table(Vec::new()), fresh_tests::own()),
+        _ => (own_holds(), own()),
+    };
+    let (disk, control) = super::fencer_tests::host(&registry, pair, 1);
+    let arena = arena_with(16, 9);
+    let (driving, ticking) = (
+        super::fencer_tests::Driving::new(&control, []),
+        Ticking::default(),
+    );
+    let clock: &dyn crate::storage::ServingClock = match role {
+        Role::Fresh => &driving,
+        _ => &ticking,
+    };
+    let connected = std::cell::Cell::new(false);
+    let connect = || {
+        connected.set(true);
+        Ok((disk, pair))
+    };
+    let fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, clock);
+    let (mut client, recorder) = traced_client(&store);
+    let recovery = recover(
+        (&HostGate::qualified(), time),
+        (role, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client,
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+        (&mut attempts, 7),
+    );
+    let ended = match recovery {
+        Recovery::Tenure(_) => None,
+        Recovery::Ended(ended) => {
+            let unconnected = matches!(ended.device, Release::Unconnected);
+            Some((ended.exit, ended.cause, ended.refusal, unconnected))
+        }
+        Recovery::Waits => panic!("the role waits"),
+    };
+    Recovered {
+        ended,
+        calls: super::wait_tests::keyed(&recorder),
+        commands: commands(&registry),
+        connected: connected.get(),
+        attempts,
+    }
+}
+
+#[test]
+fn a_recovery_in_the_initial_time_namespace_starts_its_attempt_and_acquires_its_tenure() {
+    for role in [Role::Fresh, Role::Restart] {
+        for time in [Source::INITIAL, Source::SINGLE] {
+            let recovered = recovered_under(&time, role, RecoveryStatus::NO_ATTEMPT);
+            assert_eq!(recovered.ended, None, "{role:?}");
+            assert!(recovered.connected && !recovered.calls.is_empty());
+            assert!(!recovered.commands.is_empty(), "{role:?}");
+            assert_ne!(recovered.attempts, RecoveryStatus::NO_ATTEMPT);
+        }
+    }
+}
+
+#[test]
+fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_store_and_its_device()
+ {
+    let other = Refused::Other {
+        inode: PROC_TIME_INIT_INO + 1,
+    };
+    let unread = Refused::Unverified {
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    let sources = [
+        (Source::reading(PROC_TIME_INIT_INO + 1), other),
+        (
+            Source::unreadable(std::io::ErrorKind::PermissionDenied),
+            unread,
+        ),
+    ];
+    let mut earlier = RecoveryStatus::NO_ATTEMPT;
+    earlier.start(RecoveryKind::Restart, 3);
+    assert_ne!(earlier, RecoveryStatus::NO_ATTEMPT, "premise");
+    for role in [Role::Fresh, Role::Restart] {
+        for (time, refused) in sources {
+            let recovered = recovered_under(&time, role, earlier);
+            let exit = Exit::Rerun(Rerun::TimeNamespace);
+            let cause = Some(Cause::TimeNamespace(refused));
+            assert_eq!(recovered.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert!(!recovered.connected, "{role:?}: no connect");
+            assert_eq!(recovered.calls, Vec::new(), "{role:?}: no store request");
+            assert!(recovered.commands.is_empty(), "{role:?}: no command");
+            assert_eq!(recovered.attempts, earlier, "{role:?}: the earlier attempt");
+        }
+    }
+}
+
+#[test]
+fn a_volume_record_that_names_another_shard_or_none_refuses_each_shared_sequence_with_no_command_to_a_device_that_holds_two_format_ids()
+ {
+    use crate::failover::retire::Trigger;
+    use crate::failover::takeover::tests::{self as takeover_tests, marked, stored_c, takeover_of};
+    use crate::host::serve::tests::{host_over, warm_volume};
+    use crate::storage::device::sim::Media;
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Operation, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let unsent = |media: &Media, planted: &[u8], control: &SimControl, registry: &Control| {
+        commands(registry).is_empty()
+            && control.accepted(Operation::Read) == 0
+            && control.accepted(Operation::Write) == 0
+            && *media.borrow() == planted
+    };
+    for named in [None, Some(another)] {
+        let (_, media) = warm_volume();
+        crate::storage::place_lower_root(&media, LOWER, Slot::A);
+        let [Some(LOWER), Some(kept)] = root_formats(&media, 4096) else {
+            panic!("premise: slot A holds the lower root of another ID");
+        };
+        assert_ne!(kept, LOWER, "premise: two format IDs");
+        let planted = media.borrow().clone();
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+
+        let held = VolumeRecord {
+            shard: named,
+            ..with_c()
+        };
+        let records = store(shard_record(4), held);
+        let registry = own_holds();
+        let (disk, control) = host_over(&registry, &media, own());
+        let (exit, _) = ended(recovered(Role::Restart, &records, disk, &arena, &clock));
+        let expected = match named {
+            None => Exit::Deposed,
+            Some(_) => Exit::Retire(Target::of(&shard_record(4))),
+        };
+        assert_eq!(exit, expected, "naming {named:?}: the restart");
+        assert_eq!(shard_now(&records), shard_record(4), "naming {named:?}");
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the restart sent its device a command"
+        );
+
+        let held = VolumeRecord {
+            shard: named,
+            ..fresh_tests::volume_record()
+        };
+        let records = fresh_tests::store(fresh_tests::shard_record(0), held);
+        let registry = shared_table(Vec::new());
+        let (disk, control) = host_over(&registry, &media, fresh_own());
+        let (exit, _) = ended(recovered(Role::Fresh, &records, disk, &arena, &clock));
+        let expected = match named {
+            None => Exit::Deposed,
+            Some(_) => Exit::Retire(Target::of(&fresh_tests::shard_record(0))),
+        };
+        assert_eq!(exit, expected, "naming {named:?}: the fresh acquisition");
+        assert_eq!(
+            fresh_tests::shard_now(&records),
+            fresh_tests::shard_record(0),
+            "naming {named:?}"
+        );
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the fresh acquisition sent its device a command"
+        );
+
+        let held = marked(VolumeRecord {
+            shard: named,
+            ..with_c()
+        });
+        let records = store(takeover_tests::shard_record(), held);
+        let registry = own_holds();
+        let (disk, control) = host_over(&registry, &media, c_pair());
+        let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+        let refused = takeover_of(&records, c_host())
+            .run(&mut client(&records), &stored_c(), &mut fencer)
+            .expect_err("the takeover over a volume record of another name");
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (
+                crate::failover::takeover::Check::Volume(Trigger::VolumeState),
+                None
+            ),
+            "naming {named:?}: the takeover"
+        );
+        assert_eq!(
+            shard_now(&records),
+            takeover_tests::shard_record(),
+            "naming {named:?}"
+        );
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the takeover sent its device a command"
         );
     }
 }

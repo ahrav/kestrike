@@ -63,7 +63,7 @@ use super::held::Held;
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
-use super::policy::{Domain, POLICY_NONE, PendingMark, Queue};
+use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
@@ -218,6 +218,8 @@ pub(crate) struct Telemetry {
     /// arithmetic. Only a refund changes it, with one read-modify-write.
     pub refunded: AtomicU64,
     run_bound: AtomicU64,
+    /// The largest `units` passed to [`keep_run`](Self::keep_run), zero before the first call.
+    kept_run: AtomicU64,
 }
 
 impl Telemetry {
@@ -265,6 +267,19 @@ impl Telemetry {
     #[inline(always)]
     pub(crate) fn run_bound(&self) -> u64 {
         self.run_bound.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn kept_run(&self) -> u64 {
+        self.kept_run.load(Ordering::Relaxed)
+    }
+
+    /// `_hold` proves the caller holds the pool gate, which serializes the load and store.
+    #[inline(always)]
+    pub(crate) fn keep_run(&self, _hold: &mut Tables<'_>, units: u64) {
+        if self.kept_run.load(Ordering::Relaxed) < units {
+            self.kept_run.store(units, Ordering::Relaxed);
+        }
     }
 }
 
@@ -762,6 +777,47 @@ impl Tables<'_> {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn is_apart(&self, slot: usize) -> bool {
+        self.policy_next[slot] == POLICY_APART
+    }
+
+    /// Whether `apart_units + units <= limit`. A sum past `u64::MAX` reads
+    /// as past the limit.
+    #[inline(always)]
+    pub(crate) fn apart_fits(&self, units: u64, limit: u64) -> bool {
+        (self.domain.apart_units)
+            .checked_add(units)
+            .is_some_and(|charged| charged <= limit)
+    }
+
+    #[inline(always)]
+    pub(crate) fn charge_apart(&mut self, slot: usize, units: u32) {
+        debug_assert!(!self.is_apart(slot), "a slot charged apart twice");
+        self.policy_next[slot] = POLICY_APART;
+        self.domain.apart_units += u64::from(units);
+    }
+
+    /// # Panics
+    ///
+    /// If the count holds fewer than `units`. The caller holds the gate, so
+    /// the panic poisons it.
+    #[inline(always)]
+    pub(crate) fn uncharge(&mut self, slot: usize, units: u32, last: bool) {
+        let apart = self.is_apart(slot);
+        let charge = if apart {
+            &mut self.domain.apart_units
+        } else {
+            &mut self.domain.retired_units
+        };
+        *charge = charge
+            .checked_sub(u64::from(units))
+            .expect("a retired slot's charge holds every unit of its extents");
+        if apart && last {
+            self.policy_next[slot] = POLICY_NONE;
+        }
+    }
+
     /// Marks retired `slot` in the waiting set: admission is open, no right
     /// or anchor holds the slot and its position lies
     /// outside the durable prefix the marks are made under, so service's
@@ -1049,6 +1105,7 @@ impl TableImage {
                 promised: AtomicU64::new(0),
                 refunded: AtomicU64::new(0),
                 run_bound: AtomicU64::new(u64::MAX),
+                kept_run: AtomicU64::new(0),
             });
             self.retired.init(control, |_| 0);
             self.retired_summary.init(control, |_| 0);

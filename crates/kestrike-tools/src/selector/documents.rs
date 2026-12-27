@@ -211,7 +211,7 @@ fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
 }
 
 /// `args` contains the arguments following `judged`. `judged_through` takes the text of `--list`,
-/// `--ignored` and `--output` from `inputs`, which receives each path as its option spells it and
+/// `--ignored` and `--output`, and of each record under `--outcomes`, from `inputs`, which receives each path as its option spells it and
 /// may lend the text, so callers can supply text from bytes they already hold. It reads the
 /// committed inventory, registry and catalog under `top`, and the
 /// clock for a default `--today`.

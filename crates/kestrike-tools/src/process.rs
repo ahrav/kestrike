@@ -85,6 +85,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -1286,9 +1287,24 @@ pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
 
 /// `viewed` is [`own_view`] with the raw OS error code of a failed read of `<root>/self/status`
 /// kept beside the error.
+///
+/// `O_NONBLOCK` lets `viewed` open a FIFO at `<root>/self/status` even when the FIFO has no writer.
 fn viewed(root: &Path, own: u32) -> Result<(), Unread> {
     let path = root.join("self/status");
-    let status = fs::read(&path).map_err(|error| at(&path, &error))?;
+    let read = || {
+        let mut file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&path)?;
+        if !file.metadata()?.is_file() {
+            let text = "it is no regular file";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, text));
+        }
+        let mut status = Vec::new();
+        file.read_to_end(&mut status)?;
+        Ok(status)
+    };
+    let status = read().map_err(|error| at(&path, &error))?;
     let single = status
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(b"NStgid:"))
@@ -1671,7 +1687,8 @@ const ZERO: Word = 0;
 ///
 /// # Errors
 ///
-/// The kernel's error.
+/// The kernel's error, or an error of kind `Other` for a returned 0 unless [`zero_names`] reads
+/// descriptor 0 as a process descriptor of `pid`.
 pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
@@ -1692,8 +1709,40 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let opened = RawFd::try_from(opened).expect("a descriptor fits an int");
+    if opened == 0 && !zero_names(pid) {
+        // A returned 0 may refer to an existing descriptor, so `pidfd` leaves it open.
+        let text = format!("pidfd_open returned 0, and descriptor 0 names no process {pid}");
+        return Err(io::Error::other(text));
+    }
     // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and the result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+}
+
+const RECORD_BYTES: u64 = 4096;
+
+/// `zero_names` checks `/proc/self/fdinfo/0` for exactly one line starting with `Pid:\t` and
+/// verifies that its value equals `pid` in decimal. The kernel writes a `Pid:` line for a process
+/// descriptor, with the process's id in the PID namespace of that procfs. A failed read and a
+/// record of [`RECORD_BYTES`] or more give false.
+fn zero_names(pid: u32) -> bool {
+    let read = || -> io::Result<Vec<u8>> {
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open("/proc/self/fdinfo/0")?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut record = Vec::new();
+        file.take(RECORD_BYTES).read_to_end(&mut record)?;
+        Ok(record)
+    };
+    let Ok(record) = read() else { return false };
+    let whole = u64::try_from(record.len()).is_ok_and(|length| length < RECORD_BYTES);
+    let mut ids = record
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Pid:\t"));
+    whole && ids.next() == Some(pid.to_string().as_bytes()) && ids.next().is_none()
 }
 
 /// The identity of the leader of one stop: a process descriptor that [`Identity::of`] opens on the
@@ -1814,6 +1863,105 @@ pub(crate) fn killed_through(descriptor: &OwnedFd) -> io::Result<()> {
         return Ok(());
     }
     Err(io::Error::last_os_error())
+}
+
+/// `RIGHTS_ROOM` counts the `u64` words reserved for one `SCM_RIGHTS` header and one descriptor.
+const RIGHTS_ROOM: usize = 4;
+
+/// `sent_own` opens a process descriptor on the calling process, sends it over `socket` as the
+/// `SCM_RIGHTS` of a one-byte message and closes its own copy. When `pidfd_open` fails, the
+/// message carries the byte alone. It calls `getpid`, `pidfd_open`,
+/// `sendmsg` with `MSG_NOSIGNAL` and `close`, each async-signal-safe, and allocates nothing, so
+/// a forked child can call `sent_own` before `execve`.
+///
+/// # Errors
+///
+/// `sent_own` propagates `sendmsg` errors, including `EPIPE`, and returns `EIO` if `sendmsg`
+/// reports success with a byte count other than one.
+pub(crate) fn sent_own(socket: RawFd) -> io::Result<()> {
+    // SAFETY: `getpid` takes no arguments; `pidfd_open` takes its PID and flags by value. The
+    // arguments are six long words for musl's `syscall`; the kernel's `pidfd_open` reads the
+    // first two.
+    let own = unsafe {
+        let id = Word::from(libc::getpid());
+        libc::syscall(libc::SYS_pidfd_open, id, ZERO, ZERO, ZERO, ZERO, ZERO)
+    };
+    let own = RawFd::try_from(own).ok().filter(|own| *own > 0);
+    let mut room = [0_u64; RIGHTS_ROOM];
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: byte.len(),
+    };
+    // SAFETY: all-zero bytes are a valid `msghdr`. `part`, `byte` and `room` outlive the send,
+    // and `room` holds the header and the one descriptor that `CMSG_SPACE` counts. `sent_own`
+    // owns `own` and closes it exactly once after `sendmsg` returns.
+    let (sent, error) = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        if let Some(own) = own {
+            message.msg_control = room.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(RawFd::BITS / 8) as _;
+            let header = libc::CMSG_FIRSTHDR(&raw const message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(RawFd::BITS / 8) as _;
+            libc::CMSG_DATA(header).cast::<RawFd>().write_unaligned(own);
+        }
+        let sent = libc::sendmsg(socket, &raw const message, libc::MSG_NOSIGNAL);
+        let error = io::Error::last_os_error();
+        if let Some(own) = own {
+            libc::close(own);
+        }
+        (sent, error)
+    };
+    if sent == 1 {
+        Ok(())
+    } else if sent < 0 {
+        Err(error)
+    } else {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
+/// `received` peeks at the message [`sent_own`] sent from the peer of `socket` and returns the
+/// close-on-exec process descriptor it carries. The message stays queued for a later call.
+/// `None` covers an empty queue, a failed or truncated read and a message of another form.
+pub(crate) fn received(socket: &OwnedFd) -> Option<OwnedFd> {
+    let mut room = [0_u64; RIGHTS_ROOM];
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: byte.len(),
+    };
+    let flags = libc::MSG_PEEK | libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
+    // SAFETY: all-zero bytes are a valid `msghdr`. `part`, `byte` and `room` outlive `recvmsg`,
+    // which writes at most `msg_controllen` bytes into `room`. The header that `CMSG_FIRSTHDR`
+    // returns lies inside `room`, and its data is read only for the length of one descriptor.
+    let descriptor = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = room.as_mut_ptr().cast();
+        message.msg_controllen = size_of_val(&room) as _;
+        if libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) != 1
+            || message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
+        {
+            return None;
+        }
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
+        if header.is_null()
+            || (*header).cmsg_level != libc::SOL_SOCKET
+            || (*header).cmsg_type != libc::SCM_RIGHTS
+            || (*header).cmsg_len != libc::CMSG_LEN(RawFd::BITS / 8) as _
+        {
+            return None;
+        }
+        libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned()
+    };
+    // SAFETY: `recvmsg` installed `descriptor` in this process, and the result alone owns it.
+    (descriptor >= 0).then(|| unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 
 /// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message
@@ -2080,7 +2228,26 @@ enum Signalled {
 /// ended; a leader that still runs stays unreaped with its caller. `stop_group` returns the error
 /// that led to the cleanup, whatever the cleanup's own calls return.
 pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
-    stop_opened(child, stop, &mut pidfd)
+    stop_opened(child, stop, &mut pidfd).map_err(io::Error::from)
+}
+
+/// `Unstopped` distinguishes an identity refusal ahead of every signal and reaping wait from a
+/// failure that can follow either.
+#[derive(Debug)]
+pub(crate) enum Unstopped {
+    /// [`Identity::of`] returned [`Unheld::Refused`]: the stop sent zero signals and made zero
+    /// reaping waits, and `child` stays as its caller held it.
+    Refused(io::Error),
+    /// Every other error of [`stop_group`]: a signal or a reaping wait can precede it.
+    Failed(io::Error),
+}
+
+impl From<Unstopped> for io::Error {
+    fn from(unstopped: Unstopped) -> Self {
+        match unstopped {
+            Unstopped::Refused(error) | Unstopped::Failed(error) => error,
+        }
+    }
 }
 
 /// `stop_opened` is [`stop_group`] with `open` opening the process descriptor of the leader's
@@ -2091,16 +2258,16 @@ pub(crate) fn stop_opened(
     child: &mut Child,
     stop: &GroupStop<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<OwnedFd>,
-) -> io::Result<GroupStopped> {
+) -> Result<GroupStopped, Unstopped> {
     let pid = child.id();
     let leader = match Identity::of(pid, open) {
         Ok(leader) => leader,
-        Err(Unheld::Refused(error)) => return Err(error),
+        Err(Unheld::Refused(error)) => return Err(Unstopped::Refused(error)),
         Err(Unheld::Scarce(error)) => {
             let bounds = admitted(stop.grace).and_then(|()| stop.reap.map_or(Ok(()), admitted));
             let (held, kill) = (held(pid), &mut Child::kill);
             let unheld = stop_by_id(child, stop, &error, held, &mut signal_group, kill);
-            return Err(bounds.err().unwrap_or(unheld));
+            return Err(Unstopped::Failed(bounds.err().unwrap_or(unheld)));
         }
     };
     stop_with(
@@ -2111,6 +2278,7 @@ pub(crate) fn stop_opened(
         &mut |asked| leader.state(asked),
         &mut || leader.kill(),
     )
+    .map_err(Unstopped::Failed)
 }
 
 #[cfg(test)]

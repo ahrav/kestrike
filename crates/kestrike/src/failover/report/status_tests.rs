@@ -130,10 +130,12 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         omitted: if rows == MAX_ROWS { 3 } else { 0 },
         gate_state: Some(crate::failover::rollout::State::Halted),
         gate_reason: Some(crate::failover::rollout::Reason::ProgressUnverified),
+        gate_hold_alarm: HoldAlarm::Clear,
         owners_ended: 29,
         enrolling_past: 11,
         owners_lost_unfenced: 5,
         owners_lost_unfenced_replaced: 2,
+        moved_unserved: 12,
         rows: (0..rows)
             .map(|at| ExceptionRow {
                 shard: shard(1_000 + at as u32),
@@ -224,6 +226,7 @@ pub(crate) fn tables() -> Value {
         ],
         "gate.state": ([&["absent".to_owned()][..], &of(&crate::failover::rollout::State::ALL)].concat()),
         "gate.reason": ([&["none".to_owned()][..], &of(&crate::failover::rollout::Reason::ALL)].concat()),
+        "gate.hold_alarm": of(HOLD_ALARMS),
     })
 }
 
@@ -304,11 +307,13 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
         "gate": {
             "state": p.gate_state.map_or("absent".to_owned(), kebab),
             "reason": p.gate_reason.map_or("none".to_owned(), kebab),
+            "hold_alarm": kebab(p.gate_hold_alarm),
         },
         "owners_ended": p.owners_ended,
         "enrolling_past": p.enrolling_past,
         "owners_lost_unfenced": p.owners_lost_unfenced,
         "owners_lost_unfenced_replaced": p.owners_lost_unfenced_replaced,
+        "moved_unserved": p.moved_unserved,
         "rows": p.rows.iter().map(|row| json!({
             "shard": row.shard.get(),
             "class": kebab(row.class),
@@ -328,18 +333,22 @@ pub(crate) fn view(status: &ReconcilerStatus) -> Value {
     })
 }
 
-/// The fixture cases: an empty status, one quiet zone without rows, and two zones with rows.
 fn cases() -> Vec<(&'static str, Vec<ZonePart>)> {
+    use crate::failover::rollout::{Reason, State};
     let mut quiet = sample(1, 0);
     quiet.census = Members::Unavailable;
     quiet.stale_serving = 0;
     quiet.stale_oldest_us = None;
     quiet.unnamed_volumes = None;
     quiet.store.alarm = StoreAlarm::Clear;
+    let mut held = quiet.clone();
+    (held.gate_state, held.gate_reason) = (Some(State::Held), Some(Reason::Authorization));
+    held.gate_hold_alarm = HoldAlarm::Raised;
     vec![
         ("empty", Vec::new()),
         ("one-zone", vec![quiet]),
         ("two-zones", vec![sample(1, 3), sample(2, MAX_ROWS)]),
+        ("held-raised", vec![held]),
     ]
 }
 
@@ -417,8 +426,8 @@ fn status_fields_and_fixtures() {
     assert_eq!(LSN_END_MAX, LSN_LIMIT + 1);
     assert_eq!(part::LSN_END_LIMITS, [(1 << 32) - 1, (1 << 48) - 1]);
     let own = "a reader refuses any other limit";
-    let either = "a reader admits this limit and 2^48 - 1, one past the last LSN a position names, and refuses \
-                  any other limit";
+    let either = "a reader admits this limit and 2^32 - 1, the limit of a status sealed by a build whose journal \
+                  ends at 2^32 - 2, and refuses any other limit";
     for (budget, name, limit, readers) in [
         ("attempts", "ATTEMPTS_MAX", u64::from(ATTEMPTS_MAX), own),
         ("generation", "GENERATION_MAX", part::GENERATION_MAX, own),
@@ -453,7 +462,7 @@ fn status_fields_and_fixtures() {
         units["zones.budgets.generation.used"],
         "the highest generation, capped at GENERATION_MAX"
     );
-    let next = "the highest next LSN, of LSN_LIMIT + 1 = 2^32 - 1: per shard record the end of its last suffix, or \
+    let next = "the highest next LSN, of LSN_LIMIT + 1 = 2^48 - 1: per shard record the end of its last suffix, or \
                 its cut where it holds none, ";
     assert!(
         (units["zones.budgets.lsn"].as_str()).is_some_and(|unit| unit.starts_with(next)),
@@ -461,7 +470,8 @@ fn status_fields_and_fixtures() {
     );
     assert_eq!(
         units["zones.budgets.lsn.used"],
-        "the highest next LSN, capped at the limit"
+        "the highest next LSN, capped at the limit; it passes 2^32 - 1, the limit of a status sealed by a build \
+         whose journal ends at 2^32 - 2, once a record's chain does"
     );
     for (name, refusal) in contract["refusals"].as_object().unwrap() {
         let bytes = unhex(refusal["bytes"].as_str().unwrap());
@@ -481,55 +491,78 @@ fn status_fields_and_fixtures() {
     );
 }
 
-/// `StatusReader::accept` returns `Schema { found: 3 }` for the contract's sealed schema-3 status before key lookup.
-/// A schema-3 copy carrying the boot's next sequence and seal time yields the same error. The reader preserves the
-/// boot's high-water marks and accepts the schema-6 status at that sequence.
+/// `StatusReader::accept` returns `Schema { found }` before key lookup for sealed fixtures from schemas 3 to 9 and
+/// for each one's copy at the boot's next sequence and seal time. The reader keeps the boot's high-water marks and
+/// accepts the schema-10 status at that sequence.
 #[test]
-fn a_sealed_schema_3_status_refuses_by_schema() {
+fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
-    let bytes = unhex(contract["refusals"]["schema-3"]["bytes"].as_str().unwrap());
-    // Each schema-3 zone contributes a 587-byte fixed part. The two zones contain 35 rows in total.
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"RSTS\0\x03"[..], 48 + 2 * 587 + 35 * ROW_LEN + 32)
-    );
-    assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
     let mut writer = writer();
     let first = writer.seal(&[sample(1, 3)], SEALED, 0).unwrap();
     let next = (writer.seal(&[sample(1, 3)], SEALED + 1, PERIOD.get())).unwrap();
-    let mut later = bytes.clone();
-    later[30..46].copy_from_slice(&next[30..46]);
-    let later = retagged(later);
     let mut reader = StatusReader::default();
     reader.accept(&first, key_of).unwrap();
     let kept = format!("{reader:?}");
-    for (refusal, why) in [(&bytes, "the sealed status"), (&later, "the next sequence")] {
-        let calls = std::cell::Cell::new(0);
-        let refused = reader.accept(refusal, |host| {
-            calls.set(calls.get() + 1);
-            key_of(host)
-        });
+    // Each fixture has two zone parts and 35 rows total. `part` gives the fixed byte count per zone for that schema.
+    for (found, part) in [
+        (3u8, 587),
+        (4, 595),
+        (5, 599),
+        (6, 619),
+        (7, 627),
+        (8, 631),
+        (9, 639),
+        (10, 640),
+    ] {
+        let fixture = &contract["refusals"][format!("schema-{found}")];
+        let bytes = unhex(fixture["bytes"].as_str().unwrap());
         assert_eq!(
-            (refused, calls.get()),
-            (Err(ReportError::Schema { found: 3 }), 0),
-            "{why}"
+            (&bytes[..6], bytes.len()),
+            (
+                &[b'R', b'S', b'T', b'S', 0, found][..],
+                48 + 2 * part + 35 * ROW_LEN + 32
+            )
         );
-        assert_eq!(format!("{reader:?}"), kept, "{why}");
+        assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
+        let mut later = bytes.clone();
+        later[30..46].copy_from_slice(&next[30..46]);
+        let later = retagged(later);
+        for (refusal, why) in [(&bytes, "the sealed status"), (&later, "the next sequence")] {
+            let calls = std::cell::Cell::new(0);
+            let refused = reader.accept(refusal, |host| {
+                calls.set(calls.get() + 1);
+                key_of(host)
+            });
+            assert_eq!(
+                (refused, calls.get()),
+                (
+                    Err(ReportError::Schema {
+                        found: found.into()
+                    }),
+                    0
+                ),
+                "schema {found}: {why}"
+            );
+            assert_eq!(format!("{reader:?}"), kept, "schema {found}: {why}");
+        }
     }
     let accepted = reader.accept(&next, key_of).unwrap();
     assert_eq!((accepted.sequence, accepted.sealed_at_us), (2, SEALED + 1));
 }
 
 #[test]
-fn a_schema_5_reader_refuses_the_counts_of_beginnings_by_schema_and_a_schema_7_reader_reads_them() {
+fn a_schema_10_reader_refuses_the_status_by_schema_and_a_schema_11_reader_reads_the_hold_alarm() {
+    use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9, 11];
     part.events.begun = [1, 2, 3];
+    (part.gate_state, part.gate_reason) = (Some(State::Held), Some(Reason::Authorization));
+    part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
-    let five = crate::failover::report::authenticated(
+    let ten = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", 5, b"ebs-recon-status"),
+        (b"RSTS", (10, 10), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -537,19 +570,49 @@ fn a_schema_5_reader_refuses_the_counts_of_beginnings_by_schema_and_a_schema_7_r
         },
     );
     assert_eq!(
-        (five.err(), calls.get()),
-        (Some(ReportError::Schema { found: 7 }), 0)
+        (ten.err(), calls.get()),
+        (Some(ReportError::Schema { found: 11 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
-    let events = &part_view(&read.zones[0])["events"];
+    let view = part_view(&read.zones[0]);
     assert_eq!(
-        events["alarms"],
+        view["events"]["alarms"],
         json!({"foreign": 7, "fence": 9, "unserved": 11})
     );
     assert_eq!(
-        events["begun"],
+        view["events"]["begun"],
         json!({"foreign": 1, "fence": 2, "unserved": 3})
+    );
+    let held = json!({"state": "held", "reason": "authorization", "hold_alarm": "raised"});
+    assert_eq!(view["gate"], held);
+    let hold = 48 + PART_LEN - 1 - 4 - 8 - 8 * ALARMS.len() - 4 - 4 - 1;
+    assert_eq!(
+        bytes[hold - 2..=hold],
+        [4, 3, 1],
+        "held, authorization, raised"
+    );
+    let mut clear = bytes.clone();
+    clear[hold] = 0;
+    let read = StatusReader::default().accept(&retagged(clear), key_of);
+    assert_eq!(read.unwrap().zones[0].gate_hold_alarm, HoldAlarm::Clear);
+    for (state, reason) in [(5, 33), (6, 0), (3, 0), (0, 0)] {
+        let mut beside = bytes.clone();
+        (beside[hold - 2], beside[hold - 1]) = (state, reason);
+        let refused = StatusReader::default().accept(&retagged(beside), key_of);
+        assert_eq!(
+            refused,
+            Err(ReportError::Field),
+            "raised beside state {state}"
+        );
+    }
+    let mut past = bytes.clone();
+    past[hold] = 2;
+    let refused = StatusReader::default().accept(&retagged(past), key_of);
+    assert_eq!(
+        refused,
+        Err(ReportError::Flag),
+        "a hold alarm past its table"
     );
 }
 
@@ -773,8 +836,8 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 17_280);
-    assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
+    assert_eq!(bytes.len(), 17_488);
+    assert!(bytes.len() <= 18 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
     assert_eq!((accepted.sequence, accepted.sealed_at_us), (1, SEALED));
@@ -828,7 +891,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 8 - 8 * ALARMS.len() - 4 - 4 - 2 - 4 - 4 * 50 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 - 8 - 8 * ALARMS.len() - 4 - 4 - 3 - 4 - 4 * 50 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -853,7 +916,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 8] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -975,16 +1038,26 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         known(30, LSN_LIMIT + 1),
         "the second zone keeps its own LSN budget"
     );
+    const NARROW_END: u64 = (1 << 32) - 1;
     const READ_END: u64 = (1 << 48) - 1;
-    for (used, why) in [(READ_END, "at its limit"), (30, "below it")] {
+    for (used, why) in [(NARROW_END, "at its limit"), (30, "below it")] {
         let mut zones = vec![sample(1, 3), sample(2, 2)];
-        zones[1].budgets.lsn = known(used, READ_END);
+        zones[1].budgets.lsn = known(used, NARROW_END);
         assert_eq!(
             writer().seal(&zones, SEALED, 0),
             field,
-            "the writer seals the limit LSN_LIMIT + 1 alone: a budget of limit 2^48 - 1, {why}"
+            "the writer seals the limit LSN_LIMIT + 1 alone: a budget of limit 2^32 - 1, {why}"
         );
     }
+    let crossed = refused(|z| z[0].budgets.lsn = known(NARROW_END + 9, READ_END));
+    let accepted = StatusReader::default()
+        .accept(&crossed.unwrap(), key_of)
+        .unwrap();
+    assert_eq!(
+        accepted.zones[0].budgets.lsn,
+        known(NARROW_END + 9, READ_END),
+        "a next LSN past 2^32 - 1 seals and accepts under the limit 2^48 - 1"
+    );
     for (limit, why) in [
         (READ_END + 1, "an LSN budget of limit 2^48"),
         (READ_END - 1, "an LSN budget of limit 2^48 - 2"),
@@ -1010,6 +1083,12 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         "an ended-owner count past MAX_SLOTS"
     );
     assert!(refused(|z| z[0].owners_ended = 4096).is_ok());
+    assert_eq!(
+        refused(|z| z[0].moved_unserved = 4097),
+        field,
+        "a count of moved, unserved shards past MAX_SLOTS"
+    );
+    assert!(refused(|z| z[0].moved_unserved = 4096).is_ok());
     let enrolling = sample(1, 3).standby[at_code(STANDBYS, Standby::Enrolling)];
     assert_eq!(sample(1, 3).enrolling_past, enrolling);
     assert_eq!(
@@ -1019,11 +1098,53 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     );
     assert!(refused(|z| z[0].enrolling_past -= 1).is_ok());
     assert_eq!(
-        refused(|z| z[0].owners_lost_unfenced = 4097),
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 4097;
+            z[0].owners_lost_unfenced = 4097;
+        }),
         field,
         "a count of lost owners at unfenced generations past MAX_SLOTS"
     );
-    assert!(refused(|z| z[0].owners_lost_unfenced = 4096).is_ok());
+    assert!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 4096;
+            z[0].owners_lost_unfenced = 4096;
+        })
+        .is_ok()
+    );
+    let classed = |part: &ZonePart| {
+        part.classes[at_code(CLASSES, Class::Fresh)]
+            + part.classes[at_code(CLASSES, Class::Blocked)]
+    };
+    assert_eq!(classed(&sample(1, 3)), 11);
+    assert_eq!(
+        refused(|z| z[0].owners_lost_unfenced = 12),
+        field,
+        "more lost owners at unfenced generations than fresh and blocked shards together"
+    );
+    assert!(refused(|z| z[0].owners_lost_unfenced = 11).is_ok());
+    assert_eq!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 0;
+            z[0].classes[at_code(CLASSES, Class::Blocked)] = 0;
+            z[0].owners_lost_unfenced = 1;
+            z[0].owners_lost_unfenced_replaced = 0;
+        }),
+        field,
+        "a counted shard in a part with no fresh and no blocked shard"
+    );
+    assert!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 0;
+            z[0].owners_lost_unfenced = 4;
+        })
+        .is_ok(),
+        "a blocked shard carries a count"
+    );
+    assert!(
+        refused(|z| z[0].classes[at_code(CLASSES, Class::Blocked)] = 0).is_ok(),
+        "a fresh shard carries a count"
+    );
     let counted = sample(1, 3).owners_lost_unfenced;
     assert!(sample(1, 3).owners_lost_unfenced_replaced < counted);
     assert_eq!(
@@ -1063,10 +1184,10 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let generation = attempts + 17;
     let lsn = generation + 17;
     let row = part + PART_LEN;
-    let unfenced = row - 1 - 8;
+    let unfenced = row - 1 - 4 - 8;
     let alarms = unfenced - 8 * ALARMS.len();
-    let omitted = alarms - 14;
-    let gate = alarms - 10;
+    let omitted = alarms - 15;
+    let gate = alarms - 11;
     let edited = |edits: &[(usize, u8)], cut: usize| {
         let mut edited = bytes.clone();
         for &(at, byte) in edits {
@@ -1084,11 +1205,30 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 34] = [
+    let fresh = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Fresh);
+    let blocked = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Blocked);
+    let cases: [Edit<'_>; 40] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
-            &[(unfenced + 2, 0x10), (unfenced + 3, 0x01)],
+            &[
+                (fresh + 2, 0x10),
+                (fresh + 3, 0x01),
+                (unfenced + 2, 0x10),
+                (unfenced + 3, 0x01),
+            ],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "one more lost owner at an unfenced generation than fresh and blocked shards together",
+            &[(unfenced + 3, 12)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "a lost owner at an unfenced generation in a part with no fresh and no blocked shard",
+            &[(fresh + 3, 0), (blocked + 3, 0)],
             0,
             ReportError::Field,
         ),
@@ -1135,6 +1275,12 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             ReportError::Field,
         ),
         (
+            "the gate reason overtaken, a command's decision",
+            &[(gate + 1, code(Reason::Overtaken))],
+            0,
+            ReportError::Field,
+        ),
+        (
             "the gate reason inventory beside halted",
             &[(gate + 1, code(Reason::Inventory))],
             0,
@@ -1149,6 +1295,18 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason operator-hold beside verifying",
             &[(gate, verifying), (gate + 1, code(Reason::OperatorHold))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason own-build beside halted",
+            &[(gate + 1, code(Reason::OwnBuild))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason own-build beside verifying",
+            &[(gate, verifying), (gate + 1, code(Reason::OwnBuild))],
             0,
             ReportError::Field,
         ),
@@ -1225,26 +1383,32 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             ReportError::Field,
         ),
         (
-            "an LSN budget of limit LSN_LIMIT + 1 + 2^32",
-            &[(lsn + 12, 0x01)],
+            "an LSN budget of limit 2^32 - 1 + 2^40",
+            &[(lsn + 11, 0x01), (lsn + 12, 0x00)],
             0,
             ReportError::Field,
         ),
         (
             "an LSN budget of limit 2^40 - 1",
-            &[(lsn + 12, 0xFF)],
+            &[(lsn + 11, 0x00)],
             0,
             ReportError::Field,
         ),
         (
             "an LSN budget of limit 2^49 - 1",
-            &[(lsn + 10, 0x01), (lsn + 11, 0xFF), (lsn + 12, 0xFF)],
+            &[(lsn + 10, 0x01)],
             0,
             ReportError::Field,
         ),
         (
-            "an LSN budget whose next LSN, 2^32 + 30, passes its limit",
-            &[(lsn + 4, 0x01)],
+            "an LSN budget whose next LSN, 2^48 + 30, passes its limit",
+            &[(lsn + 2, 0x01)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "an LSN budget whose next LSN, 2^32 + 30, passes the limit 2^32 - 1",
+            &[(lsn + 11, 0x00), (lsn + 12, 0x00), (lsn + 4, 0x01)],
             0,
             ReportError::Field,
         ),
@@ -1306,20 +1470,21 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         "bytes after the last part"
     );
     assert!(edited(&[], 0).is_ok());
-    let wide = edited(&[(lsn + 11, 0xFF), (lsn + 12, 0xFF)], 0)
-        .expect("an LSN budget of limit 2^48 - 1 accepts");
-    assert_eq!(wide.zones[0].budgets.lsn, known(30, (1 << 48) - 1));
-    let limit = [(lsn + 11, 0xFF), (lsn + 12, 0xFF)];
+    let narrow = edited(&[(lsn + 11, 0x00), (lsn + 12, 0x00)], 0)
+        .expect("an LSN budget of limit 2^32 - 1 accepts");
+    assert_eq!(narrow.zones[0].budgets.lsn, known(30, (1 << 32) - 1));
+    let crossed = edited(&[(lsn + 4, 0x01)], 0)
+        .expect("a next LSN of 2^32 + 30 under the limit 2^48 - 1 accepts");
+    assert_eq!(
+        crossed.zones[0].budgets.lsn,
+        known((1 << 32) + 30, (1 << 48) - 1)
+    );
     let low: Vec<(usize, u8)> = (3..9).map(|at| (lsn + at, 0xFF)).collect();
-    let spent = edited(&[&limit[..], &low].concat(), 0)
-        .expect("an LSN budget at the limit 2^48 - 1 accepts");
+    let spent = edited(&low, 0).expect("an LSN budget at the limit 2^48 - 1 accepts");
     let end = (1 << 48) - 1;
     assert_eq!(spent.zones[0].budgets.lsn, known(end, end));
     assert_eq!(
-        edited(
-            &[&limit[..], &[(lsn + 2, 0x01), (lsn + 8, 0x00)]].concat(),
-            0
-        ),
+        edited(&[(lsn + 2, 0x01), (lsn + 8, 0x00)], 0),
         Err(ReportError::Field),
         "a next LSN of 2^48 under the limit 2^48 - 1"
     );
@@ -1358,9 +1523,23 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let all =
         edited(&[(unfenced + 7, 5)], 0).expect("every counted shard behind a replacement accepts");
     assert_eq!(all.zones[0].owners_lost_unfenced_replaced, 5);
-    let most = edited(&[(unfenced + 2, 0x10), (unfenced + 3, 0x00)], 0)
-        .expect("a count at the census bound accepts");
+    let most = edited(
+        &[
+            (fresh + 2, 0x10),
+            (fresh + 3, 0x00),
+            (unfenced + 2, 0x10),
+            (unfenced + 3, 0x00),
+        ],
+        0,
+    )
+    .expect("a count at the census bound accepts");
     assert_eq!(most.zones[0].owners_lost_unfenced, 4096);
+    let every =
+        edited(&[(unfenced + 3, 11)], 0).expect("a count of every fresh and blocked shard accepts");
+    assert_eq!(every.zones[0].owners_lost_unfenced, 11);
+    let held = edited(&[(fresh + 3, 0), (unfenced + 3, 4)], 0)
+        .expect("a count of every blocked shard accepts beside no fresh shard");
+    assert_eq!(held.zones[0].owners_lost_unfenced, 4);
 }
 
 /// WRITER-SEQUENCE: a seal the decoder refuses advances nothing. The writer's next status carries sequence 1, the
@@ -1514,74 +1693,105 @@ fn a_status_outside_its_length_bounds_refuses_before_the_key() {
     assert!(StatusReader::default().accept(&bytes, key_of).is_ok());
 }
 
-/// The gate's state and reason seal only as a pair the gate emits. Every pair of advance, retry and an unobserved tick
-/// seals, and a reader accepts the status with the pair as sealed. A reason without a state, no-wave outside idle, idle
-/// beside another reason or none, held or halted without a reason, and admitting or done with one refuse as a field.
 #[test]
 fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{Reason as R, State};
     let seal = |state, reason| {
         let mut part = sample(1, 0);
         part.gate_state = state;
         part.gate_reason = reason;
         writer().seal(std::slice::from_ref(&part), SEALED, 0)
     };
-    let legal = [
-        (None, None),
-        (Some(State::Idle), Some(Reason::NoWave)),
+    let waits = [R::Busy, R::HostCap, R::HandoffCap, R::Spacing, R::Canary];
+    let holds = [
+        R::Rebuilding,
+        R::Authorization,
+        R::Busy,
+        R::NoStandby,
+        R::Enrolling,
+        R::StandbyInFlight,
+        R::Headroom,
+        R::Placement,
+        R::OwnerInFlight,
+        R::OwnerNotServing,
+        R::Roll,
+        R::Stale,
+        R::Store,
+        R::ControlPlane,
+        R::Hosts,
+        R::Resumed,
+        R::Moved,
+        R::Inventory,
+        R::Digest,
+        R::Incompatible,
+        R::Receipts,
+        R::OperatorHold,
+        R::HostUnhealthy,
+        R::OwnBuild,
+    ];
+    let halts = [
+        R::Digest,
+        R::Incompatible,
+        R::RestartRefused,
+        R::Takeover,
+        R::Withdrawal,
+        R::LoadDamage,
+        R::StoreRegression,
+        R::ReplacementHeld,
+        R::ProgressUnverified,
+        R::ResumedTwice,
+        R::Halted,
+    ];
+    let beside = |state, reasons: &[R]| -> Vec<(Option<State>, Option<R>)> {
+        let pairs = reasons.iter().map(|&reason| (Some(state), Some(reason)));
+        pairs.collect()
+    };
+    let mut published = vec![
+        (Some(State::Idle), Some(R::NoWave)),
         (Some(State::Admitting), None),
         (Some(State::Verifying), None),
-        (Some(State::Verifying), Some(Reason::HostCap)),
-        (Some(State::Held), Some(Reason::Store)),
-        (Some(State::Held), Some(Reason::Rebuilding)),
-        (Some(State::Held), Some(Reason::Inventory)),
-        (Some(State::Held), Some(Reason::OperatorHold)),
-        (Some(State::Halted), Some(Reason::ProgressUnverified)),
-        (Some(State::Halted), Some(Reason::Halted)),
         (Some(State::Done), None),
     ];
-    for (state, reason) in legal {
-        let read = seal(state, reason).map(|bytes| {
-            let accepted = StatusReader::default().accept(&bytes, key_of);
-            accepted.map(|status| (status.zones[0].gate_state, status.zones[0].gate_reason))
-        });
-        assert_eq!(read, Ok(Ok((state, reason))), "{state:?} {reason:?}");
+    published.extend(beside(State::Verifying, &waits));
+    published.extend(beside(State::Held, &holds));
+    published.extend(beside(State::Halted, &halts));
+    assert_eq!(published.len(), 44, "the pairs a gate tick publishes");
+    let states = std::iter::once(None).chain(State::ALL.map(Some));
+    let mut sealed = 0;
+    for state in states {
+        for reason in std::iter::once(None).chain(R::ALL.map(Some)) {
+            let pair = (state, reason);
+            let read = seal(state, reason).map(|bytes| {
+                let accepted = StatusReader::default().accept(&bytes, key_of);
+                accepted.map(|status| (status.zones[0].gate_state, status.zones[0].gate_reason))
+            });
+            if published.contains(&pair) || pair == (None, None) {
+                assert_eq!(read, Ok(Ok(pair)), "{pair:?}");
+                sealed += 1;
+            } else {
+                let refused = Err(SealError::Field(ReportError::Field));
+                assert_eq!(read, refused, "{pair:?}");
+            }
+        }
     }
-    let refused = [
-        (None, Some(Reason::Store)),
-        (Some(State::Halted), Some(Reason::NoWave)),
-        (Some(State::Held), Some(Reason::NoWave)),
-        (Some(State::Verifying), Some(Reason::NoWave)),
-        (Some(State::Idle), None),
-        (Some(State::Idle), Some(Reason::Store)),
-        (Some(State::Held), None),
-        (Some(State::Halted), None),
-        (Some(State::Admitting), Some(Reason::Busy)),
-        (Some(State::Done), Some(Reason::Canary)),
-        (Some(State::Held), Some(Reason::HostMove)),
-        (Some(State::Halted), Some(Reason::HostMove)),
-        (Some(State::Verifying), Some(Reason::HostMove)),
-        (Some(State::Held), Some(Reason::Owns)),
-        (Some(State::Halted), Some(Reason::Owns)),
-        (Some(State::Verifying), Some(Reason::Owns)),
-        (Some(State::Halted), Some(Reason::Inventory)),
-        (Some(State::Verifying), Some(Reason::Inventory)),
-        (Some(State::Admitting), Some(Reason::Inventory)),
-        (Some(State::Done), Some(Reason::Inventory)),
-        (Some(State::Idle), Some(Reason::Inventory)),
-        (None, Some(Reason::Inventory)),
-        (Some(State::Halted), Some(Reason::OperatorHold)),
-        (Some(State::Verifying), Some(Reason::OperatorHold)),
-        (Some(State::Admitting), Some(Reason::OperatorHold)),
-        (Some(State::Done), Some(Reason::OperatorHold)),
-        (Some(State::Idle), Some(Reason::OperatorHold)),
-        (None, Some(Reason::OperatorHold)),
-    ];
-    for (state, reason) in refused {
-        assert_eq!(
-            seal(state, reason).err(),
-            Some(SealError::Field(ReportError::Field)),
-            "{state:?} {reason:?}"
-        );
-    }
+    assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
+}
+
+const TABLES: (u16, &str) = (
+    11,
+    "0be4f67d7b2df60a77f507b601c045370581a4eb6778a7b66ee3cc054220b99f",
+);
+
+#[test]
+fn the_status_s_label_tables_and_wire_table_change_only_with_its_schema() {
+    use crate::failover::report::tests::tables_digest;
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    assert!(contract["label_first_code"].is_null());
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table or a wire row of the status changed: the schema's number moves with it, and this pin moves \
+         with the schema"
+    );
 }

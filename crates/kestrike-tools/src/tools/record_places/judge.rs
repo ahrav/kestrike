@@ -28,6 +28,20 @@ pub(super) struct Verdict {
     pub(super) faults: usize,
 }
 
+/// `Kept` sets per-reading limits on match counts and report size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Kept {
+    /// The limit on line numbers of matches, summed over all quotations.
+    pub(super) numbers: usize,
+    /// The limit on the bytes of report lines above the records' count lines.
+    pub(super) bytes: usize,
+}
+
+pub(super) const KEPT: Kept = Kept {
+    numbers: 1 << 20,
+    bytes: 1 << 24,
+};
+
 /// `listed` joins line numbers as `13`, `13 and 201` or `43, 44 and 45`.
 fn listed(lines: &[usize]) -> String {
     let shown: Vec<String> = lines.iter().map(usize::to_string).collect();
@@ -110,11 +124,14 @@ fn blobs<'a>(
 ///
 /// `judged` requires each record to be a UTF-8 text file below `top` of at most `most` bytes,
 /// and returns the errors of `named`, `blobs`, [`in_tree`] and [`committed`].
+/// `judged` returns an error when the quotations match more than `kept.numbers` lines in total
+/// or the report lines above the count lines exceed `kept.bytes` bytes.
 pub(super) fn judged(
     start: Start<'_>,
     top: &Path,
     reading: Reading,
     most: u64,
+    kept: Kept,
 ) -> Result<Verdict, String> {
     let (mut bodies, mut records) = (Vec::new(), Vec::new());
     for name in RECORDS {
@@ -146,6 +163,7 @@ pub(super) fn judged(
         .iter()
         .map(|record| vec![None; record.places.len()])
         .collect();
+    let mut numbers = kept.numbers;
     for (source, places) in &cited {
         let (commit, path) = *source;
         let record = RECORDS.iter().position(|name| *name == path);
@@ -160,14 +178,39 @@ pub(super) fn judged(
         };
         for &(at, slot) in places {
             let words = &records[at].places[slot].words;
-            found[at][slot] = text.map(|text| standing(text, words));
+            let Some(text) = text else { continue };
+            let lines = standing(text, words, numbers).ok_or_else(|| {
+                let most = kept.numbers;
+                format!("{path}: the quotations stand on more than {most} lines in all")
+            })?;
+            numbers = numbers.saturating_sub(lines.len());
+            found[at][slot] = Some(lines);
         }
     }
+    let mut room = kept.bytes;
     let mut verdict = Verdict::default();
     for (((name, record), commit), found) in RECORDS.iter().zip(&records).zip(&commits).zip(&found)
     {
-        let mut lines = record.faults.clone();
-        let mut faults = lines.len();
+        let mut lines: Vec<(usize, String)> = Vec::new();
+        let mut keep = |line: usize, text: &str| {
+            let shown = (text.len() <= room).then(|| escaped(&format!("{name}:{line}: {text}")));
+            let left = shown
+                .as_ref()
+                .and_then(|shown| room.checked_sub(shown.len()));
+            let (Some(shown), Some(left)) = (shown, left) else {
+                return Err(format!(
+                    "the report holds more than {} bytes above its count lines",
+                    kept.bytes
+                ));
+            };
+            room = left;
+            lines.push((line, shown));
+            Ok(())
+        };
+        for (line, fault) in &record.faults {
+            keep(*line, fault)?;
+        }
+        let mut faults = record.faults.len();
         // For each source, the pair counts (places read, quotations that stand).
         let (mut at_commit, mut in_place) = ((0_usize, 0_usize), (0_usize, 0_usize));
         let mut several = 0_usize;
@@ -186,19 +229,18 @@ pub(super) fn judged(
                         several += 1;
                         let found = listed(found);
                         let note = format!("{path} {place} holds \"{words}\" on lines {found}");
-                        lines.push((*line, note));
+                        keep(*line, &note)?;
                     }
                     continue;
                 }
             };
             faults += 1;
-            lines.push((*line, sentence));
+            keep(*line, &sentence)?;
         }
         lines.sort_by_key(|(line, _)| *line);
-        let shown = lines
-            .iter()
-            .map(|(line, text)| format!("{name}:{line}: {text}"));
-        verdict.lines.extend(shown.map(|line| escaped(&line)));
+        verdict
+            .lines
+            .extend(lines.into_iter().map(|(_, shown)| shown));
         let stand = match commit {
             Some(id) => format!(
                 "{} of {} quotations stand at commit {id} and {} of {} in the tree",
