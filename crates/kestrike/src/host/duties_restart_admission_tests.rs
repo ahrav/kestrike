@@ -55,6 +55,8 @@ struct Kept {
     refused: Cell<Option<StartRefusal>>,
     drained: Cell<bool>,
     begun: Cell<Option<u32>>,
+    tracked: Cell<Option<u64>>,
+    resumed: Cell<Option<u64>>,
 }
 
 fn composed(
@@ -87,6 +89,13 @@ fn composed_with(
             probe
                 .drained
                 .set(probe.drained.get() || turn.owner.draining().is_some());
+            let entry = turn.owner.report_entry(turn.now, &turn.duties.observed());
+            if let Some(exit) = entry.and_then(|entry| entry.exit) {
+                probe.tracked.set(probe.tracked.get().or(Some(turn.now)));
+                if matches!(exit.status, ExitStatus::Resumed(_)) {
+                    probe.resumed.set(probe.resumed.get().or(Some(turn.now)));
+                }
+            }
         },
         || {
             let cap = CAP_US.get().map(|cap| {
@@ -290,7 +299,10 @@ fn a_refused_bound_roll_checks_again_a_view_period_apart_and_starts_in_the_same_
     assert!(refused >= 3, "{checks:?}");
     let view = super::super::tests::TEST_VIEW_US;
     for pair in checks[..refused].windows(2) {
-        assert!(pair[1] - pair[0] >= view, "{checks:?}");
+        assert!(
+            (view..2 * view).contains(&(pair[1] - pair[0])),
+            "{checks:?}"
+        );
     }
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
     assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
@@ -772,9 +784,8 @@ fn an_admitted_restart_runs_on_through_a_bring_up_under_its_own_composition_to_h
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
         let volume = left.volume.clone();
         let served = staged_over_on(volume, left.registry.clone(), make, |stage| {
-            let arena = crate::storage::gate_fixture::arena_with(16, 9);
             assert!(
-                composition().composes(stage.storage, &arena),
+                composition().composes(stage.storage, stage.arena),
                 "the bring-up's storage and arena hold the composition's values"
             );
             served(stage)
@@ -1263,7 +1274,10 @@ fn a_requested_restart_waits_with_the_tenure_serving_while_a_clock_daemon_starte
     );
     assert!(!waited.drained.get(), "a drain began under the wait");
     for pair in checks[..3].windows(2) {
-        assert!(pair[1] - pair[0] >= 100_000, "{checks:?}");
+        assert!(
+            (100_000..200_000).contains(&(pair[1] - pair[0])),
+            "{checks:?}"
+        );
     }
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(kept.begun.get(), Some(0), "a drain begun inside the wait");
@@ -1315,6 +1329,14 @@ fn a_requested_restart_whose_deadline_passes_under_an_awaited_reading_resumes_de
     assert!(waited.turns.get() > 0 && !waited.drained.get());
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(left.resumed, Some(Resume::Deadline));
+    let tracked = kept.tracked.get().expect("a turn that tracked the request");
+    let resumed = kept.resumed.get().expect("a turn that read the resume");
+    let turn = crate::host::serve::loop_tests::ROUND_US;
+    assert!(
+        (CAP..CAP + 2 * turn).contains(&(resumed - tracked)),
+        "the request resumed {} us behind its receipt under a cap of {CAP} us",
+        resumed - tracked
+    );
     let resumed = ExitStatus::Resumed(Resume::Deadline);
     assert_eq!(left.status, Some(resumed));
     assert_eq!(left.started, None, "the request's machine started");
@@ -1373,7 +1395,10 @@ fn a_bound_roll_waits_under_an_awaited_reading_and_starts_in_the_same_tenure_onc
     );
     assert!(waited.turns.get() >= 200 && !waited.drained.get());
     for pair in checks[..3].windows(2) {
-        assert!(pair[1] - pair[0] >= 100_000, "{checks:?}");
+        assert!(
+            (100_000..200_000).contains(&(pair[1] - pair[0])),
+            "{checks:?}"
+        );
     }
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(left.resumed, None);
