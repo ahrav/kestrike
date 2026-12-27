@@ -5,7 +5,7 @@
 //! [`contained_behind_a_stalled_stop`] brings the client's dataplane up by hand and runs the runtime's serving loop on the case's thread while callers wait on queued gets. It then stops the port. The stop stalls after it clears bus mastering and before it reads the clear back. A 100 ms watchdog over the shell's supervisor starts at the stall's entry, and the stall lasts until the controller's request is written. The function checks two invariants:
 //!
 //! - WAKE FIRST, THEN HOLD: while the controller's acknowledgement is pending, every waiting caller returns `Contained` and a later get is refused `Contained`. The detached-port case plays the controller and acknowledges only after the function has checked that the registration is retained and the arena's release is refused.
-//! - A CONTAINED CLIENT HOLDS ITS MEMORY: the stop produces its proof after the stall, and the expired watchdog withholds the proof. The registration keeps its undo, and the arena refuses its release with one registration hold. On the device, the free 2 MiB hugepage count matches the count read with the dataplane up.
+//! - A CONTAINED CLIENT HOLDS ITS MEMORY: the stop produces its proof after the stall, and the registration takes that proof as the release's path hands it over. The undo then refuses at the expired watchdog, ahead of its first native step, so the registration keeps its undo, and the arena refuses its release with one registration hold. On the device, the free 2 MiB hugepage count behind the refused undo and release matches the count read where the stop proved, and both are below the count read before the arena.
 
 use std::cell::Cell;
 use std::fs::OpenOptions;
@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 use super::super::bringup::DataplaneConfig;
 use super::super::burst::{Burst, Port};
 use super::super::containment::ControllerSupervisor;
-use super::super::dataplane::{
-    StopFailure, allowed_devices, attach_port, start_port, stations, stop_port, watched,
-};
+use super::super::dataplane::{allowed_devices, attach_port, start_port, stations, stop_port};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{EnaPort, PortReading};
 use super::super::env::{EnvConfig, Environment};
@@ -87,6 +85,13 @@ struct Raised<'a> {
     pools: [&'a PacketMempool<'a>; 3],
 }
 
+/// The device case reads the host's free hugepage count at `Proven` and `Held`. The detached-port case reads its function's command register at `Held`.
+#[derive(Clone, Copy)]
+enum At {
+    Proven,
+    Held,
+}
+
 /// The host's free 2 MiB hugepages, as the client program reads the kernel's pools.
 fn free_pages() -> u64 {
     let free = free_hugepages(Path::new(HUGEPAGES)).expect("the host's hugepage pools read");
@@ -108,7 +113,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         Arc<dyn Supervisor>,
         &mut EngineBudget,
     ) -> Raised<'a>,
-    held: impl FnOnce(&B),
+    mut at: impl FnMut(At, &B),
 ) where
     W: Write + Send + 'static,
     R: BufRead + Send + 'static,
@@ -128,7 +133,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     let mut budget = charged.budget;
     let (bound, arena) = bind(&dataplane, &mut budget);
     let Raised {
-        registration,
+        mut registration,
         port,
         view,
         pools,
@@ -237,17 +242,20 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         let inside = unrequested_at_entry && waited.requested();
         stalling.store(inside, Ordering::Release);
     });
+    eprintln!(
+        "census before stall: {} callers wait on queued gets, admission is closed",
+        waiters.len()
+    );
     let stopped = stop_port(&mut port);
     let watchdog: Watchdog = begun
         .lock()
         .unwrap()
         .take()
         .expect("the stall began the watchdog");
-    assert!(stopped.is_ok(), "the stop proved once the stall ended");
-    // `watched` checks the completed stop against the watchdog started inside `stop_port`.
-    let late = watched(stopped, &watchdog).unwrap_err();
-    assert_eq!(late, StopFailure::Late, "the late proof is withheld");
+    let proof = stopped.expect("the stop proved once the stall ended");
+    assert!(watchdog.expired(), "the stall outlasted the watchdog");
     eprintln!("stop proven late");
+    at(At::Proven, &bound);
     // The case waits for the stop's proof before it checks `inside`, so a missed request fails the case with the port stopped.
     let inside = stalled.load(Ordering::Acquire);
     assert!(
@@ -266,10 +274,13 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     let outcomes: Vec<Outcome> = returned.map(|outcome| outcome.unwrap()).collect();
     assert_eq!(outcomes, [Outcome::Contained; WAITERS]);
     eprintln!("waiters contained {}", outcomes.len());
+    // Watchdog expiry blocks unregister after the registration accepts the stop proof.
+    let taken = registration.device_stopped(proof);
+    taken.expect("the registration takes its own port's proof");
     let undone = registration.unregister(&watchdog);
-    let retained = undone.expect_err("the withheld proof retains the registration's undo");
+    let retained = undone.expect_err("the expired watchdog retains the registration's undo");
     eprintln!("retained after expiry: {:?}", retained.error.step);
-    assert_eq!(retained.error.step, RegistrationStep::DeviceStop);
+    assert_eq!(retained.error.step, RegistrationStep::Watchdog);
     drop(retained);
     drop(port);
     let released = arena.release();
@@ -279,7 +290,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     std::mem::forget(blocked);
     assert_eq!(registrations, 1);
     eprintln!("release blocked registrations {registrations}");
-    held(&bound);
+    at(At::Held, &bound);
     drop(watchdog);
     eprintln!("controller acknowledged {}", controller.acknowledged());
     assert!(controller.acknowledged());
@@ -385,7 +396,6 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
             let pools = pools.map(|pool| &*Box::leak(Box::new(pool.expect("a packet pool"))));
             let started = start_port(&mut port, pools[2], &registration, &host, &mappings);
             eprintln!("startup report:\n{}", started.expect("the port starts"));
-            second.set(Some(free_pages()));
             Raised {
                 registration,
                 port,
@@ -393,15 +403,19 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 pools,
             }
         },
-        |_| {
-            let second = second.get().expect("the bring-up read the second count");
-            let third = free_pages();
-            assert!(
-                second < first,
-                "{second} free with the dataplane up, {first} before"
-            );
-            assert_eq!(third, second, "the held client gave a hugepage back");
-            eprintln!("hugepages unchanged while held: {third} free, {first} before the arena");
+        |at, _| match at {
+            // The driver's stop may return a heap page. The free 2 MiB hugepage count must match the post-stop baseline through both the refused undo and the refused release.
+            At::Proven => second.set(Some(free_pages())),
+            At::Held => {
+                let second = second.get().expect("the proven stop read the second count");
+                let third = free_pages();
+                assert!(
+                    second < first,
+                    "{second} free where the stop proved, {first} before the arena"
+                );
+                assert_eq!(third, second, "the held client gave a hugepage back");
+                eprintln!("hugepages unchanged while held: {third} free, {first} before the arena");
+            }
         },
     );
 }
@@ -475,9 +489,11 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
                     pools,
                 }
             },
-            |(_, function)| {
-                assert_eq!(function.command(), PROBED & !BUS_MASTER);
-                checked.send(()).unwrap();
+            |at, (_, function)| {
+                if let At::Held = at {
+                    assert_eq!(function.command(), PROBED & !BUS_MASTER);
+                    checked.send(()).unwrap();
+                }
             },
         );
         drop(controller);

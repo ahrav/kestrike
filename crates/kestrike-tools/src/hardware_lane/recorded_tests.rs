@@ -45,7 +45,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
 /// `fis-write` and of `fis-stop`. The recorded rows read neither text, name no role of either added
 /// profile and sum a role's seconds from no input of a case, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "48d31b9a3f35246aa6b1e3712047572de36a2d1a";
+pub(crate) const REPLAYED: &str = "edc51b604441fd397b0f8d25b44096f562d68447";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
