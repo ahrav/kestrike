@@ -3093,13 +3093,15 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
 }
 
 const KIB: u64 = 1 << 10;
-const MIB: u64 = 1 << 20;
 const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const GUARD: &str = "the warm load's guard for ";
-const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] =
-    [(4 * KIB, 766_961), (64 * KIB, 766_961), (MIB, 255_653)];
-const OWNERS_OF_TEN_MILLION_KEYS: [u64; 2] = [14, 40];
+const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
+    (4 * KIB, 766_961),
+    (64 * KIB, 766_961),
+    (super::OBJECT_LIMIT, 766_961),
+];
+const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [14; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
 const START_COVERAGE_ENTRIES: usize = 3_670_015;
 const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
@@ -3142,8 +3144,7 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
             sized(2 * TIB + (1 << 30), 4 * KIB, keys).expect_err("a payload past the guard's");
         assert!(wide.refusal.starts_with(GUARD), "{keys}: {}", wide.refusal);
     }
-    let owners = [OWNER_KEYS_AT_ONE_TIB[0].1, OWNER_KEYS_AT_ONE_TIB[2].1]
-        .map(|keys| 10_000_000_u64.div_ceil(keys));
+    let owners = OWNER_KEYS_AT_ONE_TIB.map(|(_, keys)| 10_000_000_u64.div_ceil(keys));
     assert_eq!(owners, OWNERS_OF_TEN_MILLION_KEYS);
 }
 
@@ -3153,7 +3154,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
     let largest = [
         (1 << 30, KIB, 917_504),
         (TIB, 4 * KIB, 766_961),
-        (TIB, MIB, 255_653),
+        (TIB, super::OBJECT_LIMIT, 766_961),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);
