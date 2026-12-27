@@ -12,6 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use super::fault::Fault;
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
 use crate::text::{is_line_break, is_space, no_memory, strip_str, text};
@@ -151,27 +152,46 @@ pub fn pin_lines<E>(
     Ok(Text::from(pins).splitlines())
 }
 
-/// `Crash` holds the sentence the verifier reports for a failure.
+/// `Crash` holds the sentence the verifier reports for a failure: a [`Fault`] of the class
+/// `Crash`, whose reason is the sentence. It carries the fault's mark of a refused reservation
+/// unchanged into the fault it converts to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Crash(Text);
+pub struct Crash(Fault);
 
 impl Crash {
     pub(super) fn new(sentence: Text) -> Self {
-        Self(sentence)
+        Self(Fault::new("Crash", sentence))
+    }
+
+    /// `no_room` is the crash of a reservation that the allocator refused, whose `sentence`
+    /// names the reservation: a fault of [`Fault::no_room`] under the class `Crash`.
+    pub(super) fn no_room(sentence: Text) -> Self {
+        Self(Fault::no_room("Crash", sentence))
     }
 
     pub fn sentence(&self) -> &Text {
-        &self.0
+        self.0.reason()
+    }
+
+    /// `found_no_room` is [`Fault::found_no_room`] of the fault this crash converts to.
+    pub fn found_no_room(&self) -> bool {
+        self.0.found_no_room()
     }
 }
 
 impl fmt::Display for Crash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.sentence().fmt(f)
     }
 }
 
 impl std::error::Error for Crash {}
+
+impl From<Crash> for Fault {
+    fn from(crash: Crash) -> Self {
+        crash.0
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unread {
@@ -227,14 +247,25 @@ pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec
         if data.len() as u64 + count as u64 > limit {
             return Ok(None);
         }
-        data.try_reserve(count).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                format!("{count} more bytes do not fit in memory"),
-            )
-        })?;
+        data.try_reserve(count).map_err(|_| refused_room(count))?;
         data.extend_from_slice(&chunk[..count]);
     }
+}
+
+/// `refused_room` is the error of a reservation of `count` more bytes that the allocator
+/// refused: an error of kind `OutOfMemory` that carries no system number, with the text
+/// `<count> more bytes do not fit in memory`.
+pub(super) fn refused_room(count: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        format!("{count} more bytes do not fit in memory"),
+    )
+}
+
+/// `unreserved` holds for the error of [`refused_room`] and for no error of a system call: a
+/// call that fails for want of memory has the kind and carries its number.
+pub(super) fn unreserved(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
 }
 
 pub(super) enum Unclosed {
@@ -348,7 +379,8 @@ pub fn open_nowait(path: &Path, link: Link) -> io::Result<File> {
 /// fails, the file holds more than [`READ_LIMIT`] bytes, the UTF-8 decoding or the JSON parse fails,
 /// or the text nests deeper than [`READ_DEPTH`] levels. A reservation of the read buffer or of the
 /// parse that the allocator refuses is the same crash, with the reason `<n> more bytes do not fit
-/// in memory`, when the crash's own sentence still finds room. The reason
+/// in memory`, when the crash's own sentence still finds room; it is a crash of
+/// [`Crash::no_room`], so a caller that turns a crash into a refusal passes this one on. The reason
 /// ends in `: <repr of the opened path>` when the open fails or the read returns `EISDIR`.
 /// When the opened file's status names a FIFO or a device, `read_json` returns the crash with
 /// the reason `it is no regular file` and reads no byte of it.
@@ -373,8 +405,19 @@ pub(super) fn read_json_within(
 
 /// `unreadable` is the crash `unreadable <path>: <reason>`, with `path` as given.
 pub(super) fn unreadable(path: &Path, reason: &str) -> Crash {
+    Crash::new(unread_sentence(path, reason))
+}
+
+/// `unroomed` is the crash `unreadable <path>: <room>` for a reservation of the read of `path`
+/// that the allocator refused, with `room` as `<n> more bytes do not fit in memory`: a crash
+/// of [`Crash::no_room`].
+fn unroomed(path: &Path, room: &str) -> Crash {
+    Crash::no_room(unread_sentence(path, room))
+}
+
+fn unread_sentence(path: &Path, reason: &str) -> Text {
     let shown = Text::from_os(path.as_os_str());
-    Crash(text!("unreadable ", shown, ": ", *reason))
+    text!("unreadable ", shown, ": ", *reason)
 }
 
 /// `unopened` is the crash of [`read_json`] for an open of `path` that failed with `error`, and
@@ -418,6 +461,9 @@ pub(super) fn read_opened<E: fmt::Display>(
     };
     let bytes = match settled(read, close(file)) {
         Err(Unclosed::Directory(error)) => return Err(unopened(path, &error)),
+        Err(Unclosed::Failed(error)) if unreserved(&error) => {
+            return Err(unroomed(path, &error.to_string()));
+        }
         Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),
         Ok(bytes) => bytes,
     };
@@ -426,7 +472,8 @@ pub(super) fn read_opened<E: fmt::Display>(
 }
 
 /// `json_of` decodes UTF-8 JSON and names `path` in each crash. `number` caps the longest run of
-/// `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
+/// `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings. A reservation that `parse` is refused is
+/// a crash of [`Crash::no_room`].
 pub(super) fn json_of<E: fmt::Display>(
     path: &Path,
     bytes: &[u8],
@@ -441,7 +488,7 @@ pub(super) fn json_of<E: fmt::Display>(
         )));
     }
     let value = parse(text)
-        .map_err(|unfit| crash(&unfit.to_string()))?
+        .map_err(|unfit| unroomed(path, &unfit.to_string()))?
         .map_err(|refused| crash(&refused.to_string()))?;
     if depth(text) > READ_DEPTH {
         return Err(crash(&format!("it nests deeper than {READ_DEPTH} levels")));
@@ -457,12 +504,9 @@ pub(super) fn json_of<E: fmt::Display>(
 /// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
 /// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
 /// from the regular file's current position. `Unread::NoRoom` holds `<n> more bytes do not fit in
-/// memory` where the allocator refuses a reservation of the read buffer, an error of kind
-/// `OutOfMemory` that carries no system number. A failed close replaces every other outcome.
+/// memory` where the allocator refuses a reservation of the read buffer, the error of
+/// [`refused_room`]. A failed close replaces every other outcome.
 pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
-    let unreserved = |error: &io::Error| {
-        error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
-    };
     let outcome = match file.metadata() {
         Err(error) => Err(Unread::System(system(&error, None))),
         Ok(info) if info.is_dir() => Err(Unread::System(system(

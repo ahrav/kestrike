@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::dispatch::{DETECT_WITNESS_REPLAY, no_room};
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -253,6 +253,9 @@ impl Dispatch {
 /// `#meta` object, key object or `states` length the binding reads, gives `<name>: fixture is
 /// malformed: <reason>`; a differing member or digest gives `<name>: fixture model, recipe or bounds
 /// drifted`; and a wrong length of `states` gives `<name>: fixture stopped before its final action`.
+/// A reservation that the read of a model or of a trace, or the JSON reader over a trace, is refused
+/// leaves the thread's note through [`no_room`] beside its refusal: such a read says nothing of
+/// the file. The read leaves it behind its file's close, and only where that close succeeds.
 pub fn verify_fixtures(
     directory: &Path,
     source: &Path,
@@ -304,7 +307,10 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
             return Err(Refusal(format!("{}: {e}", path.display())));
         }
         Ok(Err(e)) => return Err(malformed(&e.to_string())),
-        Err(unfit) => return Err(Refusal(format!("{}: {unfit}", path.display()))),
+        Err(unfit) => {
+            no_room();
+            return Err(Refusal(format!("{}: {unfit}", path.display())));
+        }
     };
     let (recorded, states) = parts(&data, key).map_err(malformed)?;
     let digest = Value::String(Text::from(digest));
@@ -423,15 +429,43 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
     closed(outcome, close(file), path)
 }
 
+/// What [`whole`] and [`sized`] return in the bytes' place: the refusal of the read, with the
+/// reservation that the allocator refused apart from every other, since it alone says nothing of
+/// the file.
+#[derive(Debug, PartialEq)]
+pub(super) enum Unfilled {
+    /// The refusal of the reservation of the file's size and one byte.
+    NoRoom(Refusal),
+    /// Every other refusal of the read.
+    Refused(Refusal),
+}
+
+impl From<Refusal> for Unfilled {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// `closed` returns the read's `outcome` behind a `close` that succeeded, and the refusal of a
+/// failed close in every outcome's place. Behind a close that succeeded it leaves the thread's
+/// note through [`no_room`] for a refused reservation, beside that refusal. A failed close
+/// leaves none: the refusal it returns is the close's, and the note would mark it as a read that
+/// found no room.
 fn closed(
-    outcome: Result<Vec<u8>, Refusal>,
+    outcome: Result<Vec<u8>, Unfilled>,
     close: io::Result<()>,
     path: &Path,
 ) -> Result<Vec<u8>, Refusal> {
-    match close {
-        Ok(()) => outcome,
-        Err(e) => Err(Refusal(format!("{}: {}", path.display(), reason(&e)))),
+    if let Err(e) = close {
+        return Err(Refusal(format!("{}: {}", path.display(), reason(&e))));
     }
+    outcome.map_err(|unfilled| match unfilled {
+        Unfilled::NoRoom(refusal) => {
+            no_room();
+            refusal
+        }
+        Unfilled::Refused(refusal) => refusal,
+    })
 }
 
 pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
@@ -441,7 +475,7 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Unfilled> {
     let size = bounded(file, path)?;
     sized(file, size, path)
 }
@@ -463,34 +497,31 @@ pub(super) fn bounded(file: &File, path: &Path) -> Result<u64, Refusal> {
 }
 
 /// `sized` attempts to reserve `size.saturating_add(1)` bytes and reads at most that many from `reader`;
-/// a read past `size` gives the refusal of a file that grew.
-fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> {
+/// a read past `size` gives the refusal of a file that grew. A refused reservation is
+/// [`Unfilled::NoRoom`], for which [`closed`] leaves the thread's note.
+fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Unfilled> {
     let wanted = size.saturating_add(1);
     let mut bytes = Vec::new();
     usize::try_from(wanted)
         .ok()
         .and_then(|wanted| bytes.try_reserve_exact(wanted).ok())
         .ok_or_else(|| {
-            Refusal(format!(
+            Unfilled::NoRoom(Refusal(format!(
                 "{}: {wanted} more bytes do not fit in memory",
                 path.display()
-            ))
+            )))
         })?;
     reader
         .take(wanted)
         .read_to_end(&mut bytes)
         .map_err(|e| unread(path, &e))?;
     if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
-        return Err(Refusal(format!(
-            "{} grew while it was read",
-            path.display()
-        )));
+        let grown = format!("{} grew while it was read", path.display());
+        return Err(Refusal(grown).into());
     }
     if u64::try_from(bytes.len()).is_ok_and(|read| read < size) {
-        return Err(Refusal(format!(
-            "{} shrank while it was read",
-            path.display()
-        )));
+        let shrunk = format!("{} shrank while it was read", path.display());
+        return Err(Refusal(shrunk).into());
     }
     Ok(bytes)
 }
