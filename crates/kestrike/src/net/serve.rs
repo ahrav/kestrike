@@ -10,9 +10,9 @@
 //! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
 //! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
-//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
+//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes, except the progress time and the armed retry that the staging of a first fragment which opens a wait on a receipt left: the request has no frame sent and unacknowledged at such a staging, so what it leaves delays no retry of a frame that went out and charges none, and the fragment's next staging writes the time again. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
-//! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
+//! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes. A wait on a receipt counts from the first send of the frame that opens it, and from each later receipt progress and retry: from the poll that sends START for the first time, and from the first send of a fragment once START and every earlier fragment are acknowledged. A frame that opens a wait and has not gone out charges no retry and spends no attempt: the read's first event fixes the manifest and queues START, and the request waits on START's receipt only once a poll's sent prefix held START. A START sent once and staged again, behind a retry or a duplicate GET, leaves the wait as it runs. A sent frame therefore waits at most one retry wait, with the doubling, behind the latest of its send, the request's last receipt progress and its last retry, and a chunk whose read returned later than one wait behind the request's last progress is not resent at the next tick. The deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
@@ -67,7 +67,7 @@ pub(super) const READ_ROUNDS: u32 = {
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServeConfig {
-    /// Microseconds without receipt progress before a retry from the base; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
+    /// Microseconds a wait on a receipt lasts without receipt progress before a retry from the base, counted from the first send of the frame that opens the wait; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
     pub retry_us: u64,
     /// Retries before a stalled request ends.
     pub attempts: u32,
@@ -349,12 +349,13 @@ pub struct Serve<C> {
     start_due: bool,
     complete_due: bool,
     error_due: Option<Status>,
+    /// The time the request's retry wait counts from, which also spaces the PARKED answers of a wait on its read: the latest of its admission, its wake from a parked wait, the end of a wait on its read that drew a PARKED answer, the start of a wait on a receipt, its last receipt progress and its last retry. A wait on a receipt starts at the first send of START and at the first send of a fragment once START and every earlier fragment are acknowledged. No other send writes the time, so no send delays the retry of a frame sent before it.
     progress_us: u64,
     /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
     answered_us: u64,
     attempts: u32,
     ended: bool,
-    /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry.
+    /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry. The read's first event sets the flag, and only the poll that sends the request's START or the first send of a fragment behind an acknowledged START clears it, so an unended request whose manifest is bound and whose START is unacknowledged is disarmed exactly while its START has never gone out.
     disarmed: bool,
 }
 
@@ -466,18 +467,20 @@ impl<C> Serve<C> {
         &self.chunks[..usize::from(self.held).min(HELD_CHUNKS)]
     }
 
-    /// When a request waiting on receipt, for START or for a sent fragment, retries without progress; `None` while it waits on nothing.
+    /// When a request waiting on receipt, for a START that went out or for a sent fragment, retries without progress; `None` while it waits on nothing.
     fn retry_at(&self, retry_us: u64) -> Option<u64> {
         self.awaits_receipt()
             .then(|| self.retry_from_progress(retry_us))
     }
 
+    /// Whether the request waits on a receipt: its START went out and is unacknowledged, or a fragment it sent is. A START that has not gone out leaves its request disarmed, and one that went out leaves it armed until the receipt.
     fn awaits_receipt(&self) -> bool {
         let count = self.manifest.map_or(0, |manifest| manifest.count());
-        self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count))
+        self.manifest.is_some()
+            && ((!self.start_acked && !self.disarmed) || self.base < self.next.min(count))
     }
 
-    /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
+    /// The request's next retry time from its progress time: `retry_us` doubled once for each retry since its last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
     fn retry_from_progress(&self, retry_us: u64) -> u64 {
         self.progress_us
             .saturating_add(retry_wait(retry_us, self.attempts))
@@ -615,7 +618,7 @@ pub struct ServeCore {
     ready_count: u32,
     /// Ready bits a data round set aside for requests whose peer was out of pacing tokens; empty between polls.
     deferred: Box<[u64]>,
-    /// Each table slot's due time: for an unended request, at most its deadline and, unless it is disarmed, its retry from its last progress; `u64::MAX` for a free slot or an ended request.
+    /// Each table slot's due time: for an unended request, at most its deadline and, unless it is disarmed, its retry from its progress time; `u64::MAX` for a free slot or an ended request.
     due: Box<[u64]>,
     /// One bit per table slot, set exactly while the slot holds an ended request.
     ended: Box<[u64]>,
@@ -1510,11 +1513,8 @@ impl ServeCore {
                 }
                 serve.manifest = Some(manifest);
                 serve.start_due = true;
-                // The request now waits on the START receipt; a disarmed request arms its retry from its last progress.
-                if std::mem::take(&mut serve.disarmed) {
-                    let retry_at = serve.retry_from_progress(self.config.retry_us);
-                    self.arm(id, retry_at);
-                }
+                // START has not gone out, so the request waits on no receipt and is disarmed: no retry is charged for a START the pacer, the shaper or the batch holds, and the poll that sends it starts the wait.
+                serve.disarmed = true;
                 self.mark(id);
                 true
             }
@@ -1949,7 +1949,7 @@ impl ServeCore {
                 serve.holes = 0;
                 self.report.retries += 1;
             }
-            // A request waiting on nothing keeps its retry from its last progress in the due time until that passes, then disarms.
+            // A request waiting on nothing keeps its retry from its progress time in the due time until that passes, then disarms.
             let retry_at = serve.retry_from_progress(retry_us);
             self.due[slot] = match serve.retry_at(retry_us) {
                 Some(at) => serve.deadline_us.min(at),
@@ -2084,6 +2084,17 @@ impl ServeCore {
                 .map(|staged| frame(reader, replies, staged));
             send(&mut frames).min(self.staged.len())
         };
+        // A START in the sent prefix whose request is disarmed is that request's first: the wait on its receipt starts at this send and arms the retry. A START sent before left its request armed, so sending it again moves no retry.
+        for at in 0..taken {
+            if let Source::Start(id) = self.staged[at].source
+                && let Some(serve) = requests.serve_mut(id)
+                && std::mem::take(&mut serve.disarmed)
+            {
+                serve.progress_us = now_us;
+                let retry_at = serve.retry_from_progress(self.config.retry_us);
+                self.arm(id, retry_at);
+            }
+        }
         self.settle(requests, taken, now_us);
         taken
     }
@@ -2450,14 +2461,16 @@ impl ServeCore {
                 if hole {
                     serve.holes &= !(1 << (index - serve.base));
                 } else if index == serve.next {
-                    // A first send after every earlier fragment was acknowledged starts a wait on its receipt, which arms a disarmed retry.
-                    let arms = serve.disarmed && serve.start_acked && serve.base == serve.next;
+                    // A first send after every earlier fragment was acknowledged starts a wait on its receipt, which counts from this send and arms a disarmed retry.
+                    let starts = serve.start_acked && serve.base == serve.next;
                     serve.next += 1;
                     serve.resend = serve.next;
-                    if arms {
-                        serve.disarmed = false;
-                        let retry_at = serve.retry_from_progress(self.config.retry_us);
-                        self.arm(id, retry_at);
+                    if starts {
+                        serve.progress_us = now_us;
+                        if std::mem::take(&mut serve.disarmed) {
+                            let retry_at = serve.retry_from_progress(self.config.retry_us);
+                            self.arm(id, retry_at);
+                        }
                     }
                 } else {
                     serve.resend = index + 1;
@@ -2744,7 +2757,7 @@ impl ServeCore {
         (0..datagrams).all(|_| pacer.take(now_us))
     }
 
-    /// Checks the indexes that let ticks, releases and data rounds skip requests: every live request with a frame to send has its ready bit set; every unended request's due time is at most its deadline, the retry of any wait on receipt, and, unless disarmed, its retry from its last progress; a waiting request is armed; an ended request's due time is `u64::MAX`; a slot's ended bit is set exactly when its request ended; a free slot carries no bit and a `u64::MAX` due time; the tick bound is at most every due time; the ready and queued-reply counts match their sets; the GET count matches the table's live GET records; every deferred bit returned to the ready set; every request's chunks fill from the first slot; every request keeping a passed or ended chunk a device reads has its holding bit set; and an ended request keeps a chunk exactly while its holding bit is set.
+    /// Checks the indexes that let ticks, releases and data rounds skip requests: every live request with a frame to send has its ready bit set; every unended request's due time is at most its deadline, the retry of any wait on receipt, and, unless disarmed, its retry from its progress time; a waiting request is armed; an ended request's due time is `u64::MAX`; a slot's ended bit is set exactly when its request ended; a free slot carries no bit and a `u64::MAX` due time; the tick bound is at most every due time; the ready and queued-reply counts match their sets; the GET count matches the table's live GET records; every deferred bit returned to the ready set; every request's chunks fill from the first slot; every request keeping a passed or ended chunk a device reads has its holding bit set; and an ended request keeps a chunk exactly while its holding bit is set.
     pub(super) fn check_indexes<C: Chunk, F>(&self, requests: &Requests<C, F>) {
         let retry_us = self.config.retry_us;
         let bit = |words: &[u64], slot: usize| words[slot / 64] & (1 << (slot % 64)) != 0;

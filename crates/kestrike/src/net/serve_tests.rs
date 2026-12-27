@@ -3057,7 +3057,7 @@ fn refused_data_retransmit_and_terminal_frames_charge_nothing_and_are_resent() {
         [(Kind::Data, 0)],
         "the same first send, on the same token"
     );
-    core.tick(1_600);
+    core.tick(2_000);
     assert_eq!(core.report().retries, 1);
     assert_eq!(
         core.poll(2_000, 8, |_| 0),
@@ -4145,7 +4145,7 @@ fn duplicates_bind_their_session_and_slots_bind_the_negotiated_cap() {
     );
 }
 
-/// Retries fire at exactly the time the last progress schedules, whatever ticks ran before: a tick between due times changes nothing, an ACK that makes progress moves the retry later, and a first DATA sent after every earlier fragment was acknowledged waits from that earlier progress.
+/// Retries fire at exactly the time the last progress or the send that started the wait schedules, whatever ticks ran before: a tick between due times changes nothing, an ACK that makes progress moves the retry later, and a first DATA sent after every earlier fragment was acknowledged waits one interval from its send.
 #[test]
 fn retries_fire_at_their_due_time_across_idle_ticks() {
     let mut core = core();
@@ -4182,13 +4182,13 @@ fn retries_fire_at_their_due_time_across_idle_ticks() {
         "the grant admits nothing new"
     );
     assert_eq!(core.report().retries, 1);
-    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from the 5,100 progress.
+    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from that send.
     core.ack(session(1), &ack(&request, &manifest, 1, 2), 5_100);
     assert_eq!(kinds(&poll(&mut core, 5_200)), [(Kind::Data, 1)]);
-    core.tick(6_099);
-    assert!(poll(&mut core, 6_099).is_empty());
-    core.tick(6_100);
-    assert_eq!(kinds(&poll(&mut core, 6_100)), [(Kind::Data, 1)]);
+    core.tick(6_199);
+    assert!(poll(&mut core, 6_199).is_empty());
+    core.tick(6_200);
+    assert_eq!(kinds(&poll(&mut core, 6_200)), [(Kind::Data, 1)]);
     assert_eq!(core.report().retries, 2);
 }
 
@@ -4313,9 +4313,9 @@ fn a_ready_check_and_a_spend_match_a_take() {
     assert!(!pacer.ready(1_000));
 }
 
-/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries at the next tick, because its retry counts from its last progress, and resends from the base; this holds whether or not a tick ran during the idle interval.
+/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries one interval after the send that starts it, not at the next tick, and resends from the base; the retry behind it waits twice the interval. This holds whether or not a tick ran during the idle interval.
 #[test]
-fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
+fn a_wait_started_after_an_idle_interval_retries_one_interval_after_its_send() {
     for idle_tick in [false, true] {
         let mut core = core();
         let request = get(2, 0, 8);
@@ -4354,22 +4354,125 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
         core.check_indexes();
         core.tick(3_000);
         core.check_indexes();
+        assert_eq!(
+            core.report().retries,
+            0,
+            "idle tick {idle_tick}: the wait counts from the send at 3,000"
+        );
+        assert!(poll(&mut core, 3_000).is_empty());
+        core.tick(3_999);
+        assert_eq!(core.report().retries, 0, "idle tick {idle_tick}");
+        core.tick(4_000);
+        core.check_indexes();
         assert_eq!(core.report().retries, 1, "idle tick {idle_tick}");
         assert_eq!(
-            kinds(&poll(&mut core, 3_000)),
+            kinds(&poll(&mut core, 4_000)),
             [(Kind::Data, 1), (Kind::Data, 2)],
             "the retry restarts at the base"
         );
-        core.tick(4_999);
+        core.tick(5_999);
         assert_eq!(
             core.report().retries,
             1,
             "the next retry without progress waits twice the interval"
         );
-        core.tick(5_000);
+        core.tick(6_000);
         assert_eq!(core.report().retries, 2);
         core.check_indexes();
     }
+}
+
+/// START waits on its receipt from its first send, and a START that has not gone out charges no retry: behind a first event at 900, no tick counts a retry before START goes out, whether it goes out 500 us or 1,700 us later, and the first retry comes one interval behind that send. A START sent again, for a duplicate GET or behind a counted retry, with a fragment sent or none, leaves the wait as it runs.
+#[test]
+fn a_start_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_of_it() {
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    // A grant of one sends fragment 0 behind START, and a grant of none sends START alone.
+    let rows = [1, 0].into_iter().flat_map(|grant| {
+        let frames = [(Kind::Start, 0), (Kind::Data, 0)][..1 + grant as usize].to_vec();
+        [1_400, 2_600].map(|sent| (grant, frames.clone(), sent))
+    });
+    for (grant, frames, sent) in rows {
+        let row = format!("grant {grant}, START sent at {sent}");
+        let mut core = core();
+        let request = get(2, 0, grant);
+        let id = started(&mut core, &request, 8);
+        core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 900);
+        for held in [1_000, 1_900, sent - 1] {
+            core.tick(held);
+            core.check_indexes();
+        }
+        assert_eq!(
+            core.report().retries,
+            0,
+            "{row}: a START that has not gone out charges no retry"
+        );
+        assert_eq!(kinds(&poll(&mut core, sent)), frames, "{row}");
+        core.check_indexes();
+        // The duplicate GET stages START again, which leaves the wait that its first send started.
+        assert_eq!(
+            core.get(session(8), &request, sent + 400),
+            GetOutcome::Duplicate
+        );
+        assert_eq!(kinds(&poll(&mut core, sent + 400)), frames, "{row}");
+        core.tick(sent + 999);
+        assert_eq!(core.report().retries, 0, "{row}");
+        core.tick(sent + 1_000);
+        assert_eq!(
+            core.report().retries,
+            1,
+            "{row}: one interval behind START's first send"
+        );
+        // The retry's START goes out 400 us behind the retry and leaves its time, so the next retry comes two intervals behind the first.
+        assert_eq!(kinds(&poll(&mut core, sent + 1_400)), frames, "{row}");
+        core.tick(sent + 2_999);
+        assert_eq!(core.report().retries, 1, "{row}");
+        core.tick(sent + 3_000);
+        assert_eq!(core.report().retries, 2, "{row}");
+        core.check_indexes();
+    }
+}
+
+/// A tick disarms a request whose START and sent fragments are all acknowledged, the one place that sets the flag behind a START that went out. A duplicate GET behind it stages no START, so no START goes out while the flag is set and none starts a wait a second time; the next wait counts from the first send of its fragment.
+#[test]
+fn a_duplicate_behind_an_acknowledged_start_stages_no_start_and_starts_no_wait() {
+    let mut core = core();
+    let request = get(2, 0, 1);
+    let id = started(&mut core, &request, 8);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Start, 0), (Kind::Data, 0)],
+        "a window of one"
+    );
+    core.ack(session(8), &ack(&request, &manifest, 1, 1), 100);
+    // Every sent frame is acknowledged and the grant is spent, so the tick past the retry time disarms the request.
+    core.tick(1_200);
+    core.check_indexes();
+    assert_eq!(core.get(session(8), &request, 1_300), GetOutcome::Duplicate);
+    assert!(
+        poll(&mut core, 1_300).is_empty(),
+        "a duplicate behind an acknowledged START stages no START"
+    );
+    core.ack(session(8), &ack(&request, &manifest, 1, 2), 1_400);
+    assert_eq!(kinds(&poll(&mut core, 1_500)), [(Kind::Data, 1)]);
+    core.tick(2_499);
+    assert_eq!(core.report().retries, 0);
+    core.tick(2_500);
+    assert_eq!(
+        core.report().retries,
+        1,
+        "one interval behind the fragment's first send"
+    );
+    core.check_indexes();
 }
 
 /// A data round sends each request's granted frames in one burst, in slot order from where the last round stopped, skipping requests with nothing to send; an ACK that opens a request's grant brings it back into the round at its slot.
