@@ -6135,8 +6135,10 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     assert_eq!(slot.damage.expect("the unread units").unread, all);
 }
 
+const A_SECOND_READ_THAT_ENDS_IN_AN_UNRECOVERED_READ_ERROR_SPLITS: bool = false;
+
 #[test]
-fn a_second_read_that_ends_in_an_unrecovered_read_error_is_not_split_and_its_load_ends_held() {
+fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_the_load_held() {
     let (entries, layout, ck, mut encoded) = two_windows();
     encoded[5][IO_UNIT - 1] ^= 1;
     let bytes = prefix(&layout, 0, &encoded);
@@ -6153,9 +6155,9 @@ fn a_second_read_that_ends_in_an_unrecovered_read_error_is_not_split_and_its_loa
     reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
     let job = reader.unreadable(first).job();
     settle(reader.decode(), job);
-    let mut alone = 0;
+    let mut alone = Vec::new();
     while let Some(range) = reader.next_read() {
-        alone += 1;
+        alone.push(range);
         let job = reader.unreadable(range).job();
         settle(reader.decode(), job);
     }
@@ -6163,9 +6165,15 @@ fn a_second_read_that_ends_in_an_unrecovered_read_error_is_not_split_and_its_loa
         reader.done(),
         "the load ends behind a second read that ended in an unrecovered read error"
     );
+    let first_unit = DeviceRange::new(first.start(), IO_UNIT as u32).expect("one unit");
+    let expected = match A_SECOND_READ_THAT_ENDS_IN_AN_UNRECOVERED_READ_ERROR_SPLITS {
+        true => vec![first_unit],
+        false => Vec::new(),
+    };
     assert_eq!(
-        alone, 0,
-        "a second read is followed by no read of a unit alone"
+        alone, expected,
+        "the reads of a unit alone behind the second read: none where it is not split, and where it is split the \
+         window's first unit once, whose failed read holds the load"
     );
     let slot = reader.load();
     assert!(!slot.installable() && slot.lost.is_empty());
