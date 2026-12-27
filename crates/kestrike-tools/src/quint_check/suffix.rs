@@ -32,14 +32,14 @@ const SEARCH_BOUND: usize = 9;
 #[rustfmt::skip]
 const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained",
                               "NoConflict", "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing",
-                              "UncertifiedBounded", "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty"];
+                              "UncertifiedBounded", "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty",
+                              "InstalledFollowsDamageRule"];
 
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
 
 const WITNESSES: &[&str] = &[
     "witnessRecovered",
-    "witnessDamage",
     "witnessRefused",
     "witnessWrapped",
     "witnessFallBack",
@@ -63,8 +63,9 @@ const EVICT_SEALED: &[&str] = &[EVICT_X, "seal"];
 #[rustfmt::skip]
 const SPLIT_TOMB: &[&str] = &[FILL_X, "seal", COMPLETE, REPLACE_X, "seal", COMPLETE, COMPLETE, "certify", "extend",
                               "fill(2, 1, false)"];
-const SPLIT_TOMB_OUTCOME: &str =
-    "damage and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)";
+#[rustfmt::skip]
+const SAME_LEVEL: &[&str] = &[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "seal",
+                              COMPLETE, "corrupt(1)", "lose"];
 #[rustfmt::skip]
 const WRAP_REFUSED: &[&str] = &[FILL_X, "seal", COMPLETE, "lose", "recover", FILL_Y, "seal", COMPLETE, EVICT_X];
 const CAP_HEAD: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, EVICT_X];
@@ -86,9 +87,10 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("replaceWhole", &[PUBLISHED_X, &[REPLACE_X, "seal", "nondet b = pending.filter(b => b.lsn == 1).oneOf() complete(b)",
                                       COMPLETE, "lose", "recover"]],
      r#"recovered.size() == 1 and recovered.forall(r => r.key == 1 and r.unit == 2 and r.kind == "rep")"#),
-    ("removeLostInsertRetained", &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "seal",
-                                                  COMPLETE, "corrupt(1)", "lose", "recover"]],
-     "damage and recovered.size() == 1 and recovered.forall(r => r.key == 1) and not(conflict)"),
+    ("removeLostInsertRefused", &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "seal",
+                                                 COMPLETE, "corrupt(1)", "lose"]],
+     concat!(r#"phase == "lost" and named and refusable and cut == 1 and base.exists(r => r.id == 1) "#,
+             "and tombAt.get(1) == Set((1, 1)) and not(intact(1)) and intact(2) and region.get(2).recs[0].unit == 1")),
     ("splitCut", &[&["fill(1, 1, true)", "seal", "nondet b = pending.filter(b => b.lsn == 0).oneOf() land(b)", "lose",
                     "recover"]],
      "recovered.size() == 0 and not(damage)"),
@@ -105,15 +107,16 @@ const RUNS: &[(&str, Recipe, &str)] = &[
      "replaced == 0 and lsnHead == 5 and recovered.size() == 1 and recovered.forall(r => r.unit == 2)"),
     ("wrapRefused", &[WRAP_REFUSED],
      r#"ev == "refusedRange" and lsnHead == 4 and reserved == 4 and capacity == 4 and live.size() == 2"#),
-    ("sameLevelDamage", &[&[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "seal",
-                           COMPLETE, "corrupt(1)", "lose", "recover"]],
-     "damage and recovered.size() == 1 and recovered.forall(r => r.key == 1) and droppedIds.size() == 1"),
+    ("sameLevelDamage", &[SAME_LEVEL],
+     concat!(r#"phase == "lost" and named and refusable and cut == 0 and base.size() == 0 and intact(0) "#,
+             "and tombAt.get(1) == Set((1, 1)) and not(intact(1)) and intact(2) and region.get(2).recs[0].unit == 1")),
     ("frontierBehindHole", &[PUBLISHED_X, &[FILL_Y, "seal", EVICT_X, "seal",
                                             "nondet b = pending.filter(b => b.lsn == 2).oneOf() land(b)", "lose", "recover"]],
      "recovered.size() == 0 and excludedIds == Set(1)"),
     ("crossLevelDamage", &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, "certify", "lose", "recover", "fill(2, 1, false)",
-                                          "seal", COMPLETE, "corrupt(1)", "lose", "recover"]],
-     "recovered.size() == 1 and recovered.forall(r => r.key == 2) and supersededIds.size() == 1 and not(conflict)"),
+                                          "seal", COMPLETE, "corrupt(1)", "lose"]],
+     concat!(r#"phase == "lost" and named and refusable and chain.length() == 1 and certified == start "#,
+             "and tombAt.get(1) == Set((1, 1)) and not(intact(1)) and intact(3) and region.get(3).recs[0].unit == 1")),
     ("exhaustedSuccessor", &[&[FILL_X, "seal", COMPLETE, "extend", FILL_Y, "seal", COMPLETE, EVICT_X, "seal", COMPLETE,
                               "nondet r = live.oneOf() evict(r)", "seal", COMPLETE, "lose", "recover", FILL_X, "publish",
                               "extend", FILL_X]],
@@ -126,15 +129,12 @@ const RUNS: &[(&str, Recipe, &str)] = &[
       and recovered.forall(r => r.key == 2 and r.unit == 1) and excludedIds == Set(1)"),
     ("uncertifiedCap", &[CAP_HEAD, &["certify", EVICT_X]],
      r#"ev == "evict" and certified == 2 and lsnHead == 2 and open.length() == 1"#),
-    ("damagedTombReused", &[&[FILL_X, "seal", "publish", EVICT_X, "seal", COMPLETE, COMPLETE, "certify", "fill(2, 1, false)",
-                             "corrupt(1)", "lose", "recover", "publish", "lose", "recover", FILL_Y, "seal",
-                             "nondet b = pending.oneOf() land(b)", "lose", "recover"]],
-     "replaced == 1 and not(damage) and recovered.exists(r => r.key == 1 and payload.get(r.unit) != r.id)"),
-    ("splitTombFirstDamaged", &[SPLIT_TOMB, &["corrupt(1)", "lose", "recover"]], SPLIT_TOMB_OUTCOME),
-    ("splitTombLastDamaged", &[SPLIT_TOMB, &["corrupt(2)", "lose", "recover"]], SPLIT_TOMB_OUTCOME),
-    ("removedAgain", &[&[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "lose",
-                        "corrupt(1)", "recover", EVICT_X, "seal", "lose", "recover"]],
-     "damage and tombAt.get(1).size() == 2 and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)"),
+    ("splitTombFirstDamaged", &[SPLIT_TOMB, &["corrupt(1)", "lose"]],
+     concat!(r#"phase == "lost" and named and refusable and tombAt.get(1) == Set((1, 2)) and not(intact(1)) "#,
+             "and intact(2) and payload.get(1) == 3")),
+    ("splitTombLastDamaged", &[SPLIT_TOMB, &["corrupt(2)", "lose"]],
+     concat!(r#"phase == "lost" and named and refusable and tombAt.get(1) == Set((1, 2)) and intact(1) "#,
+             "and not(intact(2)) and payload.get(1) == 3")),
     ("coldFallback", COLD,
      concat!(r#"ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and not(damage) "#,
              "and base.size() == 0 and chain.length() == 0 and not(named) and cut == 3 and dropFloor == 3 ",
@@ -144,9 +144,10 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("coldThenWarm", &[COLD_ROOT, &["fallBack", "recover", FILL_X, "seal", COMPLETE, "publish", "lose", "recover"]],
      concat!(r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.id == 3 and r.key == 1) "#,
              "and not(damage) and named and session == 8")),
-    ("coldAgain", &[COLD_ROOT, &["fallBack", "recover", FILL_X, "seal", COMPLETE, "lose", "recover"]],
+    ("coldAgain", &[COLD_ROOT, &["fallBack", "recover", FILL_X, "seal", COMPLETE, "certify", "corrupt(3)", "lose",
+                                "recover"]],
      concat!(r#"ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and chain.length() == 0 "#,
-             "and not(named) and not(damage) and cut == 6 and dropFloor == 3 and session == 8")),
+             "and not(named) and not(damage) and not(intact(3)) and cut == 6 and dropFloor == 3 and session == 8")),
     ("fallBackUnnames", &[COLD_ROOT, &["fallBack"]],
      concat!(r#"ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 "#,
              "and chain.length() == 0 and cut == 3 and session == 4")),
@@ -154,9 +155,6 @@ const RUNS: &[(&str, Recipe, &str)] = &[
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
 
-#[rustfmt::skip]
-const SKIP_HOLES: (&str, &str) = (r#"lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "rem")"#,
-                                  r#"lsns(ks._2)).filter(r => r.kind != "rem")"#);
 const LOADED: &str = "val loaded = candidates.filter(p => candidates.forall(q => q == p or q._2.unit != p._2.unit or q._1 < p._1))";
 const EXCLUDED: &str =
     r#"acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => r.old)))"#;
@@ -169,21 +167,17 @@ const KEEPS_CHAIN: &str = concat!(
     "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),"
 );
 const UNNAME: (&str, &str) = ("    named' = false,", "    named' = named,");
-const TOMB_BLOCKS: &str = "damagedLsns.contains(t._1) or damagedLsns.contains(t._2)";
+const INSTALLS_DAMAGED: (&str, &str) = ("not(damaged)", "true");
 
 /// Each mutant uses the second field's run settings and default recipe. The third field names the property
 /// the mutant must violate.
 #[rustfmt::skip]
 const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
-    ("skip-holes", "sameLevelDamage", "NoConflict", &[SKIP_HOLES]),
-    ("blind-skip", "sameLevelDamage", "OneOwner", &[SKIP_HOLES, (LOADED, "val loaded = candidates")]),
     ("partial-record", "replaceOther", "Retained",
      &[("ls.filter(l => whole(sfx, l))", "ls.filter(l => valid(sfx, l))")]),
     ("no-exclusion", "midRegion", "NoResurrection", &[(EXCLUDED, "acc)")]),
     ("frontier-before-hole", "frontierBehindHole", "NoResurrection",
      &[(EXCLUDED, r#"acc.union(recordsOf(ks._2, lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "ins").map(r => r.old)))"#)]),
-    ("withhold-across-levels", "crossLevelDamage", "Retained",
-     &[("q._2.unit != p._2.unit or q._1 < p._1))", "q._2.unit != p._2.unit))")]),
     ("wrap-before-floor", "wrapRefused", "HistoryNotReused",
      &[("val capacityNext = (if (floor < reserved) floor else reserved) + J", "val capacityNext = reserved + J")]),
     ("rebase-past-start", "tombLost", "InTenureCapacity",
@@ -200,7 +194,9 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("release-before-durable", "tombLost", "RecoveredIntact", RELEASE_EARLY),
     ("fallback-keeps-base", "coldFallbackRemovedKey", "NoResurrection",
      &[(DROP, "base' = base, cut' = reserved, chain' = [],"), UNNAME]),
-    ("fallback-keeps-chain", "coldFallback", "DroppedNeverReturns", &[(DROP, KEEPS_CHAIN), UNNAME]),
+    // The next open refuses a kept chain whose damaged block it still reads, so a kept chain alone returns nothing
+    // under whole-load refusal, and this control also admits the damaged load.
+    ("fallback-keeps-chain", "coldFallback", "DroppedNeverReturns", &[(DROP, KEEPS_CHAIN), UNNAME, INSTALLS_DAMAGED]),
     ("fallback-leaves-suffix", "fallBackUnnames", "UnnamedHoldsNothing", &[(DROP, KEEPS_CHAIN)]),
     ("cold-open-reloads-durable", "coldAgain", "ColdOpenIsEmpty",
      &[(RECOVERED_DAMAGE, "recovered' = if (cold) durableLive else loaded.map(p => p._2), damage' = damaged,"),
@@ -211,13 +207,7 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("cap-skipped", "uncertifiedCap", "UncertifiedBounded",
      &[("last < reserved and last < certified + UNCERTIFIED", "last < reserved")]),
     ("release-beside-damage", "tombLost", "RecoveredIntact", RELEASE_EARLY),
-    ("tomb-first-block-unread", "splitTombFirstDamaged", "RecoveredIntact",
-     &[(TOMB_BLOCKS, "damagedLsns.contains(t._2)")]),
-    ("tomb-last-block-unread", "splitTombLastDamaged", "RecoveredIntact",
-     &[(TOMB_BLOCKS, "damagedLsns.contains(t._1)")]),
-    ("forgets-damaged-tombstone", "removedAgain", "RecoveredIntact",
-     &[("tombAt.setBy(open[0].old, ts => ts.union(Set((lsnHead, lsnHead + blocks - 1))))",
-        "tombAt.put(open[0].old, Set((lsnHead, lsnHead + blocks - 1)))")]),
+    ("installs-the-other-set", "sameLevelDamage", "InstalledFollowsDamageRule", &[INSTALLS_DAMAGED]),
 ];
 
 /// A mutant listed here follows this recipe in place of its run's.
@@ -231,6 +221,7 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
                                                               "lose", "recover"]]),
     ("release-beside-damage", &[&[FILL_X, "seal", COMPLETE, "certify", "publish", EVICT_X, "seal", "fill(1, 1, false)",
                                   "corrupt(0)", "lose", "recover"]]),
+    ("installs-the-other-set", &[SAME_LEVEL, &["recover"]]),
 ];
 
 #[rustfmt::skip]
@@ -244,8 +235,9 @@ const PENDING_REMOVE: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", "stopFill
 const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
     ("handoffCutExact", &[DRAINED, &["transfer", "recover"]],
      r#"ev == "handoffRecover" and recovered == prior._1 and recovered.size() == 1 and recovered.forall(r => r.key == 2) and not(damage) and excludedIds == Set(1)"#),
-    ("handoffCutDamageReported", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
-     r#"ev == "handoffRecover" and damage and recovered != prior._1"#),
+    ("handoffCutDamageRefused", &[DRAINED, &["transfer", "corrupt(2)"]],
+     concat!(r#"phase == "transferred" and named and refusable and cut == 2 and lsnHead == 3 and base.size() == 2 "#,
+             "and tombAt.get(1) == Set((2, 2)) and not(intact(2))")),
     ("handoffLostDuringDrain", &[&[FILL_X, "seal", COMPLETE, "stopFills", "publish", EVICT_X, "seal", "lose", "recover"]],
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
@@ -284,14 +276,16 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[&["stopFills", "publish", FILL_X, "seal", COMPLETE, "certify", "stopMutations", "transfer"]],
      &[(r#"phase == "serving", open.length() == 0, not(owned.contains(u)), live.forall(x => x.key != k),"#,
         "appending, open.length() == 0, not(owned.contains(u)), live.forall(x => x.key != k),")]),
-    ("transfer-before-certify-reports-damage", "HandoffCutIsExact", &[PENDING_REMOVE, &["transfer", "recover"]],
-     &[SKIPS_CERTIFY, (RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = true,")]),
     ("handoff-damage-unreported", "HandoffCutIsExact", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
-     &[(RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = false,")]),
+     &[INSTALLS_DAMAGED]),
 ];
 
 const FALLBACK_TURNS: usize = 7;
-const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
+const FALLBACK_WITNESSES: &[&str] = &[
+    "witnessWarmBehindDrop",
+    "witnessColdAgain",
+    "witnessDamagedLoad",
+];
 const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
 const DRAIN_TURNS: usize = 10;
 const HANDOFF_WITNESSES: &[&str] = &[
