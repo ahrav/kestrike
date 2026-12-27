@@ -8678,6 +8678,60 @@ fn a_correlated_loss_at_a_layout_stop_holds_its_receipt_and_creates_nothing_ahea
     }
 }
 
+#[test]
+fn a_correlated_loss_beside_a_refused_directory_layout_holds_its_receipt_and_creates_nothing_ahead_of_the_release()
+ {
+    let mut cell = Cell::new(4, 2);
+    let stated = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(stated.slots), u64::from(stated.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let recorded = Layout { units, ..stated };
+    assert_eq!(recorded.check_floor(), Ok(()));
+    assert!(recorded.check_created().is_err());
+    assert_eq!(stated.check_created(), Ok(()));
+    restate(&mut cell, 1, recorded);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = stated;
+    cell.fixture.world.provider.volume_units = Some(stated.units + 1);
+    cell.fixture.world.volume(volume(2), warning());
+    cell.fixture.world.volume(volume(1), error());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    let latched = receipt(&cell, 1).expect(
+        "the record's layout passes the floor alone, the directory's can be created and the provider refuses \
+         it: the hold latches a receipt",
+    );
+    assert!(latched.held, "{latched:?}");
+    assert_eq!(latched.layout, stated);
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.volume(volume(2), in_use());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    cell.fixture.world.provider.volume_units = None;
+    for _ in 0..10 {
+        cell.tick();
+    }
+    assert_eq!(
+        receipt(&cell, 1).as_ref(),
+        Some(&latched),
+        "the peer recovers and then the provider admits the layout: the one held receipt stands"
+    );
+    assert_eq!(calls(&cell), 0, "no create ahead of the release");
+    assert!(!flipped(&cell, &lost));
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+    assert!(released.unwrap().value().released);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
+}
+
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
     let key = Key::Replacement(shard(1));
     let mut armed = false;

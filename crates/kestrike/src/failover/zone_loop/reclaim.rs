@@ -162,6 +162,7 @@ pub(crate) struct Fencing {
     inherited: bool,
     restarted: bool,
     pending: bool,
+    earlier: Vec<InstanceId>,
 }
 
 impl Fencing {
@@ -178,6 +179,7 @@ impl Fencing {
             inherited,
             restarted: false,
             pending: true,
+            earlier: Vec::new(),
         }
     }
 
@@ -197,10 +199,24 @@ impl Fencing {
             true => Self {
                 witness: witness.clone(),
                 kept: None,
+                earlier: self.shed_by(witness),
                 ..self.clone()
             },
             false => Self::of(witness, made_us, inherited),
         }
+    }
+
+    fn shed_by(&self, witness: &Displacement) -> Vec<InstanceId> {
+        if self.witness.shard_version() != witness.shard_version() {
+            return Vec::new();
+        }
+        let known = (self.earlier.iter().copied()).chain(self.witness.instances());
+        let mut shed: Vec<InstanceId> = known
+            .filter(|held| witness.bound(held.as_str()).is_none())
+            .collect();
+        shed.sort_unstable();
+        shed.dedup();
+        shed
     }
 
     /// Whether `fence_us` (`ZoneBounds::fence_us`) has elapsed at `at` since the fence's start, which is no earlier
@@ -365,9 +381,11 @@ fn sighted_by(witness: &Displacement, stated: &[InstanceId], id: &str) -> bool {
 }
 
 fn stated_by(tick: &Tick<'_>, witness: &Displacement) -> Vec<InstanceId> {
-    let displaced = |peer: &Peer| witness.entries().iter().any(|entry| entry.0 == peer.host);
-    let stated = stated(&tick.view.hosts).into_iter().filter(displaced);
-    stated.map(|peer| peer.instance).collect()
+    let stated = |view: &HostView| {
+        let instance = view.stated.or(view.last_stated)?;
+        witness.attached(view.entry.host).then_some(instance)
+    };
+    tick.view.hosts.iter().filter_map(stated).collect()
 }
 
 pub(super) fn rows_of(view: &ZoneView, volume: VolumeId) -> impl Iterator<Item = &String> + Clone {
@@ -1619,7 +1637,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let overdue = fencing.overdue(floor, fence_us, at);
         let reached = at.max(floor);
-        let stated = stated_by(tick, witness);
+        let mut stated = stated_by(tick, witness);
+        stated.extend(fencing.earlier.iter().copied());
         let stopped = |fencing: &mut Fencing, reason| {
             fencing.reach(reached);
             match overdue {
@@ -1826,7 +1845,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         held: &ShardRecords,
     ) -> Option<Displacement> {
         let fencing = (self.fences.get(&shard)).filter(|fencing| fencing.stands(held))?;
-        sights(tick, &fencing.witness).then(|| fencing.witness.clone())
+        (self.fence_sights(tick, &fencing.witness)).then(|| fencing.witness.clone())
+    }
+
+    pub(super) fn fence_sights(&self, tick: &Tick<'_>, witness: &Displacement) -> bool {
+        let fencing = self.fences.get(&witness.shard());
+        let earlier = fencing.map_or(&[][..], |fencing| &fencing.earlier);
+        let shed = |id: &str| earlier.iter().any(|held| held.as_str() == id);
+        sights(tick, witness) || sighted(tick, witness.volume()).any(shed)
     }
 
     pub(super) fn fence_restaged(
