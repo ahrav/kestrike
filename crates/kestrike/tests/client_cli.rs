@@ -905,7 +905,8 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         (
             looped.clone(),
             format!(
-                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows: {}",
+                std::io::Error::from_raw_os_error(libc::ELOOP)
             ),
         ),
         (
@@ -1385,6 +1386,11 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
         );
         refused(step, &state, &record, &unversioned);
+        written(&record, "format=3\nan earlier build's record\n");
+        let other_build = format!(
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
+        );
+        refused(step, &state, &record, &other_build);
         let unformed = format!(
             "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
         );

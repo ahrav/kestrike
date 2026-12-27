@@ -2187,7 +2187,7 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
         let shown = run_in(kind, &start, &held(&state), script, &two, true);
         assert!(!shown.ok && !shown.reported, "{asked}");
         let sentence = format!(
-            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}; reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
+            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, or raise that limit, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
         );
         let said = shown.said.first().expect("the failed start's line");
         assert!(said.starts_with(&sentence), "{said}");
@@ -3922,6 +3922,23 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+#[test]
+fn a_start_names_the_mount_table_s_file_and_the_error_of_its_failed_read() {
+    let client = Client::new("serve", false);
+    let host = Host {
+        proc: client.root.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::hosted::admitted_on(&host, &client.start, Duration::ZERO).map(drop);
+    let line = format!(
+        "--state: the mount table: the mount table is unreadable: {}: {}",
+        host.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line));
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+}
+
 /// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
@@ -3945,8 +3962,26 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     let refused = admit().map(drop);
     crate::bind::STAND_IN_TYPE.set(None);
     let rule = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
-    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    let line = format!("--state: {:?} {rule}: {unread}", client.state);
+    assert_eq!(refused, Err(line));
     assert_eq!(names(&client.bound), [""; 0], "no lock");
+    fn vanished(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+    }
+    crate::bind::STAND_IN_TYPE.set(Some(vanished));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!(
+        "--state: {:?} {rule}: fstatfs of / behind its open: {absent}",
+        client.state
+    );
+    assert_eq!(
+        refused,
+        Err(line),
+        "a read behind the open that answers ENOENT is a failed read of a standing entry, and the walk reads the root first"
+    );
     let admitted = admit().map(drop);
     let went_on = admitted
         .as_ref()
@@ -4555,7 +4590,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
 
 /// A pipe of the case's own, apart from the test's output: its read end
 /// and its write end.
-fn pipe() -> (File, File) {
+pub(super) fn pipe() -> (File, File) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
     (File::from(reader), File::from(writer))
@@ -4578,7 +4613,7 @@ fn full(pipe: &File) -> bool {
 }
 
 /// Fills `pipe` until it has room for no byte.
-fn fill(pipe: &File) {
+pub(super) fn fill(pipe: &File) {
     let mut filler = unwaiting(pipe);
     for piece in [&[b'.'; 4096][..], b"."] {
         while filler.write(piece).is_ok() {}
