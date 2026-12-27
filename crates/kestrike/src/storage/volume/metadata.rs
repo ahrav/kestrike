@@ -55,6 +55,20 @@ fn overdue(stamp: u64, sample: u64) -> bool {
     sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
 }
 
+/// [`Command::witnessed`] writes this pattern, repeated, over the range of a root probe and of a survey read
+/// before read submission.
+const WITNESS: [u8; 8] = *b"\xA5NOBYTE\x5A";
+
+/// Whether a block of `unit` bytes in `read` holds [`WITNESS`] throughout, as a completed read that moved no
+/// byte into that block leaves it.
+fn unmoved(read: &[u8], unit: usize) -> bool {
+    let witness = |block: &[u8]| {
+        let mut pieces = block.chunks(WITNESS.len());
+        pieces.all(|piece| piece == &WITNESS[..piece.len()])
+    };
+    read.chunks(unit).any(witness)
+}
+
 fn sampled<P: Platform>(platform: &P, floor: &Cell<Sample>) -> Option<u64> {
     let sample = platform
         .now_ticks()
@@ -256,6 +270,17 @@ pub(super) struct Command<'a> {
 impl<'a> Command<'a> {
     pub(super) fn outstanding(&self) -> bool {
         self.buffer.is_none()
+    }
+
+    /// `stage` and `stage_survey` fill root probe and survey read ranges with [`WITNESS`] during staging.
+    fn witnessed(mut self) -> Self {
+        let len = self.recorded.range.byte_len() as usize;
+        if let Some(buffer) = &mut self.buffer {
+            for piece in buffer.bytes_mut()[..len].chunks_mut(WITNESS.len()) {
+                piece.copy_from_slice(&WITNESS[..piece.len()]);
+            }
+        }
+        self
     }
 
     /// `unit` identifies the block at which `range` starts: a prefix unit for prefix I/O or an area block for a piece of a wider root read. A checkpoint-unit run passes its first unit's prefix unit and a `range` over all of its units.
@@ -587,7 +612,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attempt is withheld, `format` returns the current outcome and leaves the slots as they are.
     /// Outside the `Unformatted` phase, `format` preserves the slots and returns the current outcome. If the entropy draw fails or returns all zeros, `format` returns `EntropyUnavailable`, sets the outcome to `EntropyUnavailable`, and closes admission.
-    pub fn format(&mut self) -> Result<(), MetadataOutcome> {
+    pub(crate) fn format(&mut self) -> Result<(), MetadataOutcome> {
+        if self.label() != Labeled::Shared {
+            return Err(self.metadata.outcome);
+        }
         self.format_from(os_entropy)
     }
 
@@ -1160,6 +1188,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some((block, range)) => Command::unit(target, block, range, buffer),
             None => Command::staged(&metadata.area, target, (at, generation), buffer),
         };
+        let command = match written {
+            Some(_) => command,
+            None => command.witnessed(),
+        };
         metadata.stage(ROOT, command);
     }
 
@@ -1189,7 +1221,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             let unit = *next / UNIT_BYTES;
             *next = range.end();
-            metadata.stage(cell, Command::unit(Target::Survey, unit, range, buffer));
+            let command = Command::unit(Target::Survey, unit, range, buffer);
+            metadata.stage(cell, command.witnessed());
         }
     }
 
@@ -1332,6 +1365,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 drop(ended);
                 metadata.delta = Some((lsn, written));
             }
+            (Terminal::Read { done, .. }, Target::Probe { slot, .. })
+                if unmoved(
+                    &done.bytes()[..recorded.range.byte_len() as usize],
+                    metadata.area.layout().unit as usize,
+                ) =>
+            {
+                metadata.commands[cell] = None;
+                drop(done);
+                self.unprobed(slot);
+            }
             (Terminal::Read { done, .. }, Target::Probe { .. })
                 if matches!(metadata.phase, Phase::Look { .. }) =>
             {
@@ -1466,7 +1509,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 );
                 let (units, _) = read.as_chunks::<{ UNIT_BYTES as usize }>();
                 for (unit, bytes) in (recorded.block..).zip(units) {
-                    if super::super::recovery::delta::claims(bytes, shard, own) {
+                    if super::super::recovery::delta::claims(bytes, shard, own)
+                        || unmoved(bytes, UNIT_BYTES as usize)
+                    {
                         metadata.copies.mark(unit);
                     }
                 }

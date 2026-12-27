@@ -621,6 +621,15 @@ fn a_format_and_an_adoption_under_an_authority_that_binds_no_layout_read_no_unit
 fn format_faulting(
     volume: &mut TestVolume<'_, '_>,
     control: &SimControl,
+    faulted: impl FnMut(usize, (Operation, u64, u32)) -> bool,
+) -> Vec<((u64, u32), Vec<u8>)> {
+    format_reporting(volume, control, DeviceStatus::Kernel(-5), faulted)
+}
+
+fn format_reporting(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    status: DeviceStatus,
     mut faulted: impl FnMut(usize, (Operation, u64, u32)) -> bool,
 ) -> Vec<((u64, u32), Vec<u8>)> {
     volume
@@ -632,7 +641,7 @@ fn format_faulting(
         let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
         for (token, command) in accepted(control).split_off(seen) {
             if faulted(seen - from, command) {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                control.fault(token, Fault::Status(status));
             }
             if command.0 == Operation::Write {
                 let bytes = control.submitted(token).expect("pending");
@@ -908,6 +917,13 @@ fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach
 #[test]
 fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_the_next_start_writes_its_roots_alone()
  {
+    let (failed, unmoved) = (DeviceStatus::Kernel(-5), DeviceStatus::Kernel(16_384));
+    for status in [failed, unmoved] {
+        a_survey_read_reports(status);
+    }
+}
+
+fn a_survey_read_reports(status: DeviceStatus) {
     let store = used_media(1 << 22);
     let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
     let (disk, control) = device(&store, 16_384);
@@ -916,8 +932,8 @@ fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_t
     let probes = commands(&control).len();
     let failed = (SMALL_AT + 2 * 16_384, 16_384);
     let fails = |n, command| n < 7 && command == (Operation::Read, failed.0, failed.1);
-    let sent = format_faulting(&mut volume, &control, fails);
-    assert_eq!(sent, [(failed, vec![0; 16_384])]);
+    let sent = format_reporting(&mut volume, &control, status, fails);
+    assert_eq!(sent, [(failed, vec![0; 16_384])], "{status:?}");
     let mut expected = survey_reads();
     expected.push((Operation::Write, failed.0, failed.1));
     expected.extend(survey_reads());
