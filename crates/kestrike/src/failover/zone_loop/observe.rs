@@ -170,6 +170,9 @@ pub struct HostView {
     pub verdict: HostEvidence,
     /// `answered` measures the host's report-source completeness for one tick.
     pub answered: bool,
+    /// `read` is true when the loop holds the host's last accepted report as `report` and this tick's read either
+    /// supplied that report or returned `ReportError::Duplicate` for bytes that carry its tag.
+    pub read: bool,
     /// The last report this loop holds for the host under the instance the directory names for it.
     pub report: Option<Arc<HostReport>>,
     /// The loop time at which `report` stamped the host's last advance, `None` while the host has stamped none.
@@ -543,6 +546,13 @@ fn page_error(shard: &ShardView) -> Option<StoreError> {
     records.page_zero.and_then(Result::err)
 }
 
+type Intake = (
+    BTreeSet<Host>,
+    Vec<(Host, ReportError)>,
+    Vec<Host>,
+    BTreeSet<Host>,
+);
+
 fn tag(bytes: &[u8]) -> Option<[u8; TAG_LEN]> {
     bytes.last_chunk::<TAG_LEN>().copied()
 }
@@ -770,7 +780,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 false => self.reports.restart(entry.host, now_us),
             }
         }
-        let (unanswered, refused, absent) = self.intake(&directory, sources, now_us);
+        let (unanswered, refused, absent, read) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
         let late_instances = InstanceSource::late(sources);
         if late_instances {
@@ -827,7 +837,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(_) => {}
             Err(_) => self.none_listed(),
         }
-        let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
+        let hosts = self.verdicts(&directory, (&unanswered, &read), tick, now_us);
         self.clocked(sources);
         let census =
             present(self.census(zone)).map(|held| held.unwrap_or_else(|| Census::empty(zone)));
@@ -952,12 +962,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory: &Directory<ReconcilerProjection>,
         sources: &mut impl ReportSource,
         now_us: u64,
-    ) -> (BTreeSet<Host>, Vec<(Host, ReportError)>, Vec<Host>) {
+    ) -> Intake {
         let keys = directory.keys();
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
         let (mut unanswered, mut refused) = (BTreeSet::new(), Vec::new());
         let mut absent = Vec::new();
+        let mut read = BTreeSet::new();
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
@@ -985,10 +996,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     }
                     self.telemetry.forget(host);
                     self.reports.accepted(report, admission, now_us);
+                    if self.reports.holds_last(host) {
+                        read.insert(host);
+                    }
                 }
                 Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
                     self.telemetry.forget(host);
                     self.reports.answered(host, now_us);
+                    if self.reports.holds_last(host) {
+                        read.insert(host);
+                    }
                 }
                 Err(ReportError::Duplicate) => {
                     refused.push((host, ReportError::Duplicate));
@@ -1011,13 +1028,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
         }
-        (unanswered, refused, absent)
+        (unanswered, refused, absent, read)
     }
 
     fn verdicts(
         &self,
         directory: &Directory<ReconcilerProjection>,
-        unanswered: &BTreeSet<Host>,
+        (unanswered, read): (&BTreeSet<Host>, &BTreeSet<Host>),
         tick: u64,
         now_us: u64,
     ) -> Vec<HostView> {
@@ -1031,6 +1048,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 entry: *entry,
                 verdict: tick_evidence(&rule, entry.state, silence, answered_us, instance),
                 answered: !unanswered.contains(&host),
+                read: read.contains(&host),
                 report: self.reports.latest(host).cloned(),
                 advanced_us: (silence.advanced).then(|| now_us.saturating_sub(silence.silent_us)),
                 preceded_us: self.reports.preceded_us(host),

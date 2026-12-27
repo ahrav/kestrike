@@ -1087,8 +1087,9 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     // The refusal witness requires the request and its resent copy, a `Stale` binding in the tenure's ledger for each.
     if fault == HandoffFault::Refused {
         let accepted = vec![Binding::Stale, Binding::Accept];
+        let first = vec![Binding::Accept, Binding::Stale];
         let once = vec![Binding::Stale];
-        for bound in [Vec::new(), vec![Binding::Accept], accepted, once] {
+        for bound in [Vec::new(), vec![Binding::Accept], accepted, first, once] {
             let mut altered = report.clone();
             altered.waves.bound = bound;
             let witnesses = super::waves::fault_witnesses(&altered, fault);
