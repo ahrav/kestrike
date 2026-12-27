@@ -517,6 +517,32 @@ fn a_wave_whose_target_requires_a_later_grade_is_renewed_by_a_rollback_and_by_no
 }
 
 #[test]
+fn a_gate_held_by_the_wave_grade_verifies_no_restart_of_its_release_and_a_fitting_gate_does() {
+    let (mut earlier, mut world, canary, later) = installed_above(GRADE);
+    world.later(1);
+    with_plant(Plant::OwnRowOut(GRADE), || {
+        tick(&mut earlier, &mut world, Vec::new())
+    });
+    let mut gate = successor(&earlier, &world);
+    world.later(20);
+    world.complete(&canary);
+    for past in [0, 2 * bounds().progress_us()] {
+        world.later(past);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((read(&held), gate.halt()), (HELD, None), "{past}");
+        assert_eq!(unreleased(&gate), [canary.id], "{past}");
+    }
+    let mut fitting = successor(&gate, &world);
+    world.later(20);
+    let renewed = with_plant(Plant::OwnRowOut(GRADE), || {
+        let renewed = tick(&mut fitting, &mut world, vec![renewal(A, later, 2)]);
+        (admitted_pairs(&renewed), renewed.decisions, fitting.halt())
+    });
+    assert_eq!(renewed, (vec![(1, 5)], vec![Decision::Accepted], None));
+    assert!(!unreleased(&fitting).contains(&canary.id));
+}
+
+#[test]
 fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;

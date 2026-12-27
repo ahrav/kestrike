@@ -1197,23 +1197,27 @@ fn a_removal_reads_busy_while_the_view_lists_its_shard_beside_an_action_in_the_f
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     let busy = Decision::Refused(Reason::Busy);
     let unknown = Decision::Refused(Reason::Unknown);
-    let both = vec![removal(&world, 1), removal(&world, 2)];
+    let stale = Command::Removed {
+        shard: shard(1),
+        directory: world.directory + 1,
+    };
+    let both = vec![removal(&world, 1), removal(&world, 2), stale];
     world.later(20);
     let unreleased = tick(&mut gate, &mut world, both.clone());
-    assert_eq!(unreleased.decisions, [busy, unknown]);
+    assert_eq!(unreleased.decisions, [busy, unknown, busy]);
     world.later(20);
     let abandon = Command::Abandon { id: action.id };
     tick(&mut gate, &mut world, vec![abandon]);
     for _ in 0..2 {
         world.later(20);
         let held = tick(&mut gate, &mut world, both.clone());
-        assert_eq!(held.decisions, [busy, unknown]);
+        assert_eq!(held.decisions, [busy, unknown, busy]);
         assert_eq!(held.abandoned, [action]);
     }
     super::abandoned::cancel_resumed(&mut world, &action);
     world.later(20);
     let ended = tick(&mut gate, &mut world, both);
-    assert_eq!(ended.decisions, [unknown, unknown]);
+    assert_eq!(ended.decisions, [unknown, unknown, unknown]);
     assert_eq!(ended.abandoned, []);
 }
 
