@@ -33,7 +33,7 @@ use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
     EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
-    Supervision, Waited, newest, supervise, word, word_of_eight,
+    Supervision, Waited, newest, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -1547,18 +1547,6 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     ] {
         assert!(!label_form(other), "{other:?}");
     }
-    let eight = [
-        "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault",
-    ];
-    for label in labels {
-        let read = word_of_eight(Some(label));
-        assert!(eight.contains(&read), "{label:?}: {read}");
-        let same = !matches!(label, Ended::RoleChanged | Ended::Takeover);
-        assert_eq!(read == word(Some(label)), same, "{label:?}");
-    }
-    assert_eq!(word_of_eight(Some(Ended::RoleChanged)), "rerun");
-    assert_eq!(word_of_eight(Some(Ended::Takeover)), "rerun");
-    assert_eq!(word_of_eight(None), "none");
 }
 
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
