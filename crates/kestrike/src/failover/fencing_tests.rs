@@ -800,6 +800,35 @@ fn a_fence_of_1024_pages_of_400_kb_at_a_table_of_4000_write_units_is_refused_at_
     }
 }
 
+#[test]
+fn a_fence_with_no_write_throttled_goes_on_past_its_span_and_fences_a_page_whose_first_write_had_no_reply()
+ {
+    let most = NonZeroU16::new(2_400).unwrap();
+    assert_eq!(fence_calls(most) * FENCE_CALL_US, FENCE_SPAN_US);
+    let record = record_of(most.get());
+    let store = seeded_with(record);
+    let metered = Metered::over(&store, (1_000_000, 1), FENCE_CALL_US);
+    let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+    let session = session_at(record.generation.get(), 0);
+    let mut arms = vec![Arm::Pass; 16];
+    arms.push(Arm::Unavailable);
+    schedule(&store, &arms);
+    let (from, before) = (metered.now.get(), metered.calls.get());
+    let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    let (elapsed, calls) = (metered.now.get() - from, metered.calls.get() - before);
+    let (throttled, waits) = (metered.throttled.get(), metered.waits.take());
+    let commits = commits(&store, most.get());
+    assert!(ended, "{calls} calls in {elapsed} us");
+    assert_eq!((throttled, waits), (0, vec![]));
+    assert_eq!(
+        calls as u64,
+        fence_calls(most) + 2,
+        "page 0 is read and written again"
+    );
+    assert_eq!(elapsed, FENCE_SPAN_US + 2 * FENCE_CALL_US);
+    assert_eq!(commits, vec![2; 2_400]);
+}
+
 fn fenced_with(
     pages: u16,
     most: usize,

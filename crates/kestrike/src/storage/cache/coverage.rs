@@ -2006,18 +2006,16 @@ impl Fencing {
             if passed.unfenced > passed.throttled {
                 calls -= pass;
             }
-            let wait = if passed.throttled == 0 {
+            if passed.throttled == 0 {
                 most = most.saturating_mul(2);
-                0
-            } else {
-                if passed.throttled * 2 >= passed.written {
-                    most = passed.answered.max(1);
-                }
-                FENCE_WAIT_US
-            };
-            let within = match (started, client.pause(wait)) {
+                continue;
+            }
+            if passed.throttled * 2 >= passed.written {
+                most = passed.answered.max(1);
+            }
+            let within = match (started, client.pause(FENCE_WAIT_US)) {
                 (Some(started), Some(now)) => now.saturating_sub(started) < FENCE_SPAN_US,
-                _ => passed.throttled == 0,
+                _ => false,
             };
             if !within {
                 break;
