@@ -260,7 +260,7 @@ impl Arm for Loom {
         unlocked(&environ, &tree)?;
         let stopped = bracketed(
             |at| configured(&environ, &tree, at),
-            || stepped(copy, &environ, &HOSTED_STEPS, Some(module)),
+            || stepped(copy, &environ, &HOSTED_STEPS, Some(module), false),
         )?;
         if stopped.is_some() {
             return Ok(stopped);

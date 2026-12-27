@@ -1072,3 +1072,50 @@ fn an_exit_s_attach_its_naming_and_its_flip_designate_and_its_seal_does_not() {
         );
     }
 }
+
+/// LOST-VOLUME-LAYOUT and ADMIT-BEFORE-RECEIPT on the unfenced exit: a directory that states another layout than
+/// the active volume's record, and a provider that refuses the record's layout, each stop the exit ahead of its
+/// receipt. Once the cause is put right the receipt holds the record's layout. An exit that takes the directory's
+/// layout and passes neither stop writes its receipt at each stop.
+#[test]
+fn an_exit_at_a_layout_stop_writes_no_receipt_and_takes_the_record_s_layout_behind_it() {
+    let _open = open();
+    for refusing in [false, true] {
+        let (mut cell, named) = replaced_zone(released());
+        let held = record_of(&cell, named.active).layout;
+        if refusing {
+            cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout.units = 2 * held.units;
+        }
+        cell.lose(named.owner.get());
+        let made = creates(&cell);
+        let mut stopped = 0;
+        for _ in 0..30 {
+            let (_, outcomes) = round(&mut cell);
+            let layout = |outcome: &&Outcome| {
+                let refused = |reason| matches!(reason, Reason::Step(ReconcileError::Layout(_)));
+                matches!(outcome.verdict, Verdict::Alarm(reason) if refused(reason))
+            };
+            stopped += outcomes.iter().filter(layout).count();
+            assert!(pending(&cell, 1).is_none(), "refusing {refusing}");
+        }
+        assert!(
+            stopped > 0,
+            "refusing {refusing}: the exit reached its stop"
+        );
+        assert_eq!(creates(&cell), made, "refusing {refusing}");
+        if refusing {
+            cell.fixture.world.provider.volume_units = None;
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout = held;
+        }
+        until(&mut cell, Replaced::Created(Ok(())));
+        let kept = pending(&cell, 1).expect("the exit's receipt");
+        assert_eq!(kept.layout, held, "refusing {refusing}");
+    }
+}
