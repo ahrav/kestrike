@@ -420,6 +420,9 @@ mod next_hop_recheck_tests;
 mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
+mod owner_budgets;
+#[cfg(test)]
+mod owner_budgets_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -585,6 +588,7 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

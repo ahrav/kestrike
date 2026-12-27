@@ -1173,12 +1173,25 @@ impl Host {
     /// text exceeds the bound or causes [`meminfo_bytes`](Self::meminfo_bytes) to return `None` for
     /// `MemAvailable`.
     pub fn available_memory(&self) -> io::Result<u64> {
+        self.meminfo_field("MemAvailable")
+    }
+
+    /// `total_memory` returns the `MemTotal` field of `meminfo` in bytes.
+    ///
+    /// # Errors
+    ///
+    /// `total_memory` propagates open and read errors. It returns `InvalidData` when the text exceeds
+    /// [`STATUS_BYTES`] bytes or holds no single well-formed `MemTotal` line.
+    pub fn total_memory(&self) -> io::Result<u64> {
+        self.meminfo_field("MemTotal")
+    }
+
+    fn meminfo_field(&self, name: &str) -> io::Result<u64> {
         let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
         let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
             .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
-        Self::meminfo_bytes(&text, "MemAvailable").ok_or_else(|| {
-            unread("meminfo holds no single well-formed MemAvailable line".to_owned())
-        })
+        Self::meminfo_bytes(&text, name)
+            .ok_or_else(|| unread(format!("meminfo holds no single well-formed {name} line")))
     }
 
     /// The host path of `absolute` under [`root`](Self::root).
