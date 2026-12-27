@@ -214,7 +214,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Step 11 | 1393 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 1227 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1230 | the read of each zone's reconciler build and the set it declares |
 | Step 11's reconciler builds | Step 11 | 1296 | the read of the reconciler's running build, its executables and their sets |
 | Step 11's gate and controller evidence | Step 11 | 1425 | the evidence that each send carries the builds this step read |
 | Step 11's gate and controller evidence | Step 11 | 1452 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
