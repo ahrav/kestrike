@@ -84,9 +84,10 @@ Pull requests and pushes to `main` run, in dependency order:
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
    The two bounds sum to
-   11264 MiB, 5120 MiB under the 16384 MiB at which the service of this
-   lane's runner ends a step, so a full test process and the largest process
-   it starts fit that runner together. The sum was set 1024 MiB under
+   11264 MiB, 5120 MiB less than the 16384 MiB at which the service of this
+   lane's runner ends a step. The bounds read two figures of one test
+   binary and the maximum counts every process of the step, so that
+   difference is no measured reserve. The sum was set 1024 MiB under
    12288 MiB, the maximum this lane's runner had then. The tree's figure also holds each
    case that a test runs in a fresh process of its own executable: such
    a process is a waited child, so it is held to the tree's bound and
@@ -120,8 +121,9 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the twenty-one cases of the kernel crate's suite
-   that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
+   own user namespace, so the thirty-one cases that mount, `MOUNT_CASE`
+   in `scripts/rust-lane.sh`, twenty-one of the kernel crate's suite and
+   ten of the reconciler's library, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
    `crates/kept-threads/src/descriptor_tests.rs`,
@@ -428,7 +430,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 1
    minute each, 11 times that, so a listing that reaches its deadline
-   hung. Check has 3 minutes and clippy 30. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -461,7 +463,10 @@ Pull requests and pushes to `main` run, in dependency order:
    deadline held 1.8 times that run's build of the step.
    The lane's present record is of 2026-12-26, in the frame its runner
    has now: two runs of the lane itself on the tree of `main`'s commit
-   `582758ce2a`, each alone on an aarch64 host of 32 CPUs, at two Cargo
+   `582758ce2a`, by the lane script of the commit `e6730f2b29`, which
+   differs from that tree's in the bound of 15,360 MiB and its remedy
+   alone, with `CARGO_BUILD_JOBS=2` in the lane's environment, each alone
+   on an aarch64 host of 32 CPUs, at two Cargo
    jobs from empty target directories, in a cgroup with a four-CPU quota,
    a 16 GiB memory maximum and no swap. The first read the SPDK install
    under `/usr/local`. It took 58 s for `check`, 913 s for `clippy` and
@@ -478,9 +483,11 @@ Pull requests and pushes to `main` run, in dependency order:
    eight build steps 290 s, 490 s, 483 s, 377 s, 400 s, 587 s, 638 s and
    630 s, their largest processes read 8,215, 12,876, 12,613, 10,963,
    11,204, 13,196, 11,814 and 4,922 MiB, and `build` found the six targets
-   built. Neither run had a kill. The two runs' builds of one step differ
-   by at most 10 s, at `build-storage`, and the first run's second compile
-   is among the causes. Each build step's deadline is the
+   built. Neither run had a kill. Ahead of `build`, the two runs' builds
+   of one step differ by at most 10 s, at `build-storage`, and the first
+   run's second compile is among the causes; `build` took 155 s longer in
+   the first run, which compiled the six whole-tree targets again there.
+   Each build step's deadline is the
    least whole minute that holds 1.8 times the step's build in the record
    with those 10 s added:
    `build-worker` has 9 minutes, `build-net` 15, `build-failover` 15,
@@ -545,11 +552,12 @@ Pull requests and pushes to `main` run, in dependency order:
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
    there. The watchdog holds 1.84 times the suite's 3,990 seconds, where
-   it held 140 minutes and twice them: the workflow's step holds 303
-   minutes, its file changes by the chaos contract's route alone, the
-   lab steps behind `lab-doc` take 6 of those minutes, the step
+   it held 140 minutes and twice them: when it was cut to 123, the
+   workflow's step held 303
+   minutes, its file changed by the chaos contract's route alone, the
+   lab steps behind `lab-doc` took 6 of those minutes, the step
    `measure` 1, and the step
-   `build-cell` and the build steps at 1.8 times their builds take 13
+   `build-cell` and the build steps at 1.8 times their builds took 13
    more. The watchdog had every minute the listings, `clippy` and the
    build steps left of the 298 minutes that the lane's deadlines summed
    to until 2026-12-26, and it keeps its 123 minutes where the deadlines
@@ -570,20 +578,35 @@ Pull requests and pushes to `main` run, in dependency order:
    323. The workflow's file stays as it is while the workflow is switched
    off. So the workflow's `timeout` stands behind every deadline of the
    lane no longer: a run whose every step went to its deadline would be
-   ended by the workflow ahead of the last ones. The lane's self-test,
+   ended by the workflow ahead of the last ones. The row judge holds the
+   same 303 minutes a second time, and it runs while the workflow is
+   switched off: the recipe of `bash scripts/tool.sh verify-receipts row`
+   for a row of the workspace lane (`RECIPE` of
+   `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) starts
+   the lane under `timeout --kill-after=60s 303m` where `EVIDENCE` names
+   no stored run of the lane, as [The row judge](#the-row-judge) states. A row run
+   whose every step went to its deadline is ended by that limit ahead of
+   the last ones as well, and reads as a timeout. The lane's self-test,
    `the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
    of `crates/kestrike-tools/tests/rust_lane_text.rs`, counts the
    deadlines and holds the sentence above, the one such sentence of this
    guide, to its count:
    the sum, the minutes of that sum above the workflow's step, and the
-   step. A deadline that moves without that sentence fails the case, and
+   step. A deadline whose move changes the sum without that sentence
+   fails the case, and
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
    takes the 14 minutes that the sentence states, and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
-   holds the job ten minutes above the budgets of its steps.
+   holds the job ten minutes above the budgets of its steps. The row
+   judge's recipe moves in the same change: a case of the verifier holds
+   its two commands to the workflow's, word for word, and
+   `verification/invariants/project.yaml` states the limit of 303
+   minutes among the row judge's premises. The workflow's file and the
+   verifier's sources are frozen paths, so the three move by that
+   route.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -1267,7 +1290,9 @@ when the step's test selection or the nightly pin changes.
   that limit. A scheduled job's log states the figure to compare, in the
   lines `kani-run took` and `tlc-lane took`; the line `tlc took` states the
   model check's seconds alone, without the tool check, the identity and
-  the judgment that the TLC measure holds. A run that takes longer than the
+  the judgment that the TLC measure holds. `tlc-lane took` ends at the
+  judgment, and the step's five minutes hold the closing checks of the lock and
+  the checkout behind it. A run that takes longer than the
   declared measure moves the measure, and the `timeout` of the lane's
   workflow step and the job's `timeout-minutes` move with it. The cases
   `rust_lane_text::the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run`
@@ -1829,24 +1854,50 @@ when the step's test selection or the nightly pin changes.
   lane's header lists them. The artifact reference among those inputs
   (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
   program, which stands outside this repository. At its start the lane
-  copies the reference into a directory of its own, which `mktemp -d` makes
-  under `RUNNER_TEMP` and the lane removes behind the envelope or at its
-  exit, and each later read of the lane and of the
-  envelope writer takes that copy, so a reference replaced during a run
-  changes no field of that run's `pins.txt` or envelope. The evidence
-  directory holds no copy of the reference, and a refusal names the
-  provisioned path. The lane removes eighteen files of an earlier attempt
-  from the evidence directory at its start, `envelope.txt` among them, and
-  the directory `guest`. An inputs file, a reference, a kernel or an initrd
-  at one of those files or below `guest`, by its name or through
-  a symbolic link on the way to its target, ends the lane ahead of that
-  removal (the word `provisioned-apart` of the tool `lane-read`), and the
-  file stays in place; the script's own start has by then removed
-  `report.json` and `failure.txt`, so a file at either name reads as
-  missing. Where a start of `provisioned-apart` ends with another status
-  than 0 or 1, the lane removes the eighteen files and then fails with a
-  sentence that names the status. A start of `artifact-rows` that ends so
-  fails the lane with such a sentence, in place of a refusal's. Its member
+  copies the inputs file and then the reference into a directory of its
+  own, which `mktemp -d` makes under `RUNNER_TEMP` and the lane removes
+  behind the envelope or at its exit. The lane parses its copy of the
+  inputs file, and behind a start that the lane accepts each later read of
+  the lane and of the envelope writer takes the two copies, so an inputs
+  file or a reference replaced during such a run changes no field of that
+  run's `pins.txt` or envelope. The envelope's
+  `inputs.path` names the lane's copy of the inputs file, and `pins.txt`
+  names the provisioned file. The evidence directory holds no copy of
+  either, and a refusal names the provisioned path. The lane unlinks
+  twenty-four files of an earlier attempt in the evidence directory at its
+  start: each file it writes there by a fixed name, `envelope.txt`,
+  `build.txt` and `guest-initrd.img` among them, so a write of the lane
+  reaches no file that a link at such a name leads to, and that attempt's
+  `receipt.json` and `credit.json`. The script's own
+  start unlinks none of them for this lane, and a stop that arrives ahead
+  of the lane's unlink is held until it; a start that the lane
+  refuses ends with its refusal. Behind the unlink the lane takes a stop
+  it held; where none arrived, it removes that attempt's directory `guest`
+  with `rm --one-file-system --preserve-root=all`, and ends where `guest`
+  is a mount point or keeps an entry. Ahead of both removals the word
+  `provisioned-apart` of the tool `lane-read` judges the five provisioned
+  paths: the inputs file, the reference, the guest's kernel, its initrd
+  and its emulator, a bare emulator name as `PATH` resolves it. A path
+  whose lookup reads a name in the evidence directory ends the lane there:
+  a file of that directory or of a directory below it, a symbolic link in
+  it on the way to a file outside it, and a path through a bind mount of
+  it, which the word knows by the directory's device and inode. A start
+  of `provisioned-apart` that ends with another status than 0 or 1 judged
+  no path and ends the lane with a sentence that names the status, and an
+  inputs file that the lane refuses ends it with the refusal. In each of
+  the three cases the lane leaves the directory `guest` as it stands,
+  unlinks those of the twenty-four files that are
+  no symbolic link, no directory and no file of a provisioned path, and
+  then writes its sentence to `failure.txt`; where an entry still stands
+  at that name the lane prints the sentence alone, and it appends no line
+  to a step summary that is the file of a provisioned path. For a refused
+  inputs file the provisioned paths are the text behind the first `=` of
+  each of its lines; where the lane cannot read that file, it unlinks
+  nothing. An input under a bind mount of a directory below the evidence
+  directory passes the word. A start of
+  `artifact-rows` that ends with another status than 0 or 1
+  fails the lane with a sentence that names the status, in place of a
+  refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
@@ -1962,7 +2013,17 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins. `bash scripts/tool.sh quint-check` runs all families through the
+  pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  trees with their digests there ahead of its first start of one of them,
+  installs the four anew where one differs, and compares them again behind
+  the install. It first fails where the cache entry's name is not 12 lowercase
+  hexadecimal digits of each of the five declared digests, or where the declared
+  Apalache version gives no one directory name. The fetch takes no credential;
+  a failure ahead of the end of that install names the tree that differed. A
+  process that rewrites the cache behind a comparison is outside it; the
+  identity step digests the trees once more ahead of the models, and the judge
+  holds that record to the declaration.
+  `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
   Rust case declarations. The workspace suite runs the listing and replay
@@ -2089,6 +2150,16 @@ when the step's test selection or the nightly pin changes.
   stand, each of those within 3.2 percent of its twin; thirty workers on
   those 32 vCPUs stretch every search, and `tenure-safety` took 1,056 seconds
   of its 1,100-second case deadline there, against 701 with 24 workers busy,
+  the 499 TLC cases of the tenure family over the model with the resume of a
+  first acquisition, which took 19,985 case-seconds at six workers, five at
+  a time, in one run on that host under those builds, with the restart
+  schedule's six searches at 6,327,461 distinct states and the takeover
+  schedule's twelve at 8,397,440, and `tenure-safety` at 913 seconds,
+  the eighteen tenure cases of that resume, which took 369 case-seconds one
+  case at a time beside that run: 130 in the fourteen directed cases at four
+  workers and 239 in the three witnesses and the variant
+  `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
+  shard 0, the variant taking 164,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
@@ -3787,7 +3858,11 @@ repository, names the
 region, the caller identity, the owner's approval of the package digest and
 target, the declared instance set, the snapshot of shard records and host
 reports, one CloudWatch metric alarm for each of GD-2's eight guardrail texts
-and four time bounds. Before the stop request the controller refuses a run
+and four time bounds. Two other files go by the same words and are no file of
+this controller: the FIS controller's operator contract, which its `--operator`
+names ([Hardware and FIS](#hardware-and-fis)), and the operator file that the
+failover runbooks resolve their names from
+([Parameters](../runbooks/failover/README.md#parameters)). Before the stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
@@ -4562,7 +4637,9 @@ the merge base it also refuses a change under a standing credit: a
 `credited` row of which a member other than its `status` or an item of its
 record differs, unless the head's row reads `open`; a row that comes to
 read `credited` where its record, or the expected outcome or the block of a
-case that record names, differs; a changed item under a `held-bounded`
+case that record names, differs, where the items of a TLC record are the
+record and each case's entry in `verification/tlc/expected.json`; a changed
+item under a `held-bounded`
 property
 that links its record, unless the head resets it to `unchecked` or brings a
 check at another commit; a row that reads `credited` where a file under the
@@ -4648,12 +4725,35 @@ install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
 pinned toolchain, `bash scripts/rust-lane.sh workspace` with
 `CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
 `bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
-which saves the receipt there. The evidence names no commit: the receipt
-takes the `HEAD` of the `credit` step, and neither `credit` nor `row` sees
-that the lane ran on another commit or on changed files. Make no edit,
+which saves the receipt there. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
-directory, so those rows cost one lane run. A scratch copy stands under `TMPDIR`, which names a
+directory, so those rows cost one lane run.
+A stored run of the `workspace`, the `loom` or the
+`tlc` lane is judged where its evidence holds `commit.txt` with the
+judged commit's id and one line feed: evidence with no such record, or
+with another commit, is exit 2. Each of the three lanes writes the record
+ahead of its first build, where its starting directory is the top of a
+repository at a commit where Git's status shows no tracked change and the
+index marks each entry as a plain tracked file. It reads `HEAD`, the status
+and the marks again behind the suite and ahead of the selection's judgment
+for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
+lane, and at the script's end for all three. Where `HEAD` names another
+commit, the status or a mark shows a change, or Git cannot read them, it
+fails, and it first unlinks the record where the evidence directory allows
+that. The record rests on what Git's status shows, read with
+`core.fileMode` on and with replace refs off: a difference that a clean
+filter hides from the status, or a change that is made and undone between
+two readings, is not seen. A lane
+that starts elsewhere writes no record and prints the reason on standard
+error, and its run is judged from no
+stored evidence. The lane's receipt binds the record's digest, the TLC
+lane's where its judge could read the receipt's other inputs, and the
+receipt step and the TLC lane's judge refuse a record of another commit
+than the revision they write, as where a checkout moved between the lane
+and the receipt step. `row` reads the record once and holds the judged
+receipt to the digest of those bytes: a receipt that binds no digest of
+the record, or another, is exit 2. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
@@ -4714,8 +4814,12 @@ inputs as regular files. The admission runs on the checkout and reads the
 sources of each package there, so a checkout that holds an entry Git does
 not track, an ignored one among them, under `crates/<name>/src`, or at
 that directory's name, at the package's or at `crates`, is exit 2: commit
-the entry or take it out of the checkout. An untracked entry elsewhere
-refuses nothing. A judged commit that lists a link whose target is
+the entry or take it out of the checkout. This check refuses no untracked
+entry elsewhere. The judge of a lane that lists its models by their names
+in the checkout still does: a model under `tla/` on a row of the TLC lane,
+as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
+under `quint/` on a row of the Quint lane, where the row says that the saved
+receipt differs from the derived one. A judged commit that lists a link whose target is
 absolute, passes above the top or names no regular file or directory of
 that commit is exit 2 as well: a copy holds a link by its text and not by
 what it leads to. An exact test is held to an `ok`
@@ -4758,9 +4862,16 @@ environment`, and then what was read of Cargo's `env` table. The version
 is the `- loom v` line of the lane's pins, and the rest is what
 `loom-env.txt` of the evidence records, the file in which the lane lists
 the `LOOM_` variables that its environment kept behind their clearing.
-Evidence with no such file, or with a variable listed there, and a
+A credit and a mismatch need that statement: for such a run, evidence with
+no such file, or with a variable listed there, a lane
+receipt that binds no digest of the file or another digest than the
+file's bytes give, and a
 receipt whose pins name no one version of Loom, are exit 2: a run that
-states no search gives no verdict. A run from a clean tree reads the
+states no search gives no verdict. A run that was stopped ahead of its
+verdict states no search and is an incomplete one, exit 3, also where it
+ended ahead of the file. The arm reads the file once and reads
+that it lists no variable from the bytes it held to the receipt's digest.
+A run from a clean tree reads the
 Cargo configuration in effect for its scratch copy ahead of the lane's
 first step and again behind its steps, and is exit 2 where its `env`
 table sets a `LOOM_` name at either reading, which Cargo would give each
@@ -4790,8 +4901,23 @@ copy of it, through the read-only path of `credit`, which starts
 `judge-tlc derive` on the evidence and compares the receipt that the
 lane's own judge saved there, so a run with no saved receipt is exit 2.
 The lane's receipt lists no case of a profile that its judge refused, so
-such a run attributes its refusal to no case: `row` ends it at exit 2
-with the lane's reason, and a live run of the lane gives no exit 1.
+such a run attributes its refusal to no case: a run whose receipt records
+an interrupted model check, exit 124 of the lane's limit, 130 or 143, is an
+incomplete one, exit 3, and `row` ends every other
+at exit 2 with the lane's reason, under `--mutant` as well, and a live
+run of the lane gives no exit 1.
+The lane's judge saves its receipt inside the lane, so a credited receipt
+gives a verdict only where
+[the lane's own end](#lane-evidence-and-flaky-tests) is that credit, and
+every other end is exit 2. `row` lists the entries directly under `tla/` whose names end in
+`.tla` or `.cfg`, the files the lane's judge reads by their names, and
+is exit 2 where one of them is no regular file of the checkout and of
+the judged commit, by its name: ahead of the lane's run or of a stored
+run's judgment, and again at the run's close. A checkout whose `tla`
+it cannot list is exit 2 as well. Between the two listings the lane's judge
+and `credit` read the models again, and a model that the judged commit does
+not hold and that stands at one of these readings is exit 2. A model
+that enters `tla/` and leaves it between two readings is not seen.
 The judged commit holds `verification/tlc/expected.json` as a regular
 file. A case's entry in a detail line is `<case>: ok` for a check that
 completes and `<case>:` with the outcome line the case declares for
@@ -4801,9 +4927,15 @@ scratch copy under the workflow's `STABLE` and `NIGHTLY`, and judges the
 receipt that the lane's judge wrote. That run keeps the caller's home
 directory: the lane holds the pinned JDK and the TLA+ tools jar in its
 cache there, installs them on a cold cache where `GH_TOKEN` grants the
-fetch, and checks both against the digests of
-`verification/tlc/expected.json` on every run. The run takes the lane's
-whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
+fetch, and compares both with the digests of
+`verification/tlc/expected.json` on every run, ahead of its first start
+of either. It first fails where the cache entry's name is not 16 lowercase
+hexadecimal digits of each declared digest. A cached tool that differs is
+installed anew under `GH_TOKEN` and compared once more,
+and without the token the lane fails with the tool's path and starts
+nothing of the entry. The comparison covers the files as it read them; a
+process that rewrites the cache behind it is outside it. The run takes the
+lane's whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
 each control of the record on a copy of its model with the control's
 mutation made, and a credited record is one whose controls each ended in
 their declared outcome. Of the record's controls `row` takes the one
@@ -7073,6 +7205,43 @@ pull request that cites a mutation report, follow
   cancelled lane step records exit 143 and its receipt completes as `timeout`.
   An earlier failure stays under the flaky-test policy until its reproduction
   is cited.
+- Six lanes record their own end behind their judge, which saves the receipt
+  inside the lane: `rc11`, `genmc`, `verus`, `kani`, `tlc` and `quint`. A full
+  run writes `exit.txt`: `0` in the script's last line, behind the closing
+  checks of the lock and the checkout, or the judge's code for a refusal. The
+  second set of `rc11` has a directory of its own, whose `exit.txt` its judgment
+  writes ahead of those checks. A caught stop writes 143. A step or a check that fails writes `failure.txt` and
+  can leave no `exit.txt`, and a lane that the system kills can leave neither. A
+  Quint shard and a `genmc` run of named cases start no judge and leave no such
+  end. The lane's start removes an earlier `exit.txt` ahead of its judge.
+  `verify-receipts credit`, `aggregate` and `row` take a credited receipt of
+  such a lane only beside an `exit.txt` of `0` and one line feed and no
+  `failure.txt`. They refuse every other end, a missing `exit.txt` among them,
+  as `tool-failure`, which is exit 2 in `row`; a link at either name is a fault
+  of the evidence. The hosted `quint` job judges its join with no lane script,
+  so a join's receipt also passes with neither file, where no shard's directory
+  under `shards/` holds one: a shard's lane writes either only where it fails or
+  is stopped. A scripted join writes the word `pending` to `exit.txt` ahead of
+  its judge, so one that is killed behind the receipt does not end as a hosted
+  one does. No digest of the receipt binds these files, which the lane writes
+  behind the receipt, so a file copied from another run reads as the lane's own.
+  `rust-lane.sh summary LANE` writes neither file, and `kani-compare`, which
+  writes its own `exit.txt`, removes the Kani lane's report, receipt and credit
+  first. A tag comparison lane saves its receipt inside the lane too, and
+  `credit` refuses it beside a `failure.txt`; its `exit.txt` is its callers'
+  exit, so a lane of it that is killed behind its scan leaves no sign. Every
+  other lane writes no such record. The `exit.txt` of the `workspace`, the
+  `loom` and each other test lane is the test run's own exit, or 124 or 143 where
+  a deadline or a stop ended a step; their receipt
+  step runs behind the lane and binds that file, and `failure.txt` where one
+  stands, by digest. The `exit.txt` of the barrier lane is its callers' exit.
+- The start of `workspace`, `loom`, `tlc`, `verus`, `genmc`, `kani-compare` and
+  of a tag comparison lane removes the records of an earlier run in `EVIDENCE`
+  that its receipt binds or its end rests on, and the other lanes their earlier
+  report and `failure.txt`, `rc11` and `kani` with their receipt. Each removal
+  stands behind the word `evidence` that the next item states, which ends the
+  lane with every record as it stood where a repository tracks an entry under
+  `EVIDENCE` or Git gives no answer at a `.git` above it.
 - A lane writes into `EVIDENCE`, by default `evidence` under the directory it
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
   directory and folds the `..` steps the value starts with against the
@@ -7111,6 +7280,7 @@ pull request that cites a mutation report, follow
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
+  `rust-lane.sh kani-compare`, the two tag comparison lanes,
   `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
   ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
@@ -7123,10 +7293,13 @@ pull request that cites a mutation report, follow
   lanes, each with the evidence file its summary takes its credit from:
   `fuzz.json` for the two fuzz lanes and `report.json` for every other. A
   run of a listed lane unlinks that file and `failure.txt` ahead of its stop
-  handler's trap, a Quint lane behind its checks, so the summary of a run
+  handler's trap, a Quint lane behind its checks and the QEMU lane behind
+  its check of the provisioned inputs, each with a stop held until that
+  unlink, so the summary of a run
   that was stopped prints a red heading in an `EVIDENCE` an earlier run
   filled. A run under the guard that cannot unlink them ends with exit 1 and
-  one sentence, ahead of its lock digest.
+  one sentence, ahead of its lock digest; the QEMU lane, which unlinks them
+  in its own function, ends at the error trap's line.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name
@@ -7843,8 +8016,18 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory and a
 four-CPU quota, with autostart enabled. A VM of that size holds one service
 with a memory maximum of 16 GiB beside one with 12 GiB. The workspace lane
-goes to the service of 16 GiB, and every other lane's frame is the service of
-12 GiB. Each job
+requires the service of 16 GiB. No label and no check of the lane holds
+that requirement today: the
+workflow's `runs-on` names a VM's label, which both registrations of a VM
+carry, and the lane reads no memory maximum of the cgroup it runs in. On a
+service of 12 GiB the kernel ends the compilers of three build steps, as the
+record of 2026-12-25 below shows, so the lane ends red at that step and
+never green. The other lanes keep the service of
+12 GiB. Several of those lanes compile one of the kernel crate's whole-tree
+test targets themselves, and no run has read them in that frame at today's
+tree: the readings below are of the workspace lane's build steps on an
+aarch64 host at two Cargo jobs. Such a lane is read in its own frame, from
+an empty target directory, before routing is activated. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
 lane's step, which the workflow gives two Cargo workers, the ASan lane's five
 build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
@@ -7897,9 +8080,12 @@ that crate's unit tests. The workspace lane builds the seven
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 15 GiB
-(15,360 MiB), one gibibyte under the 16 GiB maximum of the lane's runner
-service: a step above the bound fails the lane with
-its figure while its compiler still fits that runner. Until 2026-12-26 the
+(15,360 MiB), 1,024 MiB less than the 16 GiB maximum of the lane's runner
+service. The bound reads one process behind the step's end, and the
+service's maximum counts every process of the step together, so the
+difference is no measured reserve: the kernel can end a step's compiler
+ahead of the lane's line. A step that ended by itself above the bound fails
+the lane with its figure. Until 2026-12-26 the
 bound stood at 11 GiB (11,264 MiB) under a maximum of 12 GiB, and the records
 below up to 2026-12-19 are read against those two figures. The lane's summary
 states the steps' figures in the lane's order; on two Cargo workers it ends
@@ -8001,7 +8187,8 @@ that bound; with `net::world_tests` and its 977 cases left out it read
 `net::takeover_history_tests` alone read 9,823 MiB, because each target
 compiles the tree's test support again.
 The frame then grew to the service of 16 GiB and the bound of 15,360 MiB. On
-2026-12-26, on the tree of `main`'s commit `582758ce2a`, two runs of the
+2026-12-26, on the tree of `main`'s commit `582758ce2a` and by the lane
+script of the commit `e6730f2b29`, two runs of the
 lane, each alone on such a host, on two Cargo jobs from empty target
 directories, in a cgroup with a four-CPU quota, a 16 GiB memory maximum, no
 swap and no memory-high threshold, had no kill: the cgroup's count of kills
