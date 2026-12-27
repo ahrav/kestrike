@@ -3449,11 +3449,12 @@ fn a_nomination_revalidates_only_while_the_declaring_owner_omits_its_tenure() {
     let second = *(w.published().iter())
         .find(|n| n.shard.get() == 2)
         .expect("shard 2's nomination of the fourth window");
-    w.heartbeat(&listing(11, 5, &neighbour), key, 41).unwrap();
     assert!(
-        valid(&w, &second, 41),
-        "a further unhealthy heartbeat that omits the tenure confirms the nomination"
+        !valid(&w, &second, 41) && !w.stands(&second, 41, clock(41), true),
+        "no heartbeat of the declared owner behind the nomination"
     );
+    w.heartbeat(&listing(11, 5, &neighbour), key, 41).unwrap();
+    assert!(valid(&w, &second, 41));
     assert!(w.stands(&second, 41, clock(41), true));
     let both = [served(2, 2, ACTIVE), served(3, 2, ACTIVE)];
     w.heartbeat(&listing(11, 6, &both), key, 42).unwrap();

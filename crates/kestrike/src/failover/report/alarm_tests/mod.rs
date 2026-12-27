@@ -190,7 +190,7 @@ fn table_name(field: &str) -> &str {
         .or(field.strip_prefix("zones."))
         .unwrap_or(field);
     match local {
-        "exit.status" => "exit",
+        "exit.status" | "ended_exit.status" => "exit",
         "rows.class" => "class",
         "rows.standby" => "standby",
         other => other,
@@ -735,6 +735,9 @@ fn validate_window(
         _ if signal.starts_with(RETENTION) && !one => {
             refuse(out, id, "a retention account reads one report".into())
         }
+        _ if signal.starts_with(ENDED) && !one => {
+            refuse(out, id, "an ended exit reads one report".into())
+        }
         _ => {}
     }
     Some(format!("window.{key}"))
@@ -762,7 +765,7 @@ fn validate_again(
         return None;
     }
     let run = op.is_some_and(|op| op != "flat" && RUNS.contains(&op));
-    if !run || signal.starts_with(RETENTION) {
+    if !run || signal.starts_with(RETENTION) || signal.starts_with(ENDED) {
         refuse(out, id, "again counts the clear reports of a run".into());
     }
     Some("again.reports".to_owned())
@@ -925,6 +928,10 @@ static PINNED: LazyLock<BTreeMap<&'static str, Contract>> = LazyLock::new(|| {
 /// later null.
 const RETENTION: &str = "entries.retention";
 
+/// A row over [`ENDED`] fires for a matching volume exit when its (tenure, operation) pair differs from the pair
+/// recorded at the last firing.
+const ENDED: &str = "entries.ended_exit";
+
 /// A counter's reading within one reset identity and the tick of the zone part that carried it.
 #[derive(Debug, Clone, Copy)]
 struct Held {
@@ -968,6 +975,8 @@ struct Series {
     /// `known` preserves each tenure's last known `entries.retention` account across later null readings.
     known: BTreeMap<String, Value>,
     damaged: BTreeSet<String>,
+    /// The (tenure, operation) pair of the ended exit an [`ENDED`] row last fired on.
+    exit: Option<String>,
 }
 
 impl Series {
@@ -1181,6 +1190,10 @@ impl<'r> Rule<'r> {
 
     fn retention(&self) -> bool {
         self.signal.starts_with(RETENTION)
+    }
+
+    fn ended(&self) -> bool {
+        self.signal.starts_with(ENDED)
     }
 
     /// The count a `delta` row's rises reach.
@@ -1433,6 +1446,18 @@ impl<'r> Rule<'r> {
         holds && activated(scope).is_some_and(|tenure| state.damaged.insert(tenure))
     }
 
+    /// A row over [`ENDED`] fires when `holds` is true and the (tenure, operation) pair of the entry's ended exit
+    /// differs from the pair recorded at the last firing. A record with `holds` false keeps the recorded pair.
+    fn exited(&self, state: &mut Series, scope: &Value, holds: bool) -> bool {
+        let exit = &scope["ended_exit"];
+        let key = format!("{}/{}", exit["tenure"], exit["operation"]);
+        let starts = holds && state.exit.as_ref() != Some(&key);
+        if starts {
+            state.exit = Some(key);
+        }
+        starts
+    }
+
     /// What a firing that `record` raised names of it: `Some` for a row whose condition is `in` over one report,
     /// where `value`, the value the row read for the firing's series, is one of the row's values. A firing on an
     /// unavailable value, which a `breach` row counts as holding, names none.
@@ -1570,9 +1595,10 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                         continue;
                     }
                     read = value;
-                    match rule.retention() {
-                        true => rule.damaged(state, scope, holds),
-                        false => rule.counted(state, holds, count),
+                    match (rule.retention(), rule.ended()) {
+                        (true, _) => rule.damaged(state, scope, holds),
+                        (_, true) => rule.exited(state, scope, holds),
+                        _ => rule.counted(state, holds, count),
                     }
                 }
             };
@@ -1820,6 +1846,22 @@ pub(crate) fn fired_on_parts(
     row_fired_on_parts(&record_row(id, "status"), parts)
 }
 
+pub(crate) fn fired_on_boots(
+    id: &str,
+    boots: &[Vec<crate::failover::report::status::ZonePart>],
+) -> usize {
+    let mut steps = Vec::new();
+    for (boot, parts) in boots.iter().enumerate() {
+        let boot = u8::try_from(boot + 1).expect("at most 255 boots");
+        steps.push(controls::Step::StatusBoot(boot));
+        let statuses = parts
+            .iter()
+            .map(|part| controls::Step::Status(vec![part.clone()]));
+        steps.extend(statuses);
+    }
+    fired_in(&record_row(id, "status"), "zones", &steps)
+}
+
 pub(crate) fn row_fired_on_parts(
     row: &Value,
     parts: &[crate::failover::report::status::ZonePart],
@@ -1919,7 +1961,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 86);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 87);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1973,6 +2015,7 @@ const PAGING: &[&str] = &[
     "fence-foreign",
     "fence-overdue",
     "shard-unserved",
+    "moved-unserved",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2058,6 +2101,30 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "resumed-cut",
             "resumed-standby",
             "resumed-store",
+            "restarting-deadline",
+            "restarting-refused-target",
+            "restarting-refused-volume",
+            "restarting-planned",
+            "restarting-transfer-refused",
+            "restarting-transfer-unknown",
+            "overtaken",
+        ],
+    ),
+    (
+        "report",
+        "entries.ended_exit.status",
+        &[
+            "received",
+            "draining",
+            "withdrawn",
+            "waiting",
+            "exited",
+            "resumed-deadline",
+            "resumed-cut",
+            "resumed-standby",
+            "resumed-store",
+            "restarting-planned",
+            "overtaken",
         ],
     ),
     (
@@ -2125,7 +2192,16 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     (
         "report",
         "entries.ended",
-        &["stopped", "rerun", "held", "deposed", "refused", "retired"],
+        &[
+            "stopped",
+            "rerun",
+            "held",
+            "deposed",
+            "refused",
+            "retired",
+            "role-changed",
+            "takeover",
+        ],
     ),
     (
         "report",
@@ -2137,7 +2213,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
         "entries.metadata",
         &[
             "bootstrapping",
-            "unformatted",
             "open",
             "slot-unreadable",
             "format-mismatch",
@@ -2273,6 +2348,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-stalled", "entries.phase", "recovering".into()),
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
+        ("first-format-held", "entries.phase", "held".into()),
     ]
 }
 
@@ -2511,7 +2587,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 10.into()
+            c["contracts"]["report"]["schema"] = 11.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -2595,6 +2671,14 @@ fn each_planted_row_fails_validation() {
             "retention-damage",
             "a retention account reads one report",
             &|c| set(c, "retention-damage", "window", json!({"reports": 3})),
+        ),
+        ("exit-restarting", "an ended exit reads one report", &|c| {
+            set(c, "exit-restarting", "window", json!({"reports": 3}))
+        }),
+        (
+            "exit-restarting",
+            "again counts the clear reports of a run",
+            &|c| set(c, "exit-restarting", "again", json!({"reports": 2})),
         ),
         ("census-near-cap", "a ratio takes one fraction", &|c| {
             let at = row_at(c, "census-near-cap");
@@ -4221,6 +4305,76 @@ fn a_held_load_s_entry_with_no_refusal_fires_retention_damage_on_a_first_damage_
                 assert_eq!(fired_on_entries(id, &[entry; 3]), 0, "{ending:?}: {id}");
             }
         }
+    }
+}
+
+#[test]
+fn an_ended_exit_fires_once_across_an_omitted_entry_and_a_second_exit_in_the_next_report_fires_again()
+ {
+    use crate::failover::report::{
+        EndedExit, Exit, ExitOperation, ExitStatus, Restart, Withdrawal,
+    };
+    use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+    let restarting = row(&catalog(), "exit-restarting");
+    let ended = |operation: u8, epoch: u32, status: ExitStatus| {
+        let mut entry = unknown_count(0, 6);
+        entry.ended_exit = Some(EndedExit {
+            exit: Exit {
+                operation: ExitOperation::new([operation; 16]).unwrap(),
+                status,
+            },
+            tenure: (
+                ShardGeneration::new(1).unwrap(),
+                ActivatedEpoch::new(epoch).unwrap(),
+            ),
+            withdrawal: Some(Withdrawal::Planned),
+        });
+        report(entry)
+    };
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    let first = || ended(0xA1, 2, refused);
+    let second = || ended(0xB2, 4, refused);
+    let without = || controls::Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: Vec::new(),
+    };
+    let bare = || report(unknown_count(0, 6));
+    let sequences = |steps: &[controls::Step]| -> Vec<u64> {
+        let (inputs, refused) = controls::sealed(steps);
+        assert_eq!((inputs.len(), refused), (steps.len(), vec![]));
+        (fired(&restarting, steps).iter())
+            .map(|fired| fired.matched.as_ref().unwrap().reference.sequence)
+            .collect()
+    };
+    for (what, steps, expected) in [
+        (
+            "a report with no entry between two that hold the exit",
+            vec![first(), without(), first()],
+            vec![1],
+        ),
+        (
+            "an entry with no ended exit between two that hold it",
+            vec![first(), bare(), first()],
+            vec![1],
+        ),
+        (
+            "two exits in two reports in a row",
+            vec![first(), second()],
+            vec![1, 2],
+        ),
+        (
+            "the second exit kept across a report with no entry",
+            vec![first(), second(), without(), second()],
+            vec![1, 2],
+        ),
+        (
+            "an exit that ended exited",
+            vec![ended(0xA1, 2, ExitStatus::Exited)],
+            vec![],
+        ),
+    ] {
+        assert_eq!(sequences(&steps), expected, "{what}");
     }
 }
 

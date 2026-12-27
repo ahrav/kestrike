@@ -423,7 +423,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     facts: AttachFacts,
     /// The record the attach formed from `facts`.
     acceptance: DeviceAcceptance,
-    /// The device lock of `address`. A successful detach releases it; the drop of an undetached driver leaves it held.
     device: Option<DeviceLock>,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
@@ -484,7 +483,7 @@ fn sent(kind: DeviceKind, pci: (u16, u16), own: Option<Pair>) -> Option<Exhid> {
 
 /// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
 /// on a returned refusal or an unwind, keeps the lock held until the process exits while the attached set names
-/// `address`, and releases the lock once a rollback detach has removed the address.
+/// `address`, and drops `device` once a rollback detach has removed the address.
 struct Custody<'a> {
     device: Option<DeviceLock>,
     address: &'a str,
@@ -1475,8 +1474,6 @@ struct Configured {
 }
 
 impl<'l, N: Native> SpdkDisk<'l, N> {
-    /// `hold` gives the driver the device lock of its address. A successful detach releases the lock; the drop of an
-    /// undetached driver leaves it held.
     pub(super) fn hold(&mut self, device: DeviceLock) {
         self.device = Some(device);
     }
@@ -2348,7 +2345,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Detaches the stopped controller after the registration that leased it
     /// was undone. When `N::detach` returns zero, `detach` removes the driver's
-    /// address from the process's attached set, releases the device lock and
+    /// address from the process's attached set, drops its device-lock guard and
     /// drops the driver, and that drop frees the staging slots, any
     /// log-page request and a kept Host Identifier request.
     ///

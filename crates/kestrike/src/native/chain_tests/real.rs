@@ -516,7 +516,10 @@ fn execute(case: Case, invalid: bool) {
                 _ => unreachable!(),
             },
         };
-        assert_eq!(burst.send(&vec![datagram; case.chains]), Ok(case.accepted));
+        assert_eq!(
+            burst.send(&vec![datagram; case.chains]),
+            Ok(case.accepted + usize::from(case.uncertain))
+        );
         let ledger = Ledger {
             segments: burst.port().built.clone(),
             sources: identities,

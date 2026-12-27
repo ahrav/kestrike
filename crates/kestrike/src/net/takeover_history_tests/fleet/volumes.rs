@@ -39,8 +39,8 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
 use super::super::Event;
-use super::hosts::Up;
-use super::reconcile::{Aim, Ending};
+use super::hosts::{REPORT_ROUNDS, Up};
+use super::reconcile::{Aim, Ending, RESTART_ROUNDS};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
@@ -109,7 +109,7 @@ impl Boundary {
 }
 
 /// On `tiny`, after the loss of s0's volume, reconciler 0 crashes in the step of `boundary`, right after that write
-/// ends as `ending`, and restarts [`RESTART_ROUNDS`](super::reconcile::RESTART_ROUNDS) rounds later. After an
+/// ends as `ending`, and restarts `down_rounds` rounds later. After an
 /// acknowledged write the step's next write, when it has one, does not commit, as when the crash precedes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReplaceCell {
@@ -143,6 +143,11 @@ impl ReplaceCell {
     /// Such a crash precedes the displaced volume's retirement and strands that volume.
     pub(crate) fn strands(self) -> bool {
         self.boundary == Boundary::Flip && self.ending != Ending::Lost
+    }
+
+    pub(crate) fn down_rounds(self) -> u64 {
+        let served = if self.strands() { REPORT_ROUNDS } else { 0 };
+        RESTART_ROUNDS + served
     }
 }
 

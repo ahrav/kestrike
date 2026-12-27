@@ -386,6 +386,13 @@ impl Stalled {
             stood: Rc::new(std::cell::Cell::new(Some(0))),
         }
     }
+
+    pub(super) fn scripted(entry: u64, script: Vec<Option<u64>>, later: Option<u64>) -> Self {
+        Self {
+            script: script.into(),
+            ..Self::new(entry, later)
+        }
+    }
 }
 
 impl Elapsed for Stalled {

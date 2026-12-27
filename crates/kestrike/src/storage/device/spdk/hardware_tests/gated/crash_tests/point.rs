@@ -12,15 +12,6 @@ use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT};
 use crate::storage::page_coverage::{ENTRY_LEN, page_of};
 use crate::storage::store::Key;
 
-const FILLED: [State; 6] = [
-    State::SegmentWrite,
-    State::SegmentLanded,
-    State::HeaderWrite,
-    State::HeaderLanded,
-    State::SuffixWrite,
-    State::SuffixLanded,
-];
-
 const CEILING_NS: u64 = 1_000_000_000;
 
 fn given(point: State) -> Given {
@@ -111,18 +102,16 @@ fn killed_by<W: Made>(
     let given = given(point);
     cycle.started(1, &given);
     let flags = flags();
-    let parks = Rc::new(Cell::new(0));
-    let (parked, killing, raised) = (
-        Rc::clone(&parks),
-        Arc::clone(&flags.0),
-        Arc::clone(&flags.1),
-    );
+    let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+    let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
+    let (killing, raised) = (Arc::clone(&flags.0), Arc::clone(&flags.1));
     let park = Box::new(move || {
         parked.set(parked.get() + 1);
         let begun = Reading::now();
         while !killing.load(Ordering::Acquire) && begun.elapsed() < SPAN {
             std::thread::sleep(Duration::from_millis(1));
         }
+        expired.set(!killing.load(Ordering::Acquire));
         raised.store(true, Ordering::Release);
     });
     let armed = recorded(cycle.base(), 1, armed);
@@ -144,6 +133,10 @@ fn killed_by<W: Made>(
     let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, |kill| {
         filled_until(exercise, &given, kill)
     });
+    assert!(
+        !unkilled.get(),
+        "the owner's hold ended at its bound: the fill raised no kill behind it"
+    );
     Killed {
         tenured,
         fill,
@@ -213,18 +206,6 @@ fn recovered<W: Made, T: Send>(
 
 fn reuse(exercise: &Exercise) -> i32 {
     reusing(exercise, own_euid(), commands::remote, &mut clock_us)
-}
-
-fn judged(cycle: &Cycle) -> (i32, Option<Value>, Value) {
-    let (exit, out) = check(&cycle.exercise);
-    (exit, tagged(&out, "RESULT"), cycle.report(2))
-}
-
-fn withheld(cycle: &Cycle) -> String {
-    let (exit, result, report) = judged(cycle);
-    assert_eq!((exit, result), (1, None), "no result: {report}");
-    assert_eq!(*result_of(&report), Value::Null, "{report}");
-    report["no_result"].as_str().expect("a reason").to_owned()
 }
 
 fn check_with(
@@ -414,6 +395,59 @@ fn unpublished(writes: &str, (delta, payload): (u64, u64)) -> String {
     let kept: Vec<&str> = writes.lines().filter(|line| !landed(line)).collect();
     assert!(kept.len() < writes.lines().count(), "a block completed");
     format!("{}\n", kept.join("\n"))
+}
+
+fn beyond(writes: &str, at: u64) -> String {
+    let lines: Vec<&str> = writes.lines().collect();
+    let values = lines.iter().map(|line| serde_json::from_str::<Value>(line));
+    let values: Vec<Value> = values.map(Result::unwrap).collect();
+    let number = values.iter().filter(|line| line.get("write").is_some());
+    let number = Value::from(number.count());
+    let unit = |line: &&Value| line.get("write").is_some() && line["len"] == json!(UNIT);
+    let mut write = values
+        .iter()
+        .find(unit)
+        .expect("a write of one unit")
+        .clone();
+    let stated = write["write"].clone();
+    let done = |line: &&Value| line.get("completed") == Some(&stated) && line["ok"] == json!(true);
+    let mut completed = (values.iter().find(done))
+        .expect("that write's completion")
+        .clone();
+    (write["write"], write["start"]) = (number.clone(), at.into());
+    write["qualified"] = (write["qualified"] == json!(false)).into();
+    completed["completed"] = number;
+    let (hold, ahead) = lines.split_last().expect("the hold's line");
+    format!("{}\n{write}\n{completed}\n{hold}\n", ahead.join("\n"))
+}
+
+#[test]
+fn a_point_s_check_is_no_result_where_the_writes_record_states_a_write_past_the_exercise_s_bytes() {
+    a_point_s_check_is_no_result_where_the_writes_record_states_a_write_past_the_exercise_s_bytes_over::<Doubled>();
+}
+
+fn a_point_s_check_is_no_result_where_the_writes_record_states_a_write_past_the_exercise_s_bytes_over<
+    W: Made,
+>() {
+    let point = State::HeaderWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed::<W>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let (dir, bytes) = (exercise.base.state.as_path(), exercise.base.bytes);
+    let (second, why) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        assert_eq!(reuse(exercise), 0);
+        passed(exercise);
+        let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+        planted(dir, WRITES, &beyond(&writes, bytes), exercise)
+    });
+    assert_eq!(second.open, Opened::Warm);
+    let past = format!("past the {bytes} bytes of the exercise");
+    assert!(why.contains(&past), "{why}");
 }
 
 #[test]
@@ -643,6 +677,41 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
     );
 }
 
+#[test]
+fn a_reuse_counts_a_hit_that_states_another_version_than_its_row_s_among_the_hits_with_other_bytes()
+{
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (key, exit, tally) = behind_a_kill(&cycle, || {
+        let (key, issued) = filled(&cycle_ledger(exercise))[0];
+        let restated = move |request: Request, replied: Replied| match replied {
+            Replied::Hit { bytes, .. } if request.op == Op::Get => Replied::Hit {
+                version: issued + 5,
+                bytes,
+                at_us: None,
+                judged_error: false,
+            },
+            replied => replied,
+        };
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            commands::remote(exercise, acts, opening).map(|call| Planted {
+                call,
+                plant: restated,
+            })
+        };
+        let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let tally = Reused::read(exercise, 2)
+            .unwrap()
+            .expect("the reuse record");
+        (key, exit, tally)
+    });
+    assert_eq!(
+        (exit, tally.read, tally.exact, tally.other.as_slice()),
+        (0, 1, 0, [key].as_slice()),
+        "the pattern's bytes under a version the row does not state"
+    );
+}
+
 fn covers(cycle: &Cycle, key: u64, version: u64) {
     let key = key_bytes(key);
     let (setup, mut entry) = (&cycle.setup, [0; ENTRY_LEN]);
@@ -701,6 +770,92 @@ fn a_point_s_check_is_no_result_where_every_key_is_missing_over<W: Made>() {
     let stated = &report["point"];
     let counts = ["owed", "hit", "missing"].map(|member| stated[member].as_u64());
     assert_eq!(counts, [Some(1), Some(0), Some(1)], "{stated}");
+}
+
+#[test]
+fn a_point_s_check_is_no_result_where_the_reuse_ended_on_a_read_that_gave_neither_a_hit_nor_a_miss()
+{
+    a_point_s_check_is_no_result_where_the_reuse_ended_on_a_read_that_gave_neither_a_hit_nor_a_miss_over::<Doubled>();
+}
+
+fn a_point_s_check_is_no_result_where_the_reuse_ended_on_a_read_that_gave_neither_a_hit_nor_a_miss_over<
+    W: Made,
+>() {
+    let point = State::InvalidationWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed::<W>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    assert!(filled(&cycle.ledger()).len() >= 2, "two filled keys");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let mut reads = 0;
+    let erred = move |request: Request, replied: Replied| {
+        reads += u32::from(request.op == Op::Get);
+        match (request.op, reads) {
+            (Op::Get, 2) => Replied::Error,
+            _ => replied,
+        }
+    };
+    let (second, (reused, (exit, out))) =
+        recovered(&cycle, &mut rig, (&mut doubled, point), || {
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Planted { call, plant: erred })
+            };
+            let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+            (reused, check(exercise))
+        });
+    assert_eq!((second.open, reused), (Opened::Warm, 1));
+    let report = cycle.report(2);
+    let stated = &report["point"];
+    let counts = ["owed", "hit", "missing"].map(|member| stated[member].as_u64());
+    assert_eq!(counts, [Some(2), Some(1), Some(0)], "{stated}");
+    assert_eq!((exit, tagged(&out, "RESULT")), (1, None), "{report}");
+    assert_eq!(*result_of(&report), Value::Null, "{report}");
+    let why = report["no_result"].as_str().expect("a reason");
+    assert!(why.contains("neither a hit nor a miss"), "{why}");
+}
+
+#[test]
+fn a_pointed_start_behind_a_later_interruption_is_held_to_its_owner_s_record() {
+    a_pointed_start_behind_a_later_interruption_is_held_to_its_owner_s_record_over::<Doubled>();
+}
+
+fn a_pointed_start_behind_a_later_interruption_is_held_to_its_owner_s_record_over<W: Made>() {
+    let point = State::SuffixLanded;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed::<W>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    assert!(!filled(&cycle.ledger()).is_empty(), "an acknowledged fill");
+    let (mut doubled, unworded) = (first.doubled, Given::default());
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    cycle.started(2, &unworded);
+    let tenure = (2, TIME_CEILING_NS, &Devices::default());
+    let (silent, ()) = served(&cycle, (&mut rig, &mut doubled), tenure, &flags(), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(silent.open, Opened::Warm, "{silent:?}");
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    cycle.started(3, &unworded);
+    let (tenure, exercise) = ((3, TIME_CEILING_NS, &Devices::default()), &cycle.exercise);
+    let (last, (reused, (exit, out))) =
+        served(&cycle, (&mut rig, &mut doubled), tenure, &flags(), |_| {
+            (reuse(exercise), check(exercise))
+        });
+    assert_eq!((last.open, reused), (Opened::Warm, 0));
+    let report = cycle.report(3);
+    assert_eq!((exit, tagged(&out, "RESULT")), (1, None), "{report}");
+    assert_eq!(*result_of(&report), Value::Null, "{report}");
+    let why = report["no_result"].as_str().expect("a reason");
+    let unrecorded = "the owner of start 1 acknowledged acts and left no record of what it owes";
+    assert!(why.contains(unrecorded), "{why}");
 }
 
 #[test]
@@ -825,7 +980,10 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
     };
     let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
     let acknowledged = cycle.ledger().lines.len() > at.unwrap();
-    covers(&cycle, gone.key, gone.version);
+    // The owner stored the page of an invalidation it acknowledged; the case stores the page of one that it did not.
+    if !acknowledged {
+        covers(&cycle, gone.key, gone.version);
+    }
     let keyed = |key: u64| format!("63656c6c2d6b6579{}{key:016x}", "0".repeat(32));
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
@@ -933,8 +1091,11 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
         let _reached = super::super::owner_tests::reached_by_one_host(kind);
         a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over::<Alone>();
         a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit_over::<Alone>();
+        a_point_s_check_is_no_result_where_the_writes_record_states_a_write_past_the_exercise_s_bytes_over::<Alone>();
         a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers_over::<Alone>();
         a_point_s_check_is_no_result_where_every_key_is_missing_over::<Alone>();
+        a_point_s_check_is_no_result_where_the_reuse_ended_on_a_read_that_gave_neither_a_hit_nor_a_miss_over::<Alone>();
+        a_pointed_start_behind_a_later_interruption_is_held_to_its_owner_s_record_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over::<Alone>();
         a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over::<Alone>();

@@ -665,6 +665,20 @@ fn a_next_interval_bound_below_the_serving_fencing_s_is_refused_before_any_drain
 }
 
 #[test]
+fn a_shared_record_s_restart_is_refused_before_any_drain_under_limits_the_next_fencer_refuses() {
+    use crate::storage::ReservationLimits;
+    let limits =
+        |preempt| ReservationLimits::new(8, 2, 100, preempt).expect("valid reservation limits");
+    assert_eq!(crate::storage::gate_fixture::limits(), limits(100));
+    let slower = hosted().changed(|composition| composition.inputs = Some(limits(200)));
+    let refused = StartRefusal::Unreserved {
+        driver: Some(limits(100)),
+        fencer: limits(200),
+    };
+    refused_before_any_drain(slower, refused);
+}
+
+#[test]
 fn a_next_driver_whose_report_outgrows_the_reservation_buffers_is_refused_before_any_drain() {
     use crate::storage::{ReservationLimits, TableError};
     let limits = ReservationLimits::new(63, 2, 100, 100).expect("valid reservation limits");
