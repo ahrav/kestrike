@@ -262,9 +262,11 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     }
 }
 
-/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged. `spare` is the count of queue
+/// slots its driver starts with beside the rig's table depth, for commands that the cache's table does not issue.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+    spare: u16,
 }
 
 pub(crate) enum Attacher {
@@ -289,7 +291,11 @@ pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
-        Self { limits }
+        Self::sparing(limits, 0)
+    }
+
+    pub(crate) fn sparing(limits: ReservationLimits, spare: u16) -> Self {
+        Self { limits, spare }
     }
 }
 
@@ -310,7 +316,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        rig.start_gated()
+        let depth = rig.depth;
+        rig.depth = depth.saturating_add(self.spare);
+        let started = rig.start_gated();
+        rig.depth = depth;
+        started
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name

@@ -713,7 +713,7 @@ fn paired(pair: Pair) -> Value {
     json!({"host_id": hex(&pair.exhid.bytes()), "key": pair.key.encode()})
 }
 
-fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
+pub(super) fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
     let count = usize::from(u16::from_le_bytes([*bytes.get(5)?, *bytes.get(6)?]));
     let row = |at: usize| {
         let start = at.checked_mul(64)?.checked_add(64)?;
