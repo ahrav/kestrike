@@ -4746,7 +4746,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// word takes the limit's signal as the write's error. A shell sets that limit to zero and becomes the
     /// program, so a word that kept the signal's default disposition would end by the signal, with no status,
     /// as the premise's shell does.
-    /// The case covers equal and differing pairs on each stream.
+    /// The case covers `compare` of an equal and of a differing pair and `listed` of one file on each stream.
     #[test]
     fn a_report_that_cannot_be_written_ends_2() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
@@ -4772,13 +4772,18 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             (PROGRAM, &shell[..0], unwritable),
             ("/bin/sh", &shell[..], limited),
         ] {
-            for printed in [whole, lacking] {
+            for words in [
+                &["compare".as_ref(), whole, whole][..],
+                &["compare".as_ref(), whole, lacking],
+                &["listed".as_ref(), whole],
+            ] {
                 let before = listing(&files.0);
                 let output = Command::new(program)
                     .env_clear()
                     .current_dir(&files.0)
                     .args(ahead)
-                    .args(["formats".as_ref(), "compare".as_ref(), whole, printed])
+                    .arg("formats")
+                    .args(words)
                     .stdin(Stdio::null())
                     .stdout(out.try_clone().unwrap())
                     .output()
@@ -4787,11 +4792,11 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 assert_eq!(
                     status(&output),
                     Some(2),
-                    "{printed:?}: an unwritten report ends 2 whatever the verdict: {stderr}"
+                    "{words:?}: an unwritten report ends 2 whatever the verdict: {stderr}"
                 );
                 assert!(
                     stderr.starts_with("kestrike-inspect: formats: writing the report: "),
-                    "{printed:?}: {stderr}"
+                    "{words:?}: {stderr}"
                 );
                 assert_eq!(listing(&files.0), before, "a run changed the directory");
             }
