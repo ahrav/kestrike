@@ -734,7 +734,6 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 }
 
 /// What a warm tenure does: the fault of its load, and its steps once the load ended `Open` and its keys were read.
-/// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
 struct Warm {
     /// The storage [`warm_tenure`] builds: a pool of the slot count the field names, whose two index shards hold
@@ -746,6 +745,7 @@ struct Warm {
     /// `Fault::CorruptSuccess` applies to both reads of each selected block, so each command reports success with
     /// other bytes and the media keep the written bytes.
     misread: u32,
+    early: Option<(u8, Then)>,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
@@ -757,7 +757,6 @@ struct Warm {
     fill: Option<(u8, u8)>,
     /// The tenure attempts the fill of this key with no other fill held, after `fill`.
     alone: Option<u8>,
-    early: Option<(u8, Then)>,
     /// The suffix damage holes the tenure's load reports.
     damaged: u32,
     /// [`warm_tenure`] builds the storage with a sequence arena of `sequence_storage`, whose pool is fixed, in place
