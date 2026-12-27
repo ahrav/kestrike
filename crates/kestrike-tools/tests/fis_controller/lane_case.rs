@@ -1,6 +1,6 @@
 //! The real start of the lane's case over a stand-in named by its whole path: `/bin/sh`, started
 //! through `env` with SIGTERM at its default and unblocked, with a script the case writes, which
-//! records its words, the five variables, its `PATH` and the paths of its open
+//! records its words, the six variables, its `PATH` and the paths of its open
 //! descriptors, writes to both streams, which go to the start's log, and waits for a signal for
 //! [`TURNS`] sleeps of 0.02 s, four times [`LIMIT`] at the least; a case that fails kills and reaps
 //! its stand-in as it drops what it started. The
@@ -29,12 +29,13 @@ use crate::fis_support::window::{
 };
 use crate::fis_support::{Folder, absent};
 
-const VARIABLES: [&str; 5] = [
+const VARIABLES: [&str; 6] = [
     "KESTRIKE_FIS_TIMEOUT_US",
     "KESTRIKE_FIS_STARTED",
     "KESTRIKE_FIS_ENDED",
     "KESTRIKE_FIS_ABANDONED",
     "KESTRIKE_FIS_DEADLINE_SECONDS",
+    "KESTRIKE_FIS_EXPECTED_VOLUME",
 ];
 
 /// The `PATH` of the base a stand-in starts under, which names a directory no runner's `PATH`
@@ -51,7 +52,7 @@ const TURNS: u64 = 4 * LIMIT.as_secs() * 50;
 const STAND_IN: &str = r#"#!/bin/sh
 state="$1"
 printf '%s\n' "$@" > "$state/words"
-for name in KESTRIKE_FIS_TIMEOUT_US KESTRIKE_FIS_STARTED KESTRIKE_FIS_ENDED KESTRIKE_FIS_ABANDONED KESTRIKE_FIS_DEADLINE_SECONDS; do
+for name in KESTRIKE_FIS_TIMEOUT_US KESTRIKE_FIS_STARTED KESTRIKE_FIS_ENDED KESTRIKE_FIS_ABANDONED KESTRIKE_FIS_DEADLINE_SECONDS KESTRIKE_FIS_EXPECTED_VOLUME; do
     eval "printf '%s=%s\n' \"\$name\" \"\${$name}\""
 done > "$state/variables"
 printf '%s\n' "$PATH" > "$state/path"
@@ -216,7 +217,7 @@ fn group_and_session(stat: &str) -> (String, String) {
     (next(), next())
 }
 
-/// The case starts with the launch's words, its five variables added to the environment and both
+/// The case starts with the launch's words, its six variables added to the environment and both
 /// streams in the log; SIGTERM reaches it, and the wait reads its exit code.
 #[test]
 fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
@@ -249,7 +250,7 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
     assert_eq!(
         path,
         format!("{BASE_PATH}\n"),
-        "the case takes the launch's base beside the five variables"
+        "the case takes the launch's base beside the six variables"
     );
     run.case.terminate().expect("SIGTERM is sent");
     let code = run.case.wait(&mut record, LIMIT).expect("the wait reads");

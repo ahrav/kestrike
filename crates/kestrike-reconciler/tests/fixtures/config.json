@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "state": "@DIR@/state",
   "region": "zz-fixture-1",
   "table": "kestrike-store",
@@ -17,6 +17,5 @@
     "report_deadline": 10,
     "report_period": 20,
     "clock_error": 5
-  },
-  "replacement": { "units": 64, "slots": 3, "slot_units": 3, "entries": 64 }
+  }
 }

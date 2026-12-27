@@ -65,6 +65,10 @@ impl Config {
             })
     }
 
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     #[cfg(test)]
     pub(crate) fn at(mut self, host: String) -> Self {
         self.host = host;

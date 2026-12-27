@@ -230,6 +230,19 @@ fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() 
 }
 
 #[test]
+fn a_state_directory_with_no_entry_is_refused_with_the_error_of_the_call_that_failed() {
+    let fixture = planted(&sample(None));
+    let dir = fixture.state_dir();
+    fs::remove_dir_all(&dir).expect("the directory is removed");
+    assert_eq!(
+        lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread),
+        [format!(
+            "record: refused: {dir:?} could not be examined: No such file or directory (os error 2)"
+        )]
+    );
+}
+
+#[test]
 fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
     let mut record = sample(None);
     record.eni = Some(eni(0));
@@ -337,6 +350,41 @@ fn a_record_with_a_second_line_of_a_key_is_unread_and_gets_no_device_read() {
     let read = lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread);
     assert_eq!(read.len(), 1, "{read:?}");
     assert!(read[0].starts_with("record: unread: "), "{read:?}");
+}
+
+#[test]
+fn a_record_of_another_format_prints_its_format_and_this_build_s_behind_the_refusal() {
+    let fixture = planted(&sample(None));
+    let whole = asked(&fixture, VOLUME, BDF, None);
+    let record = fixture.state_dir().join("mappings");
+    let text = fs::read_to_string(&record).expect("the record is read");
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("premise: the writer's first line states format 4");
+    let mut seen = Vec::new();
+    for first in [
+        "format=3\n",
+        "format=5\n",
+        "",
+        "format=0\n",
+        "format=03\n",
+        "format=4294967296\n",
+    ] {
+        fs::write(&record, format!("{first}{rest}")).expect("the record is written");
+        seen.push(lines(&fixture, &whole, unread));
+    }
+    let plain = ["record: unread: Version".to_owned()];
+    assert_eq!(
+        seen,
+        [
+            vec!["record: unread: OtherVersion { record: 3, build: 4 }".to_owned()],
+            vec!["record: unread: OtherVersion { record: 5, build: 4 }".to_owned()],
+            plain.to_vec(),
+            plain.to_vec(),
+            plain.to_vec(),
+            plain.to_vec(),
+        ]
+    );
 }
 
 #[test]
