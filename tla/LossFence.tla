@@ -788,7 +788,7 @@ Hold ==
     /\ UNCHANGED << flipped, dent, ends, world, binder, ghosts >>
     /\ UNCHANGED << pc, done, lst, commits, next >>
 
-\* The hold's second write (HOLD-BARRIER, `Reconciler::hold_barrier`): the
+\* The hold's second write (HOLD-BARRIER, `Reconciler::bar_hold`): the
 \* shard record written back unchanged at a read taken behind the held
 \* receipt. The hold latches here: every commit parked at an earlier shard
 \* read refuses from this write on, and one that lands ahead of it commits.
@@ -962,8 +962,8 @@ FlipBehindDetaches == flipped => ~early
 
 \* No detach goes out behind a barrier whose receipt write-back read the
 \* receipt held, and no later request of a batch behind a reread that read it
-\* held. A hold that latches behind that write-back or that reread and ahead
-\* of the request is the stated limit.
+\* held. A receipt written held behind that write-back or that reread and
+\* ahead of the request is the stated limit.
 DetachUnheld == ~heldSend
 
 \* The receipt's attempt fences the abandoned spare: the committed flip is
