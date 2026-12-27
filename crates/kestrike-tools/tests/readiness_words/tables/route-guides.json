@@ -3460,7 +3460,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "crates/kestrike/src/storage/volume/warm.rs",
    "region": [{"after": "pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {"}, {"before": "\n}\n"}],
-   "order": ["Err(Withheld::Malformed) => LoadCause::Saved,", "_ if extents.len() != 1 => LoadCause::Limit,", "_ => LoadCause::Clock,", "if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {", "let (Some(payload), true) = (payload, admitted) else {"]},
+   "order": ["Err(Withheld::Malformed) => LoadCause::Saved,", "Err(_) => LoadCause::Clock,", "Ok(_) => LoadCause::Limit,", "if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {", "let (Some(payload), true) = (payload, admitted) else {"]},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "crates/kestrike/src/host/recover.rs",
    "region": [{"after": "pub fn held_load_status("}, {"before": "\n}\n"}],

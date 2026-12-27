@@ -4056,7 +4056,7 @@ fn a_bare_drop_of_a_panic_payload_that_panics_unwinds_out_of_spread() {
 
 #[test]
 fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops() {
-    use super::super::super::recovery::LoadCause::{Clock, Limit};
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
     type Edit = fn(&mut CaptureEntry);
     let two_extents: Edit =
         |entry| (entry.extents).push(super::ExtentLocator::new(4000, 1).unwrap().bits());
@@ -4064,11 +4064,17 @@ fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops
     let outside: Edit =
         |entry| entry.extents = vec![super::ExtentLocator::new(4096, 1).unwrap().bits()];
     let malformed: Edit = |entry| entry.lifetime_ms = 0;
+    let unissued: Edit = |entry| entry.allocation &= !0xFFFF_FFFF;
+    let foreign: Edit = |entry| entry.session += 1 << 32;
+    let stepped_of_two_extents: Edit = |entry| {
+        entry.deadline_ns = u64::MAX / 2;
+        (entry.extents).push(super::ExtentLocator::new(4000, 1).unwrap().bits());
+    };
     let backward = Some(ClockReason::Other(ClockOther::BackwardStep));
     let unrestorable = LoadRefusal::Unrestorable;
     type Ended = (LoadRefusal, Option<LoadCause>, Option<ClockReason>, usize);
     type Case<'a> = (&'a str, &'a [(usize, Edit)], Ended);
-    let cases: [Case<'_>; 7] = [
+    let cases: [Case<'_>; 11] = [
         (
             "an entry that drops alone",
             &[(0, two_extents)],
@@ -4078,6 +4084,26 @@ fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops
             "a malformed pair behind an entry of two extents",
             &[(0, two_extents), (5, malformed)],
             (unrestorable, Some(Limit), None, 2),
+        ),
+        (
+            "a withheld pair behind an entry of the incarnation 0",
+            &[(0, unissued), (1, stepped)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair behind an entry of a session the writer does not admit",
+            &[(0, foreign), (1, stepped)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair on an entry of two extents",
+            &[(0, stepped_of_two_extents)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair on an entry of two extents behind an entry that drops",
+            &[(0, malformed), (5, stepped_of_two_extents)],
+            (unrestorable, Some(Clock), backward, 2),
         ),
         (
             "a withheld pair behind an entry that drops",
@@ -4113,7 +4139,7 @@ fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops
             for (at, edit) in edits {
                 edit(&mut held[*at].0);
             }
-            let (converted, _, _, _) = measured(storage, volume, &held);
+            let (converted, _, peak, bytes) = measured(storage, volume, &held);
             let refusal = converted.refusal;
             assert_eq!(
                 (
@@ -4130,16 +4156,89 @@ fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops
                 ),
                 "{name}: the refusal, its cause, its clock reason and the chunks consumed"
             );
+            assert!(
+                peak <= bytes,
+                "{name}: the job peaks at {peak} bytes, past the {bytes} bytes estimated for its load"
+            );
         }
         let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
         let held = planted(&entries[0], 8, false, prints);
-        let (converted, _, _, _) = measured(storage, volume, &held);
+        let (converted, _, clean, _) = measured(storage, volume, &held);
         assert_eq!(
             (converted.refusal, converted.placed.len()),
             (None, 8),
             "control: the eight entries as planted restore"
         );
+        let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
+        let mut held = planted(&entries[0], 8, false, prints);
+        malformed(&mut held[7].0);
+        let (converted, _, twice, _) = measured(storage, volume, &held);
+        assert_eq!(converted.cause, Some(Saved), "the last entry drops");
+        assert!(
+            twice <= clean,
+            "a job whose last entry drops converts its piece twice and peaks at {twice} bytes, past the \
+             {clean} bytes of one conversion with no refusal"
+        );
     });
+}
+
+fn one_job() -> Storage<TestPlatform> {
+    storage_with(|volume| {
+        volume.recovery.helpers = 1;
+        volume.recovery.jobs = 1;
+    })
+}
+
+#[test]
+fn a_piece_that_drops_waits_for_a_piece_still_queued_and_a_hold_there_decides() {
+    let (store, entries, _) = written(2);
+    let mut load = entries.clone();
+    load[0].deadline_ns = u64::MAX / 2;
+    load[1].lifetime_ms = 0;
+    relaunch_in(
+        one_job,
+        &store,
+        &[],
+        |storage, _| {
+            let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+            for (destination, held) in printed(storage, &load).into_iter().enumerate() {
+                shards[destination].push(Chunk::holding(&[held]));
+            }
+            SlotLoad::handed(shards)
+        },
+        |storage, volume, control| {
+            let before = pristine(storage);
+            let mut waited = None;
+            for _ in 0..64 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                let kept = (volume.metadata.warm.as_ref())
+                    .filter(|warm| warm.deferred.is_some())
+                    .map(|warm| (warm.deferred, warm.queued.len(), warm.converting));
+                waited = waited.or(kept);
+                tick(volume, control);
+            }
+            let dropped = (LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+            assert_eq!(
+                waited,
+                Some((Some(dropped), 1, 0)),
+                "premise: the malformed piece landed and was kept while the piece of the withheld pair \
+                 stood queued and no piece was out"
+            );
+            let outcome = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+            refused(storage, volume, control, (outcome, before));
+            let warm = volume.recovery_record().warm;
+            assert_eq!(
+                (warm.cause, warm.reason),
+                (
+                    Some(LoadCause::Clock),
+                    Some(ClockReason::Other(ClockOther::BackwardStep))
+                ),
+                "the piece dispatched behind the kept refusal holds the load"
+            );
+        },
+    );
 }
 
 #[test]
@@ -5968,7 +6067,7 @@ fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
                 entry.extents.push(entry.extents[0]);
             },
             LoadRefusal::Unrestorable,
-            Some(Limit),
+            Some(Clock),
         ),
         (
             |entry, units| {

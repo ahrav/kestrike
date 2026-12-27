@@ -3358,7 +3358,7 @@ fn omitted_entry(kind: Omitted) -> OmittedEntry {
         .chain([WIDE_KEY])
         .collect();
     READING.with(|reading| reading.set(readings[1]));
-    let named_by = |record: &ShardRecord| (record.checkpoint, record.cut, record.ancestry.clone());
+    let named_by = |record: &ShardRecord| (record.checkpoint, record.cut, record.ancestry);
     let before = (named_by(&behind), medium.borrow().clone());
     let third = warm_tenure_on(&storage, world, (5, &covered), &served, Warm::default());
     let kept_by_third = [

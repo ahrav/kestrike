@@ -640,8 +640,8 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             else {
                 let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
-                    _ if extents.len() != 1 => LoadCause::Limit,
-                    _ => LoadCause::Clock,
+                    Err(_) => LoadCause::Clock,
+                    Ok(_) => LoadCause::Limit,
                 };
                 if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
                     out.reason = ClockReason::of(withheld, &reading);
@@ -708,9 +708,8 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 return out;
             }
             if !BEHIND {
-                let Converted {
-                    chunks: consumed, ..
-                } = out;
+                let consumed = std::mem::take(&mut out.chunks);
+                drop(out);
                 let chunks = consumed.into_iter().chain(chunks).collect();
                 return convert::<true>(Convert { chunks, ..job });
             }
