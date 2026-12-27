@@ -1463,9 +1463,17 @@ object's absence is accounted to it.
   `crates/kestrike/src/storage/capture.rs`, `cut_intact`, in its body:
   "A published proof makes the membership recoverable from its checkpoint, so every later change to it is"
   "recorded in the tenure's suffix or refused."), so the log refuses each
-  fill published while the retry runs and, where the retry reaches its proof, from the retry's start until
-  that open, behind the fill's whole record and ahead of any
-  change, and a PUT answers the
+  fill while the retry runs and, where the retry reaches its proof, from the retry's start until
+  that open, ahead of any
+  change. A PUT's reservation asks the log ahead of any claim of the storage: a PUT whose reservation reads
+  the log required and never opened ends at its PREPARE with the status `Contended`, with no payload written
+  (`crates/kestrike/src/storage/capture.rs`, `Storage::admits_fill_record`, the sentences of its documentation
+  on what a PUT's reservation asks and on its errors, and the arm of its body that gives
+  `FillReserveError::HistoryUnready`; `crates/kestrike/src/net/put.rs`, the invariant of the module's
+  documentation on the suffix log, and `reserve_status`, the arm of its body that gives that cause the status
+  `Contended`). The refusal behind the fill's whole record is left for a fill whose publication is the first
+  to read the log, as a PUT whose reservation found the capture mutex held or was answered before the log was
+  required, and a PUT answers that
   refusal with the status `ObjectPressure` (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
   the variants `Incomplete` and `History`:
   "A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken."
@@ -1476,7 +1484,7 @@ object's absence is accounted to it.
   until the next retry starts, no sooner than the same rule places it, and that retry holds the log again
   (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
   "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
-  reaches its proof, the log refuses the same way each fill published from that proof
+  reaches its proof, the log refuses in the same two ways each fill from that proof
   until the open behind a committed Publish. The tree gives a
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
   `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
