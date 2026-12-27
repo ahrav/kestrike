@@ -14,9 +14,9 @@ use super::super::super::portable::PortableExpiry;
 use super::super::super::reserve::Restored;
 use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
-use super::super::super::word::{self, INCARNATION, MARKER};
+use super::super::super::word::{self, INCARNATION, MARKER, VISITED};
 use super::super::{Naming, SlotState, Tables};
-use super::{Folded, lane_len};
+use super::{Folded, Turn, lane_len};
 
 const SLOTS: usize = 1024;
 const WRITER: u64 = (1 << 32) | 4;
@@ -71,6 +71,7 @@ fn bindings(rng: &mut SplitMix64, count: usize, slots: usize) -> Vec<Restored> {
                 expires_at_s: 100 + rng.below(1 << 16) as u32,
                 locator: ExtentLocator::new(slot as u64, 1).unwrap().ending_at(4096),
                 tail: rng.below(4096) as u16,
+                visited: false,
             }
         })
         .collect()
@@ -134,7 +135,7 @@ fn parallel(
     live: &Pool,
     restored: &[Restored],
     lanes: usize,
-    (plant, turn): (Plant, Option<u64>),
+    (plant, turn): (Plant, Option<Turn>),
 ) {
     let slots = tables.records.len();
     let len = lane_len(slots, lanes);
@@ -266,8 +267,7 @@ fn both(
 
 /// [`both`] over consecutive install rounds on the same tables, each round folded before the next; the one-at-a-time
 /// install takes each round's bindings in lane order. With `turned`, the last round's fold receives [`WRITER`]
-/// unless `plant` is [`Plant::Unturned`], and [`turn`] rotates the one-at-a-time install's list to [`tail_of`]
-/// every bound slot.
+/// unless `plant` is [`Plant::Unturned`].
 fn rounds(
     slots: usize,
     rounds: &[&[Restored]],
@@ -284,7 +284,10 @@ fn rounds(
             let mut access = live.lock().unwrap();
             let mut tables = access.tables();
             if parallel_install {
-                let session = (last && plant != Plant::Unturned).then_some(WRITER);
+                let session = (last && plant != Plant::Unturned).then_some(Turn {
+                    writer: WRITER,
+                    hand: None,
+                });
                 parallel(&mut tables, live, restored, lanes, (plant, session));
             } else {
                 let len = lane_len(slots, lanes);
@@ -359,11 +362,10 @@ fn a_second_range_split_round_over_folded_tables_equals_the_one_at_a_time_instal
     }
 }
 
-/// When the second round's fold receives the writer session, the tables equal the one-at-a-time install of both
-/// rounds rotated once to [`tail_of`] every bound slot: the last fold's rotation covers the members an earlier fold
-/// linked.
+/// With the writer session, the second fold matches a one-at-a-time install that links members from both rounds in
+/// cyclic slot order, starting at the slot selected by [`tail_of`].
 #[test]
-fn a_load_s_last_fold_rotates_the_list_every_fold_of_the_load_built() {
+fn a_load_s_last_fold_links_by_slot_every_member_the_load_s_folds_built() {
     let mut rng = SplitMix64::new(0x1446c);
     for (slots, count) in [(SLOTS, 600), (5000, 1500)] {
         for lanes in [1, 3, 4, 16] {
@@ -376,9 +378,10 @@ fn a_load_s_last_fold_rotates_the_list_every_fold_of_the_load_built() {
 }
 
 /// Control: a last fold that receives `None` keeps the lanes' order, so its two link tables and the domain's ends
-/// differ from the rotated one-at-a-time install's and every other word is equal.
+/// differ from those of the one-at-a-time install linked in cyclic slot order, and every other word is equal.
 #[test]
-fn a_last_fold_given_no_session_keeps_the_lanes_order_and_differs_from_the_rotated_install() {
+fn a_last_fold_given_no_session_keeps_the_lanes_order_and_differs_from_the_install_linked_by_slot()
+{
     let restored = bindings(&mut SplitMix64::new(0x1446c), 600, SLOTS);
     let (first, second) = restored.split_at(200);
     let (split, one) = rounds(SLOTS, &[first, second], 4, Plant::Unturned, true);
@@ -426,9 +429,10 @@ fn tail_of(bound: &[usize], slots: usize) -> usize {
     (above.or(bound.iter().copied().min())).expect("a bound slot")
 }
 
-/// The rotation preserves the members' cyclic order and places `member` at the tail.
+/// `turn` orders the members by ascending slot from `member`, the tail, wrapping to the lowest slot.
 fn turn(tables: &mut Tables<'_>, live: &Pool, member: usize) {
     let mut members = tables.queue().members();
+    members.sort_unstable_by(|a, b| b.cmp(a));
     let at = members.iter().position(|&slot| slot == member);
     members.rotate_left(at.expect("a member") + 1);
     let records = live.records();
@@ -446,12 +450,11 @@ fn turn(tables: &mut Tables<'_>, live: &Pool, member: usize) {
     tables.domain.tail = members[members.len() - 1] as u32;
 }
 
-/// The slot the selection examines first and the list's head after one lane installs the bindings of `slots` in
-/// slot order for writer session `writer` and folds.
-fn ends(slots: &[usize], writer: u64) -> (u32, u32) {
+/// `folded` returns members in tail-to-head order and slots with `VISITED` set.
+fn folded(slots: &[usize], marked: &[usize], turn: Turn) -> (Vec<usize>, Vec<usize>) {
     let mut restored = bindings(&mut SplitMix64::new(11), SLOTS, SLOTS);
     restored.retain(|binding| slots.contains(&binding.id.slot_index()));
-    restored.sort_by_key(|binding| binding.id.slot_index());
+    restored.sort_by_key(|binding| std::cmp::Reverse(binding.id.slot_index()));
     assert_eq!(
         restored.len(),
         slots.len(),
@@ -465,14 +468,31 @@ fn ends(slots: &[usize], writer: u64) -> (u32, u32) {
     let reserve = [restored.len() as u64];
     let mut lane = (tables.lanes(live, &capture, SLOTS, &reserve).next()).expect("one lane");
     for binding in &restored {
-        lane.install(binding, writer).unwrap();
+        let visited = marked.contains(&binding.id.slot_index());
+        let binding = Restored {
+            visited,
+            ..*binding
+        };
+        lane.install(&binding, turn.writer).unwrap();
     }
     let fold = lane.done();
-    tables.fold_lanes(live, &capture, [fold], Some(writer));
+    tables.fold_lanes(live, &capture, [fold], Some(turn));
     drop(capture);
-    let ends = (tables.queue().start(), tables.domain.head);
+    assert_eq!(tables.domain.hand, POLICY_NONE);
+    assert_eq!(tables.queue().start(), tables.domain.tail);
+    let mut order = tables.queue().members();
+    order.reverse();
+    let visited = |&slot: &usize| word::checked(live.records()[slot].word()) & VISITED != 0;
+    let marks = (0..SLOTS).filter(visited).collect();
     access.release();
-    ends
+    (order, marks)
+}
+
+fn ends(slots: &[usize], writer: u64) -> (u32, u32) {
+    let turn = Turn { writer, hand: None };
+    let (order, marks) = folded(slots, &[], turn);
+    assert_eq!(marks, [0_usize; 0]);
+    (order[0] as u32, order[order.len() - 1] as u32)
 }
 
 #[test]
@@ -493,6 +513,46 @@ fn a_fold_turns_the_list_to_the_tail_its_writer_session_draws() {
             "session {writer:#x}, two slots bound"
         );
     }
+}
+
+/// [`WRITER`] draws slot 992, so a fold that receives no hand starts at slot 1,000.
+#[test]
+fn a_fold_links_the_list_by_slot_from_the_hand_its_checkpoint_gave() {
+    let bound = [40, 100, 600, 1000];
+    let turn = |hand| Turn {
+        writer: WRITER,
+        hand,
+    };
+    assert_eq!(folded(&bound, &[], turn(None)).0, [1000, 40, 100, 600]);
+    for (hand, order) in [
+        (600, [600, 1000, 40, 100]),
+        (601, [1000, 40, 100, 600]),
+        (101, [600, 1000, 40, 100]),
+        (0, [40, 100, 600, 1000]),
+        (1001, [40, 100, 600, 1000]),
+        (1024, [40, 100, 600, 1000]),
+        (u32::MAX, [40, 100, 600, 1000]),
+    ] {
+        let (linked, _) = folded(&bound, &[], turn(Some(hand)));
+        assert_eq!(linked, order, "a hand at slot {hand}");
+    }
+}
+
+#[test]
+fn an_install_sets_a_binding_s_read_mark_from_its_restored_bit_and_the_fold_keeps_it() {
+    let bound = [40, 100, 600, 1000];
+    let turn = Turn {
+        writer: WRITER,
+        hand: Some(600),
+    };
+    let (order, marks) = folded(&bound, &[100, 1000], turn);
+    assert_eq!((order, marks), (vec![600, 1000, 40, 100], vec![100, 1000]));
+    assert_eq!(folded(&bound, &[], turn).1, [0_usize; 0]);
+    let drawn = Turn {
+        writer: WRITER,
+        hand: None,
+    };
+    assert_eq!(folded(&bound, &[40, 600], drawn).1, [40, 600]);
 }
 
 #[test]

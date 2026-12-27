@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 111 |
+| Revision | 112 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or a build that declares writes of a receipt format, 2 or 3, that lies outside the declared receipt read range of the earlier artifact or of a reconciler of the zone, or step 1 cannot read that range of a reconciler of the zone, or step 1 reads a shard record stored in a format that lies outside the earlier artifact's declared shard record read range, or either of step 1's lists shows a build that declares writes of shard record format 5, 6 or 7 while the earlier artifact's declared row for the shard record reads below 7, or step 1's list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or the earlier artifact, a build of either of step 1's lists or a fresh reported digest is not shown to carry the closed-end rule, or a build of step 1's second list carries the unit total's rule and the earlier artifact's source revision does not, or one of those source revisions is unread, or step 1's run of the earlier artifact's clock probe on an AArch64 host does not pass or cannot be made, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the rollback's release is installed, or a `Rollback` or a `Start` of that release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate holds the wave `Held` with `incompatible` on a host that owns a shard of the accepted park list, and the procedure ends with that host on its build and its shards serving, the rollout partial, and the host, the shard and its stored format recorded and escalated (step 1); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)), and the return of one host over a step of the mappings format: the gate refuses a `Rollback` across such a step, and [RB-wave](RB-wave.md) step 9 carries that host's return, in which the later build releases the record it wrote, since the earlier build's tool names no act for a record of a later format. |
@@ -85,21 +85,28 @@ against the store, before it compares, and ends as well where the range of a rec
 format out.
 
 The checkpoint unit's write range holds every version a build's captures give a slot, as the shard record's
-does (the same table). A slot of version 2 is one whose unit 0 states the index key pair of its writer. A build
-of this revision declares reads of checkpoint unit versions 0 to 2 and writes of version 2: each capture states
+does (the same table). A slot of version 2 is one whose unit 0 states the index key pair of its writer. A slot of
+version 3 is one whose unit 0 also states the eviction hand, and the first row of each of its members holds that
+member's read mark. A build
+of this revision declares reads of checkpoint unit versions 0 to 3 and writes of version 3: each capture states
 the index key pair of its storage, the pair the storage opened warm from or the pair it drew
-(`Storage::capture_key_pair` of the cache storage). A build that reads version 2 and states no pair that its
-storage drew declares writes of versions 0 to 2: a storage that opened warm from a slot that states a pair keeps
-that pair and states it again in each checkpoint it writes. The gate refuses an artifact that reads checkpoint unit
-versions 0 to 1 while a present build declares writes of version 2, a build of this revision among them, as
+(`Storage::capture_key_pair` of the cache storage), and the eviction hand that its start read
+(`CaptureStarted::hand`). It loads a slot of version 2 warm, with every read mark clear and its eviction list
+started at the slot that its writer session draws. The gate refuses an artifact that reads checkpoint unit
+versions 0 to 2 while a present build declares writes of version 3, a build of this revision among them, as
 the target and as the present build
-(`failover::rollout::tests::gate::the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone`),
+(`failover::rollout::tests::gate::the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_2_alone`),
 and that refusal rests on the declared ranges alone: the comparison reads no volume, so it stands also where no
-slot of the zone states a pair. So the floor of a rollback behind a build of this revision is an artifact whose
-declared row for the checkpoint unit reads version 2: an artifact that reads through version 1 alone refuses a
-slot that states a pair at unit 0's content check and loads nothing from it. The floor is a build of the last
-commit of the change that brought the read of version 2, or of a later commit: a build that reads version 2 under
-a row that declares writes of version 0 alone keeps a stated pair that its row leaves out.
+slot of the zone states a hand. So the floor of a rollback behind a build of this revision is an artifact whose
+declared row for the checkpoint unit reads version 3: an artifact that reads through version 2 alone refuses a
+slot that states a hand at unit 0's content check and loads nothing from it. Where the conditions of
+[the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) hold, that artifact's
+refusing tenure drops the checkpoint and its next incarnation opens cold. The floor is a build of the commit
+that brought version 3, or of a later commit: no build reads version 3 and writes an earlier version. Between
+builds that read through version 2 alone, the floor of the keyed form stands: a build that reads version 2 and
+states no pair that its storage drew declares writes of versions 0 to 2, since a storage that opened warm from a
+slot that states a pair keeps that pair and states it again in each checkpoint it writes, and the gate refuses an
+artifact that reads checkpoint unit versions 0 to 1 beside a build that declares writes of version 2.
 
 A build of this revision declares reads and writes of shard formats 2 to 7.
 Formats 5, 6 and 7 are the three wide formats, each the layout of one record length for a record whose cut or a

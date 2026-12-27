@@ -63,7 +63,7 @@ pub enum Family {
 
 const CHECKPOINT_READS: (u32, u32) = (
     crate::storage::CHECKPOINT_LEAST_READ_FORM,
-    crate::storage::CHECKPOINT_KEYED_VERSION,
+    crate::storage::CHECKPOINT_MARKED_VERSION,
 );
 const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_VERSION;
 const CHECKPOINT_KEPT: u32 = {

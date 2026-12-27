@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 10), (10, 10)),
-    ("Report", (9, 10), (9, 9)),
+    ("Link", (10, 11), (11, 11)),
+    ("Report", (9, 10), (10, 10)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -58,7 +58,7 @@ const TABLE: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 2), (2, 2)),
+    ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
@@ -144,7 +144,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 28] = [
+const BREAKS: [Break; 29] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -396,6 +396,21 @@ const BREAKS: [Break; 28] = [
             after: Versions {
                 reads: (0, 2),
                 writes: (0, 2),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CheckpointUnit",
+        change: "read-marks-and-hand-in-the-checkpoint",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (0, 2),
+                writes: (2, 2),
+            },
+            after: Versions {
+                reads: (0, 3),
+                writes: (3, 3),
             },
             work: "format-step-migrations",
         },
@@ -690,7 +705,8 @@ fn a_crossing_break_excuses_a_refusal_between_its_two_rows_alone() {
 }
 
 #[test]
-fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_what_it_wrote() {
+fn the_checkpoint_unit_s_breaks_end_at_the_reader_s_row_and_at_this_build_s_row_which_reads_what_it_writes()
+ {
     let name = "CheckpointUnit";
     let landed = (LANDED.iter()).find(|row| row.0 == name).map(versions);
     let current = FormatSet::current().versions(Family::CheckpointUnit);
@@ -705,17 +721,27 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
         reads: (0, 2),
         writes: (0, 2),
     };
-    assert_eq!(ends, [reader]);
-    assert_eq!(landed, Some(current));
-    assert_eq!((current.reads, current.writes), ((0, 2), (2, 2)));
+    let keyed = Versions {
+        reads: (0, 2),
+        writes: (2, 2),
+    };
+    assert_eq!(ends, [reader, current]);
+    assert_eq!(landed, Some(keyed));
+    assert_eq!((current.reads, current.writes), ((0, 3), (3, 3)));
+    let unexcused = ["CheckpointUnit 2 to 3 is refused with no break that holds its two rows"];
     let without: Vec<Break> = (BREAKS.into_iter())
-        .filter(|each| each.family != name)
+        .filter(|each| each.family != name || each.step() != (2, 3))
         .collect();
-    assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    assert_eq!(unrecorded(LANDED, &without), unexcused);
+    assert_eq!(unrecorded(LANDED, &BREAKS), [""; 0]);
+    assert_eq!(
+        unrecorded(&with_rows(name, (0, 2), (0, 2)), &BREAKS),
+        unexcused
+    );
     for reads in [(0, 1), (0, 0)] {
         assert_eq!(
             unrecorded(&with_rows(name, reads, (0, 0)), &BREAKS),
-            ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
+            ["CheckpointUnit 0 to 3 is refused with no break that holds its two rows"]
         );
     }
 }

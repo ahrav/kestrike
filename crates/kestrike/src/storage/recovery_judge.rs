@@ -599,7 +599,7 @@ fn installed(load: &SlotLoad) -> Option<Vec<CaptureEntry>> {
         version: loaded.identity.version,
         deadline_ns: loaded.deadline_ns,
         lifetime_ms: loaded.lifetime_ms,
-        tail: loaded.tail,
+        tail: loaded.tail(),
         extents: extents.to_vec(),
     };
     let chunks = load.shards.iter().flatten();

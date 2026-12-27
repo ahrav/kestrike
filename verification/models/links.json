@@ -185,7 +185,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn publish<'s, 'a, C, P: Platform, D: Disk>(", "digest": "614b047361b30a6fed40da379bd1293833ecb476a692a7d6b5d49834cff1c605"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "9f837943895e0a781dd21ca081b7db33624662af92ebf7e30f739cbdd37b9c70"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "c2cf6b4dcce7a0d597f7e4016a8195b2521b894a1a720eb8330f5eaf7e88b527"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "7bc1fd02abc1476dee767cc4cc97edca93ada7ebab4a89fb5231b79f62dadefc"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn queue_reply(&mut self, reply: Reply)", "digest": "5077bad155795cfc03210ffc9af1363ed4f40347b97086a05c33a818cc4e84dd"},
         {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn round<const N: usize>(", "digest": "53c069e6df63649261b1ad3f3b77d853c25b14c5dc2e77eea1e2d3e19281d6c0"},
         {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn keep_refusals(", "digest": "2aae54ba18db116023e959c91425d1f955a62a1d71cb39925b4b1ea703657c86"}
@@ -266,7 +266,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.fingerprint.manifest().count() =>", "digest": "28382f50ab548841fb727b2b2dae2673e6da476214ca2750f3c965f0ab8ad341"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "9f837943895e0a781dd21ca081b7db33624662af92ebf7e30f739cbdd37b9c70"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "c2cf6b4dcce7a0d597f7e4016a8195b2521b894a1a720eb8330f5eaf7e88b527"}
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "7bc1fd02abc1476dee767cc4cc97edca93ada7ebab4a89fb5231b79f62dadefc"}
       ],
       "note": "The progress pass's arm publishes the successor once its fill is ready, and `WritableFill::publish` replaces the incumbent object of the key through `install`, once `check` under the shard gate finds the successor's attempt current. The action reads no device loss: on a lost volume the code refuses the successor's publication `Lost` at the precheck or `Closed` inside the visibility bracket, which the model, with `Loss` and `Successor` both TRUE, would let publish."
     },
@@ -643,7 +643,7 @@
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "9f837943895e0a781dd21ca081b7db33624662af92ebf7e30f739cbdd37b9c70"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn is_ready<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool", "digest": "dff279c10ce6c4189b1fe9b8e7b690b596167d628dffd32356ecb4163c958b9a"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub fn is_ready(&self) -> bool", "digest": "9ee46ac73eab0e14b04ceb418128774793beaeb28a1f72e1035c89507ca941db"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "c2cf6b4dcce7a0d597f7e4016a8195b2521b894a1a720eb8330f5eaf7e88b527"}
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "7bc1fd02abc1476dee767cc4cc97edca93ada7ebab4a89fb5231b79f62dadefc"}
       ],
       "note": "`WritableFill::publish` publishes only a ready record (`is_ready`: every unit completed and none failed). Readiness is device completion; it stands for the model's `Durable(r)` only under the qualified persistence profile, where a write's completion is its persistence, as `PersistFence`'s row states. `install` makes the mapping visible under the shard gate and, once the tenure's suffix is required, records it in the suffix; when a visible object of the key exists, the same `install` replaces it, recorded as one REPLACE record whose removal excludes the incumbent. The model publishes a successor only after its predecessors are excluded, under `Replacement`; the code excludes and installs in one step. Visibility is the live process's; the suffix record persists it later. The suffix is required once a capture proof is published (`cut_intact`) or a warm attach restores a membership; before then `install` records nothing and releases the capture pass in flight (`Capture::joined`), so a checkpoint publishes only from a pass whose cut holds every such publication."
     },
@@ -777,12 +777,12 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::RecoveryMutation => \"recovery-mutation\","},
         {"path": "crates/kestrike/src/storage/recovery/delta_replay.rs", "quote": "pub fn patch(", "digest": "2ddf40c5f7d5a5bd7cd9048fe575016a4f7bce937ec49b9f39ee2bd83d6b2153"},
-        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert(job: Convert) -> Converted", "digest": "591db20548d06b6645f53a2987fb74f2e4737bc254174665ad64fc92e3c119eb"},
+        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert(job: Convert) -> Converted", "digest": "8795b6cca8b2629ae7cb313142f019e00ae5c348cb59498fd2fdd64ef8d42d46"},
         {"path": "crates/kestrike/src/storage/portable/recovery.rs", "quote": "pub(crate) fn retained(&self, pair: (u64, u32)) -> Result<u32, Withheld>", "digest": "bc3a0360395f22627b8f884d866483315c4ba64d9dc97b50c13cd9b17923fd71"},
         {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn admits(state: State) -> bool", "digest": "7dcf8a0991087ddc02692b2d04f7d541a02bc2b5b2d85048f89b22a5e6fb4e72"},
-        {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "c44261e9298f069a63b48891f6bd03a7a78eeb40cfdf95db486347e12a8361b3"},
+        {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "820c2a550a948fb2b8e378548a43ac22daff6acac2d1e944f6c28fef96f1d1bc"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "c5f114bf4b6fe657386e841f51bab08ec8f209f6906bb567c92fb98ef41a6002"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn complete_replay(&mut self) -> Result<State, ReadinessError>", "digest": "5186dbc1f464e0070c8ecc62341bc53718d74f5e06832b7ae655c9ecff55fb09"},
         {"path": "crates/kestrike/src/storage/readiness.rs", "quote": "pub(crate) fn next(state: State, event: Event) -> Result<State, ReadinessError>", "digest": "d480980607af89371e42d2a07efb95bd37f97a309b0b580362abdfdf7722de6c"},

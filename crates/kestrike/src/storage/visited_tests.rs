@@ -132,13 +132,11 @@ fn a_batch_sets_visited_per_hit_element() {
     assert_eq!(refs(&storage, a), 3);
 }
 
-/// No production code outside the word module names the visited bit
-/// except eviction's selection, which reads it and clears it, and the
-/// extent's return, which clears it with every flag; the retain sets it
-/// through the word's transition. Any new line that names it fails here
-/// and must be judged.
+/// Outside `word`, four production operations reference `VISITED`. Eviction selection reads and clears it. The
+/// extent return clears all flags, including `VISITED`. Capture reads `VISITED` when copying a member. Installing a
+/// restored binding sets `VISITED` from the binding's mark.
 #[test]
-fn only_eviction_and_the_return_name_the_visited_bit() {
+fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visited_bit() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/storage");
     let mut uses = Vec::new();
     let mut dirs = vec![std::path::PathBuf::from(dir)];
@@ -172,6 +170,7 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
     assert_eq!(
         uses,
         [
+            "capture.rs: Ok(ident & word::VISITED != 0)",
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
@@ -182,6 +181,8 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "lanes.rs: let mark = if restored.visited { VISITED } else { 0 };",
+            "lanes.rs: use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};",
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",
             "reserve.rs: self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,",
         ]

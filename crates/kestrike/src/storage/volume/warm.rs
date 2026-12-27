@@ -137,7 +137,7 @@ use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark a
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
-use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
+use super::super::tables::{Folded, Lane, PoolAccess, Turn, lane_len};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
@@ -505,7 +505,8 @@ impl Placed {
             },
             expires_at_s: self.expires_at_s,
             locator: self.locator,
-            tail: entry.tail,
+            tail: entry.tail(),
+            visited: entry.visited(),
         }
     }
 }
@@ -613,7 +614,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                     && locator.start_unit() + u64::from(locator.len_units()) <= split.payload_units
             };
             if !extents.iter().all(geometry)
-                || usize::from(entry.tail) >= IO_UNIT
+                || usize::from(entry.tail()) >= IO_UNIT
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
@@ -664,7 +665,7 @@ pub(super) fn convert(job: Convert) -> Converted {
             };
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
-            let len = record_len(units, entry.tail);
+            let len = record_len(units, entry.tail());
             let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
@@ -1281,6 +1282,7 @@ pub(super) struct Warm {
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
     replacing: bool,
+    hand: Option<u32>,
 }
 
 impl Warm {
@@ -1495,6 +1497,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             installed: 0,
             certified,
             replacing,
+            hand: load.hand,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -2087,10 +2090,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             places.push((bound, taken.collect::<Vec<_>>()));
         }
         let installed: usize = folds.iter().map(|fold| fold.installed).sum();
+        let turn = spent.then_some(Turn {
+            writer,
+            hand: warm.hand,
+        });
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
+        let folded = tables.fold_lanes(pool, walk.0, folds, turn);
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);

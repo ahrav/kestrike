@@ -95,7 +95,7 @@ impl Chunk {
             version: entry.identity.version,
             deadline_ns: entry.deadline_ns,
             lifetime_ms: entry.lifetime_ms,
-            tail: entry.tail,
+            tail: entry.tail(),
             extents: extents.to_vec(),
         };
         let entries =

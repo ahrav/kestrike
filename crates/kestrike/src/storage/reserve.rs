@@ -578,6 +578,8 @@ pub(crate) struct Restored {
     pub(crate) locator: ExtentLocator,
     /// `tail` is the record length modulo `IO_UNIT` in bytes, as `Tables::tails` keeps it; zero means the last unit is full.
     pub(crate) tail: u16,
+    /// `visited` is the read mark the loaded entry carries.
+    pub(crate) visited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -646,7 +646,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
         let index = self.index()?;
         let keyed = super::CHECKPOINT_KEYED_VERSION;
-        let drawn = super::CHECKPOINT_WRITTEN_VERSION == keyed;
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION >= keyed;
         #[cfg(test)]
         let drawn = drawn && !READER_CAPTURE.get();
         match drawn {
