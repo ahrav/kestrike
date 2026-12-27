@@ -935,7 +935,7 @@ fn counts(
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
         (_, BlockWrite::Sealed) => {
             let (blank, planted) = (HEADS.len() as u64, HEADS.iter().sum::<u64>());
-            Ok((PROBES + blank + format, PROBES + planted + RESETS))
+            Ok((PROBES + blank + format, PROBES + planted + clears + RESETS))
         }
         (_, BlockWrite::Atomic) => {
             let area = (2 * MAX_ROOT_UNIT).div_ceil(unit);
@@ -944,7 +944,7 @@ fn counts(
             } else {
                 area
             };
-            Ok((roots + format, roots + RESETS))
+            Ok((roots + format, roots + clears + RESETS))
         }
     }
 }
