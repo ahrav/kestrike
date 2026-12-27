@@ -7,10 +7,11 @@
 //! 2 nominate, 3 peer, 4 request), then the kind's body.
 //!
 //! - Status, [`STATUS_LEN`] bytes: the phase label at 3, a presence byte at 4 (bit 0 tenure, bit 1 target, bit 2
-//!   Report age, bit 3 read age, bit 4 entry), the exit label at 5 (0 none), the shard `u32` at 6, the pid `u32`
-//!   at 10, the [`Incarnation`] `u64` at 14, the volume field at 22, the tenure's `g` `u64` and `a` `u32`, the
-//!   target's `g` `u64`, owner `u64` and `E` `u32`, the Report age, the read age, `io`, `completions` and
-//!   `pending`, `u64` each, and the report entry in [`VolumeEntry::encode`]'s form.
+//!   Report age, bit 3 read age, bit 4 entry, bit 5 `sampled_us`), the exit label at 5 (0 none), the shard `u32`
+//!   at 6, the pid `u32` at 10, the [`Incarnation`] `u64` at 14, the volume field at 22, the tenure's `g` `u64`
+//!   and `a` `u32`, the target's `g` `u64`, owner `u64` and `E` `u32`, the Report age, the read age, `io`,
+//!   `completions`, `pending` and `sampled_us`, `u64` each, and the report entry in [`VolumeEntry::encode`]'s
+//!   form.
 //! - Nominate, [`NOMINATE_LEN`] bytes: the shard `u32` at 3, the target's `g` `u64`, owner `u64` and `E` `u32`, and
 //!   `until_us` `u64`.
 //! - Peer, [`PEER_LEN`] bytes: a presence byte at 3 and `read_at` `u64` at 4.
