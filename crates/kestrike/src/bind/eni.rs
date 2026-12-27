@@ -218,7 +218,11 @@ pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// the host's IPv6 rules ([`SHOWS6`]). Under `-details` the tool prints a
 /// route's type, table, protocol and scope whatever they hold, and under
 /// `-N` each as its number, so no name of a host's file stands in a member
-/// the capture decides from. On a host without IPv6 the capture feeds it
+/// the capture decides from. The three arrays share the 1 MiB a tool's
+/// run may print: a link's object takes about 500 bytes of it and a
+/// route's about 125, so about 8,000 IPv6 routes fit beside a few links,
+/// and a host whose three listings print more refuses each bind with
+/// `ip`. On a host without IPv6 the capture feeds it
 /// no command. The
 /// device's IPv6 addresses
 /// come from the kernel's `if_inet6` table.

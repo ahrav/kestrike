@@ -310,7 +310,11 @@ while it stands, whichever device it is. The `ip` of iproute2
 encapsulation's members among the route's own, and 6.3.0 and newer
 print the object: on a host whose `ip` is 6.2.0, an IPv6 route with a
 tunnel encapsulation, on whatever device, refuses each bind with
-`routes` until the route is gone or the host holds 6.3.0 or newer. A
+`routes` until the route is gone or the host holds 6.3.0 or newer. The
+three arrays share the 1 MiB a tool may print: a device's object takes
+about 500 bytes of it and an IPv6 route's about 125, so about 8,000
+IPv6 routes fit beside a few devices, and a host whose links, IPv6
+routes and IPv6 rules print more refuses each bind with `ip`. A
 bind reads the ENI's neighbor entries as JSON as well: one
 `ip -4 -json -N` process prints the array of `neigh show proxy`, the
 proxy entries of every device and of none, and the array of
