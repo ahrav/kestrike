@@ -164,7 +164,13 @@
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. A `--recovery-ms` or a
+//! the arena's stage, though no stage ran. The start's line opens
+//! `the start failed: <word>:` with the word the refused value came from,
+//! ahead of the check's own name of what it refused: a `--shard` of zero
+//! reads `--shard: Config(Slots)`, since the configuration's slot list
+//! holds the shard, and a `--batch` or a `--reserve` of zero reads
+//! `--batch and --reserve: Config(Batch)`, since the client's batch is the
+//! smaller of the two. A `--recovery-ms` or a
 //! `--teardown-ms` of zero ends earlier: the program refuses it where it
 //! reads the word, by the rule the hosted configuration holds its
 //! deadlines to, and the start exits 2 with the usage line before any

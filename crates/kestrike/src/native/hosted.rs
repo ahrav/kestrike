@@ -2107,6 +2107,31 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     })
 }
 
+/// The word of the program behind the field of the hosted configuration that `refused` names, and `: `, for the
+/// line of a start those checks refused. [`Start::hosted`] reads each field here from that word, and the
+/// refusal's own text names the field: the slot list, which holds the shard, reads `Slots` there, the name of
+/// another word. `None` for a field the words do not reach and for the mappings, whose line [`stale`] words.
+fn worded(refused: &StartError) -> Option<String> {
+    let StartError::Config(refused) = refused else {
+        return None;
+    };
+    let word = match refused.field() {
+        "slots" => "--shard",
+        "clients.caps" => "--slots",
+        // The client's batch is the smaller of the two words' values.
+        "clients.batch" => "--batch and --reserve",
+        "dataplane.pools" => "--pool",
+        // The reserve is held under the count of the `packet-receive` pool.
+        "dataplane.reserve" => "--reserve and --pool",
+        "dataplane.port" => "--port",
+        "dataplane.peers" => "--peer",
+        "dataplane.hugepage_dir" => "--hugepage-dir",
+        "dataplane.engine_bytes" => "--engine-bytes",
+        _ => return None,
+    };
+    Some(format!("{word}: "))
+}
+
 fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
     let bringup::StartError::Arena(failure) = refused else {
         return None;
@@ -2290,8 +2315,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            let named = stale(words, error).or_else(|| worded(error));
+            let named = named.unwrap_or_default();
+            unsaid.push(format!("the start failed: {named}{error:?}"));
         }
         None => {}
     }

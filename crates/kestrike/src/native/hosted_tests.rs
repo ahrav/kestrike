@@ -6204,14 +6204,19 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 
 /// A start runs the hosted configuration's checks ahead of every stage, so
 /// words those checks refuse end the start with its first and third count
-/// alone and an end record that reads no stage: more than one peer, a base
-/// port whose source ports pass the port numbers, a relative hugepage
+/// alone and an end record that reads no stage: a slot cap of zero, a
+/// batch or a reserve of zero, a peer's base port and this host's whose
+/// source ports pass the port numbers, more than one peer, a shard number
+/// of zero, a relative hugepage
 /// directory, a budget of one byte, which the entries' debit passes, no
 /// `read-response` pool, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either. A
+/// the bring-up names an invalid arena, with no stage called either. Each
+/// row's line names, ahead of the refusal, the word its value came from:
+/// the refusal of a shard number of zero reads `Slots`, the configuration's
+/// slot list, and the line names `--shard`. A
 /// deadline word of zero is no row here: the words' reader refuses it, so
 /// it reaches no check of the configuration.
 #[cfg_attr(
@@ -6229,19 +6234,48 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 10] = [
-        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+    let rows: [(&str, Words, &str, &str); 14] = [
+        (
+            "a slot cap of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--slots", "0")])),
+            "unstarted",
+            "the start failed: --slots: Config(Endpoint(RequestSlots))",
+        ),
+        (
+            "a batch of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--batch", "0")])),
+            "unstarted",
+            "the start failed: --batch and --reserve: Config(Batch)",
+        ),
+        (
+            "a reserve of zero, which the client's batch is held under",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "0")])),
+            "unstarted",
+            "the start failed: --batch and --reserve: Config(Batch)",
+        ),
+        (
+            "a peer's base port whose last source port is past the port numbers",
+            Box::new(|state| start_with("serve", state, "10.0.2.7:65529", &[])),
+            "unstarted",
+            "the start failed: --peer: Config(PeerPort)",
+        ),
+        (
+            "two peers",
+            Box::new(peers),
+            "unstarted",
+            "the start failed: --peer: Config(Peers)",
+        ),
         (
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
-            "Config(Slots)",
+            "the start failed: --shard: Config(Slots)",
         ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
             "unstarted",
-            "Config(Port)",
+            "the start failed: --port: Config(Port)",
         ),
         (
             "a relative hugepage directory",
@@ -6254,19 +6288,19 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 )
             }),
             "unstarted",
-            "Config(HugepageDir)",
+            "the start failed: --hugepage-dir: Config(HugepageDir)",
         ),
         (
             "a budget of one byte, which the entries' debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
-            "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
+            "the start failed: --engine-bytes: Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
         ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
-            "Config(Sources)",
+            "the start failed: --pool: Config(Sources)",
         ),
         (
             "read-response buffers shorter than one fragment",
@@ -6275,7 +6309,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
-            "Config(Sources)",
+            "the start failed: --pool: Config(Sources)",
         ),
         (
             "receive buffers whose room passes an mbuf's",
@@ -6284,19 +6318,19 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
-            "Config(PacketRoom(PacketReceive))",
+            "the start failed: --pool: Config(PacketRoom(PacketReceive))",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
-            "Config(Endpoint(Receive(Reserve)))",
+            "the start failed: --reserve and --pool: Config(Endpoint(Receive(Reserve)))",
         ),
         (
             "no valid arena",
             Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
             "Arena",
-            "Config(Arena(",
+            "the start failed: --pool: Config(Arena(",
         ),
     ];
     for (bound, words, failed, refusal) in rows {
