@@ -7,7 +7,8 @@
 //! The frame the device may hold is a control reply. A frame the owner offers behind it in the same turn stays
 //! where it waited: a second peer's control reply in its slot, the transfer core's frames staged. The owner counts
 //! no failed send for it and keeps it, and it leaves in a later poll behind the recovery, while it is still
-//! eligible. Each case reads the poll behind the uncertain turn, whose reclaim runs the recovery. Each case takes
+//! eligible. Each case reads the two polls behind the uncertain turn: the reclaim of the first runs the recovery and
+//! that turn ends there, with nothing sent, and the second sends. Each case takes
 //! what it expects
 //! from the frames it staged itself: the HELLO each peer sent, and the frames of the one object the client reads,
 //! as the mock port saw them offered while it took none.
@@ -122,6 +123,7 @@ fn a_reply_offered_behind_an_uncertain_post_waits_in_its_slot_and_leaves_behind_
     open(&mut c);
     c.tap();
     c.turn();
+    c.turn();
     let left: Vec<_> = (c.tapped_chains().iter().map(|chain| sent_to(chain)))
         .filter(|(_, frame)| frame.kind == Kind::Challenge)
         .map(|(station, frame)| echo(station, &frame))
@@ -233,6 +235,7 @@ fn data_due_behind_an_uncertain_post_stays_staged_and_leaves_behind_the_recovery
     let counted_behind = (behind.failed - before.0.failed, behind.sent - before.0.sent);
     open(&mut c);
     c.tap();
+    c.turn();
     c.turn();
     let left: Vec<_> = (c.tapped_chains().iter())
         .filter(|chain| chain[30..34] == PEER.ip)

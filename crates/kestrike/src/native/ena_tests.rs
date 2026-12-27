@@ -56,7 +56,7 @@ fn only_a_started_port_stops_on_drop() {
     ));
     assert_eq!(never_started.command(), COMMAND, "bus mastering stays on");
 
-    let started = Dir::new(COMMAND, None);
+    let started = Dir::new(COMMAND, Some(false));
     drop(EnaPort::detached(
         Function::file_backed(&started.0).unwrap(),
         Some(ptr::NonNull::dangling()),
@@ -103,7 +103,7 @@ fn close_returns_its_driver_s_failure() {
     let (env, arena) = (Environment::detached(), new_arena());
     let registration = ready(&env, &arena);
     let id = registration.id();
-    let dir = Dir::new(0x0402, None);
+    let dir = Dir::new(0x0402, Some(false));
     let calls = Rc::new(Cell::new(0_u32));
     let port = |stopped, status: c_int| {
         let function = Function::file_backed(&dir.0).unwrap();
@@ -200,7 +200,7 @@ fn leased_port(
 fn a_stop_proven_within_its_watchdog_certifies() {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     let deadline = Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
@@ -216,7 +216,7 @@ fn a_stop_proven_within_its_watchdog_certifies() {
 fn a_stop_returning_after_its_watchdog_expired_is_late() {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     let deadline = Watchdog::arm(Duration::ZERO, supervisor.clone()).unwrap();
@@ -290,7 +290,7 @@ fn expected(rc: i32) -> StopOutcome {
 fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let lease = registration.device_attached();
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -374,7 +374,7 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
     for repeat in [false, true] {
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
-        let dir = Dir::new(0x0406, None);
+        let dir = Dir::new(0x0406, Some(false));
         let supervisor = Arc::new(Recorder::new());
         let lease = registration.device_attached();
         let mut port = EnaPort::detached(
@@ -1034,7 +1034,7 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let mut registration = register(&env, arena, &fake, IOMMU).unwrap();
             let lease = registration.device_attached();
             let device = lease.device();
-            let dir = Dir::new(0x0406, None);
+            let dir = Dir::new(0x0406, Some(false));
             let supervisor = Arc::new(Recorder::new());
             let mut port = EnaPort::detached(
                 Function::file_backed(&dir.0).unwrap(),

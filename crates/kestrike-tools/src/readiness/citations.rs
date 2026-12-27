@@ -114,7 +114,7 @@ static RUN: LazyLock<Regex> =
 /// tab or the line's end. It also matches, behind at most three spaces, a thematic break (three or
 /// more of one of `*`, `-` and `_`, with spaces and tabs among them, to the line's end) and a `|`
 /// followed to the line's end by spaces, tabs, vertical tabs and form feeds alone.
-static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
         r"\A(?:[ \t]*\z| {4}| {0,3}(?:[\t><]|\[\^[^\] \r\n\x00\t]+\]:|#{1,6}(?:[ \t]|\z)",
         r"|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|\z)",
