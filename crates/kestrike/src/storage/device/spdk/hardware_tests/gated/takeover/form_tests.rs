@@ -154,7 +154,12 @@ fn a_start_hands_its_unit_the_form_and_another_word_ends_it_and_the_owner_with_2
     );
     assert_eq!(owner_under(&counted, caller, &ebs, &records), 2);
     assert_eq!(reads.get(), 2, "each reads the word once");
-    let taking = |word| Given::default().taking(&worded(word)).unwrap();
+    let taking = |word| Given::default().taking(&worded(word));
+    assert!(
+        taking("takeover").is_err(),
+        "another word is no unarmed start"
+    );
+    let taking = |word| taking(word).unwrap();
     let set = |word: &str| vec![("KESTRIKE_CELL_TAKEOVER".to_owned(), word.to_owned())];
     assert_eq!(taking("").passed(), []);
     for (word, form) in [
