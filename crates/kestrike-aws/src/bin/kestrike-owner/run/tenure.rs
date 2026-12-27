@@ -51,10 +51,11 @@
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line
 //!   and the clock line to the one in front of standard error; no write of the composition's, on an
 //!   incarnation that goes on, reaches a descriptor from the owner's thread. The one line that thread
-//!   writes itself is the line of a kept process (`hold`), behind which it never returns. One write of the
-//!   library's stands outside this: a port's recovery, which the owner's poll runs, replays the driver's
-//!   reset log to the native environment's stream, the process's standard error where it holds none, and
-//!   can wait there on a reader. The body formats no open line: the library writes each open's one line.
+//!   writes itself is the line of a kept process (`hold`), behind which it never returns. A port's
+//!   recovery, which the owner's poll runs, replays the driver's reset log to the stream the native
+//!   libraries log to; the destination that the environment's first pre-init hook sets up takes each line
+//!   without a wait or drops and counts it, so that write waits on no reader either. The body formats no
+//!   open line: the library writes each open's one line.
 
 use std::cell::Cell;
 use std::convert::Infallible;
