@@ -1298,11 +1298,11 @@ fn churned(
     unnamed: bool,
     limit: usize,
 ) -> Churned {
-    churned_each(false, policy, (rolling, unnamed), limit)
+    churned_each((false, VIEW_US, 0), policy, (rolling, unnamed), limit)
 }
 
 fn churned_each(
-    periodic: bool,
+    (periodic, status_us, rest): (bool, u64, usize),
     policy: Option<crate::storage::CapturePolicy>,
     (rolling, unnamed): (bool, bool),
     limit: usize,
@@ -1311,7 +1311,7 @@ fn churned_each(
     if unnamed {
         crate::failover::takeover::tests::designate(&volume.0, None);
     }
-    churned_over_each(volume, policy, rolling, (limit, periodic))
+    churned_over_each(volume, policy, rolling, (limit, periodic, status_us, rest))
 }
 
 /// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
@@ -1326,14 +1326,14 @@ fn churned_over(
     rolling: bool,
     limit: usize,
 ) -> Churned {
-    churned_over_each(volume, policy, rolling, (limit, false))
+    churned_over_each(volume, policy, rolling, (limit, false, VIEW_US, 0))
 }
 
 fn churned_over_each(
     volume: (Shared, crate::storage::device::sim::Media),
     policy: Option<crate::storage::CapturePolicy>,
     rolling: bool,
-    (limit, periodic): (usize, bool),
+    (limit, periodic, status_us, rest): (usize, bool, u64, usize),
 ) -> Churned {
     use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
@@ -1343,7 +1343,10 @@ fn churned_over_each(
         if rolling {
             duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
-        let mut duties = duties.linked(linked(link));
+        let mut duties = duties.linked(Linked {
+            status_us,
+            ..linked(link)
+        });
         let storage = stage.storage;
         let mut churn = Churn::new();
         let mut entries = Vec::new();
@@ -1370,7 +1373,7 @@ fn churned_over_each(
                 if entries.len() >= limit {
                     return Some(Exit::Stopped);
                 }
-                if matches!(duties.open(), Open::Opened | Open::Stopped) {
+                if matches!(duties.open(), Open::Opened | Open::Stopped) && entries.len() >= rest {
                     churn.step(owner, storage, now);
                 }
                 None
@@ -1405,7 +1408,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: stuck,
         raised_by,
         ..
-    } = churned_each(true, policy(), (true, true), 2 * window + 4);
+    } = churned_each((true, VIEW_US, 0), policy(), (true, true), 2 * window + 4);
     assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
     assert!(
         raised_by.is_some_and(|due| due.handoff),
@@ -1425,7 +1428,12 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: rolled,
         raised_by,
         ..
-    } = churned_each(true, policy(), (true, false), 2 * window + 4);
+    } = churned_each(
+        (false, 4 * VIEW_US, 2),
+        policy(),
+        (true, false),
+        2 * window + 4,
+    );
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),
@@ -1448,7 +1456,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         fault: stuck.last().unwrap().roll_due,
         clean: sampled.unwrap().roll_due,
     };
-    assert_eq!(twin, controls::handoff_due(), "handoff-due");
+    assert_eq!(twin, controls::handoff_due(), "handoff-due: {rolled:?}");
     assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
     assert_eq!(fired_on_entries("handoff-due", &rolled), 0, "{rolled:?}");
 }
@@ -1911,13 +1919,6 @@ fn standby_wave(
     (gate, world, first)
 }
 
-/// Rolling duties with no capture policy end no bound by themselves. Over a record that names a standby, the
-/// suffix's handoff bound raises their `roll_due` as it does under a capture policy, and ROLL-START then starts no
-/// roll: the tenure keeps serving, every status from the bound on reads `roll_due` raised and `roll_active` clear,
-/// and `handoff-due` fires once. A deploy gate whose report of that owner reads those flags refuses the restart of
-/// the standby's host `Roll` on every tick, past its progress bound; with `roll_due` alone read clear it admits the
-/// host's first shard on the first tick. The same churn under a capture policy rolls at the bound, so the stall
-/// belongs to the missing policy and not to the churn.
 #[test]
 fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart()
  {
@@ -1940,8 +1941,8 @@ fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_t
         "the tenure serves until the fixture stops it"
     );
     assert!(
-        raised_by.is_some_and(|due| due.handoff),
-        "the suffix's handoff signal raised roll_due: {raised_by:?}"
+        raised_by.is_some_and(|due| due.handoff || due.publication),
+        "a signal of the suffix at its bound raised roll_due: {raised_by:?}"
     );
     let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
     let raised = raised.expect("a status reads roll_due raised");

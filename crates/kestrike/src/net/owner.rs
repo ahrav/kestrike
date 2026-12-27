@@ -4723,6 +4723,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
     }
 
+    pub(crate) fn admit_reserving(
+        &self,
+        next: &crate::storage::NextStart<'_>,
+    ) -> Result<(), crate::storage::StartRefusal> {
+        self.volume.admit_reserving(next)
+    }
+
     pub(crate) fn admit_restart(
         &self,
         next: &crate::storage::NextStart<'_>,
