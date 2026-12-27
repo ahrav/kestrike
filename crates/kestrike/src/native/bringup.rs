@@ -198,7 +198,7 @@ pub struct DataplaneConfig<'a> {
 /// Each variant identifies the field that failed [`DataplaneConfig::check_values`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueError {
-    /// The reserve is at or above the receive count, which the view's stage would refuse.
+    /// The reserve is at or above the positive count of the arena's packet receive pool, which the view's stage would refuse.
     Reserve,
     /// The payload pool is given no descriptor, which its stage would refuse.
     Descriptors,
@@ -207,13 +207,17 @@ pub enum ValueError {
 }
 
 impl DataplaneConfig<'_> {
-    /// The view requires `reserve < receive`, the payload pool requires `descriptors > 0`, and the burst stage requires `batch > 0`.
+    /// The view requires `reserve` below the count of the arena's `PacketReceive` pool, the payload pool requires `descriptors > 0`, and the burst stage requires `batch > 0`.
+    /// When the first `PacketReceive` pool has count zero or the arena has no `PacketReceive` pool, `check_values` proceeds to `descriptors` regardless of `reserve`.
     ///
     /// # Errors
     ///
     /// If multiple fields fail, `check_values` reports the first in this order: `reserve`, `descriptors`, `batch`.
-    pub const fn check_values(&self) -> Result<(), ValueError> {
-        if self.reserve >= self.receive {
+    pub fn check_values(&self) -> Result<(), ValueError> {
+        let mut pools = self.arena.pools.iter();
+        let receive = pools.find(|pool| pool.kind == PoolKind::PacketReceive);
+        let receive = receive.map_or(0, |pool| pool.count);
+        if receive != 0 && self.reserve >= receive {
             return Err(ValueError::Reserve);
         }
         if self.descriptors == 0 {
@@ -303,7 +307,8 @@ pub enum StartError<E> {
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
-    /// A value [`DataplaneConfig::check_values`] refuses: a reserve at or above the receive count, zero payload
+    /// A value [`DataplaneConfig::check_values`] refuses: a reserve at or above the positive count of the arena's
+    /// receive pool, zero payload
     /// descriptors or a batch of zero. The check runs behind the inventory's and ahead of the caller's claim; no
     /// stage ran. On value failure, the start returns before reading the process's reservation and drops any
     /// caller-supplied reservation unspent. A corrected retry returns [`Second`](Self::Second) if another start

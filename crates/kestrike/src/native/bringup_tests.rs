@@ -2583,9 +2583,18 @@ fn refused_by_its_value(
     );
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
 #[test]
 fn a_reserve_one_below_the_receive_count_one_descriptor_and_a_batch_of_one_pass_the_value_check() {
+    let arena = BufferConfig {
+        pools: &RECEIVE_32,
+        ..config().arena
+    };
     let inside = DataplaneConfig {
+        arena,
         receive: 32,
         reserve: 31,
         descriptors: 1,
@@ -2593,6 +2602,48 @@ fn a_reserve_one_below_the_receive_count_one_descriptor_and_a_batch_of_one_pass_
         ..config()
     };
     assert_eq!(inside.check_values(), Ok(()));
+    let (ended, log) = start_under(&mut Process::new(), &inside);
+    ended.body.expect("the values at the check's bounds start");
+    assert_eq!(ups(&log), UP, "every stage ran");
+    released(ended.release);
+}
+
+/// `check_values` requires `reserve` to be strictly less than the arena's receive pool count.
+#[test]
+fn the_value_check_takes_the_reserve_s_bound_from_the_arena_s_receive_pool() {
+    let arena = BufferConfig {
+        pools: &RECEIVE_32,
+        ..config().arena
+    };
+    let under = DataplaneConfig {
+        arena,
+        receive: 8,
+        reserve: 31,
+        ..config()
+    };
+    assert_eq!(under.check_values(), Ok(()), "31 < 32 buffers");
+    for reserve in [33, u32::MAX] {
+        let above = DataplaneConfig {
+            arena,
+            receive: 32,
+            reserve,
+            ..config()
+        };
+        let refused = Err(ValueError::Reserve);
+        assert_eq!(above.check_values(), refused, "{reserve} >= 32 buffers");
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_reserve_above_the_arena_s_receive_count_is_refused_under_a_larger_stated_receive() {
+    refused_by_its_value(&mut Process::new(), ValueError::Reserve, |stated| {
+        stated.arena = config().arena;
+        stated.reserve = 31;
+    });
 }
 
 #[cfg_attr(
@@ -2623,8 +2674,7 @@ fn a_reserve_at_the_receive_count_is_refused_by_its_field_ahead_of_every_stage()
     );
     // `check_values` gives `ValueError::Reserve` precedence over the descriptor and batch errors.
     let all = DataplaneConfig {
-        receive: 32,
-        reserve: 32,
+        reserve: POOLS[1].count,
         descriptors: 0,
         batch: 0,
         ..config()
@@ -2647,7 +2697,7 @@ fn a_payload_pool_of_no_descriptor_is_refused_by_its_field_ahead_of_every_stage(
         batch: 0,
         ..config()
     };
-    assert!(two.reserve < two.receive, "premise: the reserve passes");
+    assert!(two.reserve < POOLS[1].count, "premise: the reserve passes");
     assert_eq!(two.check_values(), Err(ValueError::Descriptors));
 }
 
