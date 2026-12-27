@@ -2450,11 +2450,70 @@ pub(super) mod custody {
         }
     }
 
+    /// [`refuse_hugepages`] uses `REFUSED_MAP` to mark an injected mapping failure in the owner's reason code.
+    /// `EDOM` distinguishes the injected failure from native Linux `mmap` errors.
+    const REFUSED_MAP: libc::c_int = libc::EDOM;
+
+    /// `refuse_hugepages` makes an owner's arena fail independently of the host's free hugepages. Its seccomp filter
+    /// fails each `MAP_HUGETLB` call to `mmap` with [`REFUSED_MAP`] and admits every other call. Call it in a
+    /// one-case child: the filter lasts for the calling thread's life and binds the threads it starts.
+    ///
+    /// # Panics
+    ///
+    /// `refuse_hugepages` panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
+    /// succeeds or returns an error code other than [`REFUSED_MAP`].
+    pub(in super::super) fn refuse_hugepages() {
+        use crate::storage::{HugepageSize, LinuxPlatform, OsCode, Platform};
+        let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        // `mmap` takes its flags as the fourth argument. A BPF load reads 32 bits, and the flags fill the low half.
+        let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+        let flags = std::mem::offset_of!(libc::seccomp_data, args) + 3 * size_of::<u64>() + low;
+        let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+        let jump = libc::BPF_JMP | libc::BPF_K;
+        let map = u32::try_from(libc::SYS_mmap).unwrap();
+        let hugepages = u32::try_from(libc::MAP_HUGETLB).unwrap();
+        let refused = crate::bind::tool_tests::errno_action(REFUSED_MAP);
+        let filter = [
+            statement(load, (0, 0), 0),
+            statement(jump | libc::BPF_JEQ, (0, 3), map),
+            statement(load, (0, 0), u32::try_from(flags).unwrap()),
+            statement(jump | libc::BPF_JSET, (0, 1), hugepages),
+            statement(libc::BPF_RET, (0, 0), refused),
+            statement(libc::BPF_RET, (0, 0), libc::SECCOMP_RET_ALLOW),
+        ];
+        crate::seccomp::install(&filter, 0);
+        let page = HugepageSize::TwoMiB;
+        assert_eq!(
+            LinuxPlatform.map_hugepages(page.bytes(), page),
+            Err(OsCode(REFUSED_MAP)),
+            "premise: the filter answers a hugepage map"
+        );
+    }
+
+    /// `refused_at_the_arena` returns the reason code an owner records under [`refuse_hugepages`].
+    pub(in super::super) fn refused_at_the_arena() -> String {
+        use crate::storage::{ArenaFailure, InitError, InitPhase, OsCode, Region};
+        let failure = ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::Map,
+                region: Region::Buffers,
+                code: OsCode(REFUSED_MAP),
+            },
+            retained: None,
+        };
+        format!("arena arena: {failure:?}")
+    }
+
     pub(super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
         state::read(state, &record_name("end", ordinal)).unwrap()
     }
 
-    pub(super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
+    pub(in super::super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
         let text = state::read(state, &record_name("open", ordinal))
             .unwrap()
             .unwrap();
@@ -2641,6 +2700,7 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
         "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_hands_its_tenure_the_stream_its_unit_names",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = custody::Cycle::new();
             let caller = (super::super::cell::commands::own_euid(), (0, &host));
             cycle.started(1);
@@ -2727,6 +2787,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
 }
 
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
+    custody::refuse_hugepages();
     let mut cycle = custody::Cycle::new();
     let caller = (super::super::cell::commands::own_euid(), (0, host));
     let logs = [custody::Log::default(), custody::Log::default()];
@@ -2768,10 +2829,10 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         first["reason_code"], second["reason_code"],
         "{first} {second}"
     );
-    let code = first["reason_code"].as_str().unwrap();
-    assert!(
-        code.starts_with("arena "),
-        "both refuse at the arena: {code}"
+    assert_eq!(
+        first["reason_code"],
+        custody::refused_at_the_arena(),
+        "both refuse at the arena, by the case's own refusal of its hugepages"
     );
     for ordinal in [1, 2] {
         let end = custody::ended(&cycle.state, ordinal).expect("an end record");
