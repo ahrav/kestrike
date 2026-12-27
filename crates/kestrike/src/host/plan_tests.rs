@@ -1323,8 +1323,19 @@ impl Store for Slow {
         self.request().read(key)
     }
 
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let mut store = self.request();
+        keys.iter().map(|key| store.read(key)).collect()
+    }
+
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.request().write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let mut store = self.request();
+        let each = |(key, write): &(Key, Write)| store.write(key, write);
+        writes.iter().map(each).collect()
     }
 
     fn namespace(&self) -> Namespace {
