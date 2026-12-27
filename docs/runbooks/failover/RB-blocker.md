@@ -3890,7 +3890,8 @@ partitions, so the standby gathers fresh replies from fewer partitions than any 
 can form only from votes it already holds within their lifetime. The page fires where the zone's count of such shards
 starts and again at each status whose count is above the last one read (`again` 0 of the row in
 `failover/report/alarms.json`), so it can stand for one shard more than the last page: step Q1 reads the rows. A failed
-read of the owner's report takes the shard out of the count on that tick. A failed read of the report of a lost
+read of the owner's report takes the shard out of the count on that tick, unless the directory retired that
+host. A failed read of the report of a lost
 host reads that host unknown, and so a possible prober, until a silent window has been answered anew, and a shard
 whose premise rests on that host's loss leaves the count for that time. Each return pages again. The blocker names
 the condition: the loop plans
