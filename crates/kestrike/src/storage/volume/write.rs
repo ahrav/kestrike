@@ -35,7 +35,7 @@ use super::super::record::Crc32c;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 
-const HOLD_WRITES: u32 = 6;
+pub(super) const HOLD_WRITES: u32 = 4;
 
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -672,7 +672,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_commands += 1;
         record.progress.outstanding_units += units;
         record.progress.submitted_units += units;
-        let member = Member {
+        let mut member = Member {
             set,
             incarnation: record.id.incarnation(),
             units,
@@ -695,6 +695,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run.members.push(member);
             return Ok(());
         }
+        if let Some(&index) = self.open_runs.back() {
+            let run = &mut self.runs[index as usize];
+            let head = join.saturating_sub(run.len);
+            if run.state == RunState::Open
+                && run.token == record.authority
+                && run.start + u64::from(run.len) == range.start()
+                && (1..len).contains(&head)
+                && let Some(held) = run.buffer.as_mut()
+                && held.capacity() >= join as usize
+            {
+                let (at, cut) = (run.len as usize, head as usize);
+                held.bytes_mut()[at..at + cut].copy_from_slice(&buffer.bytes()[..cut]);
+                buffer.bytes_mut().copy_within(cut..len as usize, 0);
+                let units = head / IO_UNIT as u32;
+                run.len = join;
+                run.members.push(Member { units, ..member });
+                record.progress.outstanding_commands += 1;
+                member.units -= units;
+                member.start += u64::from(head);
+            }
+        }
         let Some(index) = self.idle_runs.pop() else {
             unreachable!("the check above found a free run record")
         };
@@ -704,8 +725,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             state: RunState::Open,
             buffer: Some(buffer),
             token: record.authority,
-            start: range.start(),
-            len,
+            start: member.start,
+            len: member.units * IO_UNIT as u32,
             members: std::mem::take(&mut run.members),
         };
         run.members.push(member);
