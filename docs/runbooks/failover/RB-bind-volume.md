@@ -2087,7 +2087,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
 
 - Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `clock-reading` as
   the one word prints one reading of the owner reader's clock, `format-set` as
-  the one word prints the format set the build declares under the SHA-256 of the program's executable and exits 0,
+  the one word prints the format set the build declares under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and exits 0,
   or 2 where the executable could not be read, with no set, or the set could not be written, and `--version` or `-V` at any
   place among the words prints the build's revision and one line for each format the soak reads or writes. Any
   other word exits 2 on a line that names it, ahead of either mode.

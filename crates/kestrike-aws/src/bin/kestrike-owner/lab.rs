@@ -32,7 +32,8 @@
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of
-//!   the program's executable and in the form `kestrike-inspect format-set` prints its own, on standard output.
+//!   the file the kernel started, which is the program's executable where the program is started by that
+//!   executable's path, and in the form `kestrike-inspect format-set` prints its own, on standard output.
 //!   It loads no configuration, takes no lock and writes no file.
 //!
 //! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`

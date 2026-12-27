@@ -78,7 +78,8 @@ pub enum Command {
         words: Words,
     },
     Help,
-    /// Prints the format set this program's build declares, under the SHA-256 of its executable, as
+    /// Prints the format set this program's build declares, under the SHA-256 of the file the kernel started,
+    /// which is this program's executable where the program is started by that executable's path, as
     /// `kestrike::failover::rollout::print::word` writes it. It reads no configuration and no file a configuration
     /// names, opens neither the state directory nor the store table, and sends no request.
     FormatSet,

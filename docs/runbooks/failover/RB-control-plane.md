@@ -73,7 +73,7 @@
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - The command `format-set` is no service and the unit never starts it. It reads no configuration, opens neither
   the state directory nor the store table and sends no request: it prints on standard output the format set its
-  build declares, under the SHA-256 of the executable it was started from and in the form
+  build declares, under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and in the form
   `kestrike-inspect format-set` prints its own, and exits 0, or 2 where it could not read its executable, with no
   set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and
   `-V`, which answer the version. No step

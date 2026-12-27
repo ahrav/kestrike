@@ -428,7 +428,9 @@ version word is answered ahead of the parse.
 - `format-set` prints the format set the build of its executable declares,
   in the form `kestrike-inspect format-set` prints its own: the line
   `format-set=1`, the line `executable-sha256=` with the SHA-256 of the
-  executable it was started from as 64 lowercase hexadecimal digits, then
+  file the kernel started, which is the program's executable where the
+  program is started by that executable's path, as 64 lowercase
+  hexadecimal digits, then
   one line `family=<name> reads=<low>-<high> writes=<low>-<high>` for each
   of the 21 format families, in the order of `Family::ALL` in
   `crates/kestrike/src/failover/rollout/formats.rs`, with the versions that
@@ -447,7 +449,8 @@ version word is answered ahead of the parse.
   standard error does not take it, prints none. A word
   behind `format-set` is a refused command line: exit 2 with the usage and
   no set, except `--version` and `-V`, which answer the version. The set
-  is of the file the command was started from: it does not
+  is the one the command's build declares, under the digest of the file
+  the kernel started: it does not
   say which build a running service runs. `kestrike-inspect format-compare`
   reads two such sets from files, and `kestrike-inspect formats compare`
   reads two files of such sets, a listed file and then a printed file.

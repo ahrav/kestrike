@@ -31,7 +31,8 @@
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
 //! `reset` each load the configuration their command line names and work on the files and the store records that
 //! the lab module's documentation lists, and `format-set` prints the format set the build declares, under the
-//! SHA-256 of the program's executable, on standard output and reads nothing else.
+//! SHA-256 of the file the kernel started, which is the program's executable where the program is started by
+//! that executable's path, on standard output and reads nothing else.
 //! The fourth word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
 //! the configuration that line names, that configuration's key file and the values its start is planned from,
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
