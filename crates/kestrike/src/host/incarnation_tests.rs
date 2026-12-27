@@ -4794,9 +4794,12 @@ fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
     entry
 }
 
+/// A caller's intake of a restart's request to retire, as [`Drive::intake`] takes it.
+type Intake = Box<dyn FnMut(Retiring) -> bool>;
+
 /// An intake that counts its calls and refuses each request it is handed, with the count for the case to read.
 /// A request the park publishes is handed to no intake, so the count stays at zero where the park takes it.
-fn counting_intake() -> (Box<dyn FnMut(Retiring) -> bool>, Rc<Cell<u32>>) {
+fn counting_intake() -> (Intake, Rc<Cell<u32>>) {
     let calls = Rc::new(Cell::new(0_u32));
     let called = Rc::clone(&calls);
     let intake = move |_: Retiring| {
@@ -5019,10 +5022,11 @@ fn another_type_at_the_second_report() -> World {
 /// still holds the `Starting` status.
 #[test]
 fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
-    let ahead = unheld_park::unrecorded_registrant;
     // Each row's world, its intake's answer, the refusal's check, the bumps the restart commits and whether the
     // caller's stop fails.
-    let rows: [(fn() -> World, Answer, RecoveryCheck, u32, bool); 5] = [
+    type Row = (fn() -> World, Answer, RecoveryCheck, u32, bool);
+    let ahead = unheld_park::unrecorded_registrant;
+    let rows: [Row; 5] = [
         (ahead, Answer::Takes, RecoveryCheck::NotHolding, 0, false),
         (ahead, Answer::Refuses, RecoveryCheck::NotHolding, 0, false),
         (ahead, Answer::Unwinds, RecoveryCheck::NotHolding, 0, false),
