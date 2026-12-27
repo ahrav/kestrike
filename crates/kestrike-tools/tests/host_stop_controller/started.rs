@@ -730,7 +730,7 @@ fn the_tool_without_aws_refuses_run_at_step_one_and_restore_at_the_caller_check(
             );
             assert_eq!(
                 listing(&copy.join("injection")),
-                ["roles.json", "stop.json", "stopped.json"]
+                ["roles.json", "stop.json", "stopped.json", "watch.json"]
             );
             assert_eq!(started.calls(), Vec::<String>::new());
             fs::write(started.state.join("identity"), "operator-role").expect("the caller is set");
@@ -744,7 +744,8 @@ fn the_tool_without_aws_refuses_run_at_step_one_and_restore_at_the_caller_check(
                     "restoration.json",
                     "roles.json",
                     "stop.json",
-                    "stopped.json"
+                    "stopped.json",
+                    "watch.json"
                 ],
                 "with the stand-in on PATH the same restore writes its mark"
             );
@@ -792,7 +793,7 @@ fn a_started_seal_writes_the_mark_and_prints_its_digest() {
                 "{stdout}"
             );
             assert!(
-                stdout.starts_with("host-stop-controller: sealed 16 files at "),
+                stdout.starts_with("host-stop-controller: sealed 17 files at "),
                 "{stdout}"
             );
             assert_eq!(started.calls(), Vec::<String>::new());

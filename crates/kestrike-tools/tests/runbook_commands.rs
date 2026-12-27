@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::readiness::{Block, RUNBOOKS, blocked, spans};
 use syn::visit::{self, Visit};
-use syn::{Arm, ExprClosure, ExprLit, ItemFn, Lit, Pat};
+use syn::{Arm, Expr, ExprClosure, ExprLit, ImplItemFn, ItemFn, ItemImpl, Lit, Pat, Type};
 use toml::de::{DeTable, DeValue};
 
 fn top() -> PathBuf {
@@ -142,27 +142,53 @@ fn unread_edition(manifest: &str) -> Option<String> {
     }
 }
 
-/// A program of the tree: the path from the top of the source that lists its command words, the form of
-/// arm that lists a word there, as a refusal names it, and the words that source lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Program {
-    source: String,
-    arms: String,
+    places: Vec<(String, String)>,
     words: BTreeSet<String>,
 }
 
 /// The form of arm that lists a word in a root source.
 const ON_SOME: &str = "arm on `Some(..)`";
 
-/// The programs whose root source hands the command line to a function of the crate's library, which takes
-/// the command word: the program's name, the path of the function's source file from the top, and the
-/// function's name. [`programs`] refuses an entry by its name where its file is not read or no free function
-/// of that name lists a command word there, so a function that is renamed or gone fails the checkout case.
-const ELSEWHERE: &[(&str, &str, &str)] = &[(
-    "kestrike-client",
-    "crates/kestrike/src/native/hosted.rs",
-    "parse",
-)];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Pattern,
+    Value,
+}
+
+type Place = (&'static str, &'static str, Side);
+
+const ELSEWHERE: &[(&str, &[Place])] = &[
+    (
+        "kestrike-client",
+        &[
+            (
+                "crates/kestrike/src/native/hosted.rs",
+                "parse",
+                Side::Pattern,
+            ),
+            (
+                "crates/kestrike/src/native/hosted.rs",
+                "Kind::word",
+                Side::Value,
+            ),
+            (
+                "crates/kestrike/src/native/hosted/words.rs",
+                "Ask::known",
+                Side::Pattern,
+            ),
+        ],
+    ),
+    (
+        "kestrike-reconciler",
+        &[(
+            "crates/kestrike-reconciler/src/cli.rs",
+            "parse",
+            Side::Pattern,
+        )],
+    ),
+];
 
 /// The command words of the match arms a source file holds.
 #[derive(Default)]
@@ -219,9 +245,10 @@ fn listed(source: &str) -> syn::Result<BTreeSet<String>> {
     Ok(arms.0)
 }
 
-/// The command words of the match arms on a text in the free functions named `function` of a source file.
 struct Texts<'a> {
     function: &'a str,
+    side: Side,
+    owner: Option<String>,
     /// Whether the visit stands inside such a function.
     inside: bool,
     words: BTreeSet<String>,
@@ -235,6 +262,24 @@ impl<'ast> Visit<'ast> for Texts<'_> {
         self.inside = outer;
     }
 
+    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+        let named = match &*item.self_ty {
+            Type::Path(path) => path.path.get_ident().map(ToString::to_string),
+            _ => None,
+        };
+        let outer = std::mem::replace(&mut self.owner, named);
+        visit::visit_item_impl(self, item);
+        self.owner = outer;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+        let owner = self.owner.as_ref();
+        let named = owner.map(|owner| format!("{owner}::{}", item.sig.ident));
+        let outer = std::mem::replace(&mut self.inside, named.as_deref() == Some(self.function));
+        visit::visit_impl_item_fn(self, item);
+        self.inside = outer;
+    }
+
     /// A closure's match is on a value of the closure's own, so its arms list no word.
     fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
 
@@ -242,9 +287,20 @@ impl<'ast> Visit<'ast> for Texts<'_> {
     /// an arm that joins several by `|`.
     fn visit_arm(&mut self, arm: &'ast Arm) {
         let sides = match &arm.pat {
+            _ if self.side == Side::Value => Vec::new(),
             Pat::Or(sides) => sides.cases.iter().collect(),
             one => vec![one],
         };
+        if let Expr::Lit(ExprLit {
+            lit: Lit::Str(text),
+            ..
+        }) = &*arm.body
+            && self.inside
+            && self.side == Side::Value
+        {
+            self.words
+                .extend(Some(text.value()).filter(|text| is_word(text)));
+        }
         for side in sides {
             let first = match side {
                 Pat::Tuple(tuple) => tuple.elems.first(),
@@ -264,18 +320,32 @@ impl<'ast> Visit<'ast> for Texts<'_> {
     }
 }
 
-/// The command words that the free functions named `function` of `source` list: each text that is a command
-/// word and is the pattern of a match arm, a side of one that joins several by `|`, or the first member of an
-/// arm's tuple, in a function of that name and outside every closure; a method of that name lists none.
 /// The error is the parser's, for a text that is no Rust source file.
-fn listed_in(source: &str, function: &str) -> syn::Result<BTreeSet<String>> {
+fn listed_in(source: &str, function: &str, side: Side) -> syn::Result<BTreeSet<String>> {
     let mut texts = Texts {
         function,
+        side,
+        owner: None,
         inside: false,
         words: BTreeSet::new(),
     };
     texts.visit_file(&syn::parse_file(source)?);
     Ok(texts.words)
+}
+
+fn arms(function: &str, side: Side) -> String {
+    match side {
+        Side::Pattern => format!("arm on a text in `fn {function}`"),
+        Side::Value => format!("arm that gives a text in `fn {function}`"),
+    }
+}
+
+fn unlisted_in(places: &[(String, String)], word: &str) -> String {
+    let clause = |(source, arms): &(String, String)| {
+        format!("{source} does not list: no {arms} of that file holds \"{word}\"")
+    };
+    let clauses: Vec<String> = places.iter().map(clause).collect();
+    clauses.join("; that ")
 }
 
 /// The programs of the tree under `top`, by name. A manifest of a crate under `crates/` that
@@ -312,31 +382,36 @@ fn programs(top: &Path) -> BTreeMap<String, Program> {
         let words = parsed(&root, listed(&text(&root)));
         let elsewhere = ELSEWHERE.iter().find(|(program, ..)| *program == name);
         let program = match elsewhere {
-            Some((_, source, function)) => {
+            Some((_, functions)) => {
                 assert_eq!(
                     words,
                     BTreeSet::new(),
-                    "premise: {root} lists no word, so {name} takes its words in {source}"
+                    "premise: {root} lists no word, so {name} takes its words elsewhere"
                 );
-                let module = fs::read_to_string(top.join(source)).unwrap_or_else(|error| {
-                    panic!(
-                        "ELSEWHERE names {source} for {name}, and that file is not read: {error}"
-                    )
-                });
-                let words = parsed(source, listed_in(&module, function));
-                assert!(
-                    !words.is_empty(),
-                    "ELSEWHERE names `fn {function}` of {source} for {name}, and no free function of that name lists a command word there"
-                );
-                Program {
-                    source: (*source).to_owned(),
-                    arms: format!("arm on a text in `fn {function}`"),
+                let mut program = Program {
+                    places: Vec::new(),
                     words,
+                };
+                for (source, function, side) in *functions {
+                    let module = fs::read_to_string(top.join(source)).unwrap_or_else(|error| {
+                        panic!(
+                            "ELSEWHERE names {source} for {name}, and that file is not read: {error}"
+                        )
+                    });
+                    let words = parsed(source, listed_in(&module, function, *side));
+                    assert!(
+                        !words.is_empty(),
+                        "ELSEWHERE names `fn {function}` of {source} for {name}, and no function of that name lists a command word there"
+                    );
+                    program.words.extend(words);
+                    program
+                        .places
+                        .push(((*source).to_owned(), arms(function, *side)));
                 }
+                program
             }
             None => Program {
-                source: root,
-                arms: ON_SOME.to_owned(),
+                places: vec![(root, ON_SOME.to_owned())],
                 words,
             },
         };
@@ -412,10 +487,9 @@ fn read(name: &str, text: &str, programs: &BTreeMap<String, Program>) -> Read {
                     .as_ref()
                     .map_or_else(String::new, |step| format!(" step {step},"));
                 found.unlisted.push(format!(
-                    "{name}{place} line {}: `{name_of} {word}` names a word that {} does not list: no {} of that file holds \"{word}\"",
+                    "{name}{place} line {}: `{name_of} {word}` names a word that {}",
                     index + 1,
-                    program.source,
-                    program.arms,
+                    unlisted_in(&program.places, word),
                 ));
             }
         }
@@ -432,8 +506,7 @@ fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// campaign launcher, whose source lists `sweep-status`.
 fn fixture_programs(words: &[&str]) -> BTreeMap<String, Program> {
     let program = |source: &str, words: &[&str]| Program {
-        source: source.to_owned(),
-        arms: ON_SOME.to_owned(),
+        places: vec![(source.to_owned(), ON_SOME.to_owned())],
         words: words.iter().map(|word| (*word).to_owned()).collect(),
     };
     BTreeMap::from([
@@ -493,17 +566,21 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
             "premise: {runbook} names the clock probe: {commands:?}"
         );
     }
-    for (program, source, function) in ELSEWHERE {
+    for (program, functions) in ELSEWHERE {
         assert!(
             commands.iter().any(|(_, (name, _))| name == program),
-            "premise: a runbook names a command of {program}, whose words stand in {source}: {commands:?}"
+            "premise: a runbook names a command of {program}, whose words stand elsewhere: {commands:?}"
         );
-        // The program is held to that source: a misspelled word behind its name is refused by it.
+        let places: Vec<(String, String)> = functions
+            .iter()
+            .map(|(source, function, side)| ((*source).to_owned(), arms(function, *side)))
+            .collect();
         let misspelled = read("RB-fixture.md", &format!("`{program} chek`\n"), &programs);
         assert_eq!(
             misspelled.unlisted,
             [format!(
-                "RB-fixture.md line 1: `{program} chek` names a word that {source} does not list: no arm on a text in `fn {function}` of that file holds \"chek\""
+                "RB-fixture.md line 1: `{program} chek` names a word that {}",
+                unlisted_in(&places, "chek")
             )]
         );
     }
@@ -792,6 +869,14 @@ impl Words {
             _ => false,
         }
     }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Serve => "serve",
+            Self::Loud => "Loud",
+            Self::Made => made("made"),
+        }
+    }
 }
 "#;
 
@@ -802,8 +887,15 @@ impl Words {
 #[test]
 fn a_function_lists_its_arms_on_a_text() {
     let expected: BTreeSet<String> = ["check", "drain", "stop"].map(str::to_owned).into();
-    assert_eq!(listed_in(MODULE, "parse").unwrap(), expected);
-    let other: BTreeSet<String> = ["allowed".to_owned()].into();
-    assert_eq!(listed_in(MODULE, "posture").unwrap(), other);
-    assert!(listed_in("fn parse( {", "parse").is_err());
+    let patterns = |function: &str| listed_in(MODULE, function, Side::Pattern).unwrap();
+    let one = |word: &str| BTreeSet::from([word.to_owned()]);
+    assert_eq!(patterns("parse"), expected);
+    assert_eq!(patterns("posture"), one("allowed"));
+    assert_eq!(patterns("Words::parse"), one("method"));
+    assert_eq!(patterns("Words::posture"), one("refused"));
+    assert_eq!(patterns("Other::parse"), BTreeSet::new());
+    assert_eq!(patterns("Words::word"), BTreeSet::new());
+    let given = listed_in(MODULE, "Words::word", Side::Value).unwrap();
+    assert_eq!(given, one("serve"));
+    assert!(listed_in("fn parse( {", "parse", Side::Pattern).is_err());
 }

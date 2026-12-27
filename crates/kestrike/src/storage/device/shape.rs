@@ -276,7 +276,8 @@ impl AttachShape {
     /// # Errors
     ///
     /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
-    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation.
+    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation. For every other driver it
+    /// returns the refusals of [`admit_granted`](Self::admit_granted).
     pub fn admit_serving<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
@@ -296,7 +297,7 @@ impl AttachShape {
             Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) if !serving_selected(kind) => {
                 Err(ShapeRefusal::Kind(kind))
             }
-            _ => Ok(()),
+            Some(DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd) | None => Ok(()),
         }
     }
 }

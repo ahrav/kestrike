@@ -171,12 +171,11 @@ impl Retention {
         let disputed = |count: u64| {
             Some(u16::try_from(count).map_or(DISPUTED_MOST, |count| count.min(DISPUTED_MOST)))
         };
-        let expired =
-            u32::try_from(warm.expired).map_or(EXPIRED_MOST, |count| count.min(EXPIRED_MOST));
+        let expired = warm.expired.min(EXPIRED_MOST);
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
-            installed: warm.installed,
-            omitted: warm.omitted,
+            installed: Some(warm.installed),
+            omitted: Some(warm.omitted),
             expired: Some(expired),
             held_units: report.held_units,
             failed_units: warm.failed_units,

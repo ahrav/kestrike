@@ -1,9 +1,11 @@
 //! The tests check the first tick on which `shard-unserved` fires in the zone loop's `ZonePart` sequence.
 
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord};
+use crate::failover::report::alarm_tests::controls::slot;
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart, closed_at};
-use crate::failover::report::{Phase, VolumeEntry};
+use crate::failover::report::{Hold, Phase, Refusal, VolumeEntry};
+use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
@@ -71,13 +73,9 @@ fn clock(tick: &Tick) -> Option<Unserved> {
     tick.survey.status().shards[0].unserved
 }
 
-fn slot(reason: Alarmed) -> usize {
-    ALARMS.iter().position(|held| *held == reason).unwrap()
-}
-
 /// The counts of `reason` in `part`: its alarms, then its beginnings.
 fn events(part: &ZonePart, reason: Alarmed) -> [u32; 2] {
-    [part.events.alarms, part.events.begun].map(|counts| counts[slot(reason)])
+    [part.events.alarms, part.events.begun].map(|counts| counts[slot(ALARMS, reason)])
 }
 
 fn served_cell(shards: u32) -> Cell {
@@ -209,6 +207,23 @@ enum Unread {
 }
 
 impl Unread {
+    const ALL: [Self; 7] = [
+        Self::Reports,
+        Self::Silence,
+        Self::OwnerReport,
+        Self::RefusedReport,
+        Self::Record,
+        Self::Census,
+        Self::Directory,
+    ];
+
+    fn read(self) -> usize {
+        match self {
+            Self::Silence => FRESH_TICKS,
+            _ => 0,
+        }
+    }
+
     fn round(self, cell: &mut Cell) -> ZonePart {
         self.ticked(cell).part
     }
@@ -249,15 +264,7 @@ impl Unread {
 
 #[test]
 fn an_unread_stretch_adds_one_fresh_window_at_most_and_keeps_what_the_clock_counted() {
-    for unread in [
-        Unread::Reports,
-        Unread::Silence,
-        Unread::OwnerReport,
-        Unread::RefusedReport,
-        Unread::Record,
-        Unread::Census,
-        Unread::Directory,
-    ] {
+    for unread in Unread::ALL {
         let mut cell = served_cell(1);
         let ahead = 50;
         let mut parts = rounds(&mut cell, &[1], ahead);
@@ -265,7 +272,7 @@ fn an_unread_stretch_adds_one_fresh_window_at_most_and_keeps_what_the_clock_coun
         assert_eq!(fired_on_parts(UNSERVED, &parts), 0, "{unread:?}");
         let back = parts.len();
         parts.extend(rounds(&mut cell, &[1], BOUND_TICKS));
-        let counted = ahead - 1 + if unread == Unread::Silence { 3 } else { 0 };
+        let counted = ahead - 1 + unread.read();
         fires_first_at(UNSERVED, &parts, back + BOUND_TICKS - counted - FRESH_TICKS);
         assert_eq!(fired_on_parts(UNSERVED, &parts), 1, "{unread:?}");
     }
@@ -277,12 +284,15 @@ fn an_unread_stretch_past_the_bound_keeps_the_alarm_and_pages_no_second_time() {
     let mut parts = rounds(&mut cell, &[1], BOUND_TICKS + 5);
     let counts = |parts: &[ZonePart]| events(parts.last().unwrap(), Alarmed::Unserved);
     assert_eq!(counts(&parts), [5, 1]);
-    for unread in [Unread::Record, Unread::OwnerReport, Unread::Directory] {
-        parts.extend((0..60).map(|_| unread.round(&mut cell)));
-        assert_eq!(counts(&parts), [5, 1], "{unread:?}: no judged tick");
+    let mut judged = 5;
+    for unread in Unread::ALL {
+        parts.extend((0..SERVED_TICKS + 10).map(|_| unread.round(&mut cell)));
+        judged += unread.read() as u32;
+        assert_eq!(counts(&parts), [judged, 1], "{unread:?}");
+        parts.extend(rounds(&mut cell, &[1], 1));
+        judged += 1;
     }
-    parts.extend(rounds(&mut cell, &[1], 10));
-    assert_eq!(counts(&parts), [15, 1]);
+    assert_eq!(counts(&parts), [judged, 1]);
     assert_eq!(fired_on_parts(UNSERVED, &parts), 1);
 }
 
@@ -328,6 +338,14 @@ fn a_loop_paused_beside_an_unserved_shard_counts_one_fresh_window_for_the_pause(
     fires_first_at(UNSERVED, &parts, back + BOUND_TICKS - ahead);
 }
 
+fn third(cell: &Cell, number: u32) -> Host {
+    let (record, held) = (cell.shard(number), cell.volume(number));
+    let named = |host: Host| host == record.owner || Some(host) == record.standby;
+    let mut hosts = (1..=cell.fixture.hosts).map(host);
+    let third = hosts.find(|&host| !named(host) && held.live(host).is_none());
+    third.unwrap()
+}
+
 fn full(cell: &Cell, number: u32, host: Host) {
     use crate::failover::records::ERA;
     plant_volume(cell, number, |held| {
@@ -347,12 +365,7 @@ impl Fences {
     fn held() -> Self {
         let cell = served_cell(2);
         for number in [1, 2] {
-            let record = cell.shard(number);
-            let third = (1..=6).map(host).find(|&third| {
-                let live = cell.volume(number).live(third).is_some();
-                third != record.owner && Some(third) != record.standby && !live
-            });
-            full(&cell, number, third.unwrap());
+            full(&cell, number, third(&cell, number));
         }
         Self {
             cell,
@@ -403,7 +416,7 @@ fn a_fence_that_ends_on_the_tick_the_second_shard_s_begins_leaves_the_second_hea
     assert_eq!((before, fences.pages()), (1, 2));
     let rose = |at: usize| {
         let [now, last] = [at, at - 1].map(|at| fences.parts[at].events);
-        let fence = slot(Alarmed::Fence);
+        let fence = slot(ALARMS, Alarmed::Fence);
         (
             now.alarms[fence] - last.alarms[fence],
             now.begun[fence] - last.begun[fence],
@@ -413,16 +426,24 @@ fn a_fence_that_ends_on_the_tick_the_second_shard_s_begins_leaves_the_second_hea
     assert_eq!(ticks, [(1, 0), (1, 0), (1, 1)], "one shard on each tick");
 }
 
+const HOUR: usize = 3_600 / 10;
+
 #[test]
-fn one_shard_s_standing_fence_alarm_pages_once() {
+fn one_shard_s_standing_fence_alarm_pages_once_and_again_an_hour_behind_its_survey() {
     let mut fences = Fences::held();
-    fences.run(&[1], 2 * FENCE_TICKS);
-    assert_eq!(fences.pages(), 1);
+    fences.run(&[1], FENCE_TICKS);
+    assert_eq!(fences.pages(), 0);
+    fences.cell.lag_us = S;
+    fences.run(&[1], 1);
+    fences.cell.lag_us = 0;
+    fences.run(&[1], HOUR);
+    assert_eq!(fences.pages(), 1, "the hour's last tick");
+    fences.run(&[1], 1);
+    assert_eq!(fences.pages(), 2, "an hour behind the first survey");
 }
 
 #[test]
 fn a_shard_that_stays_unserved_pages_again_each_hour_and_an_unread_hour_pages_nobody() {
-    const HOUR: usize = 3_600 / 10;
     let mut cell = served_cell(1);
     let mut parts = rounds(&mut cell, &[1], BOUND_TICKS + HOUR + 1);
     let last = BOUND_TICKS + HOUR;
@@ -474,8 +495,74 @@ fn a_foreign_name_on_the_active_volume_is_the_row_s_blocker_where_the_plan_gave_
         assert_eq!(row.blocker, Some(expected), "{:?}", row.state);
         let replacing = matches!(row.state, ShardState::Replacing { .. });
         assert_eq!(replacing, ticks == 2, "{:?}", row.state);
+        let calls = cell.fixture.world.provider.calls;
+        assert_eq!((super::replace::receipt(&cell, 1), calls), (None, 0));
         let foreign = tick.part.blockers[Blocker::ForeignVolume.position()];
         assert_eq!(foreign, u32::from(expected == Blocker::ForeignVolume));
+    }
+}
+
+#[test]
+fn a_foreign_name_takes_the_place_of_a_cause_that_keeps_a_standby_out_and_of_no_other_blocker() {
+    use super::survey::{records, volume_record};
+    use crate::failover::standbys::Closed;
+    use crate::failover::zone_loop::plan::{ShardPlan, Unit};
+    const WHY_NO_STANDBY_ENROLLS: [Blocker; 7] = [
+        Blocker::CensusFull,
+        Blocker::NoEligibleHost,
+        Blocker::AttachClosed,
+        Blocker::Headroom,
+        Blocker::OwnerNotReady,
+        Blocker::Placement,
+        Blocker::PerHostCap,
+    ];
+    const HOLDS_THE_OWNER_OR_ASKS_AN_OPERATOR: [Blocker; 7] = [
+        Blocker::RecordedHolderHold,
+        Blocker::DeviceFailureHold,
+        Blocker::VolumeImpaired,
+        Blocker::CorrelatedHold,
+        Blocker::RetirementRequested,
+        Blocker::ReplacementExhausted,
+        Blocker::RestartHeld,
+    ];
+    const OUTSIDE_BOTH_REASONS: [(Blocker, bool); 8] = [
+        (Blocker::StandbySilent, true),
+        (Blocker::ControlPlaneUnavailable, false),
+        (Blocker::StoreUnavailable, false),
+        (Blocker::LossUnconfirmed, false),
+        (Blocker::SelfSuspect, false),
+        (Blocker::QuorumUnreachable, false),
+        (Blocker::StandbyStalled, false),
+        (Blocker::MoveBound, false),
+    ];
+    let mut rows: Vec<(Option<Blocker>, bool)> = vec![(None, true)];
+    rows.extend(WHY_NO_STANDBY_ENROLLS.map(|blocker| (Some(blocker), true)));
+    rows.extend(HOLDS_THE_OWNER_OR_ASKS_AN_OPERATOR.map(|blocker| (Some(blocker), false)));
+    rows.extend(OUTSIDE_BOTH_REASONS.map(|(blocker, yields)| (Some(blocker), yields)));
+    for blocker in Blocker::ALL {
+        let listed = rows.iter().filter(|(row, _)| *row == Some(blocker));
+        let once = usize::from(blocker != Blocker::ForeignVolume);
+        assert_eq!(listed.count(), once, "{blocker:?}");
+    }
+    let mut records = records(1, crate::storage::store_tests::OWNER, None, volume_record());
+    records.active.shard = Some(shard(9));
+    for (blocker, yields) in rows {
+        let mut plan = ShardPlan {
+            shard: shard(1),
+            state: ShardState::Closed,
+            blocker,
+            target: None,
+            protected: false,
+            closed: Some(Closed::PairCap),
+            unit: Unit::Absent,
+            limit: None,
+        };
+        plan.name_foreign(&records);
+        let expected = match yields {
+            true => (Some(Blocker::ForeignVolume), None),
+            false => (blocker, Some(Closed::PairCap)),
+        };
+        assert_eq!((plan.blocker, plan.closed), expected, "{blocker:?}");
     }
 }
 
@@ -504,11 +591,7 @@ fn a_foreign_name_at_the_pair_cap_takes_the_place_of_the_closed_attach_and_of_it
         let mut cell = served(Cell::with(12, 1, true, config.validate().unwrap()));
         cell.drops = false;
         let record = cell.shard(1);
-        let third = (1..=12).map(host).find(|&third| {
-            let live = cell.volume(1).live(third).is_some();
-            third != record.owner && Some(third) != record.standby && !live
-        });
-        let (third, bounds) = (third.unwrap(), *cell.bounds.bounds());
+        let (third, bounds) = (third(&cell, 1), *cell.bounds.bounds());
         plant_volume(&cell, 1, |held| {
             let attach = held.push(EventKind::Attach, third, ERA).unwrap();
             let pair = Pair {
@@ -569,6 +652,22 @@ fn an_entry_in_phase_serving_that_names_no_serving_state_counts_as_unserved() {
         entry.serving = None;
     });
     fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+}
+
+#[test]
+fn an_entry_in_state_serving_that_a_refusal_or_a_hold_denies_counts_as_unserved() {
+    let denied: [fn(&mut VolumeEntry); 2] = [
+        |entry| entry.refusal = Some(Refusal::ReportTimeout),
+        |entry| entry.hold = Some(Hold::Held),
+    ];
+    for deny in denied {
+        let parts = sealed_with(|entry| {
+            deny(entry);
+            let read = (entry.serving, entry.withheld);
+            assert_eq!(read, (Some(State::Serving), false));
+        });
+        fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+    }
 }
 
 #[test]
@@ -671,7 +770,7 @@ fn a_shard_whose_fence_and_service_pass_their_bounds_on_one_tick_pages_for_each(
     fences.run(&[1], FENCE_TICKS + 20);
     let first = |reason: Alarmed| {
         let mut parts = fences.parts.iter();
-        parts.position(|part| part.events.begun[slot(reason)] == 1)
+        parts.position(|part| part.events.begun[slot(ALARMS, reason)] == 1)
     };
     // A tick builds its part ahead of its steps, so a fence that begins on a tick stands in the next tick's part.
     assert_eq!(first(Alarmed::Unserved), Some(BOUND_TICKS));

@@ -825,7 +825,10 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
     };
     let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
     let acknowledged = cycle.ledger().lines.len() > at.unwrap();
-    covers(&cycle, gone.key, gone.version);
+    // The owner stored the page of an invalidation it acknowledged; the case stores the page of one that it did not.
+    if !acknowledged {
+        covers(&cycle, gone.key, gone.version);
+    }
     let keyed = |key: u64| format!("63656c6c2d6b6579{}{key:016x}", "0".repeat(32));
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);

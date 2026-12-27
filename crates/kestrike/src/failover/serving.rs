@@ -542,7 +542,7 @@ impl Machine {
         }
     }
 
-    /// Enters `Recovering` at the fencing boundary from `PreBoundary`; `fenced` is the gate's value, so no other path reaches `Recovering`. A machine without a token issues the tenure's token for the pair `fenced` names. The crossing records `fenced`'s [`Basis`]: a [`Basis::Report`] machine opens its window on an own-holder Report, and a [`Basis::Record`] crossing drops any held window, which then opens on the first [`Event::Refresh`] of a naming shard-record read.
+    /// Enters `Recovering` at the fencing boundary from `PreBoundary`; `fenced` is the gate's value, so no other path reaches `Recovering`. A machine without a token issues the tenure's token for the pair `fenced` names. The crossing records `fenced`'s [`Basis`]: a [`Basis::Report`] machine opens its window on an own-holder Report, and a [`Basis::Record`] crossing drops any held window, which then opens on the first [`Event::Refresh`] of a naming shard-record read sent after the last close.
     pub(crate) fn cross_boundary(&mut self, fenced: &Fenced) -> Outcome {
         let outcome = match (self.state, self.token) {
             (State::PreBoundary, Some(token)) => {

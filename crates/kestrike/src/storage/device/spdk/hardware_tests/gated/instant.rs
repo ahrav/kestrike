@@ -232,14 +232,11 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
 
 /// `worded` reads what the instant's word names to the writes record's reader, with one read of each of the
 /// two variables.
-///
-/// # Errors
-///
-/// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
-/// the nine names and a crash's three, or one that is not UTF-8.
 pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     let reader = Reader(var);
-    let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
+    let arm = reader.set(ARM)?;
+    let arm = Arm::parse(arm.as_deref())
+        .ok_or_else(|| Reader::refused(ARM, arm.as_deref().unwrap_or(""), Arm::WORDS))?;
     if arm == Arm::Control {
         return Ok(Word::Unset);
     }

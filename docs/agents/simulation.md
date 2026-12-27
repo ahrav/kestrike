@@ -772,7 +772,7 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback` and the two
+`ColdFallback`, `Reaches` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
@@ -1260,7 +1260,7 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 35 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 36 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
@@ -1288,7 +1288,9 @@ below), `unreached` with how far the run came (`measured`) and a reason row,
 variant declared after the named run. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
 writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree.
+fails when register and source disagree or a row stands out of the order
+`sync` writes, and the case `reach_paths` of the tools' test target fails on
+each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1326,7 +1328,16 @@ opens with that value and a colon, no empty `functions`, `kind` or
 fails a reason row that no `unreached` row names: `sync` and `measure` keep
 such a row, so delete it when the guard reports it.
 
-When the guard reports a variant without a row or a row without a variant,
+When `reach_paths` reports a path, the path names a variant that two
+or more enums of one name hold, one of them listed, and the tool's rule
+gives the path to no single one of them, so `sync`, `measure` and `compare`
+exit 2 on it. The tool follows no re-export: write the path from the crate
+root through the module that declares its enum, or through a parent of
+that module that holds no second enum of the name, as
+`crate::net::driver::Refusal::Busy`, or import the enum by such a path.
+
+When the guard reports a variant without a row, a row without a variant or
+a row out of order,
 run the command it prints for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
@@ -1473,3 +1484,10 @@ The tool's own checks run in no lane. After a change under
 cargo test --locked --manifest-path verification/reach/tool/Cargo.toml
 cargo clippy --locked --manifest-path verification/reach/tool/Cargo.toml --all-targets -- -D warnings
 ```
+
+`verification/reach/tool/src/cfg.rs` and
+`verification/reach/tool/src/source.rs` also compile in the test target
+`tools` of `kestrike-tools`, where
+`crates/kestrike-tools/tests/reach_paths.rs` runs them, so a change to
+either runs the workspace's check and clippy commands and
+`cargo test -p kestrike-tools --test tools -- reach_paths::` as well.

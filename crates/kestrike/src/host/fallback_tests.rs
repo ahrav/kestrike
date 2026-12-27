@@ -1942,15 +1942,48 @@ pub(crate) fn limit_volume(several_extents: bool) -> (Shared, Media) {
     (store, media)
 }
 
+/// The tenure checkpoints objects `1..=4` under a 16-byte metadata cap and a body cap of `3 * IO_UNIT` bytes.
+pub(crate) fn capped_volume() -> (Shared, Media) {
+    use crate::host::serve::tests::content;
+    use crate::storage::warm_sim::{CAPS, object_key, shard_store, tenure_a_with};
+    let large = [&object_key(2)[..4], &[0x5a; 5000][..]].concat();
+    CAPS.set(Some((16, 3 * IO_UNIT)));
+    let a = tenure_a_with(4, |n| match n {
+        2 => large.clone(),
+        n => content(n, n),
+    });
+    CAPS.set(None);
+    let units = |entry: &crate::storage::CaptureEntry| {
+        (entry.extents.iter())
+            .map(|bits| crate::storage::ExtentLocator::from_bits(*bits).len_units())
+            .collect::<Vec<_>>()
+    };
+    let held: Vec<_> = a.entries.iter().map(units).collect();
+    let mut sorted = held.clone();
+    sorted.sort();
+    assert_eq!(sorted, [vec![1], vec![1], vec![1], vec![2]], "{held:?}");
+    (shard_store(a.named, false), a.media)
+}
+
+pub(crate) const LIMIT_ROWS: [(Volume, &str); 3] = [
+    (
+        || limit_volume(false),
+        "LoadRefusal::StaleWrite cause=Limit",
+    ),
+    (
+        || limit_volume(true),
+        "LoadRefusal::Unrestorable cause=Limit",
+    ),
+    (capped_volume, "LoadRefusal::Unrestorable cause=Limit"),
+];
+
 #[test]
 fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_cold() {
     let gate = HostGate::qualified();
-    let rows = [
-        (false, "LoadRefusal::StaleWrite cause=Limit"),
-        (true, "LoadRefusal::Unrestorable cause=Limit"),
-    ];
-    for (several_extents, reason) in rows {
-        let (store, media) = limit_volume(several_extents);
+    for (at, (volume, reason)) in LIMIT_ROWS.into_iter().enumerate() {
+        let reason = &format!("row {at}: {reason}")[..];
+        let (store, media) = volume();
+        assert_eq!(shard_now(&store).reach, Reach::Shared, "{reason}");
         let registry = own_holds();
         let before = shard_now(&store);
         let fallen = incarnation((&store, &registry, &media), |brought, _, _, given| {
@@ -1958,7 +1991,8 @@ fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_c
                 panic!("{reason}: the load reached Live");
             };
             let owner = owner(unbrought);
-            assert_eq!(owner.open_reason().to_string(), reason);
+            let opened = owner.open_reason().to_string();
+            assert_eq!(format!("row {at}: {opened}"), reason);
             fall_back(&gate, unbrought, &mut client(&store), given, &mut {
                 crate::failover::report::RecoveryStatus::NO_ATTEMPT
             })

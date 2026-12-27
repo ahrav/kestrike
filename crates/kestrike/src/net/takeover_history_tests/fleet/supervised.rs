@@ -88,10 +88,12 @@ use std::rc::Rc;
 
 use crate::failover::records::Host;
 use crate::failover::report::{Ended, Phase};
-use crate::host::Exit;
 use crate::host::link::{Incarnation, Link, Run, Status};
-use crate::host::supervise::{Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished};
+use crate::host::supervise::{
+    Carry, Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished,
+};
 use crate::host::time_namespace::Source;
+use crate::host::{Exit, Settling};
 
 use super::super::ROUND_US;
 use super::super::cycles::Verdict;
@@ -203,6 +205,7 @@ struct Child {
     /// whose next incarnation the fleet queued ([`Fleet::note_waited`]): the host's next run of the process
     /// takes a start of its own.
     waited: bool,
+    settling: Settling,
 }
 
 /// One volume's link on one host, as the fleet holds its two sides. An incarnation of the volume's process
@@ -218,6 +221,7 @@ pub(super) struct Wire {
     /// The statuses the link side took from the cell ahead of the agent's turn, oldest first. That turn hands
     /// them to the agent ([`Fleet::announced`]).
     taken: RefCell<Vec<Status>>,
+    unsettled: std::cell::Cell<bool>,
 }
 
 impl Wire {
@@ -227,6 +231,10 @@ impl Wire {
         let status = self.link.status.take()?;
         self.taken.borrow_mut().push(status);
         Some(status)
+    }
+
+    pub(super) fn unsettled(&self) -> bool {
+        self.unsettled.get()
     }
 }
 
@@ -367,6 +375,32 @@ impl Fleet<'_> {
         (self.round, run, behind, self.wire(member, at))
     }
 
+    pub(super) fn period(&self, member: usize, at: usize) -> (u64, Run, Settling) {
+        let run = self.run_or_start(member, at);
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors
+            .get(&(member, at))
+            .and_then(|of| of.child.as_ref());
+        let settling = child
+            .filter(|child| child.stamp == run.1)
+            .map(|child| child.settling);
+        (
+            self.round,
+            run,
+            settling.expect("the period's run is its supervisor's child"),
+        )
+    }
+
+    pub(super) fn keep_settling(&self, member: usize, at: usize, run: Run, settling: Settling) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors
+            .get_mut(&(member, at))
+            .and_then(|of| of.child.as_mut());
+        if let Some(child) = child.filter(|child| child.stamp == run.1) {
+            child.settling = settling;
+        }
+    }
+
     /// The link of cell `at`'s volume on `member`'s host, which its supervisor holds ([`Wire`]).
     pub(super) fn wire(&self, member: usize, at: usize) -> Rc<Wire> {
         let mut supervisors = self.supervisors.borrow_mut();
@@ -402,7 +436,7 @@ impl Fleet<'_> {
             .entry((member, at))
             .or_insert_with(Supervisor::idle);
         let now_us = of.read(self.round);
-        let (incarnation, behind) = match of.deferred {
+        let (incarnation, behind, unsettled) = match of.deferred {
             Some(open) => {
                 let kept = of.core.step(Event::Tick { now_us });
                 assert_eq!(
@@ -410,15 +444,24 @@ impl Fleet<'_> {
                     "the core answered a tick inside the hand-over of {open:?}"
                 );
                 let next = Incarnation::next(of.core.last(), now_us);
-                (next.expect("a reading above zero"), of.core.ended())
+                let unsettled = of.core.carry() != Carry::Settled;
+                (
+                    next.expect("a reading above zero"),
+                    of.core.ended(),
+                    unsettled,
+                )
             }
             None => match of.core.step(Event::Tick { now_us }) {
-                Some(Output::Start { incarnation, ended }) => {
+                Some(Output::Start {
+                    incarnation,
+                    ended,
+                    unsettled,
+                }) => {
                     if announces || !of.handed {
                         let _ = of.wire.link.status.take();
                         of.handed = false;
                     }
-                    (incarnation, ended)
+                    (incarnation, ended, unsettled)
                 }
                 output => panic!(
                     "the core of member {member}'s supervisor for cell {at} answered {output:?} to a start's \
@@ -441,7 +484,9 @@ impl Fleet<'_> {
             behind,
             exit: None,
             waited: false,
+            settling: Settling::new(unsettled),
         });
+        of.wire.unsettled.set(unsettled);
         drop(supervisors);
         // The log keeps what the core gave, and each status of the child the stamp: the oracle holds the two
         // against each other.

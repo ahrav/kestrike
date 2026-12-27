@@ -426,8 +426,8 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
         Retention::of(&report),
         Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 41,
-            omitted: 11,
+            installed: Some(41),
+            omitted: Some(11),
             expired: Some(14),
             held_units: 7,
             failed_units: 1,
@@ -461,7 +461,7 @@ fn the_retention_account_reads_the_omitted_and_the_expired_entries_apart_and_exp
         let account = Retention::of(&report);
         assert_eq!(
             (account.omitted, account.expired),
-            (omitted, Some(sealed)),
+            (Some(omitted), Some(u64::from(sealed))),
             "{omitted} and {expired}"
         );
     }

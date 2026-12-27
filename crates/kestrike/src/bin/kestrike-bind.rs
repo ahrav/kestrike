@@ -990,18 +990,28 @@ fn bind_slip(
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
+            let unlicensed = match arguments.earlier_boot {
+                true => {
+                    "; where that is the directory given, no record licenses a bind with \
+                     --earlier-boot, as where the directory was never bound, a release removed \
+                     its record or a reboot emptied it, and the bind is made without the option"
+                }
+                false => "",
+            };
             match (release, others_given) {
                 (true, false) => Slip::of(
                     format!("the state directory {dir} holds no record named mappings"),
-                    "give --state-dir the directory the bind was made with",
+                    format!("give --state-dir the directory the bind was made with{unlicensed}"),
                 ),
                 (true, true) => Slip::of(
                     format!(
                         "the state directory {dir} holds no record named mappings, or an \
                          --other-state-dir names no directory: {others}"
                     ),
-                    "give --state-dir the directory the bind was made with, and each \
-                     --other-state-dir another owner's state directory",
+                    format!(
+                        "give --state-dir the directory the bind was made with, and each \
+                         --other-state-dir another owner's state directory{unlicensed}"
+                    ),
                 ),
                 (false, true) => Slip::of(
                     format!("an --other-state-dir names no directory: {others}"),
@@ -2067,7 +2077,7 @@ fn located<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kestrike::bind::{DeviceState, Mappings};
+    use kestrike::bind::{DeviceState, LockOwnerRefusal, Mappings};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
 
@@ -2600,7 +2610,16 @@ mod tests {
             &bind_lines(&absent(), &bind_request(&["--earlier-boot"]), None),
             first,
             &["the state directory /run/kb holds no record named mappings"],
-            &["give --state-dir the directory the bind was made with"],
+            &[
+                "give --state-dir the directory the bind was made with; where that is the \
+                 directory given, no record licenses a bind with --earlier-boot",
+                "a reboot emptied it, and the bind is made without the option",
+            ],
+        );
+        let released = bind_lines(&absent(), &release_request(&[]), None);
+        assert!(
+            released[2].ends_with("give --state-dir the directory the bind was made with"),
+            "a release's remedy names no bind: {released:#?}"
         );
         assert_eq!(bind_lines(&absent(), &bind_request(&[]), None), [first]);
     }
@@ -5147,7 +5166,7 @@ mod tests {
         };
         let state_line =
             "DeviceState { bdf: \"0000:00:1f.0\", driver: None, driver_override: None }";
-        let alone: [(BindError, String); 27] = [
+        let alone: [(BindError, String); 28] = [
             (
                 BindError::OtherOwner {
                     bdf: "0000:00:1f.0".into(),
@@ -5238,6 +5257,18 @@ mod tests {
             (
                 BindError::Lock(io::ErrorKind::PermissionDenied.into()),
                 "kestrike-bind: Lock(Kind(PermissionDenied))".into(),
+            ),
+            // The refusal of a lock file's owner, as `docs/runbooks/failover/RB-bind-volume.md` quotes its line: the
+            // refusal's name, the file's user and the directory's, two IDs that differ.
+            (
+                BindError::Lock(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    LockOwnerRefusal {
+                        owner: 1001,
+                        directory: 1002,
+                    },
+                )),
+                "kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: 1001, directory: 1002 } })".into(),
             ),
             (
                 BindError::RecordChanged {
@@ -6055,6 +6086,11 @@ mod tests {
                 };
                 reported(Err(error), [""; 0], vec![], &eni_request(), None, &classes)
             }
+            Ok("a bind with --earlier-boot over a record of this boot") => {
+                let error = BindError::EarlierRecord(EarlierRecord::ThisBoot);
+                let (word, unread) = (bind_request(&["--earlier-boot"]), EniClasses::default());
+                reported(Err(error), [""; 0], vec![], &word, None, &unread)
+            }
             other => panic!("premise: a scenario of this case: {other:?}"),
         };
         std::process::exit(i32::from(status))
@@ -6092,6 +6128,24 @@ mod tests {
         );
         assert!(
             lines[4].starts_with("kestrike-bind: remedy: ") && printed.ends_with("in place\n"),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn a_refused_bind_with_earlier_boot_exits_1_with_no_line_on_standard_output() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            refused_in_the_child();
+        }
+        let id = "tests::a_refused_bind_with_earlier_boot_exits_1_with_no_line_on_standard_output";
+        let scenario = "a bind with --earlier-boot over a record of this boot";
+        let (status, stdout, printed) = refused(id, scenario);
+        assert_eq!(status, Some(1), "{printed}");
+        for line in ["cleared the record", "bound "] {
+            assert!(!stdout.contains(line), "{stdout}");
+        }
+        assert!(
+            printed.starts_with("kestrike-bind: EarlierRecord(ThisBoot)\n"),
             "{printed}"
         );
     }

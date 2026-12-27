@@ -152,7 +152,7 @@ fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut possible = PossiblyNamed::new((c.shard, session), layout(), read.value().checkpoint);
     let own = crate::failover::retire::Target::of(read.value());
     let written = match end {
-        None => certify(&mut client, &mut possible, (&read, own), (session, END)),
+        None => certify(&mut client, &mut possible, (&read, own), END),
         Some(end) => {
             let suffix = *(read.value().ancestry.as_slice().last()).expect("premise: C's suffix");
             let longer = crate::failover::records::Suffix { end, ..suffix };
@@ -320,6 +320,9 @@ impl Arm {
             _ => (Source::Named, State::Whole),
         };
         world.designate_fresh();
+        let owned: Vec<(u32, Vec<u8>)> = (0..BLOCKS)
+            .map(|lsn| (block_unit(lsn), world.unit(block_unit(lsn))))
+            .collect();
         let taken = tenure(world, d_host());
         serve_reading(world, (taken, source), (END, state), |world, d, outcome| {
             let held = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
@@ -331,6 +334,11 @@ impl Arm {
             assert_eq!(outcome, ended, "premise, {self:?}: D's load");
             if self.behind == Behind::Held {
                 return None;
+            }
+            if self.behind == Behind::Cold {
+                for (unit, bytes) in &owned {
+                    world.land(*unit, bytes);
+                }
             }
             d.read_all(world);
             if self.behind == Behind::NoSuffix {

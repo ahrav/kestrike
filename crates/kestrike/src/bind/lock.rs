@@ -169,7 +169,9 @@
 //!   interface unmoved.
 //!   Each `ip` that
 //!   writes a replay's routes is started holding the lock's open file
-//!   (`Kernel::run_holding`) and keeps it to its exit. So the lock stands
+//!   (`Kernel::run_holding`; an implementation of `Kernel` that does not
+//!   override that method is refused there and starts no `ip`) and keeps
+//!   it to its exit. So the lock stands
 //!   until the replay has returned and every such `ip` has exited, also
 //!   where the replay's process ended first or its tool runner gave the
 //!   `ip` up unreaped: no other replay makes its route read, and no bind
@@ -1181,6 +1183,7 @@ impl OverflowUserCause {
     }
 }
 
+/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. A failed overflow UID read preserves the underlying `io::ErrorKind`. Malformed overflow UID data yields `InvalidData`. A lock owner check yields `PermissionDenied` when the expected owner equals the overflow UID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -1188,6 +1191,7 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
+    /// `of` returns the refusal carried by `error`, or `None` for other errors. `prepare_state_dir` preserves the refusal by propagating the `Trusted::read` error unchanged.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())

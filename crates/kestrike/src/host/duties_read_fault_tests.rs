@@ -10,7 +10,7 @@ use super::capture_tests::{CaptureDuties, owe_each_slot, policy_every, published
 use super::step_tests::power_cut_tests::{copied_media, copied_store};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
-use super::{Duties, Linked};
+use super::{Duties, Linked, Open};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
 use crate::failover::report::alarm_tests::entry_rows;
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
@@ -62,6 +62,7 @@ fn class_of(unit: u64) -> Class {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bad {
     Failed,
+    Unreadable,
     Short,
     Lying,
     Other(u64),
@@ -71,6 +72,7 @@ impl Bad {
     fn fault(self) -> Fault {
         match self {
             Self::Failed => Fault::Status(DeviceStatus::Kernel(-5)),
+            Self::Unreadable => Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1))),
             Self::Short => Fault::Short { units: 0 },
             Self::Lying => Fault::CorruptSuccess,
             Self::Other(unit) => Fault::MisdirectedRead {
@@ -222,6 +224,15 @@ enum One {
     Remove,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gets {
+    Plain,
+    Settled,
+    Cut(Option<u8>),
+    Refill(u8),
+    Owed(u64),
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Plan {
     period_us: u64,
@@ -229,6 +240,9 @@ struct Plan {
     keys: u8,
     fill_to: u8,
     one: Option<One>,
+    periodic: bool,
+    step: u64,
+    gets: Gets,
 }
 
 impl Plan {
@@ -239,6 +253,9 @@ impl Plan {
             keys: *KEYS.end(),
             fill_to: 0,
             one: None,
+            periodic: true,
+            step: 8,
+            gets: Gets::Plain,
         }
     }
 }
@@ -256,6 +273,9 @@ struct Ran {
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
     last: Option<u8>,
+    early: Vec<(u8, Got)>,
+    cut: Option<(bool, Option<bool>)>,
+    refill: Option<(Result<(), String>, bool)>,
     placed: Vec<(u8, u64)>,
 }
 
@@ -304,9 +324,10 @@ fn duties_of<'w>(
             flush_ns: 1,
             ..wide().limits
         },
+        step: plan.step,
         ..wide()
     };
-    let duties = Duties::new(
+    let mut duties = Duties::new(
         (
             &HostGate::qualified(),
             crate::failover::reconcile::StandbyGate::qualified(),
@@ -319,6 +340,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
+    duties.period_only = plan.periodic;
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -449,7 +471,9 @@ impl<'w> Mutations<'w> {
 
 type Asked = Option<(u8, RequestId, Vec<u8>)>;
 
-fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+type Got = Result<Option<Vec<u8>>, String>;
+
+fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Got {
     match outcome {
         Fetched::Complete => Ok(Some(std::mem::take(bytes))),
         Fetched::Missing if bytes.is_empty() => Ok(None),
@@ -466,17 +490,39 @@ fn live<'w>(
 ) -> Ran {
     let mut duties = duties_of(&stage, plan, identity, link);
     let storage = stage.storage;
+    let store = stage.store.clone();
     let keys: Vec<u8> = (1..=plan.keys).collect();
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
+    let waits = Cell::new(matches!(plan.gets, Gets::Settled | Gets::Owed(_)));
+    let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
+    let cut = Cell::new(None);
+    let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
-            if !checks_done.get() {
+            if waits.get() || asked.is_some() {
+                if waits.get() && active && asked.is_none() {
+                    let turn = early.len() % keys.len();
+                    let n = match turn % 2 {
+                        0 => keys[turn / 2],
+                        _ => keys[keys.len() - 1 - turn / 2],
+                    };
+                    asked = Some((n, rounds.get(n), Vec::new()));
+                }
+                if let Some((n, id, bytes)) = asked.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    if waits.get() {
+                        early.push((*n, got(outcome, bytes)));
+                    }
+                    asked = None;
+                }
+            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_) | Gets::Refill(_)) {
                 if active && pending.is_none() && served.len() + odd.len() < keys.len() {
                     let n = keys[served.len() + odd.len()];
                     pending = Some((n, rounds.get(n), Vec::new()));
@@ -508,6 +554,71 @@ fn live<'w>(
             warm.get_or_insert_with(|| owner.recovery_report());
             let log = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
             log_end = log.as_ref().ok().map(|log| (log.0, log.1));
+            if matches!(plan.gets, Gets::Settled | Gets::Owed(_)) {
+                waits.set(owner.replacing());
+            }
+            if let Gets::Owed(turns) = plan.gets
+                && owner.replacing()
+            {
+                owed += 1;
+                ended.set(owed > turns);
+            }
+            let live = owner.readiness() == crate::storage::Readiness::Live;
+            if let Gets::Refill(n) = plan.gets
+                && !ended.get()
+                && live
+                && duties.open == Open::Opened
+            {
+                let key = object_key(n);
+                match refill {
+                    None => {
+                        let reserved = match refilling {
+                            Some(_) => Ok(()),
+                            None => crate::storage::owner_fixture::reserve(storage, &key, 4, 40)
+                                .map(|fill| refilling = Some((fill, 0))),
+                        };
+                        let filled = match reserved {
+                            Ok(()) => fill(owner, storage, &mut refilling, (n, &body(n, u64::MAX)))
+                                .map(|published| {
+                                    published.map_err(|refusal| format!("{refusal:?}"))
+                                }),
+                            Err(refusal) => Some(Err(format!("{refusal:?}"))),
+                        };
+                        ended.set(filled.as_ref().is_some_and(Result::is_err));
+                        refill = filled.map(|filled| (filled, false));
+                    }
+                    Some((Ok(()), false)) => {
+                        let mut budget = WorkBudget::new(1 << 20);
+                        let removal = owner.invalidate(&key, 4, &mut budget);
+                        let removed = removal.is_ok_and(|removal| removal.removed.is_some());
+                        ended.set(!removed);
+                        refill = Some((Ok(()), removed));
+                    }
+                    Some(_) => {
+                        ended.set(matches!(log, Ok((head, durable, true)) if head == durable))
+                    }
+                }
+            }
+            if let Gets::Cut(invalidated) = plan.gets
+                && cut.get().is_none()
+                && owner.readiness() == crate::storage::Readiness::Live
+            {
+                let acknowledged = invalidated.map(|n| {
+                    let interval = crate::storage::page_coverage::Interval::new(
+                        crate::storage::CacheVersion(0),
+                        crate::storage::CacheVersion(5),
+                    )
+                    .expect("an ordered interval");
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let held = owner.invalidate_interval(&object_key(n), interval, 4, &mut budget);
+                    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+                    let mut acknowledged = Vec::new();
+                    let written = owner.cover_pending(&mut client, &mut acknowledged, now);
+                    held.is_ok() && written.is_ok() && acknowledged.len() == 1
+                });
+                cut.set(Some((owner.replacing(), acknowledged)));
+                ended.set(true);
+            }
             if !checks_done.get() || ended.get() || exit.is_some() {
                 return exit;
             }
@@ -535,8 +646,9 @@ fn live<'w>(
             exit
         },
     );
+    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled);
     assert!(
-        checks_done.get(),
+        checks_done.get() || !sweeps,
         "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",
         ending.exit,
         served.len() + odd.len(),
@@ -555,6 +667,9 @@ fn live<'w>(
         warm,
         log: log_end,
         last: mutations.last,
+        early,
+        cut: cut.get(),
+        refill,
         placed: mutations.placed,
     }
 }
@@ -1073,47 +1188,67 @@ fn refusal_of(inc: &Inc) -> &RecoveryReport {
     inc.end().warm.as_ref().expect("the held load's report")
 }
 
+const BY_NEED: Plan = Plan {
+    periodic: false,
+    step: 16,
+    ..BUILD
+};
+
+const NEED_SEEDS: [u64; 3] = [1, 5, 6];
+
+fn failed_once_holds(base: &Base, seed: u64) {
+    let loaded: Vec<u64> = (base.slot.iter().copied())
+        .chain(base.certified.iter().copied())
+        .chain(base.later.iter().copied())
+        .chain([base.last, base.unwritten])
+        .collect();
+    assert!(
+        loaded.iter().all(|unit| base.reads.contains(unit)),
+        "{loaded:?}"
+    );
+    for (unit, bad) in
+        (loaded.iter()).flat_map(|unit| [Bad::Failed, Bad::Short].map(|bad| (*unit, bad)))
+    {
+        let what = format!("seed {seed} unit {unit} {bad:?}");
+        let mut world = base.world.fork();
+        let incs = recover(&mut world, (unit, Form::Once(bad)), [2, 0]);
+        assert_eq!(incs.len(), 2, "{what}");
+        held_and_nothing_written(&incs[0], &what);
+        assert_eq!(
+            (incs[0].applied, issues(&incs[0], unit)),
+            (1, 1),
+            "{what}: the failed read is not issued again"
+        );
+        let slot = class_of(unit) == Class::Unit;
+        let warm = refusal_of(&incs[0]).warm;
+        assert_eq!(
+            (warm.unread_units, warm.suffix_missed),
+            if slot { (1, 0) } else { (0, 1) },
+            "{what}"
+        );
+        assert_eq!(
+            (warm.disputed_units, warm.disputed_blocks),
+            (0, 0),
+            "{what}"
+        );
+        base.located(&incs[0], unit, false, &what);
+        serves_warm(&incs[1], base, &what);
+    }
+}
+
+#[test]
+fn a_read_that_fails_once_behind_a_tenure_of_steps_by_need_holds_the_start_and_the_next_start_opens_warm()
+ {
+    for seed in NEED_SEEDS {
+        failed_once_holds(&built(seed, BY_NEED), seed);
+    }
+}
+
 #[test]
 fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_opens_warm() {
     for seed in SEEDS {
         let base = base(seed);
-        let loaded: Vec<u64> = (base.slot.iter().copied())
-            .chain(base.certified.iter().copied())
-            .chain(base.later.iter().copied())
-            .chain([base.last, base.unwritten])
-            .collect();
-        assert!(
-            loaded.iter().all(|unit| base.reads.contains(unit)),
-            "{loaded:?}"
-        );
-        for (unit, bad) in
-            (loaded.iter()).flat_map(|unit| [Bad::Failed, Bad::Short].map(|bad| (*unit, bad)))
-        {
-            let what = format!("seed {seed} unit {unit} {bad:?}");
-            let mut world = base.world.fork();
-            let incs = recover(&mut world, (unit, Form::Once(bad)), [2, 0]);
-            assert_eq!(incs.len(), 2, "{what}");
-            held_and_nothing_written(&incs[0], &what);
-            assert_eq!(
-                (incs[0].applied, issues(&incs[0], unit)),
-                (1, 1),
-                "{what}: the failed read is not issued again"
-            );
-            let slot = class_of(unit) == Class::Unit;
-            let warm = refusal_of(&incs[0]).warm;
-            assert_eq!(
-                (warm.unread_units, warm.suffix_missed),
-                if slot { (1, 0) } else { (0, 1) },
-                "{what}"
-            );
-            assert_eq!(
-                (warm.disputed_units, warm.disputed_blocks),
-                (0, 0),
-                "{what}"
-            );
-            base.located(&incs[0], unit, false, &what);
-            serves_warm(&incs[1], &base, &what);
-        }
+        failed_once_holds(&base, seed);
         for (unit, what) in [
             (base.slot[1], "a slot unit"),
             (base.certified[0], "a block"),

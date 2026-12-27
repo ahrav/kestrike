@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-power-cuts-check-the-restart-s-served-set-look-ahead-of-a-first-format",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-power-cuts-check-the-restart-s-served-set states two other counts for seed 1 on Attached reach under the atomic verdict, and no other clause of the record changed. The cuts ahead of the first named checkpoint read 47 where they read 46, and the cuts behind it whose restart answers a GET with bytes read 45 where they read 48. The counts on Instance reach under the sealed verdict stand, as does the identity of its line. One change of the product moved them: a first format reads the ten signature places of the device ahead of its first write, so the cold sweep on Attached reach passes through more rounds ahead of its first named checkpoint.",
+  "property_action": {
+    "action": "none",
+    "reason": "The counts follow from a change of the product whose rule stands in records of its own, and the rule text, the judgment and the test list of this record are as they were. The record's two sweep cases, host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger and a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger, assert the counts and the identity of each line, and one run of both over the joined change gave the counts above. No cut is marked, and each planted defect fails the judgment of its sweep. The sweeps run over the simulated disk and the store double, and no device was used."
+  }
+}

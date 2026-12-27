@@ -162,6 +162,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod purge_above;
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -2778,6 +2779,7 @@ struct Serving<'w> {
     /// of the device ([`Serving::rebased`]).
     fell: bool,
     readings: Option<crate::storage::portable::scripted::ClockScript>,
+    renewal: Option<crate::host::Renewal<'static>>,
 }
 
 impl<'w> Serving<'w> {
@@ -2846,9 +2848,10 @@ impl<'w> Serving<'w> {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
+                let records = self.renewal.as_mut();
+                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
                 if risen != crate::host::serve::Rising::Initializing {
-                    (self.rising, self.risen) = (None, Some(risen));
+                    (self.rising, self.risen, self.renewal) = (None, Some(risen), None);
                 }
             }
             None => self.owner.poll(self.time()),
@@ -3937,6 +3940,7 @@ impl<'w> Serving<'w> {
             accepted,
             fell: false,
             readings: None,
+            renewal: None,
         }
     }
 }
@@ -7492,8 +7496,8 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     use crate::storage::warm_sim::{block_unit, region};
     let empty = Retention {
         first_damage: None,
-        installed: 0,
-        omitted: 0,
+        installed: Some(0),
+        omitted: Some(0),
         expired: Some(0),
         held_units: 0,
         failed_units: 0,
@@ -7515,7 +7519,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     };
     let mut world = World::new(4, false);
     let committed = Retention {
-        installed: 4,
+        installed: Some(4),
         held_units: 4,
         ..empty
     };
@@ -7537,7 +7541,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     world.corrupt(row);
     let damaged = Retention {
         first_damage: Some(Damage::Header),
-        installed: kept,
+        installed: Some(kept),
         held_units: kept,
         failed_units: 1,
         ..empty

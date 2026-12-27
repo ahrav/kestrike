@@ -1196,7 +1196,7 @@ fn a_device_call_under_a_record_that_names_the_taker_fails_the_periods_assertion
 
 /// A period whose witness lapsed and whose role read ends the process clears the process's `Standby` status, as a
 /// period with a fresh witness does: s5's record is rewritten to name H1, its waiting standby, owner, and a witness
-/// that lapsed reaches H1's period. The period ends `Rerun(RoleChanged)` at its role read: the fleet counts the
+/// that lapsed reaches H1's period. The period ends at its role read: the fleet counts the
 /// lapse and no attempt, queues the next incarnation, and H1's `Standby` status is gone before the next host turn
 /// could publish it.
 #[test]
@@ -1330,11 +1330,13 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
         cell.placement.shard,
         standby
     ));
+    let mut plane = fleet.takeover_plane(0, member);
+    let (round, run, mut settling) = fleet.period(member, 0);
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
-        ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
+        ((round, run, &mut settling), &fleet.store),
         &grounds,
-        (&mut client, &local),
+        (&mut client, &mut plane, &local),
         (Some((witness, 0)), false, Some(&acked)),
         persist,
     );
@@ -5477,7 +5479,7 @@ fn a_witness_held_by_a_paused_host_s_period_waits_for_the_host_s_resume() {
 /// The held witness's period is one period until it ends: while it waits for the outcome of a GET in flight to its
 /// shard, its process runs no period of its wait beside it. s5's standby H1 holds a witness whose hold is over, a
 /// GET to s5 is in flight, and s5's record names H1 owner at the next attempt, so any period of H1's process ends
-/// `Rerun(RoleChanged)` at its role read. The host loop starts the held period at a round in which the standby
+/// at its role read. The host loop starts the held period at a round in which the standby
 /// waits run, and the period waits there for the GET. The process ends once, at the held period's role read: the
 /// one attempt logged is that period's, and s5 lists no exit of a wait with no witness.
 #[test]
@@ -5524,7 +5526,7 @@ fn a_held_witness_s_period_that_waits_for_a_get_runs_no_period_of_its_process_s_
         let attempts: Vec<(u64, Option<&str>)> = (fleet.log.takeovers.iter())
             .map(|attempt| (attempt.host, attempt.refused.as_deref()))
             .collect();
-        assert_eq!(attempts, [(host.get(), Some("Rerun(RoleChanged)"))]);
+        assert_eq!(attempts, [(host.get(), Some("Rerun(RoleUnsettled)"))]);
         let ended = fleet.host_start + fleet.log.takeovers[0].round;
         assert!(ended > sent, "the held period waited for the GET's outcome");
         assert_eq!(
@@ -5970,6 +5972,16 @@ fn a_hold_is_built_from_no_waiting_role() {
     let _ = super::volumes::Held::of_role(crate::host::Role::Unnamed, None);
 }
 
+/// Both scripts use `s3_fresh_held_by_h1` to trigger the rerun and the zone loop crash in the same round.
+fn loop_crash_at_h1_s_hold() -> Episode {
+    Episode {
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: Vec::new(),
+        action: Action::ReconcilerCrash(0),
+        heal: None,
+    }
+}
+
 #[test]
 fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_cold() {
     let mut script = Scenario::LostAlone.episodes(false);
@@ -5985,7 +5997,9 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     assert_eq!(replacement_held(&report, H1, 4), []);
     assert!(
         slot_held(&report, H1),
@@ -6564,7 +6578,9 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H1's held entry for s3: {held:?}")
@@ -10352,7 +10368,7 @@ fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
 /// standby, H3, on that layout end at the two rerun exits. The first reads the record's bumped version and then, under
 /// a stale read, the version before it: the regression withdraws the wait's store client and the period ends
 /// `Rerun(Records)`. The second reads a record that names H3 owner while H0 holds the shard and ends
-/// `Rerun(RoleChanged)`. The passing report with either wait's listing fails by the rule at the listed period. s0's
+/// at that read. Adding either wait's listing makes the passing report fail at the listed period. s0's
 /// history in that report holds H3's takeover, a version naming H3 owner directly after one naming H0, which scripts
 /// nothing with no handoff of s0 to H3.
 #[test]
@@ -10409,7 +10425,7 @@ fn a_wait_that_ends_at_a_rerun_exit_no_handoff_scripts_fails_the_credit_by_name(
     let taken =
         (versions.windows(2)).any(|pair| pair[0].owner.get() == H0 && pair[1].owner.get() == H3);
     assert!(taken, "H3's takeover of s0 from H0: {versions:?}");
-    for (listed, rerun) in [(regressed, Rerun::Records), (renamed, Rerun::RoleChanged)] {
+    for (listed, rerun) in [(regressed, Rerun::Records), (renamed, Rerun::RoleUnsettled)] {
         let ended = WaitExit {
             round: 0,
             host: H3,
@@ -12368,7 +12384,7 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
         let changed = super::owners::WaitExit {
             round: fleet.round - fleet.host_start,
             host: host.get(),
-            exit: crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged),
+            exit: crate::host::Exit::Rerun(crate::host::Rerun::RoleUnsettled),
         };
         assert_eq!(fleet.cells[at].wait_exits, [changed]);
         assert_eq!(fleet.cells[at].waiting, None, "queued {queued}");
@@ -12893,7 +12909,7 @@ fn a_standby_period_that_ends_at_a_changed_role_runs_its_next_incarnation() {
         let attempts: Vec<_> = (report.hosts.takeovers.iter())
             .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
             .collect();
-        assert_eq!(attempts, [(6, H1, Some("Rerun(RoleChanged)"))]);
+        assert_eq!(attempts, [(6, H1, Some("Rerun(RoleUnsettled)"))]);
         assert_eq!(report.hosts.refused_reruns, 1, "{}", report.summary());
         // H4's boot tenure left through its own `Deposed` exit.
         let exits: Vec<_> = (report.duties.exits.iter())
@@ -12925,9 +12941,6 @@ fn a_standby_period_that_ends_at_a_changed_role_runs_its_next_incarnation() {
 }
 
 /// A standby process that ends publishes no `Standby` status after its exit. s5's standby H1 waits and publishes.
-/// s5's record is then rewritten to name H1 owner at the next attempt, and a witness for s5 reaches H1's queue: the
-/// witness-bearing period's role read finds the restart role and the period ends `Rerun(RoleChanged)`. The status
-/// ends with the process, before the host loop runs its next incarnation.
 #[test]
 fn a_standby_period_with_a_witness_that_ends_the_process_ends_the_standby_status() {
     let (at, member) = (5, 1);
@@ -12959,7 +12972,7 @@ fn a_standby_period_with_a_witness_that_ends_the_process_ends_the_standby_status
         };
         fleet.take_over(live, slots, member, (before.active, witness, 0))?;
         let refused = (fleet.log.takeovers.last()).and_then(|attempt| attempt.refused.clone());
-        assert_eq!(refused.as_deref(), Some("Rerun(RoleChanged)"));
+        assert_eq!(refused.as_deref(), Some("Rerun(RoleUnsettled)"));
         assert!(fleet.refused.contains_key(&(at, member)));
         assert_eq!(fleet.cells[at].waiting, None);
         fleet.run_hosts(live, slots)
@@ -14055,7 +14068,7 @@ fn a_crash_behind_a_refused_takeover_that_committed_counts_the_shard_and_the_ret
 
 /// A takeover period that reads its host owner makes that host the shard's holder. s5's record comes to name H1,
 /// its standby, owner while H4's boot tenure serves and every host's record view still names H1 standby. H1's
-/// period for a witness reads the restart role and ends `Rerun(RoleChanged)` ahead of any takeover, and its next
+/// period for a witness reads the restart role and ends there ahead of any takeover, and its next
 /// incarnation is queued: H4's tenure moves to the deposed slots and H1 is the holder. H1 then crashes before the
 /// host loop runs that incarnation. The crash drops the queued entry and counts s5 among the shards H1 held, so
 /// H1's return queues s5's restart, and the run ends with H1 serving s5.
@@ -14092,7 +14105,7 @@ fn a_takeover_period_that_reads_its_host_owner_makes_its_host_the_holder_and_its
         fleet.take_over(live, slots, member, (before.active, witness, 0))?;
         let attempt = fleet.log.takeovers.last().expect("the period's attempt");
         let ended = attempt.refused.as_deref();
-        assert_eq!(ended, Some("Rerun(RoleChanged)"), "the period's exit");
+        assert_eq!(ended, Some("Rerun(RoleUnsettled)"), "the period's exit");
         let queued: Vec<_> = fleet.refused.keys().copied().collect();
         assert_eq!(queued, [(at, member)]);
         let cell = &fleet.cells[at];
@@ -15423,7 +15436,9 @@ fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_chil
         },
     ] = log[..]
     else {
-        panic!("one end and one start behind the period that ended `Rerun(RoleChanged)`: {log:?}");
+        panic!(
+            "one end and one start behind the period that ended `Rerun(RoleUnsettled)`: {log:?}"
+        );
     };
     assert_eq!(read, end(first), "the period's exit is its child's one end");
     assert!(next > first, "{next:?} follows {first:?}");
@@ -15626,12 +15641,16 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
                 store.schedule(Arm::Reorder);
             }
         });
+        let settles: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || effects.borrow_mut().before = Some((volume, marks))
+        });
         let ends: Box<dyn FnOnce()> = Box::new({
             let effects = effects.clone();
             move || {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Timeout { commit: false });
-                effects.borrow_mut().before = Some((volume, marks));
+                effects.borrow_mut().before = Some((volume, settles));
             }
         });
         effects.borrow_mut().before = Some((volume, ends));
@@ -19167,7 +19186,7 @@ enum Cut {
 /// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
 /// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
 /// shards: with those histories the checkpoint rule fails the report ahead of the witnesses. An impairment
-/// scenario's cut removes the stalled shard's row, and the stall rule (`hosts::MOVED_TWICE`) fails the report
+/// scenario's cut removes the stalled shard's row, so the missing-row rule (`hosts::UNROWED`) fails the report
 /// before and after the settled rows are cut.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {

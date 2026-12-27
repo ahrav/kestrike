@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
-use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
+use super::super::{Case, DISPATCH, InputTexts, Refusal, names_tests, recorded_tests};
 use super::super::{CaseFields, Command, forms};
 use super::FAMILY;
 use crate::json::{self, Value};
@@ -186,6 +186,7 @@ pub(in crate::quint_check) fn holds_recording(
     .unwrap();
     let mut listed = DISPATCH.cases(&source).unwrap();
     listed.retain(|case| case.fields().family == direct[0].fields().family);
+    listed.retain(|case| !names_tests::added(&case.fields().name));
     let through = |rows: &[Value]| {
         compare(
             &listed,

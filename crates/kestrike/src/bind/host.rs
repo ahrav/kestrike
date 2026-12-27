@@ -94,12 +94,21 @@ pub trait Kernel {
     /// descriptor closes first. The route commands of a replay run through
     /// this method with the file of the host's route-step lock, so no other
     /// replay of the host makes its route read while one of them still
-    /// writes. An implementation that starts no process runs the program as
-    /// `run` does.
+    /// writes.
+    ///
+    /// An implementation says in a body of its own what its run does with
+    /// `held`. One that starts a process starts the program holding `held`,
+    /// as [`SysfsKernel`] does. One that starts its programs through
+    /// another kernel hands the call to that kernel's `run_holding`, with
+    /// `held`. One that starts no process calls its own `run`. The provided
+    /// body is what an implementation that says nothing gets: it starts no
+    /// program and refuses the call, so an implementation that says nothing
+    /// starts no program without `held`.
     ///
     /// # Errors
     ///
-    /// As [`run`](Self::run).
+    /// As [`run`](Self::run); from the provided body `Unsupported`, in a
+    /// line that names this method.
     fn run_holding(
         &self,
         program: &str,
@@ -107,8 +116,11 @@ pub trait Kernel {
         input: &str,
         held: BorrowedFd<'_>,
     ) -> io::Result<String> {
-        let _ = held;
-        self.run(program, args, input)
+        let _ = (program, args, input, held);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Kernel::run_holding: this implementation does not say how a started program holds the file",
+        ))
     }
 
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
@@ -911,6 +923,42 @@ impl Host {
             read(&self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
             read(&self.proc.join("sys/kernel/random/boot_id"))?,
         ))
+    }
+
+    /// `meminfo_bytes` returns the value of the `name` field of a procfs `meminfo` text, in bytes. The kernel
+    /// writes a field as `<name>:`, spaces, a decimal count of kibibytes and ` kB`. `meminfo_bytes` returns
+    /// `None` when zero or several lines carry the name, when the line has another form, and when the bytes
+    /// exceed `u64`.
+    pub(crate) fn meminfo_bytes(meminfo: &str, name: &str) -> Option<u64> {
+        let mut values = meminfo
+            .lines()
+            .filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let (value, None) = (values.next()?, values.next()) else {
+            return None;
+        };
+        let count = value.strip_suffix(" kB")?.trim_start_matches(' ');
+        if count.is_empty() || !count.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        count.parse::<u64>().ok()?.checked_mul(1024)
+    }
+
+    /// `available_memory` returns `MemAvailable` in bytes from a procfs `meminfo` entry of at most
+    /// [`STATUS_BYTES`] bytes. Each call reports an estimate at the time of the read; available memory can
+    /// change before allocation.
+    ///
+    /// # Errors
+    ///
+    /// `available_memory` propagates open and read errors. `available_memory` returns `InvalidData` when the
+    /// text exceeds the bound or causes [`meminfo_bytes`](Self::meminfo_bytes) to return `None` for
+    /// `MemAvailable`.
+    pub fn available_memory(&self) -> io::Result<u64> {
+        let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
+            .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
+        Self::meminfo_bytes(&text, "MemAvailable").ok_or_else(|| {
+            unread("meminfo holds no single well-formed MemAvailable line".to_owned())
+        })
     }
 
     /// The host path of `absolute` under [`root`](Self::root).

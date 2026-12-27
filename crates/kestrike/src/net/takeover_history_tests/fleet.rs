@@ -99,7 +99,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::failover::evidence::Pair;
-use crate::failover::records::{Host, Record, RecordedPair, ShardRecord, VolumeRecord};
+use crate::failover::records::{self, Host, Record, RecordedPair, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, Stored};
 use crate::failover::route::HighWater;
 use crate::failover::serving::State;
@@ -182,11 +182,19 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod lost_owner_tests;
+#[cfg(test)]
+mod own_build_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod park_tests;
 #[cfg(test)]
 mod planned_handoff_tests;
+#[cfg(test)]
+mod queue_tests;
+#[cfg(test)]
+mod reaches_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
@@ -560,10 +568,12 @@ pub(crate) enum Plant {
     /// In [`Scenario::SupervisedKill`], each rerun of the owner process of the cell at the index publishes as its
     /// predecessor did, with the incarnation the core gave the run ahead of it.
     ReusedIncarnation,
+    /// `Fleet::rise` withholds the renewal handle at the start of each tenure of the single-reach shard at the index.
+    RenewalWithheld,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 90] = [
+    pub(crate) const ALL: [Self; 91] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -654,6 +664,7 @@ impl Plant {
         Self::BlockerKept,
         Self::EarlyStart,
         Self::ReusedIncarnation,
+        Self::RenewalWithheld,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -749,6 +760,7 @@ impl Plant {
             Self::BlockerKept => 90,
             Self::EarlyStart => 107,
             Self::ReusedIncarnation => 108,
+            Self::RenewalWithheld => 120,
         }
     }
 }
@@ -806,6 +818,13 @@ impl Config {
             profile: Profile::Legal,
             scenario: Scenario::Restarts,
             drawn: cycles::Kinds::DRAWN,
+        }
+    }
+
+    pub(crate) fn reaches(root: u64) -> Self {
+        Self {
+            scenario: Scenario::Reaches,
+            ..Self::six(root)
         }
     }
 
@@ -2484,12 +2503,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
-    held_attach::refuse_armed("a shared run");
-    let seeded = volumes::SEEDED.get();
-    assert!(
-        seeded.is_none(),
-        "the replacement media are seeded, and a shared run stands for zeroed media: {seeded:?}"
-    );
+    refuse_armed_cases("a shared run");
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
@@ -2507,6 +2521,24 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     once.get_or_init(|| run(config)).clone()
 }
 
+#[cfg(test)]
+fn refuse_armed_cases(entry: &str) {
+    held_attach::refuse_armed(entry);
+    ended::refuse_armed(entry);
+    owners::refuse_armed(entry);
+    handoff_faults::refuse_armed(entry);
+    let seeded = volumes::SEEDED.get();
+    assert!(
+        seeded.is_none(),
+        "the replacement media are seeded, and {entry} stands for zeroed media: {seeded:?}"
+    );
+    let no_retry = crate::host::recover::NO_RETRY.with(std::cell::Cell::get);
+    assert!(
+        !no_retry,
+        "NO_RETRY is armed, and {entry} stands for a run whose recoveries retry"
+    );
+}
+
 /// Runs `config` with the decisions of `recording`.
 ///
 /// # Errors
@@ -2517,13 +2549,13 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
-    #[cfg(test)]
-    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    refuse_armed_cases("a replay");
     #[cfg(test)]
     REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))
@@ -2876,6 +2908,7 @@ struct Charge {
 struct Cell {
     world: World,
     placement: Placement,
+    reach: records::Reach,
     owner: Host,
     standby: Host,
     local: Stored,
@@ -3025,6 +3058,7 @@ pub(crate) struct Seed {
     /// [`seeded_suffix`] writes one removal block and returns a suffix for the capturing session with
     /// `certified = start + 1`.
     pub(crate) suffix: Option<bool>,
+    pub(crate) reach: records::Reach,
 }
 
 /// `seeded_suffix` writes a delta block for `a.named.session` to `a`'s media at `block_unit(region())`: the removal
@@ -3121,6 +3155,9 @@ impl Cell {
             cut,
             ancestry,
             standby: seed.standby.then_some(standby),
+            reach: seed.reach,
+            label: (seed.reach != records::Reach::Shared)
+                .then(|| crate::storage::volume_fixture::committed_label(&a.media)),
             ..unsuffixed
         };
         let mut successors = Vec::new();
@@ -3186,6 +3223,7 @@ impl Cell {
         Self {
             world,
             placement,
+            reach: seed.reach,
             owner,
             standby,
             pair: own.pair(),
@@ -4046,6 +4084,13 @@ struct Fleet<'c> {
     probe_keys: std::collections::BTreeMap<u64, crate::failover::detect::probe::Keyed>,
     /// Each host's heartbeat key, by host, which the fleet authenticates heartbeats under.
     beat_keys: std::collections::BTreeMap<u64, crate::failover::detect::beat::BeatKey>,
+    /// Zone numbers key the host projections.
+    directories: std::collections::BTreeMap<
+        u16,
+        crate::failover::zone_loop::directory::Directory<
+            crate::failover::zone_loop::directory::HostProjection,
+        >,
+    >,
     losses: Vec<Loss>,
     host_start: u64,
     reader: crate::failover::report::Reader,
@@ -4267,6 +4312,7 @@ struct Fleet<'c> {
     draining: Vec<u64>,
     /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
     zone_hold: Option<(u64, Option<u64>)>,
+    sealing: Option<u16>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound.
     plain: Vec<usize>,
@@ -4467,6 +4513,7 @@ impl<'c> Fleet<'c> {
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),
+            directories: std::collections::BTreeMap::new(),
             losses: Vec::new(),
             host_start: 0,
             reader: crate::failover::report::Reader::default(),
@@ -4539,6 +4586,7 @@ impl<'c> Fleet<'c> {
             capturing: Vec::new(),
             draining: Vec::new(),
             zone_hold: None,
+            sealing: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
@@ -6538,6 +6586,10 @@ impl<'c> Fleet<'c> {
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
         for cell in &self.cells {
             let (world, shard) = (&cell.world, cell.placement.shard);
+            assert!(
+                cell.reach == records::Reach::Shared || world.reservation.borrow().log.is_empty(),
+                "the single-reach device of shard {shard:?} took a reservation command"
+            );
             let rows = world.events.iter().filter_map(|event| match event {
                 super::Event::Dropped { tenure, cut, cause } => Some((*tenure, *cut, *cause)),
                 _ => None,
@@ -6586,7 +6638,7 @@ impl<'c> Fleet<'c> {
                     shard: cell.placement.shard,
                     serving: (serving.as_ref())
                         .is_some_and(|serving| serves(cell, serving, record)),
-                    standby: record.standby.is_some(),
+                    standby: cell.reach != records::Reach::Shared || record.standby.is_some(),
                     blockers: usize::from(cell.blocked),
                     withdrawals: cell.withdrawals,
                     rounds: (cell.recoveries.iter())
@@ -7009,10 +7061,14 @@ fn serves(cell: &Cell, serving: &Serving<'_>, record: &ShardRecord) -> bool {
     };
     let route = cell.world.routes.route(cell.placement.shard);
     let authority = serving.owner.authority_report();
+    let windowed = match authority.basis {
+        Some(crate::storage::Basis::Record) => authority.refusal.is_none(),
+        _ => authority.report_age_us.is_some_and(|age| age < WINDOW),
+    };
     serving.tenure == named
         && serving.duty_exit.is_none()
         && authority.state == State::Serving
-        && authority.report_age_us.is_some_and(|age| age < WINDOW)
+        && windowed
         && serving.owner.readiness() == Readiness::Live
         && serving.client.state() == SessionState::Active
         && matches!(route, Some(HighWater::Bound(_)))

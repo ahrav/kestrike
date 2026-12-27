@@ -33,11 +33,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{Place, opened_path, reopened_regular};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
-use super::mappings::{canonical_bdf, canonical_number};
+use super::mappings::canonical_bdf;
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, slept, traces_every_process};
 use crate::failover::records::Reach;
@@ -2645,7 +2646,8 @@ impl Host {
     /// it under one read of the calling thread's mount table. The native
     /// port opens the function through the two paths: it proves its stop
     /// by a clear of bus mastering that it writes to `config` and reads
-    /// back from it, and it counts one write to `reset` as the function's
+    /// back from it and by a read of the function's pending requests from
+    /// the same file, and it counts one write to `reset` as the function's
     /// reset, so a mount over either takes the write in the function's
     /// place.
     ///
