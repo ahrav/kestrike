@@ -808,7 +808,8 @@ fn withdrawn(withdrawal: Option<Withdrawal>) -> Withdrawn {
             | W::NewerFence
             | W::LaterTenure
             | W::Regression
-            | W::HolderVolume,
+            | W::HolderVolume
+            | W::Suspend,
         ) => Withdrawn::Other,
     }
 }

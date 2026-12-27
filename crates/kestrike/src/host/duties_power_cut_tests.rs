@@ -4214,6 +4214,14 @@ fn a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_n
 }
 
 fn tight() -> Storage<TestPlatform> {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            crate::index::BELOW_ROOM.set(false);
+        }
+    }
+    let _cleared = Cleared;
+    crate::index::BELOW_ROOM.set(true);
     crate::storage::warm_sim::storage_of(64, [6, 6])
 }
 

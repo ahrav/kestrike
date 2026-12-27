@@ -273,19 +273,19 @@ fn a_second_record_over_media_whose_roots_alone_were_zeroed_serves_no_object_of_
 
 #[test]
 fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_objects_alone() {
-    let second: Vec<u8> = (11..=60).rev().collect();
+    let second: Vec<u8> = (51..=200).rev().collect();
     let megabyte = |plan: &Plan, volume: &Volume| {
         let layout = plan.layout();
         let cleared = 256 - (layout.units - delta_blocks(&layout));
         assert_eq!(
-            cleared, 43,
-            "the megabyte ends inside the first record's sixty blocks"
+            cleared, 135,
+            "the megabyte ends inside the first record's two hundred blocks"
         );
         zero(volume, 0..256);
     };
-    let served = history_of((60, 0), &second, megabyte, (false, true));
+    let served = history_of((200, 0), &second, megabyte, (false, true));
     let own = Served {
-        own: 50,
+        own: 150,
         earlier: 0,
         replaced: 0,
     };
