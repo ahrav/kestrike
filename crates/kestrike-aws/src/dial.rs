@@ -161,6 +161,9 @@ const PROBING: u8 = 1;
 const REACHED: u8 = 2;
 const OWED: u8 = 3;
 
+/// While a check runs, `Drained` ends each read with `WouldBlock` and each
+/// write with `ConnectionAborted`. A write sets `OWED`, and a read sets
+/// `REACHED` only before the check's first write.
 #[derive(Debug)]
 struct Drained<T> {
     transport: T,
