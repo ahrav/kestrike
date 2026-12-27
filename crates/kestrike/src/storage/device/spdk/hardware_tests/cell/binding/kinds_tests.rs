@@ -5253,7 +5253,9 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     assert_eq!(between(kinds, "\n    fn held(", "\n    }\n"), held);
 }
 
-/// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that deadline's end and a clock that caps its readings at `stands` and preserves `None`.
+/// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When
+/// `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that
+/// deadline's end and a clock that caps its readings at `stands` and preserves `None`.
 struct Unbinding<'k> {
     kind: &'k dyn Owner,
     bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
