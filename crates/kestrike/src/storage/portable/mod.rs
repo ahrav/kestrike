@@ -62,6 +62,7 @@ pub use expiry::Absent;
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
+pub(crate) use segment_v2::START_IDLE_NS;
 pub use segment_v2::{
     DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, READ_ATTEMPTS_MAX,
     START_WAIT, SegmentV2, SegmentV2Error, SegmentV2Inputs, StartClock,
