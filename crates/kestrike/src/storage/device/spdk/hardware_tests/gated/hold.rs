@@ -296,6 +296,25 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
 const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 
+/// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
+/// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any
+/// type counts, whatever it holds.
+///
+/// # Errors
+///
+/// The reason, where the lookup of one of the names fails for another cause than that no entry stands.
+pub(crate) fn left(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    for kind in OWNED {
+        let name = record_name(kind, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => return Ok(Some(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
+    Ok(None)
+}
+
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
 /// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes. The cell's
@@ -306,21 +325,9 @@ const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 ///
 /// # Errors
 ///
-/// The reason, where the tenure record does not read or is not the run's and cycle's, and where the lookup
-/// of one of the other names fails for another cause than that no entry stands.
+/// The reason, where the tenure record does not read or is not the run's and cycle's, and as [`left`].
 pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
-    if entered(dir, ordinal, base)? {
-        return Ok(true);
-    }
-    for kind in OWNED {
-        let name = record_name(kind, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
-        }
-    }
-    Ok(false)
+    Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
