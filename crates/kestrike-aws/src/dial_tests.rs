@@ -20,7 +20,7 @@ use ureq::Timeout;
 use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport, time};
 
 use super::{
-    Drained, IDLE, KEPT, LOOKUPS, Lookup, PROBING, REACHED, RENEW, Whole, keep, lock, mark,
+    Drained, IDLE, KEPT, LOOKUPS, Lookup, OWED, PROBING, REACHED, RENEW, Whole, keep, lock, mark,
     unsent_step,
 };
 use crate::loopback::Hand;
@@ -772,8 +772,12 @@ fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
 
 #[test]
 fn under_a_probe_the_tcp_side_ends_each_read_and_each_write_itself() {
-    let probe = Arc::new(AtomicU8::new(PROBING));
-    let mut drained = drained(Scripted::new(64, [b"reply"], true), &probe);
+    #[derive(Debug, Clone, Copy)]
+    enum Ask {
+        Read,
+        Write,
+    }
+    use Ask::{Read, Write};
     let kind = |ended: Result<bool, ureq::Error>| match ended {
         Err(ureq::Error::Io(error)) => error.kind(),
         other => panic!("a probe's read and write end in an I/O error: {other:?}"),
@@ -782,20 +786,33 @@ fn under_a_probe_the_tcp_side_ends_each_read_and_each_write_itself() {
         let below = &drained.transport;
         (below.writes, below.reads.len())
     };
-    for reached in [PROBING, REACHED, REACHED] {
-        let wrote = drained.transmit_output(1, within(WAIT)).map(|()| true);
-        assert_eq!(kind(wrote), io::ErrorKind::ConnectionAborted);
-        assert_eq!(probe.load(Ordering::SeqCst), reached);
-        assert_eq!(
-            kind(drained.await_input(within(WAIT))),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(probe.load(Ordering::SeqCst), REACHED);
+    let orders: [(&[Ask], u8); 6] = [
+        (&[Read], REACHED),
+        (&[Read, Read], REACHED),
+        (&[Write], OWED),
+        (&[Write, Read], OWED),
+        (&[Read, Write], OWED),
+        (&[Read, Write, Read], OWED),
+    ];
+    for (asks, ends_at) in orders {
+        let probe = Arc::new(AtomicU8::new(PROBING));
+        let mut drained = drained(Scripted::new(64, [b"reply"], true), &probe);
+        for ask in asks {
+            let (ended, expected) = match ask {
+                Read => (drained.await_input(within(WAIT)), io::ErrorKind::WouldBlock),
+                Write => (
+                    drained.transmit_output(1, within(WAIT)).map(|()| true),
+                    io::ErrorKind::ConnectionAborted,
+                ),
+            };
+            assert_eq!(kind(ended), expected, "{asks:?}");
+        }
+        assert_eq!(probe.load(Ordering::SeqCst), ends_at, "{asks:?}");
+        assert_eq!(touched(&drained), (0, 1), "{asks:?}");
+        probe.store(IDLE, Ordering::SeqCst);
+        drained.transmit_output(1, within(WAIT)).unwrap();
+        assert_eq!(touched(&drained), (1, 1), "{asks:?}");
     }
-    assert_eq!(touched(&drained), (0, 1));
-    probe.store(IDLE, Ordering::SeqCst);
-    drained.transmit_output(1, within(WAIT)).unwrap();
-    assert_eq!(touched(&drained), (1, 1));
 }
 
 /// `Held` models the upper transport's response to an input probe.
@@ -804,6 +821,7 @@ enum Held {
     Input(&'static [u8]),
     /// rustls sends a write it owes ahead of its read.
     Write,
+    WriteUnheeded,
     Twice,
 }
 
@@ -829,6 +847,10 @@ impl Transport for Holding {
                 self.below.transmit_output(1, timeout)?;
                 return self.below.await_input(timeout);
             }
+            Some(Held::WriteUnheeded) => {
+                let _ = self.below.transmit_output(1, timeout);
+                return self.below.await_input(timeout);
+            }
             Some(Held::Twice) => {
                 let _ = self.below.await_input(timeout);
                 return self.below.await_input(timeout);
@@ -851,7 +873,13 @@ impl Transport for Holding {
 /// write, so the socket's write count stays 0.
 #[test]
 fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
-    for answer in [Held::Input(b"unasked"), Held::Input(b""), Held::Write] {
+    let answers = [
+        Held::Input(b"unasked"),
+        Held::Input(b""),
+        Held::Write,
+        Held::WriteUnheeded,
+    ];
+    for answer in answers {
         let row = format!("{answer:?}");
         let held = match answer {
             Held::Input(held) => held,

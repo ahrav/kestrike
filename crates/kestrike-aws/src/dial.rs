@@ -159,6 +159,7 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
 const IDLE: u8 = 0;
 const PROBING: u8 = 1;
 const REACHED: u8 = 2;
+const OWED: u8 = 3;
 
 #[derive(Debug)]
 struct Drained<T> {
@@ -173,17 +174,21 @@ impl<T: Transport> Transport for Drained<T> {
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
         if self.probe.load(Ordering::Relaxed) != IDLE {
+            self.probe.store(OWED, Ordering::Relaxed);
             return Err(ureq::Error::Io(io::ErrorKind::ConnectionAborted.into()));
         }
         self.transport.transmit_output(amount, timeout)
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        if self.probe.load(Ordering::Relaxed) != IDLE {
-            self.probe.store(REACHED, Ordering::Relaxed);
-            return Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()));
+        let state = self.probe.load(Ordering::Relaxed);
+        if state == IDLE {
+            return self.transport.await_input(timeout);
         }
-        self.transport.await_input(timeout)
+        if state == PROBING {
+            self.probe.store(REACHED, Ordering::Relaxed);
+        }
+        Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()))
     }
 
     fn is_open(&mut self) -> bool {
