@@ -12,7 +12,7 @@ use super::super::bringup::{ReleaseStage, Stage};
 use super::super::bringup_tests::{
     Hooks, Plant, Process, hosted_native, hosted_started, process_latch,
 };
-use super::super::dataplane_tests::{BOOT, OTHER_BOOT, host, mappings};
+use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, mappings};
 use super::super::ena::PortError;
 use super::super::hosted::runtime::HELD_IN_REACH;
 use super::super::hosted::{Given, HEARD, Kind, Start, Streams};
@@ -271,9 +271,9 @@ fn a_start_is_refused_by_a_mark_that_holds_no_boot_s_id() {
     });
 }
 
-/// A mark of another boot is stale only beside a running boot's ID that reads and is a boot's ID. On a host whose boot ID is no boot's ID, and on one whose boot ID does not read, a start is refused by the mark of another boot, which stands.
+/// A mark of another boot is stale only beside a running boot's ID that reads and is a boot's ID. On a host whose boot ID is no boot's ID, on one whose boot ID does not read, and on one whose boot ID stands under a mount, where the file still holds a well-formed ID, a start is refused by the mark of another boot, which stands.
 ///
-/// The case rejects a start that removes a mark it cannot hold against the running boot, and one that takes an unread boot ID for another boot's.
+/// The case rejects a start that removes a mark it cannot hold against the running boot, one that takes an unread boot ID for another boot's, and one whose admission reads the host's boot ID by the plain read, which takes the ID a mount shows for another boot's and removes the mark as stale.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -289,6 +289,22 @@ fn a_start_is_refused_by_a_mark_where_its_host_s_boot_id_is_malformed_or_does_no
             let ran = started(&site, &site.client.start, None, Vec::new());
             refused(&site, &site.client.start, &ran, &stood, OTHER_BOOT, line);
         }
+        // A boot ID under a mount: the file holds the fixtures' well-formed ID, which the plain read still gives, and the host's mount table covers the file, so the admission's read takes no ID from it.
+        site.boots(Some(BOOT));
+        let (file, cover) = COVERS[1];
+        let table = site.root.join("proc/thread-self/mountinfo");
+        std::fs::write(table, format!("{MOUNTS}{cover}")).expect("the case's own host");
+        let plain = site.host.instance_and_boot().map(|(_, boot)| boot);
+        assert_eq!(plain.as_deref(), Some(BOOT), "the premise: {file}");
+        let ran = started(&site, &site.client.start, None, Vec::new());
+        refused(
+            &site,
+            &site.client.start,
+            &ran,
+            &stood,
+            OTHER_BOOT,
+            UNREAD_LINE,
+        );
     });
 }
 
