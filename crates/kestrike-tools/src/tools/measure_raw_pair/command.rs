@@ -400,10 +400,15 @@ than 33554432 rows in a section is refused as well: requests_per_second times th
 restart_span_s in its open section, or population_objects in each of its two others. The tool holds the
 tape's text whole where it builds the tape again, and at that count the text of the rows is under 3 GB:
 33554432 rows of at most 28, 34 and 27 bytes in the load, the open and the saturation section, in a buffer
-that grows by doubling. The tool first catches SIGXFSZ, so a write that a soft file size limit stops returns
+that takes that bound of the workload's tape once and does not grow. That buffer, the schedule's lists and
+the lists of the rows' figures take their memory by reservations that can fail, and a run whose
+reservation finds none ends at exit 1 with the sentence of what found no memory; a host that overcommits
+its memory seldom refuses a reservation and ends a process by a kill, which the tool cannot catch. The
+tool first catches SIGXFSZ, so a write that a soft file size limit stops returns
 its error and no signal ends the run: standard error is best effort, and a sentence that it does not take is
 passed over and changes no exit. Exit 0 once the output is written
-whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
+whole. Exit 1 for an input refused or unread, for a reservation that finds no memory and for a record that
+is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
 target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, and where SIGXFSZ cannot be
 caught, with one sentence on standard error and ahead of every read. Exit 3 where the duplication of
@@ -618,7 +623,9 @@ fn samples(path: &Path) -> io::Result<File> {
 /// # Errors
 ///
 /// A file that is unread or refused, with its path, two headers of two seeds, of two commits or of two
-/// patch sets, and a pair that names another commit than the reference's or states another patch set.
+/// patch sets, a pair that names another commit than the reference's or states another patch set, a
+/// schedule that is not built, a refused reservation of its room among the causes, and a list of the rows'
+/// figures that finds no memory, in the derivation, the arrival's form or the record.
 pub fn judged(
     workload: &Workload,
     volume: &Path,
@@ -674,23 +681,29 @@ pub fn judged(
     // build.
     drop(schedule);
     let verdict = derive::derive(workload, &device, &transport, given);
+    let verdict = verdict.map_err(|roomless| roomless.to_string())?;
     let mut notes = verdict.notes().to_vec();
     notes.push(format!(
         "reference: the commit {commit} with the patch set {patches}"
     ));
-    let mut observed = arrival::notes(
+    let observed = arrival::notes(
         workload.object_bytes(),
         device.open(),
         device.held_read().is_some(),
         device.open_unread(),
     );
+    let mut observed = observed.map_err(|roomless| roomless.to_string())?;
     observed.extend(derive::occupancy(workload, &transport));
+    let record =
+        record.then(|| record::text(workload, &device, &transport, given, (commit, patches)));
+    let record = record
+        .transpose()
+        .map_err(|roomless| roomless.to_string())?;
     Ok(Output {
         lines: verdict.text(),
         notes,
         observed,
-        record: record
-            .then(|| record::text(workload, &device, &transport, given, (commit, patches))),
+        record,
     })
 }
 
@@ -703,7 +716,8 @@ pub type Written = (String, [Vec<String>; 2], Option<(PathBuf, String)>);
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
-/// a workload whose open part holds more rows than a part may and a reference of another form among them.
+/// a workload whose open part holds more rows than a part may, a reference of another form and a
+/// reservation that finds no memory among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
