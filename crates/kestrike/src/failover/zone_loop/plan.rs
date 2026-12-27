@@ -370,7 +370,7 @@ use crate::failover::zone_loop::observe::{
     debtor,
 };
 use crate::failover::zone_loop::reclaim::rows_of;
-use crate::failover::zone_loop::replace::Unissued;
+use crate::failover::zone_loop::replace::{UNSTARTED, Unissued};
 use crate::failover::zone_loop::silent::{Named, Owed, Returns, Taking, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
@@ -3348,6 +3348,11 @@ impl<'a> Zone<'a> {
                 {
                     true
                 }
+                (ShardState::Replacing { .. }, None)
+                    if unstarted(records, self.unissued.get(&shard.shard)) =>
+                {
+                    true
+                }
                 (ShardState::Replacing { .. }, _) if inflight < max => {
                     inflight += 1;
                     true
@@ -3988,6 +3993,16 @@ pub(super) fn unissuable(
         Phase::Issued => receipt.layout.check_floor().err(),
         Phase::Created(_) => None,
     }
+}
+
+pub(super) fn unstarted(
+    records: &ShardRecords,
+    kept: Option<&(Request, u32, LayoutRefusal)>,
+) -> bool {
+    let ahead = |&&(request, attempt, _): &&(Request, u32, LayoutRefusal)| {
+        attempt == UNSTARTED && request.generation > records.record.generation
+    };
+    pending(records).is_none() && kept.filter(ahead).is_some()
 }
 
 /// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the
