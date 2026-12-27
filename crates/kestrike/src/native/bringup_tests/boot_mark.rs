@@ -271,6 +271,20 @@ fn a_start_that_ends_with_no_stop_proven_keeps_its_mark() {
         process,
         "a claimed function whose stop is not shown",
     );
+
+    for refused in [Stage::Registration, Stage::CallerAttach] {
+        let state = State::new();
+        let mut process = state.process();
+        process.script.volume.set(true);
+        process.inventory = mappings(true);
+        claim(&mut process);
+        let (ended, _) = process.served(Some(refused), None);
+        assert_eq!(ended.body, Err(planted(refused)));
+        let stages = released(ended.release);
+        let stopped = stages.contains(&ReleaseStage::PortStop);
+        assert!(stopped, "the premise, {refused:?}: {stages:?}");
+        later(&state, process, "a claimed function beside a controller");
+    }
 }
 
 #[cfg_attr(

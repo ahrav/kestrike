@@ -1539,7 +1539,7 @@ where
                 }),
             };
             let body = Err(StartError::Arena(failure));
-            return lifted(Ended { body, release }, laid);
+            return lifted(Ended { body, release }, laid, false);
         }
     };
     // The arena's value leaves this frame through its release alone. A held release and an unwind leak it with its platform, so no platform's drop unmaps memory a device may still reach.
@@ -1552,6 +1552,7 @@ where
         hugepage_dir: config.hugepage_dir,
         allowed: &allowed,
     };
+    let alone = stages.claims() && mappings.nvme.is_some();
     let mut start = Start {
         stages,
         config,
@@ -1590,18 +1591,28 @@ where
     if release.is_ok() {
         reservation.give_back();
     }
-    lifted(Ended { body, release }, laid)
+    lifted(Ended { body, release }, laid, alone)
 }
 
-/// A successful release permits a lift when it records `PortStop`, the arena failed, or the environment refused the start before probing. Otherwise the mark remains for the next start. `lifted` returns `ended` even if the lift fails.
-fn lifted<R, E>(ended: Ended<R, E>, laid: Option<(&OwnerLock, BootMark)>) -> Ended<R, E> {
+/// A successful release permits a lift after an arena failure or a pre-probe environment refusal. Otherwise, the release must record `PortStop`. With `alone` set, `PortStop` proves only that the claimed network function stopped, so `Registration` and `CallerAttach` errors keep the mark for the next start. `lifted` returns `ended` even if the lift fails.
+fn lifted<R, E>(
+    ended: Ended<R, E>,
+    laid: Option<(&OwnerLock, BootMark)>,
+    alone: bool,
+) -> Ended<R, E> {
     let unprobed = match &ended.body {
         Err(StartError::Arena(_)) => true,
         Err(StartError::Environment(refused)) => !refused.probed(),
         _ => false,
     };
-    let stopped =
-        |report: &ReleaseReport| unprobed || report.stages.contains(&ReleaseStage::PortStop);
+    let refused = matches!(
+        ended.body,
+        Err(StartError::Registration(_) | StartError::CallerAttach(_))
+    );
+    let covers = !(alone && refused);
+    let stopped = |report: &ReleaseReport| {
+        unprobed || (covers && report.stages.contains(&ReleaseStage::PortStop))
+    };
     if let Some((lock, laid)) = laid
         && ended.release.as_ref().is_ok_and(stopped)
     {
