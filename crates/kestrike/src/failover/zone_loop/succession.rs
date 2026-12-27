@@ -7,14 +7,14 @@
 //!   `abandon`.
 //! - ATTEMPTS-BY-LIST: `abandon` retires the attempt's disk, so the directory's disk list bounds the attempts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{
     CreateError, Decision, Evidence, Phase, Provider, Receipt, refused, single_reach,
 };
 use crate::failover::reconcile::{ReconcileError, StandbyGate, marks, misstated};
-use crate::failover::records::{Host, Layout, MIN_ERA, Reach, VolumeId, VolumeState};
+use crate::failover::records::{Host, Layout, MIN_ERA, Reach, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
@@ -129,6 +129,26 @@ pub(crate) fn errs(view: &ZoneView, disk: &DiskEntry) -> bool {
     disk.reach == Reach::Attached && errors.any(|row| row.volume == disk.volume)
 }
 
+fn listed<'a>(
+    view: &'a ZoneView,
+    (reach, held): (Reach, &VolumeRecord),
+    volume: VolumeId,
+) -> Option<&'a DiskEntry> {
+    let event = held.events.first();
+    let mut disks = view.directory.disks().iter();
+    disks.find(|disk| {
+        (disk.volume, disk.reach) == (volume, reach)
+            && event.is_none_or(|event| event.host == disk.host)
+    })
+}
+
+fn omits(view: &ZoneView, records: &ShardRecords) -> Option<VolumeId> {
+    let volume = pending(records)?.phase.volume()?;
+    let held = created(records, volume)?;
+    let listed = listed(view, (records.record.reach, held), volume);
+    listed.is_none().then_some(volume)
+}
+
 pub(crate) fn crossing(
     view: &ZoneView,
     (records, volume): (&ShardRecords, VolumeId),
@@ -139,10 +159,7 @@ pub(crate) fn crossing(
     };
     let (record, disks) = (&records.record, view.directory.disks());
     let event = held.events.first();
-    let disk = disks.iter().find(|disk| {
-        (disk.volume, disk.reach) == (volume, record.reach)
-            && event.is_none_or(|event| event.host == disk.host)
-    });
+    let disk = listed(view, (record.reach, held), volume);
     let bound = event.and_then(|event| event.instance);
     let ended = bound.is_some_and(|instance| view.terminated.contains(&instance));
     let named = event.map(|event| event.host).or(disk.map(|disk| disk.host));
@@ -154,7 +171,8 @@ pub(crate) fn crossing(
     }
     let Some(disk) = disk else {
         return match disks.iter().any(|disk| disk.volume == record.active) {
-            true => Crossing::Abandon,
+            true if view.dropped.contains(&volume) => Crossing::Abandon,
+            true => Crossing::Wait(Blocker::NoEligibleHost),
             false => Crossing::Unfit(NoDisk::Unlisted(volume)),
         };
     };
@@ -228,6 +246,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let held = view.shards.iter().filter_map(read_of).filter(single);
         view.proved = held.filter_map(proves).collect();
+        let read = || view.shards.iter().filter_map(read_of);
+        let out: BTreeSet<VolumeId> = (read().filter(single))
+            .filter_map(|records| omits(view, records))
+            .collect();
+        self.omitted.retain(|volume, _| out.contains(volume));
+        for volume in out {
+            self.omitted.entry(volume).or_insert(self.ticks);
+        }
+        let earlier = |(&volume, &since): (&VolumeId, &u64)| (since < self.ticks).then_some(volume);
+        view.dropped = self.omitted.iter().filter_map(earlier).collect();
         let picks = |records| {
             let phase = match drive(view, records) {
                 Some(Drive::Runs(phase)) => Some(phase),
@@ -334,6 +362,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Crossing::Wait(blocker) => {
                 let reason = match blocker {
                     Blocker::StoreUnavailable => Reason::NoDisk(NoDisk::Unread(volume)),
+                    Blocker::NoEligibleHost => Reason::NoDisk(NoDisk::Unlisted(volume)),
                     Blocker::LossUnconfirmed => Reason::Unconfirmed,
                     _ => Reason::Attacher,
                 };

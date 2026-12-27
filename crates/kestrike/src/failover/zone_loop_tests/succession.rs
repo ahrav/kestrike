@@ -1870,3 +1870,51 @@ fn a_created_disk_whose_record_reads_retired_is_given_up_on_a_live_host() {
         given_up(&mut cell, disks, "a retired record");
     }
 }
+
+#[test]
+fn a_loop_whose_list_is_a_tick_old_gives_up_no_disk_that_the_next_list_holds() {
+    for reach in SINGLE {
+        let (mut cell, [own, first, second]) = created(reach);
+        let made = record_of(&cell, first.volume);
+        for restarts in [false, true] {
+            offer(&mut cell, &[own, second]);
+            if restarts {
+                cell.restart();
+            }
+            let (survey, outcomes) = cell.tick();
+            let phase = Phase::Created(first.volume);
+            let blocked = (replacing(phase).0, Some(Blocker::NoEligibleHost));
+            let none = Reason::NoDisk(NoDisk::Unlisted(first.volume));
+            let waits = [(Verdict::Wait(none), None)];
+            if !restarts {
+                assert_eq!(row(&survey, 1), blocked, "{reach:?}");
+                assert_eq!(steps_of(&outcomes, 1), waits, "{reach:?}");
+            }
+            assert_eq!(
+                record_of(&cell, first.volume),
+                made,
+                "{reach:?}, {restarts}"
+            );
+            cell.drain(host(4));
+            offer(&mut cell, &[own, first, second]);
+            cell.tick();
+            cell.list(
+                host(4),
+                crate::failover::zone_loop::directory::DirectoryState::Active,
+            );
+            assert_eq!(
+                record_of(&cell, first.volume),
+                made,
+                "{reach:?}, {restarts}"
+            );
+        }
+        offer(&mut cell, &[own, second]);
+        ticks(&mut cell, 1);
+        assert!(!retired(&cell, first.volume), "{reach:?}: one list");
+        ticks(&mut cell, 1);
+        assert!(retired(&cell, first.volume), "{reach:?}: two in a row");
+        ticks(&mut cell, 6);
+        moved_to(&cell, 1, &second, FIRST + 1);
+        cell.clean();
+    }
+}

@@ -226,6 +226,7 @@ pub struct ZoneView {
     pub unnamed: Option<u32>,
     pub proved: BTreeMap<Shard, Decision>,
     pub disks: DiskRecords,
+    pub dropped: BTreeSet<VolumeId>,
 }
 
 /// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
@@ -832,6 +833,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unnamed,
             proved: BTreeMap::new(),
             disks: DiskRecords::new(),
+            dropped: BTreeSet::new(),
         };
         Observation {
             id,
