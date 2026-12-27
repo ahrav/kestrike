@@ -1084,13 +1084,7 @@ pub(super) fn held_apart(guard: &AdmittedDir, device: &Path) -> Result<(), Strin
         Overlap::DeviceUnread(kind) => Err(format!(
             "KESTRIKE_CELL_STATE: device-directory view {kind:?}"
         )),
-        Overlap::Overlapping => Err(format!(
-            "KESTRIKE_CELL_STATE: the directory the run holds: a directory apart from the device directory {}: none at, inside or holding it",
-            device.display()
-        )),
-        Overlap::StateUnread(kind) => Err(format!(
-            "KESTRIKE_CELL_STATE: the directory the run holds: a path that resolves: the read gave {kind:?}"
-        )),
+        Overlap::Overlapping | Overlap::StateUnread(_) => Err("KESTRIKE_CELL_STATE".to_owned()),
     }
 }
 

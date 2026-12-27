@@ -6,36 +6,28 @@ use std::rc::Rc;
 use super::super::cell::cap::Capped;
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    LossLatch, LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
-    SingleReach, SubmitRefusal,
+    LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach,
+    SubmitRefusal,
 };
 
 /// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
-    /// A configured `tap` receives every reservation report, including reports the inner driver rejects.
-    tap: Option<Tap>,
-    unwound: Rc<Cell<bool>>,
 }
-
-pub(crate) type Tap = Rc<dyn Fn(&[u8])>;
 
 impl<D: Disk> Sampled<D> {
     pub(super) fn new(disk: D) -> Self {
         Self {
             disk,
             lost: Rc::new(Cell::new(false)),
-            tap: None,
-            unwound: Rc::new(Cell::new(false)),
         }
     }
 
     /// `sample` stores `true` when the inner driver reports a loss or its loss query unwinds. A stored `true` stays.
     fn sample(&self) {
-        let answer = crate::storage::contain(|| self.disk.lost());
-        self.unwound.set(self.unwound.get() || answer.is_err());
-        self.lost.set(self.lost.get() || answer.unwrap_or(true));
+        let lost = crate::storage::contain(|| self.disk.lost()).unwrap_or(true);
+        self.lost.set(self.lost.get() || lost);
     }
 }
 
@@ -80,9 +72,6 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     }
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
-        if let Some(tap) = &self.tap {
-            tap(bytes);
-        }
         self.disk.check_reservation_report(bytes)
     }
 
@@ -140,29 +129,17 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
 pub(crate) struct Relayed<D> {
     disk: Capped<Sampled<D>>,
     lost: Rc<Cell<bool>>,
-    unwound: Rc<Cell<bool>>,
 }
 
 impl<D: Disk> Relayed<D> {
     pub(crate) fn over(capped: Capped<D>) -> Self {
-        Self::tapped(capped, None)
-    }
-
-    pub(crate) fn tapped(capped: Capped<D>, tap: Option<Tap>) -> Self {
         let bytes = capped.geometry().capacity;
-        let sampled = Sampled {
-            tap,
-            ..Sampled::new(capped.into_inner())
-        };
-        let (lost, unwound) = (Rc::clone(&sampled.lost), Rc::clone(&sampled.unwound));
+        let sampled = Sampled::new(capped.into_inner());
+        let lost = Rc::clone(&sampled.lost);
         sampled.sample();
         let disk =
             Capped::new(sampled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"));
-        Self {
-            disk,
-            lost,
-            unwound,
-        }
+        Self { disk, lost }
     }
 
     pub(crate) fn into_capped(self) -> Capped<D> {
@@ -249,12 +226,7 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
     }
 
     fn loss_word(&self) -> Option<LossWord> {
-        if !self.unwound.get() {
-            return self.disk.loss_word();
-        }
-        let mut latch = LossLatch::default();
-        latch.latch();
-        Some(latch.word())
+        self.disk.loss_word()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

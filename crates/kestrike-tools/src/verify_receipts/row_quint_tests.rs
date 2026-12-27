@@ -592,13 +592,6 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         &[],
         (Outcome::Incomplete, "m-model: quint timeout", stopped),
     );
-    let unended = "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: the evidence holds failure.txt, which the lane writes where it fails";
-    ends(
-        "tool failure: a lane that failed behind its judge's credit",
-        lane(&["m-model"], vec![refused("tool-failure", None, unended)]),
-        &[],
-        (Outcome::Failure, "m-model: quint tool-failure", unended),
-    );
     let unjudged = "the lane's run did not judge the record";
     ends(
         "tool failure: a record the run did not judge",
@@ -762,7 +755,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
         fs::write(directory.join("results.json"), "no JSON").expect("the results are written");
     };
     let bound = |evidence: &Path| {
-        let bound = Quint.bound("0123456789abcdef0123456789abcdef01234567", evidence);
+        let bound = Quint.bound(evidence);
         bound.map_err(|refused| refused.reason().to_string())
     };
     let stopped = made("stopped");
@@ -774,7 +767,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     );
     assert!(!refused.contains("row-quint-bound"), "{refused}");
     results(&stopped);
-    assert_eq!(bound(&stopped), Ok(None));
+    assert_eq!(bound(&stopped), Ok(()));
     let join = made("join");
     let (first, second) = (made("join/shards/first"), made("join/shards/second"));
     results(&first);
@@ -785,7 +778,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     );
     assert!(!refused.contains("row-quint-bound"), "{refused}");
     results(&second);
-    assert_eq!(bound(&join), Ok(None));
+    assert_eq!(bound(&join), Ok(()));
     let (empty, lone) = (made("empty"), made("lone"));
     made("empty/shards");
     let refused = bound(&empty).expect_err("a join with no shard");
@@ -802,11 +795,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
         "results beside the shards are none of a join"
     );
     results(&made("lone/shards/first"));
-    assert_eq!(
-        bound(&lone),
-        Ok(None),
-        "a join of one shard with its results"
-    );
+    assert_eq!(bound(&lone), Ok(()), "a join of one shard with its results");
     let directory = made("directory");
     fs::create_dir(directory.join("results.json")).expect("a directory of the results' name");
     assert!(bound(&directory).is_err(), "a directory is no results");
@@ -825,7 +814,7 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     let (lists, taken) = (fs::read_dir(&shards).is_ok(), bound(&locked));
     mode(0o700).expect("the mode is given back");
     match lists {
-        true => assert_eq!(taken, Ok(None)),
+        true => assert_eq!(taken, Ok(())),
         false => {
             let refused = taken.expect_err("shards that cannot be listed");
             let unlisted = "the shards of the stored lane run cannot be listed: ";

@@ -164,7 +164,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     executable(
         &ordered.join("cat"),
         &format!(
-            "#!/usr/bin/env bash\nuntil [ -e \"$EVIDENCE/exit.txt\" ] && [ \"$(< \"$EVIDENCE/exit.txt\")\" = 124 ]; do {sleep} 0.05; done\n\
+            "#!/usr/bin/env bash\nuntil [ \"$(< \"$EVIDENCE/exit.txt\")\" = 124 ]; do {sleep} 0.05; done\n\
              {sleep} 2\nexec {cat} \"$@\"\n"
         ),
     );
@@ -181,14 +181,9 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
         .env("PATH", ahead(&suite, &ordered));
     let ended = suite.run(&arranged);
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
-    // The tool gives the write of its limit line one second and goes on to its stop, so that
-    // line ends the lane's standard error or the stream holds no line of the tool's. `exit.txt`
-    // and the later binary's `signal 15` hold the stop either way.
-    let said = (ended.stderr.lines()).any(|line| line.starts_with("deadline: "));
-    assert!(
-        ended.stderr.lines().last() == Some("deadline: bash passed 20s; stopping it") || !said,
-        "{}",
-        ended.stderr
+    assert_eq!(
+        ended.stderr.lines().last(),
+        Some("deadline: bash passed 20s; stopping it")
     );
     let printed = "a line printed ahead of the stop: wrote\n";
     assert_eq!(suite.read("read.txt"), printed);
