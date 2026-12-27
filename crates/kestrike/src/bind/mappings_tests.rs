@@ -1983,10 +1983,12 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
                 Ok(file) => (Some(file), Ok(())),
                 Err(error) => (None, Err(error)),
             },
-            true => match Mappings::write_kept_answered(&path, b"the written record") {
-                Ok((file, answer)) => (Some(file), answer),
-                Err(error) => (None, Err(error)),
-            },
+            true => {
+                match Mappings::write_kept_answered(&path, b"the written record", &mut |_| ()) {
+                    Ok((file, answer)) => (Some(file), answer),
+                    Err(error) => (None, Err(error)),
+                }
+            }
         });
         let named = fs::symlink_metadata(&path).map(identity).unwrap();
         let bytes = fs::read(&path).unwrap();
@@ -2264,7 +2266,10 @@ fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_
         writer.write_all(b"a whole record").unwrap();
         writer.unlock().unwrap();
     })));
-    let written = Mappings::write_kept_answered(&path, b"the next record");
+    let mut told = Vec::new();
+    let written = Mappings::write_kept_answered(&path, b"the next record", &mut |line| {
+        told.push(line);
+    });
     let reached = super::mappings::SAMPLED.take().is_none();
     let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
     fs::remove_dir_all(&dir).unwrap();
@@ -2278,9 +2283,13 @@ fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_
     );
     assert!(reached, "the clearing read the leftover's length");
     assert_eq!(
-        (refused.kind(), refused.to_string()),
-        (std::io::ErrorKind::AlreadyExists, named),
-        "(the refusal's kind, its text)"
+        (refused.kind(), refused.to_string(), told),
+        (
+            std::io::ErrorKind::AlreadyExists,
+            named,
+            Vec::<String>::new()
+        ),
+        "(the refusal's kind, its text, the lines told)"
     );
     assert_eq!(
         left,
@@ -2289,6 +2298,53 @@ fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_
             Some(b"a whole record".to_vec())
         ),
         "(the record, the leftover)"
+    );
+}
+
+#[test]
+fn an_answered_path_write_tells_the_removal_of_an_empty_leftover_behind_its_write() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("told");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    let told = std::cell::RefCell::new(Vec::new());
+    let write = |bytes: &[u8]| {
+        let mut tell = |line: String| {
+            let recorded = fs::read(&path).ok();
+            told.borrow_mut().push((line, recorded));
+        };
+        let written = Mappings::write_kept_answered(&path, bytes, &mut tell);
+        written.map(|(_, answer)| answer.map_err(|error| error.to_string()))
+    };
+    let first = write(b"the first record").map_err(|error| error.to_string());
+    fs::write(&staging, b"").unwrap();
+    let user = fs::metadata(&staging).unwrap().uid();
+    let second = write(b"the second record").map_err(|error| error.to_string());
+    fs::write(&staging, b"bytes").unwrap();
+    let third = write(b"the third record").map(drop);
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    fs::remove_dir_all(&dir).unwrap();
+    let removed = format!(
+        "removed the staging entry \"record.tmp\" in {}: a file of user {user} with one name, empty",
+        dir.display()
+    );
+    assert_eq!(
+        (first, second, third.map_err(|error| error.kind())),
+        (
+            Ok(Ok(())),
+            Ok(Ok(())),
+            Err(std::io::ErrorKind::AlreadyExists)
+        ),
+        "(a write with no leftover, a write over an empty leftover, a write over a leftover with bytes)"
+    );
+    assert_eq!(
+        told.into_inner(),
+        [(removed, Some(b"the second record".to_vec()))],
+        "(each line told, the record's bytes when it was told)"
+    );
+    assert_eq!(
+        left,
+        (b"the second record".to_vec(), Some(b"bytes".to_vec())),
+        "(the record, the leftover with bytes)"
     );
 }
 

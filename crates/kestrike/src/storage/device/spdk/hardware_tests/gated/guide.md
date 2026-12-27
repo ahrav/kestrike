@@ -204,7 +204,11 @@ the cache's own owner.
   reservation on the volume that no gated case releases.
 - A clean stop of the cell's own owner that is cut with `owner-authorization AlreadyExists`,
   `owner-scope AlreadyExists` or `owner-file AlreadyExists` was refused by an entry at the name or at the
-  staging name of one of that owner's three custody records; the words name the refusal's kind and no entry.
+  staging name of one of that owner's three custody records. Behind a refusal at the staging name the line
+  carries a colon and the writer's text behind the kind, and that text names the staging entry: for an entry
+  that stood ahead of the write it reads
+  `owner-scope AlreadyExists: the staging name "cell-owner-scope.tmp" in <directory> holds an entry this write did not make: <cause>; the write leaves that entry and the record as they stand`.
+  Behind a refusal at the record's own name the line ends at the kind.
   The names are `<SHA-256 of the device's serial>` in the device directory (`/var/lib/kestrike-cell`) and
   `cell-owner-scope` and `cell-owner` in the state directory, each with `.tmp` behind it as its staging name;
   `owner-file` covers the retirement of the device directory's record as well as `cell-owner`. With no unit

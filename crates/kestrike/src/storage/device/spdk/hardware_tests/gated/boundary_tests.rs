@@ -439,6 +439,32 @@ pub(crate) fn probed_an_owner_of_another_session(root: &Path) {
     noted(&root.join("ended"), exit.to_string().as_bytes());
 }
 
+pub(crate) fn probed_over_an_empty_leftover(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    let (former, _) = marked_whole();
+    let staging = format!("{}.tmp", record_name("boundary", 1));
+    noted(&former.dir().join(staging), b"");
+    noted(&root.join("state"), former.dir().as_os_str().as_bytes());
+    let mut owner = Owner::answering([Replied::Acked, hit(1)].map(Ok));
+    let session = format!("KESTRIKE_CELL_{SESSION}");
+    let var = |asked: &str| (asked == session).then(|| OsString::from(TAKEN.to_string()));
+    let listening = |dir: &Path| {
+        let taken = lifecycle(dir).map(drop).map_err(|error| error.kind());
+        assert_eq!(taken, Err(std::io::ErrorKind::WouldBlock));
+        noted(&root.join("held"), b"");
+        Ok(true)
+    };
+    let asked = &mut owner;
+    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(asked);
+    let seams = (&listening as Listening<'_>, connect);
+    let exit = probing(&var, &former.exercise, own_euid(), seams, &mut Vec::new());
+    noted(&root.join("ended"), exit.to_string().as_bytes());
+}
+
 #[test]
 fn probe_asks_the_former_owner_for_one_fill_and_one_get_of_an_acknowledged_key_and_records_each_reply()
  {

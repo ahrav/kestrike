@@ -3320,6 +3320,7 @@ pub(crate) fn filled_by<C: Call>(
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
     let filled = filled.and_then(|mut call| {
+        let said = super::said::Deferred::begin();
         let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
         let held = follows.map_or_else(|| blank_book(dir, &exercise.header()), Ok);
         let written = held.and_then(|book| {
@@ -3331,6 +3332,7 @@ pub(crate) fn filled_by<C: Call>(
             Ok(book)
         });
         drop(admitted);
+        drop(said);
         let mut book = written.map_err(|error| (1, error))?;
         let session = opening.session.ok_or("the open record names no session");
         session
@@ -3639,6 +3641,7 @@ pub(crate) fn checked<'p, C: Call>(
     out: &mut impl Write,
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
+    let _said = super::said::Deferred::begin();
     let Seam { publisher, kept } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
