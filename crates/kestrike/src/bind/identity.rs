@@ -2512,7 +2512,9 @@ impl Host {
     /// entry either. A name above that both calls find absent is passed
     /// over for the next one, and an entry whose nearest standing name the
     /// call does not open was not checked. `ELOOP` refuses: the lookup
-    /// passes such a link, or more links than the kernel follows. Every
+    /// passes such a link or more links than the kernel follows, or a
+    /// policy gave the answer with no lookup made. The refusal's text
+    /// states the answer and none of these causes. Every
     /// other answer counts as covered, since the lookup was not checked,
     /// an answer that is no descriptor and no error of the kernel's among
     /// them: under a kernel or a system call policy without `openat2`, no
@@ -2566,7 +2568,7 @@ impl Host {
                 Some(libc::ENOENT | libc::ENOTDIR) if absent(name) => {}
                 Some(libc::ELOOP) => {
                     return Err(io::Error::other(
-                        "the entry's lookup passes a link that leads to a held place",
+                        "the entry's lookup, with no link to a held place followed, answered ELOOP",
                     ));
                 }
                 _ => return Err(unchecked()),

@@ -56,10 +56,10 @@ const CONTROL_UNREAD: i32 = 36;
 const REFUSED_OTHERWISE: i32 = 37;
 const NO_ROUTE: i32 = 38;
 
-/// The refusal of an entry that a mount covers, and of one whose lookup
-/// the kernel shows to pass a link to a held place.
+/// The refusal of an entry that a mount covers, and of one for which the
+/// rule's open, with no link to a held place followed, answers `ELOOP`.
 const COVERED: &str = "a mount covers the entry";
-const HELD: &str = "the entry's lookup passes a link that leads to a held place";
+const HELD: &str = "the entry's lookup, with no link to a held place followed, answered ELOOP";
 
 /// Makes `root` the calling process's root directory: a `tmpfs` mounted
 /// there, with a fresh `proc` at `/proc` and the file `/cover` that holds

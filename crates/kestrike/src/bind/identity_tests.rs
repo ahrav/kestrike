@@ -9795,7 +9795,7 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
 /// every link on the way fails the case.
 #[test]
 fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
-    const HELD: &str = "the entry's lookup passes a link that leads to a held place";
+    const HELD: &str = "the entry's lookup, with no link to a held place followed, answered ELOOP";
     const COVERED: &str = "a mount covers the entry";
     let fixture = Fixture::new(4096);
     let host = &fixture.host;
@@ -10167,7 +10167,8 @@ fn an_absent_name_behind_a_descriptor_link_is_refused_whoever_answers_the_probe(
         "bind::identity_tests::an_absent_name_behind_a_descriptor_link_is_refused_whoever_answers_the_probe",
         CHILD_DEADLINE,
         || {
-            const HELD: &str = "the entry's lookup passes a link that leads to a held place";
+            const HELD: &str =
+                "the entry's lookup, with no link to a held place followed, answered ELOOP";
             const UNCHECKED: &str =
                 "the entry's lookup could not be checked for a link that leads to a held place";
             let fixture = Fixture::new(4096);
