@@ -55,7 +55,7 @@ pub const CASES: &[(&str, fn())] = &[
     ),
     (
         "help_exits_2_where_standard_output_does_not_take_the_usage",
-        help_exits_2_where_standard_output_does_not_take_the_usage,
+        streams::help_exits_2_where_standard_output_does_not_take_the_usage,
     ),
     (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
@@ -1781,25 +1781,6 @@ fn help_as_the_only_word_prints_the_usage_on_standard_output() {
         );
         assert!(usage.ends_with(".\n"), "{word}: the usage ends whole");
     }
-}
-
-fn help_exits_2_where_standard_output_does_not_take_the_usage() {
-    let unwritten = Command::new(SIM_HOST)
-        .arg("--help")
-        .stdin(Stdio::null())
-        .stdout(full())
-        .output()
-        .expect("sim-host starts");
-    let printed = String::from_utf8_lossy(&unwritten.stderr);
-    assert_eq!(
-        unwritten.status.code(),
-        Some(2),
-        "an exit 0 would report the usage printed to a reader that got none: {printed}"
-    );
-    assert!(
-        printed.starts_with("sim-host: standard output: "),
-        "the line names standard output: {printed}"
-    );
 }
 
 fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
