@@ -1056,7 +1056,8 @@ fn interrupted_at_its_reads<T: Send>(
 /// back; and where the task has vanished by the eighth interrupt, here as
 /// the listener removes its directory ahead of that answer, the interrupt
 /// reaches the reading as a missing record, as every failed read under a
-/// vanished task does, and the reading answers without the ring.
+/// vanished task does, and the reading, which has read no byte of the
+/// record by then, answers without the ring.
 #[test]
 fn a_ring_s_record_interrupted_at_eight_reads_in_a_row_refuses_as_unread() {
     exact_child::run(
