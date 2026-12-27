@@ -1320,7 +1320,11 @@ names the missing prerequisite. Every gate summary reports them as pending with 
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
-the native prerequisites and receipts have been validated. Aggregation judges
+the native prerequisites and receipts have been validated. A change that
+restores the condition of `barriers`, `isa-aarch64` or `tag-compare-aarch64`
+first shows, on that job's runner, the record `share/spdk-sys/build.txt` of
+the install at `/opt/spdk-v25.05.1-aarch64`, with a `Patches:` line that holds
+the digest of the tree's patch set. Aggregation judges
 a barrier receipt in the process of the bounded child that reads the lane's
 artifact (`barrier_judgment` of
 `crates/kestrike-tools/src/verify_receipts/barrier.rs`), and that judgment's
@@ -8516,8 +8520,10 @@ event guards. Labels alone do not isolate untrusted code.
 Every x64 registration that runs preflight, workspace, heavy, hardware, or FIS
 jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
-describes; the AArch64
-barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
+describes; the three AArch64
+jobs of `.github/workflows/agent-checks.yml` (`barriers`, `isa-aarch64` and `tag-compare-aarch64`) name
+the install at `/opt/spdk-v25.05.1-aarch64`, made as the sentences behind this one state, and
+the arm64 hardware leg keeps the native install under `/usr/local`. Where
 `crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
 [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
 build into a PREFIX that user owns, at the path whose `lib/pkgconfig` the lanes' `SPDK_PKG_CONFIG_PATH`
