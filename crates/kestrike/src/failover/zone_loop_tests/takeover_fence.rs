@@ -3583,8 +3583,11 @@ fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
     });
     (cell.fixture.world).attach(flipped.active, instance(standby.get()));
     assert!(!awaits_flip(&cell));
-    let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
-    assert_eq!(fence_steps(&survey, flipped.owner), (true, false));
+    let steps = [(); 2].map(|()| {
+        let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+        fence_steps(&survey, flipped.owner)
+    });
+    assert_eq!(steps, [(false, false), (true, false)]);
 }
 
 #[test]
