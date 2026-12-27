@@ -103,6 +103,7 @@ impl Cycle {
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
+        takeover::lodged(base, ordinal, given.takeover).unwrap();
     }
 
     pub(super) fn ledger(&self) -> Ledger {

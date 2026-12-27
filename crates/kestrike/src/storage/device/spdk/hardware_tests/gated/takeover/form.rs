@@ -6,11 +6,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::commands::Var;
-use super::super::super::cell::exercise::{last_start, record_name};
+use super::super::super::cell::exercise::last_start;
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::owner::{FORM, Shape};
-use super::super::super::cell::state;
-use super::super::instants::{earlier, line, recorded};
+use super::super::instants::{earlier, lodged_once, recorded};
 use crate::storage::IO_UNIT;
 
 /// The short name of the variable that arms the exercise.
@@ -18,16 +17,17 @@ pub(crate) const TAKEOVER: &str = "TAKEOVER";
 /// The kind of the record that a start's owner lodges with its form: `cell-takeover.<ordinal>`.
 const KIND: &str = "takeover";
 
-/// How the successor of a cycle takes the volume. A record holds a form as its word.
+/// How the successor of a cycle takes the volume. A record holds a form as its word. A tenure runs alike under each
+/// form: they differ in the successor's part and in what the former does behind the loss of its registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Form {
     /// The former's own host starts again and preempts its own registration.
     #[serde(rename = "self")]
     Own,
-    /// The second host of the pair preempts the former.
+    /// The second host of the pair preempts the former, which submits nothing behind its loss.
     #[serde(rename = "foreign")]
     Foreign,
-    /// As `Foreign`, and the former writes behind the loss of its registration.
+    /// The second host preempts the former, which then writes once more to each named extent.
     #[serde(rename = "refused")]
     Refused,
 }
@@ -69,12 +69,12 @@ struct Given {
     takeover: Form,
 }
 
-/// `lodged` leaves the record of `given` for the start `ordinal`, and none for a start that was given no form. An
-/// entry that stands at the record's name stays, and counts as written where it reads as this start's record.
+/// `lodged` leaves the record of `given` for the start `ordinal`, as [`lodged_once`] writes one, and none for a start
+/// that was given no form.
 ///
 /// # Errors
 ///
-/// The record's name with the kind of the write's failure, or for an entry that is another record.
+/// As [`lodged_once`].
 pub(crate) fn lodged(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String> {
     let Some(takeover) = given else {
         return Ok(());
@@ -86,17 +86,7 @@ pub(crate) fn lodged(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(
         ordinal,
         takeover,
     };
-    let name = record_name(KIND, ordinal);
-    match state::lodged_first(&base.state, &name, line(&record).as_bytes()) {
-        Ok(()) => Ok(()),
-        Err(error) if state::replaced(&error) => {
-            match recorded::<Given>(&base.state, KIND, ordinal, base) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err(format!("{name} holds another record than this start's")),
-            }
-        }
-        Err(error) => Err(format!("{name}: {:?}", error.kind())),
-    }
+    lodged_once(&base.state, KIND, (base, ordinal), &record)
 }
 
 /// `same` holds the start `ordinal` to the form of the start it stands behind ([`earlier`]): the word its record
@@ -111,12 +101,31 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
         return Ok(());
     };
     let armed = recorded::<Given>(&base.state, KIND, before, base)?.map(|given| given.takeover);
+    held("a start behind it", (before, armed), given)
+}
+
+/// `matched` holds the word of a command to the form of the cycle's last start.
+///
+/// # Errors
+///
+/// As [`same`].
+pub(crate) fn matched(base: &Base, given: Option<Form>) -> Result<(), String> {
+    let last = last(base)?;
+    let armed = recorded::<Given>(&base.state, KIND, last, base)?.map(|given| given.takeover);
+    held("a command of it", (last, armed), given)
+}
+
+fn last(base: &Base) -> Result<u64, String> {
+    last_start(&base.state).map_err(|error| format!("the start history: {:?}", error.kind()))
+}
+
+fn held(by: &str, (start, armed): (u64, Option<Form>), given: Option<Form>) -> Result<(), String> {
     if armed == given {
         return Ok(());
     }
     let worded = |form: Option<Form>| form.map_or("no form", Form::word);
     Err(format!(
-        "{}: start {before} of the cycle was given {}, and a start behind it takes the same: it is given {}",
+        "{}: start {start} of the cycle was given {}, and {by} takes the same: it is given {}",
         Reader::name(TAKEOVER),
         worded(armed),
         worded(given)
@@ -125,9 +134,7 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
 
 /// `next` is [`same`] for the start that `base`'s directory numbers next.
 pub(crate) fn next(base: &Base, given: Option<Form>) -> Result<(), String> {
-    let last = last_start(&base.state);
-    let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    same(base, last.saturating_add(1), given)
+    same(base, last(base)?.saturating_add(1), given)
 }
 
 /// The count of the named extents, the units directly below the owner's byte bound. Each is one [`UNIT`] long.

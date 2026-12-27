@@ -8,21 +8,23 @@ use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::state;
 use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
-use super::super::instants::{Flight, Given, Journal, Record, line, recorded};
-use super::super::owner_tests::{Doubled, rig, shape};
+use super::super::instants::{Flight, Journal, Record, line, recorded};
+use super::super::owner_tests::{Doubled, shape};
 use super::commands::pending;
+use super::disk_tests::{OWN, roomy};
+use super::form::Form;
 use super::records::{ASK, Ask, Pending};
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The state directory of a cycle whose first tenure filled the pattern and stopped clean, with the last answer its
 /// owner gave.
 fn filled() -> (Cycle, Record) {
-    let (cycle, given) = (Cycle::new(), Given::default());
+    let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
-    let ((mut rig, _), mut doubled) = (rig(&arena), Doubled::new());
-    let commands = |_: &AtomicBool| fill(&cycle.exercise, &given);
+    let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    let commands = |_: &AtomicBool| fill(&cycle.exercise, &OWN);
     let rigs = (&mut rig, &mut doubled);
-    let (tenured, filled, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+    let (tenured, filled, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
     assert_eq!(filled, (0, String::new()), "{tenured:?}");
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let answer = Record::read(cycle.dir(), cycle.base(), 1).unwrap();
@@ -73,7 +75,7 @@ fn answering(cycle: &Cycle, answers: &[Record], streams: bool) -> (i32, String, 
     exercise.base.limit_s = 1;
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut || Some(now.get()), &mut pause);
-    let exit = pending(&exercise, own_euid(), timing, &mut out);
+    let exit = pending(&exercise, (own_euid(), Form::Own), timing, &mut out);
     (exit, String::from_utf8(out).unwrap(), stream.get())
 }
 
@@ -102,6 +104,14 @@ fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle
     let line = tagged(&out, "PENDING").expect("the line");
     let record = recorded::<Pending>(cycle.dir(), "pending", 1, cycle.base());
     assert_eq!(serde_json::from_value(line).ok(), record.unwrap());
+    let mut out = Vec::new();
+    let timing: Timing<'_> = (&mut || Some(1), &mut |_| panic!("no wait"));
+    let another = (own_euid(), Form::Foreign);
+    assert_eq!(
+        pending(&cycle.exercise, another, timing, &mut out),
+        2,
+        "another form's word"
+    );
     // Each state missing at the limit is exit 1 with no line, and the first of them asks the disk for nothing.
     let (cycle, _) = filled();
     let never = vec![busy[1].clone(); 100];

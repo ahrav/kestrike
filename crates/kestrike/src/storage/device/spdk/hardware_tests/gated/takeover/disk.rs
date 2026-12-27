@@ -8,19 +8,17 @@
 //!   the cache's outstanding tokens.
 //! - BUFFER-HELD: the buffer of a command goes back to its pool behind the command's terminal or behind a proven
 //!   stop of the driver, and not before. A buffer whose command has neither when the driver is handed back stays
-//!   with [`Shared`] until the adapter has the rig's stop.
+//!   in [`Kept`] until the adapter has the rig's stop.
 //! - STREAM-FIRST: the disk begins an overwrite or a readback only once its own stream has no write with the
-//!   driver, so none of its own writes can land behind the verified ones.
+//!   driver, and a stream begun later drops the verified blocks. So no readback meets a write of its own tenure.
 //! - OWN-RANGE: each command of the disk covers one named extent whole. The driver below the disk is not capped, and
-//!   the ranges are fixed from the owner's byte bound at the wrap, so none reaches past that bound.
+//!   the ranges follow from the owner's byte bound in [`Armed`] alone, so none reaches past that bound.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::rc::Rc;
-
-use serde::Serialize;
 
 use super::super::super::cell::commands::told;
 use super::super::super::cell::exercise::record_name;
@@ -32,7 +30,7 @@ use super::super::instants::{ASK_PERIOD_US, line, recorded};
 use super::block::{Block, Tag, extents};
 use super::form::{EXTENTS, UNIT};
 use super::records::{
-    ASK, Act, Ask, Ended, Of, Overwrite, Pending, Raw, Readback, Reread, Terminals, Written,
+    ASK, Act, Answer, Ask, Ended, Of, Overwrite, Pending, Raw, Readback, Reread, Terminals, Written,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -55,33 +53,13 @@ pub(crate) struct Armed {
     pub(crate) patience_us: u64,
 }
 
-/// What the drivers of one tenure share: whether the gate passed, the asks answered, and the buffers of commands
-/// that had no terminal when their driver was handed back.
-pub(super) struct Shared<'a> {
-    armed: Armed,
-    admitted: bool,
-    answered: u64,
-    looked_us: u64,
-    /// Whether the refusal of an ask that does not read was told: the disk tells the first alone.
-    refused: bool,
-    pub(super) kept: Vec<ManuallyDrop<Buffer<'a>>>,
-}
+/// The buffers of commands that had no terminal when the tenure's driver was handed back.
+pub(super) type Kept<'a> = Rc<RefCell<Vec<ManuallyDrop<Buffer<'a>>>>>;
 
-impl Shared<'_> {
-    pub(super) fn new(armed: Armed) -> Self {
-        Self {
-            armed,
-            admitted: false,
-            answered: 0,
-            looked_us: 0,
-            refused: false,
-            kept: Vec::new(),
-        }
-    }
-
-    fn published(&self, act: Act, record: &impl Serialize) {
-        let name = record_name(act.kind(), self.armed.ordinal);
-        if let Err(error) = state::publish(&self.armed.dir, &name, line(record).as_bytes()) {
+impl Armed {
+    fn published<T: Answer>(&self, record: &T) {
+        let name = record_name(T::ACT.kind(), self.ordinal);
+        if let Err(error) = state::publish(&self.dir, &name, line(record).as_bytes()) {
             told(format_args!("{name}: {:?}", error.kind()));
         }
     }
@@ -95,8 +73,8 @@ struct Slot<'a> {
 }
 
 /// The stream of `pending` writes. `begun` marks the extents that had a write submitted, `shown` that the record
-/// stands under the ask of `of`, and `over` that no further write is submitted: behind a deposing status, the ask
-/// for a check or the hand-back.
+/// stands under the ask of `of`, and `over` that no further write is submitted: behind a deposing status or the ask
+/// for a check.
 struct Stream {
     of: Of,
     first: u64,
@@ -141,12 +119,19 @@ fn extent_of(token: CommandToken) -> Option<usize> {
     (extent < EXTENTS).then_some(extent)
 }
 
-/// The driver of an armed tenure. It holds buffers of the arena only while a stream or a check runs. `verified` is
-/// what the tenure's last overwrite left: the reading behind its last read, and its blocks.
+/// The driver of an armed tenure. It holds buffers of the arena while a stream or a check runs or a command of one
+/// is out. `admitted` is set at the first gate pass, `answered` is the number of the last ask the disk took, and
+/// `refused` is set once an ask that does not read was told. `verified` is what the last overwrite left where no
+/// stream began behind it: the reading behind its last read, and its blocks.
 pub(super) struct Recorder<'a, D> {
     disk: D,
+    armed: Armed,
     arena: &'a BufferArena<TestPlatform>,
-    shared: Rc<RefCell<Shared<'a>>>,
+    kept: Kept<'a>,
+    admitted: bool,
+    answered: u64,
+    looked_us: u64,
+    refused: bool,
     fresh: Vec<Completion>,
     slots: Vec<Slot<'a>>,
     sequence: u64,
@@ -159,14 +144,20 @@ pub(super) struct Recorder<'a, D> {
 impl<'a, D: Disk> Recorder<'a, D> {
     pub(super) fn new(
         disk: D,
+        armed: Armed,
         arena: &'a BufferArena<TestPlatform>,
-        shared: Rc<RefCell<Shared<'a>>>,
+        kept: Kept<'a>,
     ) -> Self {
         let depth = disk.geometry().queue_depth as usize;
         Self {
             disk,
+            armed,
             arena,
-            shared,
+            kept,
+            admitted: false,
+            answered: 0,
+            looked_us: 0,
+            refused: false,
             fresh: Vec::with_capacity(depth.max(1)),
             slots: Vec::new(),
             sequence: 0,
@@ -228,17 +219,15 @@ impl<'a, D: Disk> Recorder<'a, D> {
 
     /// `turn` runs behind each pick of a serving tenure: it looks for an ask and submits what is due.
     fn turn(&mut self) {
-        let (admitted, clock) = {
-            let shared = self.shared.borrow();
-            (shared.admitted, shared.armed.clock)
-        };
-        let Some(now) = admitted.then(clock).flatten() else {
+        let Some(now) = self.admitted.then(self.armed.clock).flatten() else {
             return;
         };
         self.look(now);
         self.streamed();
         self.checked(now);
-        if self.stream.is_none() && self.check.is_none() {
+        // A submit that unwound takes the stream or the check with it and can leave a command with the driver.
+        let idle = self.stream.is_none() && self.check.is_none();
+        if idle && self.outstanding() == 0 {
             self.freed();
         }
     }
@@ -246,7 +235,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
     fn freed(&mut self) {
         for slot in self.slots.drain(..) {
             match slot.out && !self.stopped {
-                true => self.shared.borrow_mut().kept.push(slot.buffer),
+                true => self.kept.borrow_mut().push(slot.buffer),
                 false => drop(ManuallyDrop::into_inner(slot.buffer)),
             }
         }
@@ -257,23 +246,20 @@ impl<'a, D: Disk> Recorder<'a, D> {
         if !self.slots.is_empty() {
             return true;
         }
-        let starts = extents(self.shared.borrow().armed.bound);
-        let slots = starts.into_iter().map(|start| {
+        let lent = extents(self.armed.bound).into_iter().map(|start| {
             let range = DeviceRange::new(start, UNIT as u32).ok()?;
-            let buffer = self.arena.acquire(PoolKind::ReceiveWrite).ok()?;
-            Some(Slot {
-                range,
-                buffer: ManuallyDrop::new(buffer),
-                out: false,
-            })
+            Some((range, self.arena.acquire(PoolKind::ReceiveWrite).ok()?))
         });
-        let slots: Vec<Option<Slot<'a>>> = slots.collect();
-        let whole = slots.iter().all(Option::is_some);
-        self.slots = slots.into_iter().flatten().collect();
-        if !whole {
-            self.freed();
-        }
-        whole
+        let Some(lent) = lent.collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let slot = |(range, buffer)| Slot {
+            range,
+            buffer: ManuallyDrop::new(buffer),
+            out: false,
+        };
+        self.slots = lent.into_iter().map(slot).collect();
+        true
     }
 
     fn outstanding(&self) -> u64 {
@@ -283,38 +269,38 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// `look` reads the directory for an ask at most once in [`ASK_PERIOD_US`]. An ask that finds a check under way,
     /// a stream that is ending or no free buffer stands for a later look.
     fn look(&mut self, now: u64) {
-        let ask = {
-            let mut shared = self.shared.borrow_mut();
-            if now.saturating_sub(shared.looked_us) < ASK_PERIOD_US {
-                return;
-            }
-            shared.looked_us = now;
-            let armed = &shared.armed;
-            match recorded::<Ask>(&armed.dir, ASK, armed.ordinal, &armed.base) {
-                Ok(Some(ask)) if ask.of.ask > shared.answered => ask,
-                Ok(_) => return,
-                Err(why) => {
-                    if !std::mem::replace(&mut shared.refused, true) {
-                        told(format_args!("{why}"));
-                    }
-                    return;
-                }
-            }
-        };
-        let closing = self.stream.as_ref().is_some_and(|stream| stream.over);
-        if self.check.is_some() || closing || !self.lent() {
+        if now.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
         }
-        self.shared.borrow_mut().answered = ask.of.ask;
-        self.asked(ask);
+        self.looked_us = now;
+        let armed = &self.armed;
+        let ask = match recorded::<Ask>(&armed.dir, ASK, armed.ordinal, &armed.base) {
+            Ok(ask) => ask.filter(|ask| ask.of.ask > self.answered),
+            Err(why) => {
+                if !std::mem::replace(&mut self.refused, true) {
+                    told(format_args!("{why}"));
+                }
+                None
+            }
+        };
+        let ending = self.stream.as_ref().is_some_and(|stream| stream.over);
+        let busy = ending || self.check.is_some();
+        let Some(ask) = ask.filter(|_| !busy) else {
+            return;
+        };
+        if self.lent() {
+            self.answered = ask.of.ask;
+            self.asked(ask);
+        }
     }
 
-    /// `asked` begins what the ask names. An ask for the stream puts one that runs under its own number. A check
-    /// ends the stream, and a readback holds the extents to the blocks of the tenure's last overwrite.
+    /// `asked` begins what the ask names. A further ask for the stream leaves one that runs as it is, and the
+    /// stream's record then answers that ask.
     fn asked(&mut self, Ask { of, act }: Ask) {
         let first = self.sequence + 1;
-        let (blocks, due) = match (act, self.verified) {
-            (Act::Pending, _) => {
+        match act {
+            Act::Pending => {
+                self.verified = None;
                 let stream = self.stream.get_or_insert_with(|| Stream {
                     of: of.clone(),
                     first,
@@ -325,9 +311,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
                     over: false,
                 });
                 (stream.of, stream.shown) = (of, false);
-                return;
             }
-            (Act::Overwrite, _) => {
+            Act::Overwrite => {
                 self.sequence += EXTENTS as u64;
                 let block = |extent| Block {
                     tag: Tag::Verified,
@@ -335,16 +320,20 @@ impl<'a, D: Disk> Recorder<'a, D> {
                     extent: extent as u64,
                     sequence: first + extent as u64,
                 };
-                (std::array::from_fn(block), Due::Write)
+                let blocks = std::array::from_fn(block);
+                self.begun(of, act, (blocks, Due::Write));
             }
-            (Act::Readback, Some((_, blocks))) => (blocks, Due::Read),
-            (Act::Readback, None) => {
-                told(format_args!(
-                    "no readback: the tenure overwrote no named extent"
-                ));
-                return;
-            }
-        };
+            Act::Readback => match self.verified {
+                Some((_, blocks)) => self.begun(of, act, (blocks, Due::Read)),
+                None => told(format_args!(
+                    "no readback: no overwrite of this tenure stands"
+                )),
+            },
+        }
+    }
+
+    /// `begun` ends the stream and holds each extent to its block, from the command `due` on.
+    fn begun(&mut self, of: Of, act: Act, (blocks, due): ([Block; EXTENTS], Due)) {
         if let Some(stream) = &mut self.stream {
             stream.over = true;
         }
@@ -376,14 +365,15 @@ impl<'a, D: Disk> Recorder<'a, D> {
         let Some(mut check) = self.check.take() else {
             return;
         };
-        for extent in 0..EXTENTS {
-            if self.slots[extent].out {
-                continue;
-            }
-            match check.steps[extent].due {
-                Due::Write => drop(self.written(extent, &check.steps[extent].block)),
-                Due::Read if self.reread(extent) => drop(check.read_us.get_or_insert(now)),
-                Due::Read | Due::Nothing => {}
+        for (extent, step) in check.steps.iter().enumerate() {
+            match step.due {
+                Due::Write => drop(self.written(extent, &step.block)),
+                Due::Read => {
+                    if self.reread(extent) {
+                        check.read_us.get_or_insert(now);
+                    }
+                }
+                Due::Nothing => {}
             }
         }
         match check.steps.iter().all(|step| step.due == Due::Nothing) {
@@ -401,12 +391,11 @@ impl<'a, D: Disk> Recorder<'a, D> {
         } = check;
         if act == Act::Readback {
             let begun = read_us.zip(self.verified);
-            let record = Readback {
+            return self.armed.published(&Readback {
                 of,
                 waited_us: begun.map_or(0, |(read, (at, _))| read.saturating_sub(at)),
                 extents: steps.map(|step| step.read).into(),
-            };
-            return self.shared.borrow().published(act, &record);
+            });
         }
         self.verified = Some((now, std::array::from_fn(|extent| steps[extent].block)));
         let written = |step: Step| Written {
@@ -415,12 +404,11 @@ impl<'a, D: Disk> Recorder<'a, D> {
             write: step.write,
             read: step.read,
         };
-        let record = Overwrite {
+        self.armed.published(&Overwrite {
             of,
             at_us: now,
             extents: steps.map(written).into(),
-        };
-        self.shared.borrow().published(act, &record);
+        });
     }
 
     /// `streamed` submits the next write of each extent whose last one ended, states the record once each extent had
@@ -430,8 +418,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
             return;
         };
         for extent in 0..EXTENTS {
-            if stream.over || self.slots[extent].out {
-                continue;
+            if stream.over {
+                break;
             }
             let block = Block {
                 tag: Tag::Pending,
@@ -462,7 +450,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             first: stream.first,
             ended,
         };
-        self.shared.borrow().published(Act::Pending, &record);
+        self.armed.published(&record);
     }
 
     fn closed(&self, stream: &Stream) {
@@ -480,23 +468,32 @@ impl<'a, D: Disk> Recorder<'a, D> {
         self.stated(stream, Some(ended));
     }
 
-    /// `written` submits a write of `block` to its extent, and returns whether the driver took it.
+    /// `written` submits a write of `block` to its extent where no command is out on that extent, and returns whether
+    /// the driver took it.
     fn written(&mut self, extent: usize, block: &Block) -> bool {
-        block.fill(&mut self.slots[extent].buffer.bytes_mut()[..UNIT]);
-        self.submitted(extent, D::submit_write)
+        self.submitted(extent, D::submit_write, |unit| block.fill(unit))
     }
 
     /// `reread` submits a read of the extent over a buffer of zeros, so a read that moved no byte reads as another
-    /// block, and returns whether the driver took it.
+    /// block.
     fn reread(&mut self, extent: usize) -> bool {
-        self.slots[extent].buffer.bytes_mut()[..UNIT].fill(0);
-        self.submitted(extent, D::submit_read)
+        self.submitted(extent, D::submit_read, |unit| unit.fill(0))
     }
 
-    /// `submitted` hands the driver one command on the whole extent. `submit` is the driver's `submit_write` or its
+    /// `submitted` has `fill` lay the extent's buffer and hands the driver one command on the whole extent, where
+    /// none is out on it, and returns whether the driver took it. `submit` is the driver's `submit_write` or its
     /// `submit_read`.
-    fn submitted(&mut self, extent: usize, submit: Submit<D>) -> bool {
+    fn submitted(
+        &mut self,
+        extent: usize,
+        submit: Submit<D>,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> bool {
         let slot = &mut self.slots[extent];
+        if slot.out {
+            return false;
+        }
+        fill(&mut slot.buffer.bytes_mut()[..UNIT]);
         let Ok(memory) = slot.buffer.range(UNIT as u32) else {
             return false;
         };
@@ -504,8 +501,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
         // SAFETY: `memory` is the prefix of an arena buffer that this slot holds alone, and `slot.out` keeps it out of
         // its pool and out of every reference until the command's terminal or a proven stop (BUFFER-HELD); it is set
         // ahead of the call, so a submit that unwinds leaves it set. `memory` and the slot's range are both one unit,
-        // a multiple of the device's block size, and the token is the extent's alone, with no other command out
-        // under it (OWN-TOKENS). The disk hands the driver on only through `returned`.
+        // a multiple of the device's block size, and the token is the extent's alone: `slot.out` was unset, so no
+        // other command is out under it (OWN-TOKENS). The disk hands the driver on only through `returned`.
         let submitted = unsafe { submit(&mut self.disk, token(extent), slot.range, memory) };
         slot.out = submitted.is_ok();
         slot.out
@@ -515,10 +512,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// disk's own commands that come inside the armed patience. The cache's table released the driver idle or
     /// stopped, so no completion it picks here is one the cache waits for.
     pub(super) fn returned(mut self) -> D {
-        let (clock, patience) = {
-            let shared = self.shared.borrow();
-            (shared.armed.clock, shared.armed.patience_us)
-        };
+        let (clock, patience) = (self.armed.clock, self.armed.patience_us);
         let until = clock().map_or(0, |now| now.saturating_add(patience));
         while !self.stopped && self.outstanding() > 0 && inside(clock(), until) {
             let room = self.fresh.capacity();
@@ -620,13 +614,17 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
 
     /// Behind the first gate pass the driver admits the disk's own commands too.
     fn admit_medium(&mut self, gate: &Fenced) {
-        self.shared.borrow_mut().admitted = true;
+        self.admitted = true;
         self.disk.admit_medium(gate);
     }
 
+    /// Behind a proven stop no completion is reported (I6), also none that an unwound pick left here.
     fn quiesce(&mut self) -> QuiesceStatus {
         let status = self.disk.quiesce();
-        self.stopped |= status == QuiesceStatus::Stopped;
+        if status == QuiesceStatus::Stopped {
+            self.stopped = true;
+            self.fresh.clear();
+        }
         status
     }
 

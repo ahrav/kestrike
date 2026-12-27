@@ -88,16 +88,19 @@ impl Block {
         Some(Differs {
             offset: offset as u64,
             tag: carried.map(|block| block.tag),
+            session: carried.map(|block| block.session),
             sequence: carried.map(|block| block.sequence),
         })
     }
 }
 
-/// Where a named extent differs from its verified block: the first differing byte, and the tag and the sequence
-/// number of the word that holds it. Both are null where that word starts with no tag of [`Tag`].
+/// Where a named extent differs from its verified block: the first differing byte, and the tag, the session and the
+/// sequence number of the word that holds it, which name one write of the cycle. All three are null where that word
+/// starts with no tag of [`Tag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Differs {
     pub(super) offset: u64,
     pub(super) tag: Option<Tag>,
+    pub(super) session: Option<u64>,
     pub(super) sequence: Option<u64>,
 }

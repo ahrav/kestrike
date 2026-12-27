@@ -17,7 +17,7 @@ use super::super::commands_tests::{FIRST_BOOT, Lingering, based, custody};
 use super::super::hold;
 use super::super::instants::Given;
 use super::super::owner_tests::shape;
-use super::form::{Form, UNIT, lodged, next, same, shortened};
+use super::form::{Form, UNIT, lodged, matched, next, same, shortened};
 use crate::bind::authority_tests::{Placement, owner_setup};
 
 /// The words of the three forms are the ticks of the gate command's variable: an unset and an empty variable arm
@@ -111,19 +111,26 @@ fn a_start_takes_the_form_of_the_accepted_start_it_stands_behind_or_is_refused()
         state::publish(&base.state, "cell-start.1", start.as_bytes()).unwrap();
         state::publish(&base.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
         for second in forms {
-            let held = [same(&base, 2, second), next(&base, second)];
+            let held = [
+                same(&base, 2, second),
+                next(&base, second),
+                matched(&base, second),
+            ];
             if first == second {
-                assert_eq!(held, [Ok(()), Ok(())], "{first:?} behind itself");
+                assert_eq!(held, [Ok(()), Ok(()), Ok(())], "{first:?} behind itself");
                 continue;
             }
             let word = |form: Option<Form>| form.map_or("no form", Form::word);
-            let why = format!(
-                "KESTRIKE_CELL_TAKEOVER: start 1 of the cycle was given {}, and a start behind it takes the \
-                 same: it is given {}",
-                word(first),
-                word(second)
-            );
-            assert_eq!(held, [Err(why.clone()), Err(why)]);
+            let why = |by: &str| {
+                Err(format!(
+                    "KESTRIKE_CELL_TAKEOVER: start 1 of the cycle was given {}, and {by} takes the same: it is \
+                     given {}",
+                    word(first),
+                    word(second)
+                ))
+            };
+            let start = why("a start behind it");
+            assert_eq!(held, [start.clone(), start, why("a command of it")]);
         }
     }
 }
@@ -154,7 +161,12 @@ fn a_start_hands_its_unit_the_form_and_another_word_ends_it_and_the_owner_with_2
     );
     assert_eq!(owner_under(&counted, caller, &ebs, &records), 2);
     assert_eq!(reads.get(), 2, "each reads the word once");
-    let taking = |word| Given::default().taking(&worded(word)).unwrap();
+    let taking = |word| Given::default().taking(&worded(word));
+    assert!(
+        taking("takeover").is_err(),
+        "another word is no unarmed start"
+    );
+    let taking = |word| taking(word).unwrap();
     let set = |word: &str| vec![("KESTRIKE_CELL_TAKEOVER".to_owned(), word.to_owned())];
     assert_eq!(taking("").passed(), []);
     for (word, form) in [
@@ -243,4 +255,13 @@ fn the_sizing_and_the_tenure_run_over_the_shape_that_ends_below_the_named_extent
     let kinded = "letkinded=sizing::kinded(shape.clone())\
                   .and_then(|kinded|takeover::shortened(kinded,crash.takeover));";
     assert_eq!(body("pub(crate) fn served(").matches(kinded).count(), 1);
+    let lent = "letlent=crash.takeover.map_or(0,|_|takeover::EXTENTSasu32);\
+                letbuffers=planned.pool(PoolKind::ReceiveWrite).count;\
+                fills_held(buffers.saturating_sub(lent),&storage)";
+    assert_eq!(body("pub(crate) fn carried(").matches(lent).count(), 1);
+    let spare = "letspare=crash.takeover.map_or(0,|_|takeover::EXTENTSasu16);\
+                 arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
+    let tenure = body("\nfn tenure(");
+    let bounds = [spare, "bound:base.bytes,", ",bytes:base.bytes,"];
+    assert_eq!(bounds.map(|held| tenure.matches(held).count()), [1; 3]);
 }

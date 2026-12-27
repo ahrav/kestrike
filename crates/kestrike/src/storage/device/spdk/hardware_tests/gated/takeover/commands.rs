@@ -1,15 +1,13 @@
 //! The takeover's commands. Each asks the recording disk of the last start's tenure for one act, waits for the
 //! record that answers it and prints that record as its one line.
 //!
-//! A command exits 2 for a word it cannot take, a state directory it cannot hold and a last start whose records it
-//! refuses, and 1 with no line where the state it waits for does not come inside its limit. It exits 1 with its line
-//! where a named extent reads back other bytes than its verified block.
+//! A command exits 2 for a word it cannot take, a word that is not the form of the cycle's last start, a state
+//! directory it cannot hold and a last start whose records it refuses, and 1 with no line where the state it waits
+//! for does not come inside its limit. It exits 1 with its line where a named extent is not equal to its verified
+//! block, by a failed command or by another byte.
 
 use std::io::Write;
 use std::time::Duration;
-
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::super::super::cell::binding::Host;
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, stated_as, told};
@@ -22,62 +20,12 @@ use super::super::super::cell::tools::Printed;
 use super::super::commands::usage;
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
-use super::form::{Form, TAKEOVER};
-use super::records::{ASK, Act, Ask, Of, Overwrite, Pending, Readback, Reread};
+use super::form::{Form, TAKEOVER, matched};
+use super::records::{ASK, Answer, Ask, Of, Overwrite, Pending, Readback};
 
 /// The short name of the variable that states how long `readback` waits behind the overwrite, in milliseconds.
 const READBACK: &str = "READBACK_MS";
 const DEFAULT_READBACK_MS: u64 = 2_000;
-
-/// A record that answers an ask.
-trait Answer: Serialize + DeserializeOwned {
-    const ACT: Act;
-    const TAG: &'static str;
-
-    fn of(&self) -> &Of;
-
-    /// The reads of the named extents that the command's exit follows.
-    fn reads(&self) -> impl Iterator<Item = &Reread>;
-}
-
-impl Answer for Pending {
-    const ACT: Act = Act::Pending;
-    const TAG: &'static str = "PENDING";
-
-    fn of(&self) -> &Of {
-        &self.of
-    }
-
-    fn reads(&self) -> impl Iterator<Item = &Reread> {
-        std::iter::empty()
-    }
-}
-
-impl Answer for Overwrite {
-    const ACT: Act = Act::Overwrite;
-    const TAG: &'static str = "OVERWRITE";
-
-    fn of(&self) -> &Of {
-        &self.of
-    }
-
-    fn reads(&self) -> impl Iterator<Item = &Reread> {
-        self.extents.iter().map(|extent| &extent.read)
-    }
-}
-
-impl Answer for Readback {
-    const ACT: Act = Act::Readback;
-    const TAG: &'static str = "READBACK";
-
-    fn of(&self) -> &Of {
-        &self.of
-    }
-
-    fn reads(&self) -> impl Iterator<Item = &Reread> {
-        self.extents.iter()
-    }
-}
 
 /// The state-directory entries that one command's ask adds: the two asks, the two records that answer them and a
 /// staging name for each.
@@ -100,11 +48,13 @@ struct Asked {
 }
 
 impl Asked {
-    fn of(exercise: &Exercise, owner: u32) -> Result<Self, Cut> {
+    /// `of` holds the state directory of `owner` and reads its last start, which was given the command's `form`.
+    fn of(exercise: &Exercise, (owner, form): (u32, Form)) -> Result<Self, Cut> {
         let refused = |why: String| (2, why);
         let held = commands::state_held(&exercise.base.state, owner).map_err(refused)?;
         let mut exercise = exercise.clone();
         exercise.base.state = commands::pinned(&held);
+        matched(&exercise.base, Some(form)).map_err(refused)?;
         let workload = exercise.snapshot().map_err(refused)?;
         let (ordinal, open) = last_open(&exercise, &workload).map_err(refused)?;
         reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
@@ -183,6 +133,21 @@ impl Asked {
         let record = record.map_err(unmet)?;
         Ok(record.filter(|record| record.of().session == self.session))
     }
+
+    /// `unfailed` refuses a further check of the extents behind one of this tenure that an extent failed: the next
+    /// answer would take the failed record's name, and the cycle's evidence with it.
+    fn unfailed(&self) -> Result<Option<Overwrite>, Cut> {
+        let (overwrite, readback) = (self.stands::<Overwrite>()?, self.stands::<Readback>()?);
+        let exact = overwrite.as_ref().is_none_or(Answer::exact)
+            && readback.as_ref().is_none_or(Answer::exact);
+        match exact {
+            true => Ok(overwrite),
+            false => Err(unmet(format!(
+                "start {} holds a record of an extent that is not equal to its verified block, and it stays",
+                self.ordinal
+            ))),
+        }
+    }
 }
 
 fn cut((exit, why): Cut) -> i32 {
@@ -193,13 +158,12 @@ fn cut((exit, why): Cut) -> i32 {
     exit
 }
 
-/// `answered` prints the record a command asked for as its one line. Its exit is 1 with the line where a read of a
-/// named extent is not equal to its verified block.
+/// `answered` prints the record a command asked for as its one line. Its exit is 1 with the line where the record is
+/// not exact.
 fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     let printed = asked.and_then(|record| {
         let printed = tagged(out, T::TAG, line(&record).trim_end());
-        let exact = record.reads().all(|read| read.equal);
-        let printed = printed.map(|()| i32::from(!exact));
+        let printed = printed.map(|()| i32::from(!record.exact()));
         printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
     });
     printed.unwrap_or_else(cut)
@@ -207,11 +171,11 @@ fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
 
 pub(super) fn pending(
     exercise: &Exercise,
-    owner: u32,
+    by: (u32, Form),
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, owner).and_then(|asked| {
+    let asked = Asked::of(exercise, by).and_then(|asked| {
         asked.quiet((&mut *clock, &mut *pause))?;
         asked.ask::<Pending>((clock, pause))
     });
@@ -220,25 +184,28 @@ pub(super) fn pending(
 
 pub(super) fn overwrite(
     exercise: &Exercise,
-    owner: u32,
+    by: (u32, Form),
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, owner).and_then(|asked| asked.ask::<Overwrite>(timing));
+    let asked = Asked::of(exercise, by).and_then(|asked| {
+        asked.unfailed()?;
+        asked.ask::<Overwrite>(timing)
+    });
     answered(asked, out)
 }
 
 /// `readback` asks for its reads once `wait_us` have passed behind the overwrite of the tenure that serves.
 pub(super) fn readback(
     exercise: &Exercise,
-    owner: u32,
+    by: (u32, Form),
     wait_us: u64,
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, owner).and_then(|asked| {
+    let asked = Asked::of(exercise, by).and_then(|asked| {
         let none = || unmet(format!("start {} overwrote no named extent", asked.ordinal));
-        let overwrite = asked.stands::<Overwrite>()?.ok_or_else(none)?;
+        let overwrite = asked.unfailed()?.ok_or_else(none)?;
         let due = overwrite.at_us.saturating_add(wait_us);
         loop {
             let now = clock().ok_or_else(|| unmet("the clock".to_owned()))?;
@@ -252,12 +219,12 @@ pub(super) fn readback(
     answered(asked, out)
 }
 
-/// `stated` reads the exercise of a takeover's command, which takes the form of its cycle.
-fn stated(var: Var<'_>) -> Result<Exercise, String> {
+/// `stated` reads the exercise of a takeover's command and the form that its word names.
+fn stated(var: Var<'_>) -> Result<(Exercise, Form), String> {
     let exercise = stated_as(var, (0, (own_euid(), &Host::system())))?;
     let name = Reader::name(TAKEOVER);
     let unset = || format!("{name} is not set: a takeover's command takes the form of its cycle");
-    Form::read(var)?.map(|_| exercise).ok_or_else(unset)
+    Ok((exercise, Form::read(var)?.ok_or_else(unset)?))
 }
 
 /// `waited` reads how long a readback waits, in microseconds. An unset and an empty variable give the default.
@@ -279,28 +246,29 @@ pub(super) fn waited(var: Var<'_>, limit_s: u64) -> Result<u64, String> {
 
 fn run(
     var: Var<'_>,
-    command: impl FnOnce(&Exercise, Timing<'_>, &mut Printed) -> Result<i32, String>,
+    command: impl FnOnce(&Exercise, (u32, Form), Timing<'_>, &mut Printed) -> Result<i32, String>,
 ) -> i32 {
     let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-    let ran = stated(var).and_then(|exercise| command(&exercise, timing, &mut Printed));
+    let ran = stated(var)
+        .and_then(|(exercise, form)| command(&exercise, (0, form), timing, &mut Printed));
     ran.unwrap_or_else(|why| usage(&why))
 }
 
 pub(crate) fn pending_command(var: Var<'_>) -> i32 {
-    run(var, |exercise, timing, out| {
-        Ok(pending(exercise, 0, timing, out))
+    run(var, |exercise, by, timing, out| {
+        Ok(pending(exercise, by, timing, out))
     })
 }
 
 pub(crate) fn overwrite_command(var: Var<'_>) -> i32 {
-    run(var, |exercise, timing, out| {
-        Ok(overwrite(exercise, 0, timing, out))
+    run(var, |exercise, by, timing, out| {
+        Ok(overwrite(exercise, by, timing, out))
     })
 }
 
 pub(crate) fn readback_command(var: Var<'_>) -> i32 {
-    run(var, |exercise, timing, out| {
+    run(var, |exercise, by, timing, out| {
         let wait_us = waited(var, exercise.base.limit_s)?;
-        Ok(readback(exercise, 0, wait_us, timing, out))
+        Ok(readback(exercise, by, wait_us, timing, out))
     })
 }
