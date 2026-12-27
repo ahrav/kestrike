@@ -423,7 +423,7 @@ fn saturating_for(seconds: u64) -> String {
     format!("{ahead}\"saturation_s\": {seconds},{behind}")
 }
 
-/// The cases' fixture cuts a workload's steady requests at that workload's own rate. A run at 40
+/// The cases' fixture holds the open section's rows to the workload's own rate. A run at 40
 /// requests a second, where the cases' workload has 30, holds one GET row for each of the 80
 /// requests of its two seconds, in the tape's order and 25,000 microseconds apart.
 #[test]
