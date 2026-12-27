@@ -135,9 +135,12 @@ struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     loading: Vec<usize>,
     steps: Arc<AtomicUsize>,
     exchange: Option<(u64, Exchange<'a>)>,
-    /// When `POLLS < AMPLE`, the rig batches `clear` format commands into the poll after the format request so cold opens fit the warm-load poll budget.
+    /// When `POLLS < AMPLE` and either `formatting` or `resetting` is true, the rig runs `clear` extra simulation steps per poll, one per buffer-sized chunk of the delta region.
     clear: usize,
     unformatted: bool,
+    warmed: bool,
+    fallback: bool,
+    writes: Option<usize>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -170,7 +173,16 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
             exchange: None,
             clear,
             unformatted: false,
+            warmed: false,
+            fallback: false,
+            writes: None,
         }
+    }
+
+    fn attaching(&mut self, authority: &ServingAuthority) {
+        self.fallback = self.warmed && authority.warm().is_none();
+        self.warmed |= authority.warm().is_some();
+        self.writes = None;
     }
 }
 
@@ -186,6 +198,7 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
     ) -> RigVolume<'s, 'a, Self::Disk> {
         self.starts += 1;
         self.unformatted = false;
+        self.attaching(&authority);
         let volume = self.sim.attach(storage, authority);
         self.depths.push(volume.table_report().depth);
         volume
@@ -208,7 +221,10 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
         let bootstrapping = crate::storage::MetadataOutcome::Bootstrapping;
         let formatting =
             std::mem::take(&mut self.unformatted) && volume.metadata_outcome() == bootstrapping;
-        if POLLS < AMPLE && formatting {
+        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
+        let first = *self.writes.get_or_insert(accepted);
+        let resetting = self.fallback && accepted == first + 1;
+        if POLLS < AMPLE && (formatting || resetting) {
             for _ in 0..self.clear {
                 self.sim.step(volume, out);
             }
@@ -289,6 +305,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Watched<'a, '_, POLLS> {
                 ..Refused::new("attach")
             });
         }
+        self.attaching(&authority);
         let volume = self.sim.try_attach(storage, authority)?;
         self.starts += 1;
         self.depths.push(volume.table_report().depth);

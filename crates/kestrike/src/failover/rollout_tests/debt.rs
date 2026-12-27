@@ -91,7 +91,7 @@ fn run(name: &str, steps: &[Step]) {
             Send(sent) => {
                 let commands = (sent.iter())
                     .map(|sent| match sent {
-                        Sent::Resume => Command::Resume,
+                        Sent::Resume => resumption(),
                         Sent::Abandon => Command::Abandon { id: action.id },
                     })
                     .collect();
