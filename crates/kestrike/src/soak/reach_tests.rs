@@ -173,6 +173,7 @@ fn attached_over<R>(
         session,
         mut client,
         read,
+        ..
     } = open(lock, &nvme())?;
     let taken = read.read().value().attempts;
     let (storage, arena) = fixture();
@@ -361,7 +362,17 @@ fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
 
 #[test]
 fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
-    let (state, mut lock) = scratch("reach-drains");
+    for (at, fill) in crate::storage::device::sim::Fill::ALL
+        .into_iter()
+        .enumerate()
+    {
+        let _fill = fill.hold();
+        a_single_reach_soak_drains_fresh_and_then_cold(&format!("reach-drains-{at}"));
+    }
+}
+
+fn a_single_reach_soak_drains_fresh_and_then_cold(name: &str) {
+    let (state, mut lock) = scratch(name);
     let device = media(MEDIA);
     let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
     assert_eq!(first.failure, None, "{first:?}");
@@ -547,7 +558,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..10 {
+    for n in 0..50 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
@@ -1014,6 +1025,7 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
             session,
             records,
             line,
+            label: _,
         } = super::bound::activated(prepared, &mut client, line).unwrap();
         let persisted = super::store::tests::shard_record(&state);
         assert_eq!(
@@ -5872,4 +5884,21 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
     let expected = "the mappings record kind hdd, which the driver does not attach";
     assert_eq!(taken, Err(expected.to_owned()));
     assert_eq!(store_files(&setup.state), None, "no soak store");
+}
+
+#[test]
+fn a_second_store_over_a_single_reach_device_is_refused_at_every_run() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (other_state, mut other_lock, other) = formatted("single-second-source");
+    for _ in 0..2 {
+        let run = run_over(&mut other_lock, &other, WIDE, soak_for(300)).unwrap();
+        assert_eq!(run.failure, None, "{run:?}");
+    }
+    let (state, mut lock) = scratch("single-second");
+    for _ in 0..8 {
+        refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
+    }
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
 }
