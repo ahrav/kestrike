@@ -20212,9 +20212,9 @@
         "storage::window_tests::a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps",
         "storage::window_tests::a_window_whose_extents_are_in_flight_is_the_one_window_of_its_run",
         "storage::window_tests::a_unit_that_no_slot_holds_keeps_the_window_clear_of_it",
-        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_fifteen_objects_of_twenty_units",
-        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_sixty_objects_of_five_units",
-        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_five_objects_of_sixty_two_units",
+        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_thirty_four_objects_of_twenty_units",
+        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_a_hundred_and_thirty_six_objects_of_five_units",
+        "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_eleven_objects_of_sixty_two_units",
         "host::plan::tests::a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most",
         "net::owner_tests::the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done"
       ],

@@ -138,7 +138,7 @@ fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
 /// with one page of 2 MiB.
 const POOLS: [&str; 3] = [
     "read-response:8x16384",
-    "packet-receive:8x16384",
+    "packet-receive:18x16384",
     "packet-header:8x4096",
 ];
 /// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
@@ -148,7 +148,7 @@ const POOLS: [&str; 3] = [
 /// behind them reach into a ninth.
 const NINE_PAGES: [&str; 3] = [
     "read-response:1024x16384",
-    "packet-receive:8x16384",
+    "packet-receive:18x16384",
     "packet-header:8x4096",
 ];
 /// The budget of the unit's words, which covers a backing of nine pages.
@@ -2759,6 +2759,37 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         valid.is_ok(),
         "the unit's words start a hosted client: {valid:?}"
     );
+    let hosted = start.hosted(&credential());
+    let client = &hosted.clients[0];
+    let windows = (client.caps.window, client.fetch.window);
+    assert_eq!(windows, (16, 16), "the session's window and a get's");
+    let data = (start.config().receive - start.reserve) as u64;
+    let boxes = u64::from(client.fetch.boxes);
+    assert_eq!(
+        (boxes, data),
+        (32, 424),
+        "a get's boxes in the data buffers"
+    );
+    assert_eq!(boxes * 16_384, 524_288);
+    let fits = |slots: u32| {
+        let words = Start {
+            slots,
+            ..start.clone()
+        };
+        let hosted = words.hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, data as u32)
+    };
+    assert!(
+        fits(26) && !fits(27),
+        "the driver's rule on a client's boxes"
+    );
+    for stated in [
+        "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
+        "here, 524,288 bytes of the nine pages",
+        "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
+    ] {
+        assert!(page.contains(stated), "the page states: {stated}");
+    }
 
     let nine = start_over("serve", state, ROUTED, &NINE_PAGES, &[]).1;
     assert_eq!(nine.backing(), Some(9));
@@ -6358,7 +6389,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         ),
         (
             "a reserve at the receive pool's count",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "18")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
         ),

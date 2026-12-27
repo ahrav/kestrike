@@ -111,6 +111,7 @@ pub(super) struct Plan {
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
     read_share: ReadShare,
+    order: super::write::ReadOrder,
     following: Option<super::following::Following>,
 }
 
@@ -212,6 +213,8 @@ pub struct VolumeReport {
     pub write_members: u64,
     /// Write commands the table or its driver refused; a refused command never counts as submitted.
     pub writes_refused: u64,
+    /// `writes_kept_back` alone counts payload writes that READ-ORDER holds back before they reach the table.
+    pub writes_kept_back: u64,
     pub writes_done: u64,
     pub writes_failed: u64,
     /// Read commands that ended short; each also counts in `reads_failed`.
@@ -368,6 +371,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_commands: u32,
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,
+    pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
@@ -552,6 +556,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pass_run,
             unit_copy,
             read_share,
+            order,
             following,
         } = match checked() {
             Ok(plan) => plan,
@@ -667,6 +672,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 - storage.metadata_commands
                 - report_commands,
             read_share,
+            order,
             write_held: 0,
             write_ends: 0,
             refusal_saved: false,
@@ -1010,6 +1016,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pass_run,
             unit_copy,
             read_share: facts.read_share,
+            order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
         })
     }
