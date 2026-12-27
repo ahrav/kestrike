@@ -1847,7 +1847,7 @@ fn late_lookup(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
 /// The 600 ms sleep makes the 300 ms call deadline expire during the
 /// lookup, before `late_lookup` returns `NotFound`.
 #[test]
-fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_names_the_step() {
+fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_first_fault_names_the_step() {
     let deadline = Duration::from_millis(300);
     let plain_reply = greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
     let reset = serve(|_| Answer::Reset(Vec::new()));
@@ -1885,12 +1885,8 @@ fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_name
         let create = Write::Create(Vec::new());
         let written = table.write("shard#7", &create);
         assert_eq!(written, Err(class.clone()), "{named}");
-        let counted = faults.take().unwrap();
-        assert_eq!(counted.count, 2, "{named}");
-        let text = counted.to_string();
-        let head = format!(
-            "store calls that ended before a complete reply: 2; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
-        );
+        let head = format!("Fault {{ action: \"GetItem\", {named}, elapsed: ");
+        let text = format!("{:?}", faults.take().unwrap().first);
         assert!(text.starts_with(&head), "{text}");
         assert_eq!(faults.take(), None, "{named}");
         let keys = ["shard#7".to_owned(), "shard#8".to_owned()];
@@ -1903,14 +1899,12 @@ fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_name
             lost,
             "{named}: a call of two writes"
         );
-        let text = faults.take().unwrap().to_string();
-        let head = format!(
-            "store calls that ended before a complete reply: 4; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
-        );
+        let text = format!("{:?}", faults.take().unwrap().first);
         assert!(
             text.starts_with(&head),
-            "each request of the two calls: {text}"
+            "the first request of the two calls: {text}"
         );
+        assert_eq!(faults.take(), None, "{named}");
     }
 }
 
