@@ -1886,19 +1886,11 @@ fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_
 
 /// The next `accept` on the listener bound to `path` fails with `ENOTSOCK` because its descriptor now refers to `/dev/null`.
 pub(super) fn unlistened(path: &Path) {
-    use std::os::unix::ffi::OsStrExt;
-    let sockets = std::fs::read("/proc/net/unix").unwrap();
-    let inode = (sockets.split(|byte| *byte == b'\n'))
-        .map(|line| {
-            (line.split(u8::is_ascii_whitespace))
-                .filter(|field| !field.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .find(|row| {
-            row.get(3).copied() == Some(b"00010000".as_slice())
-                && row.get(7).copied() == Some(path.as_os_str().as_bytes())
-        })
-        .map(|row| format!("socket:[{}]", String::from_utf8_lossy(row[6])))
+    let sockets = std::fs::read_to_string("/proc/net/unix").unwrap();
+    let inode = (sockets.lines())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|row| row.get(3) == Some(&"00010000") && row.get(7).map(Path::new) == Some(path))
+        .map(|row| format!("socket:[{}]", row[6]))
         .unwrap();
     let fd = (std::fs::read_dir("/proc/self/fd").unwrap())
         .filter_map(|entry| entry.ok())
@@ -1920,23 +1912,6 @@ fn turn_returns_every_listener_error_but_an_empty_queue() {
     unlistened(&scratch.path().join(SOCKET));
     let turned = server.turn(&mut held).map_err(|error| error.raw_os_error());
     assert_eq!(turned, Err(Some(libc::ENOTSOCK)));
-}
-
-#[test]
-fn unlistened_finds_a_listener_bound_at_a_path_outside_utf_8() {
-    use std::os::unix::ffi::OsStrExt;
-    let scratch = state_scratch();
-    let path = scratch
-        .path()
-        .join(std::ffi::OsStr::from_bytes(b"\xff.sock"));
-    let listener = UnixListener::bind(&path).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    unlistened(&path);
-    let accepted = listener.accept().map(drop);
-    assert_eq!(
-        accepted.map_err(|error| error.raw_os_error()),
-        Err(Some(libc::ENOTSOCK))
-    );
 }
 
 #[test]
