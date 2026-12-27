@@ -1,5 +1,6 @@
-//! The hosted client: the library a service links to reach one owner
-//! endpoint, and the steps of the program `kestrike-client` over it.
+//! The hosted client: the library a service links to reach the endpoints
+//! of one slot, an owner and its standbys, and the steps of the program
+//! `kestrike-client` over it.
 //!
 //! The library is this module's public surface. [`start`] takes a
 //! [`Config`] and gives a [`Runtime`], the one owner of the polling thread
@@ -404,7 +405,8 @@ use crate::bind::{
     Alias, BootMarkRefusal, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError,
     Misplaced, OtherDirectory, OwnerLock, Trusted,
 };
-use crate::host::keys::PrincipalKeys;
+use crate::host::config::FileError;
+use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
@@ -822,7 +824,8 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let principals = [words.principal];
     let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
         (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
-        _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
+        (Err(_), _) => Err(KeysError::File(FileError::Open)),
+        (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
     let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
     keys.with_view(|view| {
@@ -3150,6 +3153,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Start(kind, words) => {
+            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
+            if let Err(error) = crate::soak::core_bounded() {
+                return failed(format_args!("the core limit: {error}"));
+            }
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return failed(format_args!("the file size limit's signal: {error}"));

@@ -12,6 +12,7 @@ page gives what a host needs to run the unit.
 Type=notify
 User=root
 LimitMEMLOCK=infinity
+LimitCORE=1
 TimeoutStopSec=180
 ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:1x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
@@ -21,6 +22,17 @@ ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/
 `--peer`, `--shard`, `--node` and `--port` above are examples, and so are
 the identity values `--principal`, `--endpoint`, `--key-file` and `--slots`:
 each host states its own.
+
+The unit sets `LimitCORE=1`: `serve` holds the principal's key of
+`--key-file`, and a dump of the process holds that key. The value is 1 byte
+since zero bounds a core file alone: where the host's core pattern pipes to
+a collector, the kernel starts the collector under a limit of zero and
+aborts the dump ahead of that start under 1 byte
+([the reconciler guide](agents/reconciler.md#deployment) gives the rule and
+the host it was read on). A start sets the same limit for itself ahead of
+its read of the key file, so a `serve` started by hand, or by a unit that
+lacks the line, holds it too. A dump that a host holds of this process
+stays on that host and is sent to nobody.
 
 `--peer` and `--endpoint` name one owner process: its address, its base port
 and its endpoint identifier. A shard that moves to its standby, behind a
@@ -97,7 +109,7 @@ of hugepages takes, returns or reserves a page between the start's first
 count and its `check`.
 
 A second hosted client on the host is such a user. A host runs one client
-for each owner its service reaches (`docs/agents/hosted-client.md`, under
+for each shard its service reaches (`docs/agents/hosted-client.md`, under
 "One owner a process, and what one owner holds"), and each takes its
 arena's pages and its environment's share from the same pools. Where
 another client takes or returns its pages between a start's first count and

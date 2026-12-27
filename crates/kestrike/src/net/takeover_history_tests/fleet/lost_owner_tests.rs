@@ -50,14 +50,22 @@ fn succeeded(report: &Report, shard: u32) -> Vec<u64> {
     named.map(|named| named.host).collect()
 }
 
-fn stalled(report: &Report, shard: u32) -> Vec<(u64, Option<u64>)> {
+fn named(report: &Report, shard: u32, by: Blocker) -> Vec<(u64, Option<u64>)> {
     let runs = report.recon.runs.iter();
-    let of = runs.filter(|(of, blocker, ..)| (*of, *blocker) == (shard, Blocker::StandbyStalled));
+    let of = runs.filter(|(of, blocker, ..)| (*of, *blocker) == (shard, by));
     of.map(|&(_, _, from, to)| (from, to)).collect()
 }
 
 #[test]
 fn a_lost_owner_whose_live_standby_cannot_nominate_reads_standby_stalled_and_the_fleet_settles() {
+    let cut = at(31, 4, Action::Partition, None);
+    let report = played(vec![cut, at(CRASHED, 0, Action::Crash, None)]);
+    let [(from, None)] = named(&report, 3, Blocker::QuorumUnreachable)[..] else {
+        panic!("a prober cut off: {:?}", report.recon.runs)
+    };
+    assert!(from >= CRASHED, "a prober cut off: {from}");
+    assert_eq!(report.verdicts.settles, Verdict::Pass);
+    assert!(taken(&report).iter().all(|(of, _)| *of != 3));
     let small = Config::impaired_reread(1);
     let mut trio = Config::impaired_reread(1);
     trio.shape = Shape {
@@ -67,9 +75,7 @@ fn a_lost_owner_whose_live_standby_cannot_nominate_reads_standby_stalled_and_the
     let restarted = at(200, 0, Action::ReconcilerCrash(0), None);
     let lost = |owner: usize| at(CRASHED, owner, Action::Crash, None);
     let mute = |standby: usize| at(31, standby, Action::Mute, None);
-    let cut = at(31, 4, Action::Partition, None);
     let rows = [
-        ("a prober cut off", &small, vec![cut, lost(0)], 3, CRASHED),
         ("a mute standby", &small, vec![mute(1), lost(4)], 6, CRASHED),
         (
             "a new loop",
@@ -82,7 +88,7 @@ fn a_lost_owner_whose_live_standby_cannot_nominate_reads_standby_stalled_and_the
     ];
     for (name, config, script, shard, since) in rows {
         let report = played_on(config, script);
-        let [(from, Some(to))] = stalled(&report, shard)[..] else {
+        let [(from, Some(to))] = named(&report, shard, Blocker::StandbyStalled)[..] else {
             panic!("{name}: {:?}", report.recon.runs)
         };
         assert!(from >= since + SILENT_ROUNDS + DUE_ROUNDS, "{name}: {from}");
@@ -103,11 +109,11 @@ fn a_standby_heard_again_behind_the_reservation_takes_its_shard_and_a_replaced_o
     for (heal, takes) in [(220, H1), (264, 1003), (300, 1003)] {
         let mute = at(31, 1, Action::Mute, Some(heal));
         let report = played(vec![mute, at(CRASHED, 4, Action::Crash, None)]);
-        let [(244, Some(_))] = stalled(&report, 6)[..] else {
+        let [(244, Some(_))] = named(&report, 6, Blocker::StandbyStalled)[..] else {
             panic!("{heal}: {:?}", report.recon.runs)
         };
-        let named: &[u64] = if takes == H1 { &[] } else { &[1003] };
-        assert_eq!(succeeded(&report, 6), named, "{heal}");
+        let successors: &[u64] = if takes == H1 { &[] } else { &[1003] };
+        assert_eq!(succeeded(&report, 6), successors, "{heal}");
         assert_eq!(taken(&report), [(6, takes)], "{heal}");
         assert!(sound(&report), "{heal}: {}", report.summary());
     }
@@ -123,10 +129,11 @@ fn a_successor_that_cannot_nominate_leaves_the_blocker_standing_and_no_host_is_n
         let report = played(script);
         let name = restart.is_some();
         assert_eq!(succeeded(&report, 5), [1005], "{name}");
-        let named = report.recon.designations.iter();
-        assert_eq!(named.filter(|named| named.shard == 5).count(), 1, "{name}");
+        let designated = report.recon.designations.iter();
+        let designations = designated.filter(|named| named.shard == 5).count();
+        assert_eq!(designations, 1, "{name}");
         assert!(taken(&report).iter().all(|(of, _)| *of != 5), "{name}");
-        let runs = stalled(&report, 5);
+        let runs = named(&report, 5, Blocker::StandbyStalled);
         assert_eq!(runs.last().map(|run| run.1), Some(None), "{name}: {runs:?}");
         assert!(sound(&report), "{name}: {}", report.summary());
     }
@@ -136,7 +143,7 @@ fn a_successor_that_cannot_nominate_leaves_the_blocker_standing_and_no_host_is_n
 fn a_standby_that_is_heard_again_inside_the_bound_takes_its_shard_with_no_blocker() {
     let mute = at(31, 1, Action::Mute, Some(190));
     let report = played(vec![mute, at(CRASHED, 4, Action::Crash, None)]);
-    assert_eq!(stalled(&report, 6), []);
+    assert_eq!(named(&report, 6, Blocker::StandbyStalled), []);
     assert!(taken(&report).contains(&(6, H1)), "{:?}", taken(&report));
     assert_eq!(report.verdicts.settles, Verdict::Pass);
 }

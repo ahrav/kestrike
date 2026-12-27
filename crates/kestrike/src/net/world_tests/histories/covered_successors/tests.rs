@@ -6,7 +6,7 @@ use crate::sim::trace::{Outcome, PAYLOAD, Terminal, load};
 use super::super::super::bundle::{admit, failure_code, traced};
 use super::super::super::replay::{Replayed, replay};
 use super::super::tests::first_failure;
-use super::super::{Expect, activated};
+use super::super::{Expect, activated, cataloged};
 use super::{COVERED_HIT, COVERED_SUCCESSORS, PROBED, SUCCESSOR_PUBLISHED, TENURE_BOUND};
 
 /// The roots the seeded tests pin: a small one and two drawn from the
@@ -96,7 +96,10 @@ fn every_covered_successor_control_fails_through_its_named_check() {
                 successor_ran_at(name, root),
                 (
                     Outcome::Violation,
-                    Some(failure_code(&Failure::Violation(Obligation::History, rule))),
+                    Some(failure_code(&Failure::Violation(
+                        Obligation::History,
+                        cataloged(rule)
+                    ))),
                     true
                 ),
                 "{name} at {root}"

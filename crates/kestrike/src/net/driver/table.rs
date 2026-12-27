@@ -3,15 +3,15 @@
 //! Invariants owned by this module:
 //!
 //! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
-//! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it. It comes home only as the buffer that left: each call that brings one back holds it to the address and the length the table recorded when it left.
+//! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it. It comes home only as the buffer that left: each call that brings one back holds it to the address and the length the table recorded when it left. A buffer that stands with the polling side at a [`Table::discharge`] goes with that side and comes home no more.
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
-//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
+//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, returned unstarted, or discharged behind its publication. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
-//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`]. The handle's lock reads [`Table::pending`] behind a call of either side that moved an entry into or out of a request with no terminal, and of every entry behind the stop.
+//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`], and behind them, once the polling side is gone with every start it held, [`Table::discharge`]. The handle's lock reads [`Table::pending`] behind a call of either side that moved an entry into or out of a request with no terminal, and of every entry behind the stop.
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. Each start bears the number of its dispatch, which no other start of the table bears, so a request that went back unstarted and starts again is another start: a report under the key of the start that went back names none. A report whose key names an earlier request of its entry, an earlier dispatch of its request, or an entry that does not owe that report, is refused and changes nothing. An admission answers the terminal's debt: the table takes one while the entry owes its terminal, a second admission of the same start among them, which replaces the stamp of the first. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer refuse another buffer ahead of any change and hand their token back, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation, a `Started` under the number of its dispatch. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end. A build with debug assertions holds to the first of the two a put or a submit that queues its request, a turn that reaches the first queued request, an admission and a publication the table takes, and each terminal the table itself writes: such a call at a time before the attempt of the request it names stops by that name. A take that only reads is not held so, and neither is a put, a submit or a report the table refuses, or a turn that hands on a cancel.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. Each start bears the number of its dispatch, which no other start of the table bears, so a request that went back unstarted and starts again is another start: a report under the key of the start that went back names none. A report whose key names an earlier request of its entry, an earlier dispatch of its request, or an entry that does not owe that report, is refused and changes nothing. A [`Table::discharge`] ends what the polling side owes, on its caller's word that this side is gone: no entry owes a report behind it, so each one is refused. An admission answers the terminal's debt: the table takes one while the entry owes its terminal, a second admission of the same start among them, which replaces the stamp of the first. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer refuse another buffer ahead of any change and hand their token back, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation, a `Started` under the number of its dispatch. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end. A build with debug assertions holds to the first of the two a put or a submit that queues its request, a turn that reaches the first queued request, an admission and a publication the table takes, and each terminal the table itself writes: such a call at a time before the attempt of the request it names stops by that name. A take that only reads is not held so, and neither is a put, a submit or a report the table refuses, or a turn that hands on a cancel.
 //!
 //! # What the late count rests on
 //!
@@ -116,7 +116,7 @@ pub enum Work {
 /// One owned snapshot of the table's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// Entries that hold something: a loan, a request, its terminal, or what a request left to return. An entry that retired at its last generation is neither counted here nor free, so the table's entries less this count can pass the entries a lend can take.
+    /// Entries that hold something: a loan, a request, its terminal, or what a request left to return. An entry that retired at its last generation is neither counted here nor free, and neither is one whose buffer went with the polling side at a [`Table::discharge`], once nothing else of its request stands, so the table's entries less this count can pass the entries a lend can take.
     pub entries_in_use: u32,
     /// Calls refused `Busy`. The count stands at its largest value once it reaches it, and so does the late count.
     pub busy: u64,
@@ -517,7 +517,7 @@ impl Table {
         })
     }
 
-    /// Returns a taken terminal; its entry is free again once the polling side owes nothing for its request.
+    /// Returns a taken terminal; its entry is free again once the polling side owes nothing for its request, or, where a [`discharge`](Self::discharge) left its buffer with the polling side, leaves the count of entries in use and is not free.
     ///
     /// # Errors
     ///
@@ -769,6 +769,21 @@ impl Table {
         }
     }
 
+    /// Discharges what the polling side owes every entry, for a polling side that is gone with each start it held: it reports no more, so an entry it owed a terminal or a retirement is owed nothing from here on, a report under any start's key is refused, and a cancel it never took goes with it. An entry that was owed its retirement alone has its buffer, at home or in its terminal, and is free again once nothing else of its request stands, as behind the retirement. An entry that was owed its terminal lost its buffer with the polling side: it takes no further request, and it leaves the count of entries in use at once where its request is gone, or else where its terminal is taken and returned, or discarded by a cancel. The call writes no terminal and moves no entry into or out of a request with no terminal: a request that is still driven stays pending, and ends at its deadline, by a take, or by a cancel, whose notice a later turn still hands on. Its caller calls it once, behind [`stop`](Self::stop), where the polling side is joined and its driver dropped, which is what makes the call sound: the table checks neither. The hosted runtime makes the call behind a proven stop of its port alone, by its own rule that a stop which proved nothing changes nothing in the table.
+    pub fn discharge(&mut self) {
+        for at in 0..self.entries() {
+            let entry = &mut self.entries[at as usize];
+            // An entry that was owed nothing is settled already, or waits for its caller alone.
+            if replace(&mut entry.owed, Owed::Nothing) == Owed::Nothing {
+                continue;
+            }
+            if replace(&mut entry.cancelled, false) {
+                self.cancels.unlink(&mut self.entries, at);
+            }
+            self.settle(at);
+        }
+    }
+
     /// An owned snapshot of the counters.
     pub fn counters(&self) -> Counters {
         Counters {
@@ -851,17 +866,19 @@ impl Table {
         }
     }
 
-    /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
+    /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. An entry whose buffer a [`discharge`](Self::discharge) left with the polling side leaves the count there instead and is not free. Each caller passes an entry that is in use.
     fn settle(&mut self, at: u32) {
         let entry = &mut self.entries[at as usize];
-        let settled = entry.phase == Phase::Idle
-            && entry.hold == Hold::None
-            && entry.owed == Owed::Nothing
-            && entry.buffer.is_some();
+        let settled =
+            entry.phase == Phase::Idle && entry.hold == Hold::None && entry.owed == Owed::Nothing;
         if !settled {
             return;
         }
         self.in_use -= 1;
+        // ONE BUFFER: an entry that holds nothing and is owed nothing has its buffer home, but where a discharge ended the debt of a terminal: that buffer went with the polling side. Such an entry has no buffer to take a request with, so it is counted no more and not free. No call settles it a second time: it stands under no hold, no ticket names it, no report is owed for it, and a later discharge passes it over.
+        if entry.buffer.is_none() {
+            return;
+        }
         // GENERATIONS: a ticket of the entry's next request differs from every earlier one, so an entry whose last generation a ticket named takes no further request.
         if replace(&mut entry.ticketed, false) {
             let Some(next) = entry.generation.checked_add(1) else {
