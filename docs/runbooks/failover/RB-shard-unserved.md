@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -126,14 +126,14 @@ shard, and hears nothing of it while its clock stands still.
 - **Action:** read the active volume's record first, whatever the row's blocker reads: take the volume id from the
   `active:` line of `kestrike-record 'shard#<shard>'` and decode `kestrike-record 'volume#<volume id>'`
   ([reading a store record](README.md#reading-a-store-record)). Where its `shard:` line names another shard, go to
-  [step 3](#step-3-read-a-volume-record-that-names-another-shard) and take no line of the table: twelve blockers stand
+  [step 3](#step-3-read-a-volume-record-that-names-another-shard) and take no line of the table: thirteen blockers stand
   ahead of `ForeignVolume` on such a row (`ShardPlan::name_foreign` in `failover/zone_loop/plan.rs`), and nine of them
   have a line of their own below. Where it names no shard, each start of the owner refuses the volume for the missing name. A row
   whose blocker or state fits a line of the table keeps that line, and in place of a line for the row's class open
   [the section on a fresh acquisition that refused](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
   which states the way out. A record that cannot be read or decoded shows no name: record it and go on.
-  Then take the first line of the table below that fits the row: the blocker first, then the state, then the reach, then
-  the alarm `owner-lost-unfenced`, then the class. The attempts and the reach are the `attempts:` and `reach:` lines of the
+  Then take the first line of the table below that fits the row: the blocker first, then the state, then the reach, then the alarms
+  `owner-lost-unfenced` and `moved-unserved`, then the class. The attempts and the reach are the `attempts:` and `reach:` lines of the
   shard record. Where the table leaves out the row's blocker and its state, take the class for what holds the owner. For the
   standby, read the row's `state`, `exposure_us` and `overdue` first and enter the [decision table of
   RB-route-standby-capacity](RB-route-standby-capacity.md#decision-table) at `no-standby-past-target`, whose Procedure
@@ -164,6 +164,7 @@ shard, and hears nothing of it while its clock stands still.
 | State `LossUnconfirmed`, and the shard record's reach reads `Instance` or `Attached` | The owner's host does not answer, and no other host reaches the device | [RB-blocker](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer) |
 | Class `Fresh` with attempts above 0, and the shard record's `reach:` line reads `instance` or `attached` | The directory lists the owner's host `retired` while that host still reports, and no other host reaches the disk, so no takeover comes | Escalate to `{escalation_owner}` with the row and the shard record: [RB-host-replacement](RB-host-replacement.md) says why such a host is not retired |
 | Any class, where the row `owner-lost-unfenced` stands for the zone too | A shard's owner reads lost ahead of its generation's fence of coverage page 0, and no host takes that shard. That row names the cause and fires earlier: this page fires for any shard that nobody has served for 1,083 s at the default configuration | [Step U1 of RB-route-ownership](RB-route-ownership.md#step-u1-record-the-reading-and-escalate) |
+| Any class, where the row `moved-unserved` stands for the zone too and the shard's row holds `moved` | The shard changed its owner twice with no served tenure read between the two changes, and the loop names it no standby for 3,600 s behind the last change. That row names the cause: this page fires for any shard that nobody has served for 1,083 s at the default configuration, a shard at that bound among them | The row `moved-unserved` of [RB-route-standby-capacity](RB-route-standby-capacity.md#decision-table) |
 | Class `Blocked` | The owner parked, or holds | [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) |
 | Class `Recovering` | The owner starts or recovers and does not reach service | [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering) |
 | Class `Withdrawn` | The owner withdrew and nobody followed. The row prints neither `entries.withdrawal` nor `entries.flip`, which choose the procedure | [Step 1 of RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard), whose steps 2 and 3 read both from the owner's entry |

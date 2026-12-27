@@ -2,7 +2,8 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag, `moved` (`null` or an object with `count` and `last_us`) and
+//!   class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
@@ -32,9 +33,11 @@ use kestrike::failover::loss::Phase;
 use kestrike::failover::records::Host;
 use kestrike::failover::report::ReportError;
 use kestrike::failover::report::status::{Class, MAX_LEN, SCHEMA, StatusKey, StoreAlarm, ZonePart};
+use kestrike::failover::rollout::GateReading;
 #[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
+use kestrike::failover::zone_loop::directory::MAX_HOSTS;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Source, ZoneView};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
@@ -47,7 +50,7 @@ use crate::directory::DirectoryError;
 use crate::file::{self, Access, FileError};
 use crate::part;
 
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 12;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
@@ -167,7 +170,53 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     );
     let past = unserved.is_some_and(|held| held.past);
     row.insert("unserved_past".into(), json!(past));
+    let moved =
+        (status.moved).map(|moved| json!({ "count": moved.count, "last_us": moved.last_us }));
+    row.insert("moved".into(), json!(moved));
     Value::Object(row)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn gate(reading: &GateReading) -> Value {
+    let abandoned = reading.abandoned.iter().map(|row| {
+        json!({
+            "id": hex(&row.id.bytes()),
+            "host": row.host.get(),
+            "shard": row.shard.get(),
+            "generation": row.generation.get(),
+            "attempts": row.attempts,
+            "exiting": row.exiting,
+        })
+    });
+    let release = reading.release.as_ref().map(|held| {
+        json!({
+            "id": held.release.to_string(),
+            "target": hex(&held.target),
+            "until_us": held.until_us,
+            "on_target": held.on_target,
+            "canary_released": held.canary_released,
+            "color": held.color.0,
+            "done": held.done.iter().map(|color| color.0).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "state": format!("{:?}", reading.state),
+        "reason": reading.reason.map(|reason| format!("{reason:?}")),
+        "hold_alarm": reading.hold_alarm,
+        "unreleased": reading.unreleased,
+        "transfers": reading.transfers,
+        "moves": reading.moves,
+        "rebuilt": reading.rebuilt,
+        "halt": reading.halt.map(|reason| format!("{reason:?}")),
+        "abandoned": abandoned.collect::<Vec<_>>(),
+        "abandoned_omitted": reading.abandoned_omitted,
+        "abandoned_rows": reading.abandoned_rows,
+        "rows_max": MAX_HOSTS,
+        "release": release,
+    })
 }
 
 /// `Run` supplies the fields of the JSON `run` member.
@@ -426,12 +475,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "gate": status.gate.map(|(state, reason)| {
-            json!({
-                "state": format!("{state:?}"),
-                "reason": reason.map(|reason| format!("{reason:?}")),
-            })
-        }),
+        "gate": status.gate.as_ref().map(gate),
         "shards": rows.collect::<Vec<_>>(),
         "part": part::view(part),
     })

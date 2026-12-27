@@ -465,6 +465,9 @@ fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
                     duties.lane.inline_mut().hold();
                     held = true;
                 }
+                if duties.capture_due(now) == Some(true) {
+                    duties.owe_publication();
+                }
                 let exit = duties.turn(owner, now);
                 turns += 1;
                 let pass = &duties.capture.as_ref().unwrap().pass;
@@ -1168,6 +1171,65 @@ fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_late
         assert_eq!(
             refused_views, due_views,
             "the refused start waits for no view submitted behind the due turn"
+        );
+    });
+}
+
+/// A removal behind the tenure's first Publish makes the next time ceiling's start wait for a record view. The wait
+/// reads the slot list and the log on its first turn and on the turn that starts the pass.
+#[test]
+fn a_view_wait_reads_the_log_on_its_first_turn_and_on_the_turn_of_its_release() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let storage = stage.storage;
+        let looks_of = |duties: &CaptureDuties<'_>| duties.capture.as_ref().unwrap().looks;
+        let (mut changed, mut looks) = (false, Vec::new());
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let due = changed && idle(&duties) && duties.capture_due(now) == Some(true);
+                let before = looks_of(&duties);
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                if due {
+                    looks.push(looks_of(&duties) - before);
+                    ended.set(!idle(&duties));
+                }
+                if published(&duties) == 1 && idle(&duties) && !changed {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "object 4 is resident");
+                    changed = true;
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            published(&duties),
+            1,
+            "the second pass started and has not published"
+        );
+        assert!(
+            looks.len() >= 4,
+            "premise: the wait spans turns between its first and its last: {looks:?}"
+        );
+        let (first, last) = (looks[0], looks[looks.len() - 1]);
+        let between: u64 = looks[1..looks.len() - 1].iter().sum();
+        assert_eq!(
+            (first, between, last),
+            (1, 0, 1),
+            "the looks of the wait's first turn, of the turns between and of the turn that starts the pass; each \
+             turn's looks: {looks:?}"
         );
     });
 }
@@ -2782,7 +2844,8 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
 
 /// A removal behind the tenure's first Publish starts a second pass at the next time ceiling. When the second
 /// Publish times out before commit, the first checkpoint's cut still precedes the removal's log record, so the
-/// following ceiling starts a third pass with the membership unchanged, and that pass publishes.
+/// following ceiling starts a third pass with the membership unchanged, and that pass publishes. Each of the three
+/// passes starts after a view submitted after its due turn completes.
 #[test]
 fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -2792,6 +2855,7 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
         let mut duties = step_duties_on(&stage, store, policy, STEP_US);
         let (storage, shared) = (stage.storage, stage.store.clone());
         let (mut starts, mut running, mut changed) = (Vec::new(), false, false);
+        let (mut due_views, mut behind) = (None, Vec::new());
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -2800,15 +2864,22 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
                 }
             },
             |owner, now| {
+                let resting = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                let due = resting && duties.capture_due(now) == Some(true);
                 let exit = duties.turn(owner, now);
                 if duties.open != Open::Opened {
                     return exit;
                 }
                 tick_fills(storage, now);
+                if due && due_views.is_none() {
+                    due_views = Some(duties.views);
+                }
+                let viewed = duties.views - u64::from(duties.viewing.is_some());
                 let capture = duties.capture.as_ref().unwrap();
                 let idle = matches!(capture.pass, Pass::Idle);
                 if !idle && !running {
                     starts.push(now);
+                    behind.push((due_views.take(), viewed));
                 }
                 running = !idle;
                 if capture.published == 1 && idle && !changed {
@@ -2838,9 +2909,101 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
             (ceiling..=ceiling + VIEW_US).contains(&starts[2]),
             "the third pass starts one ceiling behind the second's start: {starts:?}"
         );
+        let early: Vec<(usize, u64, u64)> = (behind.iter().enumerate())
+            .filter_map(|(pass, (looked, viewed))| {
+                let looked = looked.expect("a due turn ahead of each start");
+                (*viewed <= looked).then_some((pass, looked, *viewed))
+            })
+            .collect();
+        assert!(
+            early.is_empty(),
+            "a view submitted behind each pass's due turn completed ahead of its start; each pass that started \
+             earlier, with the views submitted at its due turn and those completed at its start: {early:?}"
+        );
         assert!(
             cut_covers_the_log(&shared, storage),
             "the third pass's cut covers the removal's record"
+        );
+    });
+}
+
+#[test]
+fn a_start_behind_a_pass_that_began_inside_a_wait_waits_for_a_view_of_its_own() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&store.armed);
+        let policy = Some(policy_every(CEILING_US * 1_000));
+        let mut duties = step_duties_on(&stage, store, policy, STEP_US);
+        let storage = stage.storage;
+        let (mut starts, mut running, mut changed) = (Vec::new(), false, 0_u8);
+        let (mut due_views, mut behind, mut owed) = (None, Vec::new(), false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let resting = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                let due = resting && duties.capture_due(now) == Some(true);
+                if starts.len() == 1 && due_views.is_some() && !owed {
+                    duties.owe_publication();
+                    owed = true;
+                }
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                if due && due_views.is_none() {
+                    due_views = Some(duties.views);
+                }
+                let viewed = duties.views - u64::from(duties.viewing.is_some());
+                let capture = duties.capture.as_ref().unwrap();
+                let idle = matches!(capture.pass, Pass::Idle);
+                if !idle && !running {
+                    starts.push(now);
+                    behind.push((due_views.take(), viewed));
+                }
+                running = !idle;
+                let settled = duties.settling.is_none() && !duties.writing;
+                if idle && settled && capture.published == u64::from(changed) + 1 && changed < 2 {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4 - changed), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "the warm object is resident");
+                    changed += 1;
+                }
+                if starts.len() == 2 && matches!(capture.pass, Pass::Proving { .. }) {
+                    armed.set(true);
+                }
+                let last = starts.last().copied().unwrap_or(now);
+                ended.set(starts.len() == 3 || now >= last + 4 * CEILING_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (owed, starts.len(), capture.published, capture.abandoned),
+            (true, 3, 2, 1),
+            "premise: the second pass starts for the publication owed inside its wait, loses its Publish's \
+             reply behind the commit, and a third starts: {starts:?}"
+        );
+        let waited = |(looked, viewed): (Option<u64>, u64)| {
+            let looked = looked.expect("a due turn ahead of the start");
+            (viewed > looked, looked, viewed)
+        };
+        assert!(
+            !waited(behind[1]).0,
+            "premise: the second pass starts inside the wait that its due turn began: {behind:?}"
+        );
+        let (behind_view, looked, viewed) = waited(behind[2]);
+        assert!(
+            behind_view,
+            "a view submitted behind the third pass's due turn completed ahead of its start: {viewed} views \
+             completed at the start, {looked} submitted at the due turn"
         );
     });
 }

@@ -114,7 +114,7 @@ const SAMPLE: u64 = 7;
 fn under_a_pending_fence(
     record: bool,
     event: crate::failover::serving::Event,
-) -> (Option<u64>, u64) {
+) -> (Option<u64>, u64, Option<u64>) {
     let (arena, storage) = (arena(), plain(2));
     let (disk, _control) = device_with(7, BUFFER);
     let mut authority = ServingAuthority::fixture_pre_boundary();
@@ -127,7 +127,8 @@ fn under_a_pending_fence(
     volume.set_serving_clock(Box::new(At(SAMPLE)));
     volume.authority_event(event);
     let (_, _, expired) = volume.serving_window();
-    (expired, volume.serving_sample())
+    let failed_at = volume.withhold().failed_at();
+    (expired, volume.serving_sample(), failed_at)
 }
 
 #[test]
@@ -135,12 +136,12 @@ fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sampl
     use crate::failover::serving::Event;
     assert_eq!(
         under_a_pending_fence(true, Event::Expire { now: u64::MAX }),
-        (Some(SAMPLE), SAMPLE),
-        "a pending record fence records the close at the authority's sample"
+        (Some(SAMPLE), SAMPLE, None),
+        "a pending record fence records the close at the authority's sample, and an expiry marks no failed read"
     );
     assert_eq!(
         under_a_pending_fence(false, Event::Expire { now: u64::MAX }),
-        (Some(u64::MAX), SAMPLE),
+        (Some(u64::MAX), SAMPLE, None),
         "control: a pending report fence keeps the expiry's stamp as the recorded close"
     );
 }
@@ -150,13 +151,13 @@ fn a_future_failed_read_under_a_pending_record_fence_records_the_close_at_the_au
     use crate::failover::serving::Event;
     assert_eq!(
         under_a_pending_fence(true, Event::ReadFailed { sent_at: u64::MAX }),
-        (Some(SAMPLE), SAMPLE),
-        "a pending record fence steps the failed read and its expiry at the authority's sample"
+        (Some(SAMPLE), SAMPLE, Some(SAMPLE)),
+        "a pending record fence steps the failed read and its expiry at the authority's sample, which the withhold keeps as the failed read's mark"
     );
     assert_eq!(
         under_a_pending_fence(false, Event::ReadFailed { sent_at: u64::MAX }),
-        (None, SAMPLE),
-        "control: a pending report fence steps the failed read as given, which records no close"
+        (None, SAMPLE, Some(u64::MAX)),
+        "control: a pending report fence steps the failed read as given, which records no close and marks the read's own stamp"
     );
 }
 
@@ -422,24 +423,35 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
         "no admission before a naming read"
     );
     read_naming(&mut volume);
+    let token = volume.serving_token().expect("a serving token");
+    let root = |now| crate::failover::serving::Event::Metadata {
+        token,
+        now,
+        kind: crate::failover::serving::MetadataKind::CheckpointRoot,
+    };
+    now.set(12);
+    let below = volume.authority_event(root(9));
+    assert!(
+        matches!(below, crate::failover::serving::Outcome::Admitted(_)),
+        "on a healthy clock a root read dated below the window's start is judged at the authority's own sample, inside the window: {below:?}"
+    );
+    assert_eq!(
+        volume.authority.faulted_at, None,
+        "the clock stayed healthy, so the record basis alone raised the timestamp"
+    );
     now.set(10 + WINDOW - 1);
     assert!(volume.record_window_open(), "admitted inside the window");
     let state = volume.authority_state();
     now.set(10 + WINDOW);
     assert!(!volume.record_window_open(), "refused at the window's end");
-    let token = volume.serving_token().expect("a serving token");
-    let inside = volume.authority_event(crate::failover::serving::Event::Metadata {
-        token,
-        now: 10 + WINDOW - 1,
-        kind: crate::failover::serving::MetadataKind::CheckpointRoot,
-    });
+    let inside = volume.authority_event(root(10 + WINDOW - 1));
     assert!(
         !matches!(inside, crate::failover::serving::Outcome::Admitted(_)),
         "on a healthy clock a root read dated inside the window is judged at the authority's own sample: {inside:?}"
     );
     assert_eq!(
         volume.authority.faulted_at, None,
-        "the clock stayed healthy, so the record basis alone raised the timestamp"
+        "the clock stayed healthy to the window's end"
     );
     assert_eq!(
         (volume.serving_window(), volume.authority_state()),
