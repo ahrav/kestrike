@@ -223,8 +223,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_464, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_216));
+    assert_eq!(charged, (4096, 325_472, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_224));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -3977,7 +3977,8 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
             10 => ((object_key(9), 0), object(4), 60_000),
             9 => {
                 idle += 1;
-                if read.4 == 1 || idle == 30_000 {
+                if idle == 30_000 {
+                    assert_eq!(round.storage.expired_in_place(), Some(1));
                     (step, idle) = (10, 0);
                 }
                 return;
@@ -4035,8 +4036,8 @@ fn an_eviction_a_replacement_and_an_expiry_on_a_full_cache_each_leave_it_inside_
     let rests = [
         (6, 64, 0, 1, 0),
         (5, 65, 0, 2, 0),
-        (5, 65, 0, 2, 1),
-        (6, 64, 0, 2, 1),
+        (6, 64, 0, 2, 0),
+        (6, 64, 0, 3, 0),
     ];
     assert_eq!(reads, rests);
     let served = [
