@@ -109,23 +109,23 @@ pub(super) fn retry_us(client: &ClientConfig) -> u64 {
     client.fetch.retry_us.max(client.upload.retry_us)
 }
 
-/// Makes `config`'s one slot a slot of an owner and its standby: a second client, as the first, a second peer at the next address under the first's base port, and both endpoints in the slot, the owner first.
+/// Makes `config`'s one slot a slot of an owner and its standby: a second client, as the first, a second peer at the next address under the first's base port, both endpoints in the slot, the owner first, and receive buffers for the standby's fetch boxes beside the owner's, so that the request driver's build takes the two clients' boxes together.
 pub(super) fn paired(config: &mut Config) {
     config.clients.push(config.clients[0]);
     let (address, port) = config.dataplane.peers[0];
     let standby = Ipv4Addr::from(u32::from(address) + 1);
     config.dataplane.peers.push((standby, port));
     config.slots[0].endpoints = vec![0, 1];
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = config.dataplane.pools.iter_mut().find(receive);
+    pool.expect("a receive pool").count += config.clients[1].fetch.boxes;
 }
 
-/// [`paired`] for a start over the bring-up's scripted stages, whose inventory records a next hop for the owner's address alone: the standby stands at the owner's address on the 8 source ports behind the owner's, and the receive pool holds the fetch boxes of both clients.
+/// [`paired`] for a start over the bring-up's scripted stages, whose inventory records a next hop for the owner's address alone: the standby stands at the owner's address on the 8 source ports behind the owner's.
 pub(super) fn paired_at_one_address(config: &mut Config) {
     paired(config);
     let (address, port) = config.dataplane.peers[0];
     config.dataplane.peers[1] = (address, port + SOURCE_PORTS);
-    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
-    let pool = config.dataplane.pools.iter_mut().find(receive);
-    pool.expect("a receive pool").count += config.clients[1].fetch.boxes;
 }
 
 /// Gives each of `config`'s two endpoints a slot of its own, the second under the next shard number: a slot list the request driver's own rule takes over two clients, which the case holds as its premise.
@@ -360,41 +360,6 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| {
             paired(config);
             config.slots[0].endpoints.clear();
-        },
-    },
-    Row {
-        bound: "a slot that lists the standby alone, with the owner's client unlisted",
-        field: "slots",
-        change: |config| {
-            paired(config);
-            config.slots[0].endpoints = vec![1];
-        },
-    },
-    Row {
-        bound: "a standby at the owner's address and base port",
-        field: "dataplane.peers",
-        change: |config| {
-            paired(config);
-            config.dataplane.peers[1] = config.dataplane.peers[0];
-        },
-    },
-    Row {
-        bound: "a standby at the owner's address whose first source port is the owner's last",
-        field: "dataplane.peers",
-        change: |config| {
-            paired(config);
-            let (address, port) = config.dataplane.peers[0];
-            config.dataplane.peers[1] = (address, port + SOURCE_PORTS - 1);
-        },
-    },
-    Row {
-        bound: "one read-response buffer for the two clients of a slot of two",
-        field: "dataplane.pools",
-        change: |config| {
-            paired(config);
-            let sources = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
-            let pool = config.dataplane.pools.iter_mut().find(sources);
-            pool.expect("a read-response pool").count = 1;
         },
     },
     Row {

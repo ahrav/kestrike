@@ -35,6 +35,8 @@ use crate::storage::{serialize_after_sample, serialize_before_sample};
 thread_local! {
     /// A case's script of the runtime's clock on the case's own thread. While it holds a reading, [`Shared::now_us`] answers that reading there in the timer's place, so a caller's instant and the reading a turn takes with a note are the case's to set. The readings the lock itself takes stay the timer's: a section's, a turn's time among them, and those a turn and an idle take with no section.
     pub(crate) static SCRIPTED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// A case's script of the production timer on the case's own thread. While it holds a reading, [`Monotonic`] answers that reading there, so every reading the lock takes on that thread is the case's to set, a section's and a turn's time among them, and a body that a case runs on its own thread turns in simulated time. The timer's wait still counts on the host's clock, so a case that scripts the timer runs its body at an idle sleep of zero, under which no turn asks a wait.
+    pub(crate) static SIMULATED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(all(test, loom))]
@@ -92,6 +94,10 @@ impl Monotonic {
 
 impl Timer for Monotonic {
     fn now_us(&self) -> u64 {
+        #[cfg(all(test, not(loom)))]
+        if let Some(now_us) = SIMULATED_US.get() {
+            return now_us;
+        }
         u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 

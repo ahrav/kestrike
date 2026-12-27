@@ -39,8 +39,6 @@ struct Station<'m> {
     /// The owner's address, which every owner launched at the endpoint joins.
     address: LinkEnd<'m>,
     receive: &'m PacketPool<'m>,
-    /// The owner's host went dark: the owner takes no turn, and what the driver sends to the address vanishes.
-    dark: bool,
 }
 
 /// The owners' side of a [`LinkedOwners`] scene, turned by the scene's caller.
@@ -66,16 +64,11 @@ impl OwnersSide<'_> {
         (station.owner, station.control) = (Some(owner), Some(control));
     }
 
-    /// Takes the host of `endpoint`'s owner dark, as a host that lost its power: the owner takes no further turn, sends nothing more, and what the driver sends to its address vanishes.
-    pub(crate) fn darken(&mut self, endpoint: usize) {
-        self.stations[endpoint].dark = true;
-    }
-
-    /// One turn of the owners' side at `now_us`: each link's advance, and for each owner that stands on a lit host its device's tick and its poll with its coverage of the INVALIDATEs it holds. What the driver sent before the call reaches its owner in it, and what an owner sends is on its link for the driver's next receive behind the next call's advance.
+    /// One turn of the owners' side at `now_us`: each link's advance, and for each owner that stands its device's tick and its poll with its coverage of the INVALIDATEs it holds. What the driver sent before the call reaches its owner in it, and what an owner sends is on its link for the driver's next receive behind the next call's advance. What the driver sent to an address where no owner stands vanishes.
     pub(crate) fn turn(&mut self, now_us: u64) {
         for station in &mut self.stations {
             station.net.borrow_mut().advance(self.turn);
-            let Some(owner) = station.owner.as_mut().filter(|_| !station.dark) else {
+            let Some(owner) = station.owner.as_mut() else {
                 station.net.borrow_mut().clear(1);
                 continue;
             };
@@ -125,7 +118,6 @@ pub(crate) fn linked_owners(
             net,
             address,
             receive,
-            dark: false,
         });
     }
     body(LinkedOwners {

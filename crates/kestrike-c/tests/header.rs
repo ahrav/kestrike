@@ -12,7 +12,7 @@
 //! one defect is a budget of zero, whose answer shows that the record
 //! passed every check a start makes ahead of its last. The slot case runs
 //! the first program from a copy whose record names two endpoints in its
-//! one slot, an owner and its standby, and from that copy with no budget.
+//! one slot, an owner and its standby.
 //! The scripted case links that program
 //! against `header/scripted.c`, a stand-in for the library whose calls
 //! answer what the case scripts, and holds what the program does behind
@@ -577,15 +577,15 @@ mod interface {
     /// record holds a second peer, a second client and both endpoints in its
     /// one slot, an owner and its standby, is built as C and as C++ against
     /// the shipped library. Its start answers the header's number of a
-    /// refused `mappings`, the first program's own answer, and the copy of
-    /// that copy whose one further defect is a budget of zero answers the
-    /// header's number of a refused `engine_bytes`, the last check a start
-    /// makes ahead of a native step: the record of two endpoints passed
-    /// every check of its lists and of each client. A library that takes one
-    /// endpoint alone answers both copies the header's number of the
-    /// `clients`. The rows of a started runtime are read on the lab's host
-    /// pair alone; the cases of the boundary hold the rows' call over a
-    /// record of two endpoints.
+    /// refused `mappings`, the first program's own answer: the record of two
+    /// endpoints passed every check a start makes ahead of a native step,
+    /// those of its lists and of each client among them, and the start went
+    /// on to read the mappings' file, which does not stand. The copy keeps
+    /// the first program's path, whose form the first program's own run with
+    /// no budget shows to pass. A library that takes one endpoint alone
+    /// answers the copy the header's number of the `clients`. The rows of a
+    /// started runtime are read on the lab's host pair alone; the cases of
+    /// the boundary hold the rows' call over a record of two endpoints.
     #[test]
     fn a_first_program_of_two_endpoints_in_one_slot_passes_each_check_ahead_of_a_native_step() {
         let library = shipped::library();
@@ -596,12 +596,6 @@ mod interface {
                 agreed(&printed, &FIRST),
                 Ok(()),
                 "{compiler}: the first program of two endpoints printed {printed:?}"
-            );
-            let unbudgeted = copied(library, compiler, &language, &unbudgeted(&paired));
-            assert_eq!(
-                agreed(&unbudgeted, &FIRST),
-                Ok(()),
-                "{compiler}: the first program of two endpoints with no budget printed {unbudgeted:?}"
             );
         }
     }

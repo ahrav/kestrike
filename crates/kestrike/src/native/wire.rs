@@ -138,7 +138,7 @@ pub(crate) fn ports_in_range(port: u16, ports: u16) -> bool {
     ports > 0 && port.checked_add(ports - 1).is_some()
 }
 
-/// Whether two of `peers`, each an address and the first of its `ports` consecutive UDP ports, share an address with overlapping port ranges, so that a frame could name either. [`Wire::new`] refuses such a pair as [`WireError::Overlap`], and this is the comparison of two slots of its source table, so a caller that refuses a configuration ahead of the wire's stage asks this same question and copies no comparison. The peers share one count of ports, so two that overlap stand next to each other in the order of their addresses and first ports: the check sorts a copy of the list and compares neighbours.
+/// Whether two of `peers`, each an address and the first of its `ports` consecutive UDP ports, share an address with overlapping port ranges, so that a frame could name either. [`Wire::new`] refuses such a pair as [`WireError::Overlap`], and this is the comparison of two slots of its source table, so a caller that refuses a configuration ahead of the wire's stage asks this same question and copies no comparison. The peers share one count of ports, so where two of them overlap, two that stand next to each other in the order of their addresses and first ports overlap as well: the check sorts a copy of the list and compares neighbours.
 pub(crate) fn overlapping(peers: &[(std::net::Ipv4Addr, u16)], ports: u16) -> bool {
     let source = |&(ip, port): &(std::net::Ipv4Addr, u16)| Source {
         ip: u32::from(ip),

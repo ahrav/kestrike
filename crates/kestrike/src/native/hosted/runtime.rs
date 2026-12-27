@@ -15,7 +15,7 @@
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases over the scripted stages lend it, since their port has no device behind it.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that lists each of the configuration's clients once under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of an endpoint with that number, the first included, so an endpoint whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` while no endpoint of the slot serves, until an activating READY of one of them names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and its endpoints, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint, which the first other shards that reach the table take.
-//! - A CLIENT FOR EACH ENDPOINT THE SLOT LISTS: the body builds the request driver over every client of the configuration, each with a release board, an equal share of the source slots and a boot nonce of its own, so a request of a started client goes to an endpoint that its slot lists, the owner or a standby that took the slot over at a higher tenure, and to no other. The deployment writes the slot's list before the start; the runtime adds no endpoint to it, and a host outside it is reached only by a start from another configuration.
+//! - A CLIENT FOR EACH ENDPOINT THE SLOT LISTS: the body builds the request driver over every client of the configuration, each with a release board, an equal share of the source slots and a boot nonce of its own, so a request of a started client goes to an endpoint that its slot lists, the owner or a standby that took the slot over at a higher tenure, and to no other.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end and left no network function in reach. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it. It stays the same way with a start that ended with its network function in reach, whose release may have run to its end: the device may still be live.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
@@ -86,7 +86,7 @@ pub enum Stage {
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
-    /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
+    /// The clients' memory over the lent arena and receive view: the polling side's own records and vectors, each client's release board and source slots, and the shard routes.
     Memory,
     /// The request driver with its engine clients, one for each endpoint the slot lists, each of whose constructions checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus a client's batch is refused here, and so are a client's fetch boxes below its clamped fetch window, and the clients' fetch boxes together above the receive pool's data capacity. The slot list, each client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
     Driver,
@@ -840,7 +840,7 @@ where
                 budget,
                 ..
             } = dataplane;
-            // A release board for each client of this one driver, made here, so none carries a lease of an earlier client, and each stands in this frame, which outlives the driver that borrows it. ONE SHAPE FOR EVERY CLIENT'S TABLE: each board numbers the request slots every client's table has, which a client's own cap does not pass. Each board debits the start's one budget, in endpoint order.
+            // A release board for each client of this one driver, made here, so none carries a lease of an earlier client, and each stands in this frame, which outlives the driver that borrows it. Each numbers the request slots of every client's table and debits the start's one budget, in endpoint order.
             let slots = charged.config.request_slots();
             let boards = (charged.config.clients.iter()).map(|_| Releases::new(slots, budget));
             let releases: Result<Vec<Releases>, _> = boards.collect();
@@ -1370,7 +1370,6 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     let slots = (config.slots()).ok_or((Stage::Driver, Failure::Driver(DriverError::Slots)))?;
     let mut driver = Driver::new(
         DriverConfig {
-            // A CLIENT FOR EACH ENDPOINT THE SLOT LISTS: the driver is built over every client of the configuration, so a request goes to an endpoint the slot lists, the owner or a standby that took the slot over, and to no other.
             clients: &config.clients,
             entries: config.entries,
             limits: config.limits(),
