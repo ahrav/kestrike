@@ -57,7 +57,7 @@ use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
-use crate::storage::device::{DeviceAcceptance, assume_label};
+use crate::storage::device::{DeviceAcceptance, assume_label, assume_supplies};
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
@@ -325,6 +325,16 @@ fn the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_as
         assert_eq!(composed.admitted(kind, granted), Ok(()), "premise: {kind}");
         let refusal = ShapeRefusal::Kind(kind);
         assert_eq!(composed.judged(kind, granted), Err(refusal), "{kind}");
+        let other = match kind {
+            DeviceKind::Nvme => DeviceKind::Hdd,
+            _ => DeviceKind::Nvme,
+        };
+        {
+            let _others = (assume_label(other), assume_supplies(other));
+            assert_eq!(composed.judged(kind, granted), Err(refusal), "{other}");
+        }
+        let _supplied = assume_supplies(kind);
+        assert_eq!(composed.judged(kind, granted), Ok(()), "{kind}: supplies");
     }
 }
 
