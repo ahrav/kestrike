@@ -2156,7 +2156,11 @@ fn a_claimed_function_whose_stop_is_not_shown_holds_the_release_at_the_port_s_st
 /// device claim ahead of the environment, as an owner's stage does, holds
 /// it at the stop, and the stop is handed that hold. A release that takes
 /// every recorded controller for the start's own hands a hold for the
-/// stage that claimed nothing and fails here.
+/// stage that claimed nothing and fails here. A third start, refused at
+/// its registration over the same inventory, runs with the client's `()`
+/// stage, which does not say what it holds: the trait's own answer holds
+/// nothing, so the stop is handed no hold. A trait whose own answer is a
+/// hold hands that start one and fails here.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2186,6 +2190,26 @@ fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
         let handed = process.script.handed.get();
         assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
     }
+
+    // A stage that does not say what it holds, as a client's `()` stage: the trait's own answer holds nothing.
+    let mut process = Process::new();
+    process.script.volume.set(true);
+    process.script.fail.set(Some(Stage::Registration));
+    let ended = run(
+        &mut process.stages,
+        &config(),
+        &mappings(true),
+        None,
+        process.supervisor.clone(),
+        None,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+        &mut (),
+        |dataplane, ()| (Returned::Transport(dataplane.transport), ()),
+    );
+    assert!(matches!(ended.body, Err(StartError::Registration(_))));
+    let handed = process.script.handed.get();
+    assert_eq!(handed, Some(false), "a stage that does not say");
 }
 
 /// The control of record `b-refused-start-stops-its-probed-functions`: over
@@ -3485,7 +3509,12 @@ fn a_caller_s_stop_that_returns_the_port_s_proof_holds_the_release_for_its_own_l
 /// the undo: the cause counts the one lease, no stage behind the port's
 /// stop is called, the teardown watchdog stays unarmed and the arena stays
 /// mapped. The port's stop stage ran ahead of the hold: no port attached,
-/// so it ran in a port's stop's place.
+/// so it ran in a port's stop's place. Where the stop of the functions is
+/// unproven as well, over an environment that shows no port at the recorded
+/// address, the hold is the stop's: the release is held at the port's stop
+/// as unproven with nothing run, and the kept lease does not stand in its
+/// place. A release that reads the kept lease ahead of that stop holds at
+/// the undo there, over a function it never stopped, and fails here.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3511,6 +3540,19 @@ fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_ahead_of_t
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the arena stays mapped");
     assert_eq!(process.supervisor.requests(), 0);
+
+    // With the stop of the functions unproven as well, the hold is the stop's: the kept lease does not stand in its place.
+    let mut process = Process::new();
+    process.script.unheld.set(true);
+    let (ended, log) = process.served(Some(fail), Some(Plant::KeptAttach));
+    assert_eq!(ended.body.err(), Some(planted(fail)));
+    let unproven = Held {
+        stage: ReleaseStage::PortStop,
+        cause: Cause::Unproven,
+        ran: Vec::new(),
+    };
+    assert_eq!(ended.release, Err(unproven), "an unproven stop");
+    assert_eq!(downs(&log), [ReleaseStage::PortStop]);
 }
 
 /// A caller's stage that keeps its lease holds the release at `CallerStop`
