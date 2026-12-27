@@ -103,8 +103,8 @@ fn aside(state: &State) -> PathBuf {
         .join(format!("{MARK}.{}.aside", std::process::id()))
 }
 
-/// The names that two processes' removals rename the mark's entry to: this process's, and that of a process
-/// of the largest id a `u32` spells, which no process of the host holds.
+/// The names that two processes' removals rename the mark's entry to: this process's, and one with the
+/// largest id a `u32` spells, which the name's form admits and no process of the host holds.
 fn asides() -> [String; 2] {
     [std::process::id(), u32::MAX].map(|pid| format!("{MARK}.{pid}.aside"))
 }
@@ -468,10 +468,12 @@ fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
 
 /// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
 /// period, a process's id as a process writes it and `.aside`. The running boot's id under the mark's staging
-/// name, under a name with no id, with an id of a leading zero, of a sign or past a `u32`, under an aside
+/// name, under a name with no id, with the id 0, which no process has, with an id of a leading zero, of a
+/// sign or past a `u32`, under an aside
 /// name with a suffix behind it and under another record's aside name refuses no start, whether the boot's id
 /// was read or not, and each entry stands. An admission that takes every name that opens with the mark's name
-/// for a mark fails it, and so does one that reads the id by a parse that takes a sign or a leading zero.
+/// for a mark fails it, and so does one that reads the id by a parse that takes a sign or a leading zero, or
+/// that takes the id 0.
 #[test]
 fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
     let state = State::new();
@@ -479,6 +481,7 @@ fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
         "cell-unstopped.tmp",
         "cell-unstopped.aside",
         "cell-unstopped..aside",
+        "cell-unstopped.0.aside",
         "cell-unstopped.04242.aside",
         "cell-unstopped.+4242.aside",
         "cell-unstopped.4294967296.aside",

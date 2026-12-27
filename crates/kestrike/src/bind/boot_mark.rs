@@ -203,13 +203,15 @@ fn aside() -> OsString {
     format!("{BOOT_MARK_NAME}.{}.aside", std::process::id()).into()
 }
 
-/// Whether `name` is a name that a removal of some process renames the mark's entry to: the form of [`aside`]
-/// with any process's id, spelled as a process writes its own.
+/// Whether `name` has the form of a name that a removal renames the mark's entry to: the form of [`aside`]
+/// with a `u32` above 0 in the id's place, spelled as a process writes its own. The name alone is read: no
+/// process is asked for, since the process that left an entry may have ended.
 fn set_aside(name: &[u8]) -> bool {
     let id = (name.strip_prefix(BOOT_MARK_NAME.as_bytes()))
         .and_then(|rest| rest.strip_prefix(b"."))
         .and_then(|rest| rest.strip_suffix(b".aside"));
-    id.is_some_and(|id| canonical_number::<u32>(id).is_some())
+    id.and_then(canonical_number::<u32>)
+        .is_some_and(|id| id != 0)
 }
 
 fn at(step: &'static str) -> impl Fn(io::Error) -> BootMarkRefusal {
