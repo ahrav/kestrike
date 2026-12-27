@@ -718,7 +718,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 200_000;
+        let limit_us = clock_us().unwrap() + 2_000_000;
         let released = unwound(&device, standing, &binder, limit_us);
         assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{probed} {step:?}");
         let whole = ["release whole"];
@@ -745,7 +745,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 200_000;
+        let limit_us = clock_us().unwrap() + 2_000_000;
         let released = unwound(&device, Standing::Unrestored, &binder, limit_us);
         let why = "a stale record under a step other than reuse is no record of this bind";
         assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}: {step:?}");

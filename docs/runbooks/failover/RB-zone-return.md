@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. A shard whose `Replacing` row waits for the operator hold alone, a named row of step 2, is the exception: its volume is lost, it serves nothing, and in a build whose gate is open the shard's replacement goes on once step 5 has cleared the hold. A host whose instance reads `terminated` stays down. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -855,7 +855,15 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     whatever its shard's row reads. Open [a host that suspects itself](RB-blocker.md#a-host-that-suspects-itself)
     for that host. A named standby whose host part reads the field null, or that has no report issued after the
     last batch is verified, leaves the read open: read a later report, and escalate a host that stays so to
-    `{escalation_owner}` with its last report.
+    `{escalation_owner}` with its last report. A named standby whose instance has ended gives no such report again,
+    no batch brings it back, and under the hold the loop names no other standby in its place, since a new standby
+    takes a new attach (HOLDS in `failover/zone_loop/plan.rs`): waiting ends nothing. Read the instance as step 2
+    reads an owner's, by the id that the directory row of the host names. Where it reads `terminated`, record the
+    host, that read, the rows of the shards whose record names it and its last report, and escalate to
+    `{escalation_owner}`. Both persons of this step clear the hold with that host part unread only on the decision of
+    `{escalation_owner}`, on record, with every other part of the precondition met on the same repetition: the
+    clearing is what lets the loop reserve and attach the standby's successor. An instance that reads `stopped` or
+    `stopping` can start again and is no such host, and a read that fails or leaves the instance out shows no end.
 - **Target proof:** as [RB-zone-hold](RB-zone-hold.md). Beside named rows, `{oncall}` tells `{approver}` ahead of the
   clear how many replacements it sets free at once, by the count of
   [RB-zone-hold](RB-zone-hold.md#a-replacing-row-that-waits-for-the-hold-alone), and both record it with the rows.

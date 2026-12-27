@@ -735,6 +735,10 @@ impl ZoneBounds {
         STANDBY_WAIT_US.saturating_add(self.fresh_us)
     }
 
+    pub fn nomination_due_us(&self) -> u64 {
+        (self.silent_us.saturating_mul(2)).saturating_add(self.fresh_us)
+    }
+
     /// The fence's working bound, `FENCE_PERIODS × detach_settle_us`, which fits `u64` by
     /// [`ConfigRefusal::FenceBound`].
     pub fn fence_us(&self) -> u64 {
