@@ -242,8 +242,20 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
         .expect("premise: the mapping");
     // SAFETY: `base + page` is inside the mapping of `total` bytes at `base`.
     let middle = unsafe { base.add(page) };
-    // SAFETY: `middle..middle + span` is a page-aligned range inside the live mapping.
-    unsafe { LinuxPlatform.protect_read_write(middle, span) }.expect("premise: the readable pages");
+    // SAFETY: `middle..middle + span` is a page-aligned range inside the live mapping at `base`, and no reference into the mapping exists.
+    let enabled = unsafe {
+        libc::mprotect(
+            middle.as_ptr().cast(),
+            span,
+            libc::PROT_READ | libc::PROT_WRITE,
+        )
+    };
+    assert_eq!(
+        enabled,
+        0,
+        "premise: the readable pages: {}",
+        std::io::Error::last_os_error()
+    );
     {
         // SAFETY: the `span` bytes at `middle` are readable, writable and zero-filled, and `readable` is their only reference.
         let readable = unsafe { std::slice::from_raw_parts_mut(middle.as_ptr(), span) };
