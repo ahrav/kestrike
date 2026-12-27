@@ -99,6 +99,8 @@ pub(crate) mod assignment_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod attach_event_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod earlier_volume_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search_tests;
@@ -146,6 +148,8 @@ mod tenure_replay_tests;
 mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod unfenced_exit_tests;
 
 #[cfg(test)]
 mod attachment_key_tests;

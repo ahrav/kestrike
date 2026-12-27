@@ -1679,13 +1679,103 @@ fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
 }
 
 fn unlocked() -> std::path::PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata("/proc/self").unwrap().uid();
-    let states = std::env::var_os("HOME")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join(".tmp/kestrike-gated-commands-tests");
-    crate::bind::prepare_state_dir(&states, owner).unwrap();
-    crate::scratch::own_dir(&states, "ready", 0o700)
+    crate::scratch::own_dir(&custody::states(), "ready", 0o700)
+}
+
+/// A gated start requires `<state>/owner.sock` to fit within the 107-byte Unix socket pathname limit. The longest
+/// home directory that keeps a cycle's socket path within the limit yields the state directory. A home one byte
+/// longer yields an error that reports the home, the socket path length, the 107-byte limit, and the maximum
+/// home length in bytes.
+#[test]
+fn a_home_that_puts_a_cycle_s_socket_past_its_address_gives_these_cases_a_refusal_that_names_the_bound()
+ {
+    use std::os::unix::net::SocketAddr;
+    use std::path::{Path, PathBuf};
+    let home = |bytes: usize| PathBuf::from(format!("/{}", "h".repeat(bytes - 1)));
+    let socket = |states: &Path| {
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        states.join(root).join("state/owner.sock")
+    };
+    let length = |path: &Path| path.as_os_str().len();
+    let below = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let own = custody::states_below(&below).map(|states| length(&socket(&states)));
+    let made = custody::Cycle::new();
+    assert_eq!(
+        own,
+        Ok(length(&made.state.join("owner.sock"))),
+        "premise: the length this case reads is the length of a cycle's socket path"
+    );
+    let tail = length(&socket(&custody::states_below(Path::new("/")).unwrap()));
+    let longest = custody::ADDRESS_BYTES - tail;
+    let fitting = custody::states_below(&home(longest)).unwrap();
+    assert!(fitting.starts_with(home(longest)), "{fitting:?}");
+    let at_bound = socket(&fitting);
+    assert_eq!(length(&at_bound), custody::ADDRESS_BYTES);
+    assert!(SocketAddr::from_pathname(&at_bound).is_ok());
+    let long = home(longest + 1);
+    let refused = custody::states_below(&long).unwrap_err();
+    let words = format!(
+        "the home directory {} gives the gated cases no state directory: a cycle's socket path below it takes \
+         108 bytes, and a Unix socket address holds 107 at most; run the cases under a home directory of \
+         {longest} bytes or fewer",
+        long.display()
+    );
+    assert_eq!(refused, words);
+    let far = custody::states_below(&home(longest + 11)).unwrap_err();
+    let named = far.contains(" takes 118 bytes, ")
+        && far.ends_with(&format!(" of {longest} bytes or fewer"));
+    assert!(named, "{far}");
+}
+
+/// A relative home directory yields the relative-path error for a short path and for one longer than the
+/// socket limit. The empty path is relative.
+#[test]
+fn a_relative_home_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::path::Path;
+    let words = |home: &str| {
+        format!(
+            "the home directory {home:?} gives the gated cases no state directory: its path is relative, and a \
+             gated start takes its state directory as an absolute path; run the cases under an absolute home \
+             directory"
+        )
+    };
+    let long = "h".repeat(2 * custody::ADDRESS_BYTES);
+    for home in ["h", "", ".", "home/user", long.as_str()] {
+        let refused = custody::states_below(Path::new(home)).unwrap_err();
+        assert_eq!(refused, words(home));
+    }
+    let fitting = custody::states_below(Path::new("/h"));
+    assert!(
+        fitting.is_ok(),
+        "premise: the absolute home of the same length fits: {fitting:?}"
+    );
+}
+
+/// An absolute home directory that is not valid UTF-8 yields the UTF-8 error for a short path and for one
+/// longer than the socket limit. A relative home that is not valid UTF-8 yields the relative-path error.
+#[test]
+fn a_home_outside_utf_8_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let short = Path::new(OsStr::from_bytes(b"/h\xff"));
+    let refused = custody::states_below(short).unwrap_err();
+    let words = "the home directory \"/h\\xFF\" gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a home \
+                 directory whose path is valid UTF-8";
+    assert_eq!(refused, words);
+    let mut bytes = vec![b'/'];
+    bytes.extend([b'h'; 2 * custody::ADDRESS_BYTES]);
+    bytes.push(0xff);
+    let long = custody::states_below(Path::new(OsStr::from_bytes(&bytes))).unwrap_err();
+    assert!(long.contains(": its path is not valid UTF-8, "), "{long}");
+    let relative = custody::states_below(Path::new(OsStr::from_bytes(b"h\xff"))).unwrap_err();
+    assert!(relative.contains(": its path is relative, "), "{relative}");
+    let fitting = custody::states_below(Path::new("/h\u{ff}"));
+    assert!(
+        fitting.is_ok(),
+        "premise: a home of UTF-8 text beside it fits: {fitting:?}"
+    );
 }
 
 #[test]
@@ -1936,6 +2026,7 @@ pub(super) mod custody {
     use super::super::super::cell::binding::{
         Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound, admitted_volume,
     };
+    use super::super::super::cell::channel::SOCKET;
     use super::super::super::cell::commands::Owner;
     use super::super::super::cell::exercise::{record_name, start_record};
     use super::super::super::cell::inputs::{Launch, Reader};
@@ -2074,12 +2165,58 @@ pub(super) mod custody {
         pub(in super::super) vars: HashMap<String, String>,
     }
 
-    /// The state directory holds each `Cycle`'s root.
+    /// The maximum length in bytes of a Unix socket pathname: `sun_path` holds 108 bytes, the last a NUL.
+    pub(super) const ADDRESS_BYTES: usize = 107;
+
+    /// `states_below` returns the directory below `home` that holds each `Cycle`'s root.
+    ///
+    /// # Errors
+    ///
+    /// `states_below` names `home` in the error if `home` is relative, or if `home` is absolute but is not valid
+    /// UTF-8. For any other `home`, when `<root>/state/owner.sock` exceeds [`ADDRESS_BYTES`] for the longest
+    /// `Cycle` root name, the error reports `home`, the socket path length, the 107-byte limit, and the maximum
+    /// `home` length in bytes.
+    pub(super) fn states_below(home: &Path) -> Result<PathBuf, String> {
+        if !home.is_absolute() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is relative, and \
+                 a gated start takes its state directory as an absolute path; run the cases under an absolute \
+                 home directory"
+            ));
+        }
+        if home.to_str().is_none() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a \
+                 home directory whose path is valid UTF-8"
+            ));
+        }
+        let states = home.join(".tmp/kestrike-gated-commands-tests");
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        let socket = states.join(root).join("state").join(SOCKET);
+        if std::os::unix::net::SocketAddr::from_pathname(&socket).is_ok() {
+            return Ok(states);
+        }
+        let taken = socket.as_os_str().len();
+        let longest = (home.as_os_str().len().saturating_add(ADDRESS_BYTES)).saturating_sub(taken);
+        Err(format!(
+            "the home directory {} gives the gated cases no state directory: a cycle's socket path below it \
+             takes {taken} bytes, and a Unix socket address holds {ADDRESS_BYTES} at most; run the cases under a \
+             home directory of {longest} bytes or fewer",
+            home.display()
+        ))
+    }
+
+    /// `states` returns the state directory that holds each `Cycle`'s root and creates it when missing.
+    ///
+    /// # Panics
+    ///
+    /// If [`states_below`] rejects the process's home directory, `states` panics with that error before
+    /// creating any directory.
     pub(super) fn states() -> PathBuf {
         let owner = std::fs::metadata("/proc/self").unwrap().uid();
-        let states = std::env::var_os("HOME")
-            .map_or_else(std::env::temp_dir, PathBuf::from)
-            .join(".tmp/kestrike-gated-commands-tests");
+        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+        let states = states_below(&home).unwrap_or_else(|refusal| panic!("{refusal}"));
         crate::bind::prepare_state_dir(&states, owner).unwrap();
         states
     }

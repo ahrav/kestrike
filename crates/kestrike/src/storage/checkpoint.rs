@@ -1298,6 +1298,7 @@ struct Sampled {
 /// the step asks the store to record by the delta region of the layout it opened over, so a step samples the log,
 /// certifies and reserves only where the attach, the set and an opened log name one layout. A log that never opened
 /// holds no layout and passes under a set the attached volume admits.
+/// An attach publishes its tenure pair and layout together. The step holds the capture mutex across the tenure match and layout admission check so both use the same attachment.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1315,8 +1316,6 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     });
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
-    let admitted =
-        storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
     let state = storage.with_suffix_attached(|log, attachment| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals and leaves the log as it found it.
@@ -1324,6 +1323,9 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         if log.of_another(tenure) || attached != Some(tenure) {
             return None;
         }
+        // The capture mutex keeps the matched pair and this admission check tied to the same attachment.
+        let admitted =
+            storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
         // Behind the pair test and ahead of every change of the log, the step refuses a set whose layout the
         // attached volume does not admit, and an opened log that maps its blocks by another layout than the set's.
         if !admitted

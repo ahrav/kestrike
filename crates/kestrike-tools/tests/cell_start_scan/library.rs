@@ -144,7 +144,7 @@ const LEFT: &[Row] = &[
     ("native/env.rs", "__fpending", 1, DECLARED),
     ("native/env.rs", "flockfile", 1, DECLARED),
     ("native/env.rs", "funlockfile", 1, DECLARED),
-    ("native/env_tests.rs", "flockfile", 1, DECLARED),
+    ("native/env_tests.rs", "flockfile", 2, DECLARED),
     ("native/env_tests.rs", "ftrylockfile", 2, DECLARED),
     ("native/env_tests.rs", "funlockfile", 2, DECLARED),
     ("native/handoff.rs", "kept_threads", 1, KEPT),
@@ -154,6 +154,8 @@ const LEFT: &[Row] = &[
         1,
         "production code: the hosted launcher's stop step runs its operator's words",
     ),
+    ("native/hosted.rs", "kept_threads", 1, KEPT),
+    ("native/hosted/words.rs", "kept_threads", 1, KEPT),
     (
         "net/geometry.rs",
         "include!(\"geometry_kani_bands.rs\")",
