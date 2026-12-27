@@ -932,7 +932,7 @@
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "crates/kestrike/src/failover/rollout/formats.rs",
    "region": [],
-   "in": ["let (low, high) = report::READS;",
+   "in": ["Family::Report => Versions::ranged(report::READS, report::SCHEMA),",
           "self.reads.0 <= writer.writes.0 && writer.writes.1 <= self.reads.1",
           "return Err(FormatRefusal::PresentReads(family));",
           "return Err(FormatRefusal::TargetReads(family));"]},
