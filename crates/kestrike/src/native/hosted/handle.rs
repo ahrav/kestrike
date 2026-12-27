@@ -63,7 +63,7 @@ struct Turns {
     port: PortRead,
     /// The client port's recoveries as the last look that wrote them counted them; absent until a look has written them, and for the runtime's life over a transport with no port.
     recoveries: Option<Recoveries>,
-    /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
+    /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key, the admission ahead of the terminal and the retirement behind it.
     refused_reports: u64,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
