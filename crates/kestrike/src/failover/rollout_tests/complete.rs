@@ -1026,6 +1026,20 @@ fn a_rebuilt_gate_keeps_its_own_record_through_a_failed_and_a_repeated_rebuild()
     let mut gate = Gate::new(bounds());
     gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us)
         .unwrap();
+    let twice = [
+        (host(3), MoveId::new([1; 16])),
+        (host(3), MoveId::new([2; 16])),
+    ];
+    assert_eq!(
+        gate.rebuild([], twice, Handover::owning([other]), world.now_us),
+        Err(RebuildError::Move(host(3))),
+        "a rebuild whose moves name host 3 under two identities fails"
+    );
+    assert_eq!(
+        gate.kept().collect::<Vec<_>>(),
+        kept,
+        "the failed rebuild leaves the owner and the mark of the gate's own record"
+    );
     gate.rebuild([], [], Handover::owning([other]), world.now_us)
         .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
@@ -1052,6 +1066,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let rows = || (100..100 + MAX_KEPT as u32).map(row);

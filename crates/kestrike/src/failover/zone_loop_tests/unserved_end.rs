@@ -210,11 +210,9 @@ fn fired_rows(parts: &[crate::failover::report::status::ZonePart]) -> Vec<(Strin
 #[test]
 fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_pages_at_the_unserved_bound()
  {
-    use crate::failover::report::{
-        Phase, RecordedRole, RecoveryKind, RecoveryRefusal, RecoveryStatus, VolumeEntry,
-        held_tenure,
-    };
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus, VolumeEntry};
     use crate::failover::restart::Check;
+    use crate::host::recover::held_status;
     for reported in [true, false] {
         let mut cell = Cell::new(2, 1);
         cell.fixture.waiting = true;
@@ -229,15 +227,21 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_page
         let mut recovery = RecoveryStatus::NO_ATTEMPT;
         recovery.start(RecoveryKind::Restart, handed.cell.now_us);
         recovery.refuse(RecoveryRefusal::from(&refused));
+        let holder = crate::failover::poll::Holder {
+            volume: handed.volume,
+            ..crate::failover::takeover::tests::holder_of(handed.target.0)
+        };
+        let exit = crate::host::Exit::Held { recovery: target };
+        let run = crate::host::link::tests::run(2);
         let mut parts = Vec::new();
         for _ in 0..200 {
-            let entry = VolumeEntry {
-                role: Some(RecordedRole::Owner),
-                tenure: held_tenure(target),
-                phase: Some(Phase::Held),
-                recovery: recovery.recovery(handed.cell.now_us),
-                ..VolumeEntry::unobserved(handed.volume, shard(1))
-            };
+            let last = held_status(
+                (&holder, shard(1), run),
+                &exit,
+                &recovery,
+                handed.cell.now_us,
+            );
+            let entry = last.and_then(|status| status.entry).unwrap();
             let entries = [entry];
             let sealed: &[VolumeEntry] = if reported { &entries } else { &[] };
             let publisher = Some((handed.target.0, sealed));

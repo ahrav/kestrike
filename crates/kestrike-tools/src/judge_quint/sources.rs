@@ -153,12 +153,13 @@ pub(super) fn head(top: &Path, environ: &Environ) -> Result<String, Error> {
 }
 
 /// A Git child that starts in `own(environ)` reads the repository it finds from its `-C` directory.
-fn own(environ: &Environ) -> Environ {
+pub(crate) fn own(environ: &Environ) -> Environ {
     let mut own = without_pathspec_modes(environ.clone());
     for name in REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
     }
     environ::set(&mut own, "GIT_NO_LAZY_FETCH", "1".into());
+    environ::set(&mut own, "GIT_ALLOW_PROTOCOL", OsString::new());
     own
 }
 

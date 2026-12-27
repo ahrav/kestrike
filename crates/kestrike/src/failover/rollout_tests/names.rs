@@ -14,11 +14,13 @@ thread_local! {
 }
 
 /// `answered` records, while [`answers`] runs a case, the tick's outcome and `Gate::deliverable` of each unreleased action.
-pub(super) fn answered(gate: &Gate, observation: &Observation<'_>, outcome: &TickOutcome) {
+pub(super) fn answered(gate: &mut Gate, observation: &Observation<'_>, outcome: &TickOutcome) {
     ANSWERS.with(|answers| {
         if let Some(answers) = answers.borrow_mut().as_mut() {
-            let delivered = (gate.unreleased())
-                .map(|action| (action.id, gate.deliverable(action.id, observation)))
+            let unreleased: Vec<ExitOperation> =
+                gate.unreleased().map(|action| action.id).collect();
+            let delivered = (unreleased.into_iter())
+                .map(|id| (id, gate.deliverable(id, observation)))
                 .collect();
             answers.push((outcome.clone(), delivered));
         }

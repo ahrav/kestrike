@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-refused-open-prints-its-code-once-an-unnamed-role-s-wait-ends-as-an-open",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-refused-open-prints-its-code-once. It read: \"a role that waits is offered none\" It reads: \"the wait of a standby or unnamed role that ends ahead of a tenure is a refused open and is offered its one line\" host::incarnation::incarnate returned that an unnamed role waits and offered its open writer no line. It now runs that role's wait inside host::incarnation::begin, as a standby's, and the wait's end is a refused open with its one line: no run returns that its role waits. The record's transition and its reference say so. Two cases of the record turn and none is dropped: host::incarnation::tests::an_unnamed_role_publishes_starting_reads_its_role_and_waits_in_the_caller_s_park_to_its_stop, which was an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits, reads the line \"open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped\" where it read that the writer was offered no call of the open line's tag; and the last rows of the control control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule hold an unnamed role's run to that one line and fail it with a second line and with none, where they held it to no line and failed it with one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-refused-open-prints-its-code-once"
+  }
+}
