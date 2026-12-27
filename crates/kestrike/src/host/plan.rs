@@ -35,9 +35,8 @@
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
 //!   plan adds the arithmetic that joins them, each step checked, and restates no range. The
 //!   low-unit mark is the structural floor the storage states for the plan's PUT cap
-//!   ([`ValidatedConfig::structural_floor`]), the units placeable beside a resident object are the storage's
-//!   count ([`ValidatedConfig::placeable_beside_largest`]), and the maintenance work is the storage's own
-//!   minimum. The reservation command count is held by the comparison the attach itself calls, over the attach
+//!   ([`ValidatedConfig::structural_floor`]).
+//!   Attach bounds the reservation command count using the attach
 //!   shape's shares and depth. The storage driver's largest command is a constant with no constructor ahead of the
 //!   device, and the plan holds the reservation report to that constant by its name. That the write share the
 //!   table leaves covers the clients is the owner's own comparison (`PutConfig::write_share_covers`), which the
@@ -151,47 +150,33 @@
 //!
 //! What the terms cost, and what stands open:
 //!
-//! - Maintenance evicts an owner from the plan down to `min(keys_max - 2, (placeable ceiling - floor) / c)`
+//! - Maintenance evicts an owner from the plan down to `min(keys_max - 2, (P - floor) / c)`
 //!   objects of the largest size its storage places, which is what the owner keeps at rest while maintenance
 //!   can evict. `keys_max - 2` is the keys less the cap's two PUTs, which the free-slot floor holds: the index
-//!   admits an entry for each object slot, so nothing but that floor ends a volume's growth at its keys, and
-//!   maintenance evicts while the free slots and the slots of evictions in flight are fewer than the slots
-//!   the keys do not take and two more. The placeable ceiling is the storage's count for the empty payload,
+//!   admits an entry for each object slot, and the floor limits the volume's growth at its keys.
+//!   Maintenance evicts for slot headroom while `free_slots + filling_slots + in_flight < min_free_slots`.
+//!   The placeable ceiling is the storage's count for the empty payload,
+//!   `P` counts payload units,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
-//!   object: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for
-//!   a victim while the placeable units and the units of evictions in flight lie under the mark. That term is
-//!   a most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
-//!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
+//!   object: each resident of `c` units lowers the free units by `c`, and maintenance looks for
+//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark. The lab
 //!   configuration keeps 1,022 of its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
-//!   Fewer rest while a PUT holds a slot. More than the count stay resident for as long as maintenance cannot
-//!   evict them: an object under a lease is not evicted, and a tenure whose journal stands at its bound refuses
-//!   each removal that needs a record, as the text on the delta region says, until the tenure ends. A fresh
+//!   While eviction is blocked, the resident object count can exceed `min(keys_max - 2, (P - floor) / c)`.
+//!   A lease keeps its object resident, and a tenure blocks eviction when its journal reaches its bound. A fresh
 //!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
 //!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
 //!   unrecorded change released, and the time from a pass's proof to the log's opening.
-//! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
-//!   placeable units lie under the mark, so every placement of such an object reads short of units while no
-//!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
-//!   that one object of the largest size the storage places can rest, where the free units beside it lie in
-//!   one run, as on a fresh volume, and no more: it does not show that the object rests behind every history
-//!   of fills. A payload between the structural floor and that point, on which a smaller object would stay, is
-//!   refused with it. A sizing of one key or of two does not pass the cap and, where it reaches that check, is
-//!   refused by the storage's own validation of the free-slot floor, and one of no key by its validation of
-//!   the slot count.
-//! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
-//!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
-//!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
-//!   beside one retired object of the largest charge is published under the cap's count. Outside that window
-//!   no case of this module shows a running owner's gain from the cap's count over one charge; the sizing
-//!   cases hold the allowance's value through the structural floor.
+//! - The plan rejects a sizing when the bound is zero. When the unit term is zero, one resident of `c` units
+//!   leaves fewer free units than the floor requires.
+//!   The check tests whether the free-unit floor holds with one maximum-size object resident.
+//! - The retired allowance is `2 * puts * largest + 1` units.
+//!   The allowance covers retired units until storage reclaims them.
 //! - An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
-//!   the eviction's hand until they return: a victim of the largest charge fits while fewer units than that
-//!   charge are retired, and so not beside one retired object of that charge.
-//! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
-//!   headroom's read that the watermark's own text names.
+//!   the eviction's hand until storage reclaims the retired units.
+//! - The structural floor sets the low-unit mark.
 //! - [`Plan::owner`] governs starts initiated by the plan.
 //! - No run on a device has shown the terms.
 
@@ -545,24 +530,20 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 /// The deployer sizes two storage terms from the PUT cap `puts`:
 ///
-/// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
-///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
-///   size fewer than the cap's PUTs.
+/// - The retired allowance is `2 * puts * largest + 1` units. Storage refuses every claim when retired units
+///   reach or exceed the allowance. With `2 * puts` maximum-size victims retired, a claim still meets the
+///   retired-unit limit.
 /// - The free-slot floor is the slots the keys do not take and `puts` more, so maintenance looks for a victim
-///   while more object slots are in use than `keys` less `puts`, the slots of evictions in flight counted as
-///   free. The module's text names what holds an eviction.
+///   while occupied object slots exceed `keys - puts`, counting `Filling` slots and slots with in-flight
+///   evictions as free.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
-/// Behind the floor the sizing must let one object rest. Headroom counts the whole charges of `c` units in
-/// each free run, `c` the units of the largest object's first extent, which is the largest object this storage
-/// places. With one such object resident the placeable units are at most the storage's count for it
-/// ([`ValidatedConfig::placeable_beside_largest`]), which one free run attains. Where that count lies under the
-/// mark, every placement of such an object reads short of units while no eviction is in flight, and maintenance
-/// takes the object for a victim once its lease ends, so the volume keeps nothing of that size at rest while
-/// maintenance can evict.
+/// The low-unit mark must allow one object of the largest placeable size to remain resident after its lease
+/// ends. If [`ValidatedConfig::free_beside_largest`] returns fewer than `floor` units, maintenance evicts the
+/// object when its lease ends.
 ///
 /// # Errors
 ///
@@ -578,7 +559,9 @@ fn watermarked(
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
-    let retired = u64::from(puts).checked_mul(largest);
+    let retired = (u64::from(puts).checked_mul(2))
+        .and_then(|victims| victims.checked_mul(largest))
+        .and_then(|units| units.checked_add(1));
     let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
     let spare = config.volume.slot_count.checked_sub(keys);
     let free = spare.and_then(|spare| spare.checked_add(puts as usize));
@@ -600,11 +583,11 @@ fn watermarked(
         .map_err(refused)?;
     config.volume.maintenance = Some(marks(floor));
     let validated = config.validate().map_err(refused)?;
-    let beside = validated.placeable_beside_largest();
+    let beside = validated.free_beside_largest();
     if beside < floor {
         return Err(format!(
             "the sizing keeps no object of the largest size its storage places at rest: beside one such object \
-             at most {beside} units of the payload are placeable, under the low-unit mark of {floor}, so \
+             {beside} units of the payload are free, under the low-unit mark of {floor}, so \
              maintenance evicts it once its lease ends"
         ));
     }
