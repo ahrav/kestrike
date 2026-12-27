@@ -67,7 +67,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
+| Revision | The runbook's revision, raised on every change. From the first rehearsal of a runbook on, a change of a step that it delegates to in another runbook raises its revision as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -356,6 +356,10 @@ names the member at fault as a path from the index's top.
   changes `crates/kestrike/src/failover/report/alarms.json` recomputes it
   the same way. A change to a runbook's text alone moves no pin:
   `runbooks_sha256` covers `index.json`, not the runbooks' bytes.
+- A change that moves a line of RB-activation sets the line numbers of the table of blocked reads ahead of its
+  step 1 in the same change; the case
+  `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
+  `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -749,7 +753,118 @@ the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
 (`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
 of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
-decodes the `val` that `base64 -d` gives it on standard input, in bash. Enter
+decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
+has three parts, in this order: the decoder's build, one decode of a record
+this tree tracks, and the commands, the bash block that reads the store.
+
+The block under this paragraph is the build: enter it whole at the checkout's
+root, and enter the command it holds in no other form. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). Give the build the checkout's commit in
+`KESTRIKE_SOURCE_REVISION`, the variable from which the decoder answers
+`--version`: the lines below read the commit as
+`crates/kestrike/help/kestrike-bind.md` reads it for the binder's build, remove
+the file and run that command; the command without the variable builds a
+decoder that records no commit.
+`--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again.
+
+```sh
+(
+  revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
+  if [ -n "$revision" ]; then
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    [ -z "$changed" ] || revision="$revision-dirty"
+  fi
+  rm -f -- target/release/kestrike-record &&
+    KESTRIKE_SOURCE_REVISION="$revision" cargo build --release -p kestrike --bin kestrike-record --target-dir target
+)
+```
+
+Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, and put the checkout's
+`target/release` directory on `PATH`, since the
+commands call the decoder by its name: at the checkout's root,
+`PATH="$PWD/target/release:$PATH"` puts it ahead of the other entries, in
+each new shell.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again. Behind that line enter
+`kestrike-record --version`, and go on only where it ends with status 0 and
+its first line reads `kestrike-record`, one space and the recorded commit, with
+nothing behind it on that line; record that first line with each decode. The
+lines under it name the record formats the build reads. A first line that
+holds the word `unrecorded` in the commit's place, at status 1, is a build whose
+command gave
+no `KESTRIKE_SOURCE_REVISION`, and a commit with `-dirty` behind it is a build
+of a checkout in which a tracked file differed from that commit: build again
+as above.
+
+A decoder built so runs on a host of the same architecture that holds no such
+install, where that host holds the shared libraries the file names. The file
+names no library of the install: a build on aarch64 names seven,
+`libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
+`libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
+that runs the file, with what those name in turn, as `libz.so.1` where the
+host's `libcrypto.so.3` names it. On the host that takes the copy, `ldd` on the
+file lists them: go on
+only where it names a file for each. No command of this tree brings the file
+to such a host: copy `target/release/kestrike-record` there, hold `sha256sum`
+of the copy to that of the built file, put the copy's directory on `PATH`, and
+make the reads of `type -a` and of `--version` above on that host, where the
+first line of `type -a` names the copy. A host that lacks one of the libraries
+starts no decoder: the loader names the library on standard error, the
+commands below print that line ahead of `no decoder`, and a step that reads a
+store record there stops at the read and escalates to its runbook's
+escalation owner.
+
+Then, behind the reads of `type -a` and of `--version`, decode once the volume
+record this tree tracks, ahead of any record of the store. At the checkout's
+root the command below
+reads no store, prints the lines under it and ends with status 0; a host that
+holds a copy of the decoder takes a copy of that record's file. Other lines or
+another status show a decoder that is not this build or a file that is not the
+tracked one: stop, and build again.
+
+```sh
+kestrike-record 'volume#vol-0b' < crates/kestrike/src/failover/fixtures/volume-v2.rec
+```
+
+```text
+key: volume#vol-0b
+format: 2
+volume: vol-0b
+state: active
+source: provisioned
+lineage: none
+modification: none
+layout: units 2455207 slots 3 slot_units 818402 entries 33554432
+next: 4
+forced: true
+fence: 12884901898
+shard: none
+pairs: 1
+pair: host 12 exhid e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1 key epoch 3 incarnation 7 attach 3
+events: 2
+event: seq 2 force host 9 era 2 instance none
+event: seq 3 attach host 12 era 8 instance none
+```
+
+The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
 The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
@@ -777,9 +892,11 @@ escalation owner.
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
-    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+    0|2) probe='key refused';; *) probe='no decoder';;
   esac
+  [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
+    printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
@@ -833,13 +950,17 @@ shell holds read-only
 and a key check that ends with status 0 or 2 each print `key refused`: 2 is
 the decoder's status for a key it refuses, and its setup ends with 2 as well
 where it fails, so behind that status the word can name a fault of the host
-and none of the key. One check that reads no store tells the two apart:
-`printf x | kestrike-record 'shard#1'` gives the decoder one byte under a key
-it takes. Where that ends with status 1 and the line
-`kestrike-record: the 1 bytes do not decode as the record of shard#1: Length`,
+and none of the key. Where the key check ran, the commands print on standard
+error, ahead of the word and ahead of `no decoder`, the first line the check
+wrote: a line that quotes the key, as
+`kestrike-record: "shard#7 " is no key of a store record` does for a key with
+a space behind it, is the decoder's refusal of the key as the commands read
+it, and an empty line is a check that wrote nothing, as a failed setup does.
+The first decode above, made again, tells the two apart: where it prints its
+lines at status 0,
 the decoder runs on this host now, and the key's line is at fault or the
-shell is: enter the key again on one whole line in a new shell. Where the
-check ends with another status or another line, the fault is the
+shell is: enter the key again on one whole line in a new shell. Where it
+ends otherwise, the fault is the
 host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
@@ -885,33 +1006,7 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
-decoder in a clean checkout of `main`'s head: remove the file
-`target/release/kestrike-record` where the checkout holds one, then run
-`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
-on a host that holds the native SPDK install the crate links (the build stops and
-names it where it is missing). `--target-dir` puts the build under the
-checkout's `target` directory whatever target directory the shell or Cargo's
-configuration names, so behind a build that ends with status 0 a file at
-`target/release/kestrike-record` is the one that build made. Where the build
-fails, or no file stands there behind it, as under a configuration that names a
-build target, stop: correct the configuration and build again. Record that
-checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
-`target/release` directory on `PATH`, since the
-commands call the decoder by its name, and record the commit with each decode.
-The recorded commit names the decoder that ran only where that name resolved
-to the built file: the commands run what the shell finds under the bare name,
-a function or an alias of that name or an earlier entry of `PATH` among them.
-So ahead of each decode, in the shell that runs the commands, enter
-`hash -r; type -a kestrike-record`, and go on only where its first line names
-the file `kestrike-record` in that checkout's `target/release` directory;
-record that line with the decode. The line shows what the name resolved to
-when it was entered, and a file replaced behind it is not shown. Where it
-names a function, an alias or another file, the decode is of an unknown
-build: correct the shell or `PATH`, and decode again. No command of this tree
-brings a built decoder to a host that holds no such install: a step that reads
-a store record on such a host stops at the read and escalates to its runbook's
-escalation owner.
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its

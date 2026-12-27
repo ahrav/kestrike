@@ -49,8 +49,16 @@
  * a host gives the library an error stream that cannot reach that limit, or
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
  * signals bind every write of the library to the error stream but the line
- * of a refused load and the
- * notices written through the hold, whose thread first blocks both, and
+ * of a refused load, the writes of the polling thread, the native log of a
+ * port's recovery first among them, and the notices written through the
+ * hold: of the writes this comment names, they bind the report of a panic
+ * on the calling thread alone. The polling thread blocks both on itself as
+ * the first act of its body, and SIGTTOU with them, so it writes its log,
+ * and the report of a panic of its own, with the three blocked: a write of
+ * that thread that one of the two would answer fails as a write, and its
+ * line of a process in the background of a terminal that has TOSTOP set
+ * goes to that terminal and stops no thread. The thread of a notice written
+ * through the hold first blocks both, and
  * SIGTTOU with them, so that a notice of a process in the background of a
  * terminal that has TOSTOP set goes to that terminal and stops no thread:
  * the notice of a start that holds, and the notice of a containment, which
@@ -92,8 +100,12 @@ extern "C" {
 /*
  * A panic inside the call, which the library caught: the library is built
  * with panics that unwind and compiles under no other strategy. The panic's
- * report is written to the error stream ahead of this return, so a host
- * that reads this number kept that stream readable or SIGPIPE ignored. From
+ * report is written to the error stream ahead of this return. Where the
+ * calling thread panicked, that thread wrote the report, so a host that
+ * reads this number for such a panic kept that stream readable or SIGPIPE
+ * ignored. Where the polling thread panicked, it wrote its report with
+ * SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, so there the number says
+ * nothing of the stream. From
  * kestrike_start or
  * kestrike_stop it says that the polling thread may have ended with no
  * release run: the process then stays alive until the host or the device is
@@ -209,9 +221,10 @@ extern "C" {
 /* `slots` */
 #define KESTRIKE_START_CONFIG_SLOTS 124
 /*
- * The polling thread: the operating system refused it, its core is
- * unreadable, or it is allowed a CPU at or above the native environment's
- * limit on a core's number and none below it.
+ * The polling thread: the operating system refused it, or refused it the
+ * block of its three write signals, its core is unreadable, or it is
+ * allowed a CPU at or above the native environment's limit on a core's
+ * number and none below it.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */

@@ -3238,6 +3238,25 @@ impl<'w> Serving<'w> {
         self.opened(records, bounds, ends, true)
     }
 
+    /// The ends of a warm load that raised none, for a history that plants a cold start over a record that names a
+    /// checkpoint. The opening refuses that start on the ends of its own attach, and the history judges what follows.
+    fn planted_ends(&self, records: &Shared) -> crate::storage::LoadedEnds {
+        let own = self.owner.certified();
+        let own = own.expect("premise: the owner's attach committed");
+        assert!(!own.of_warm_load(), "premise: the start is cold");
+        let record = restart_tests::shard_now(records);
+        let session =
+            crate::net::ownership::session_of(record.generation.get() as u32, record.attempts * 2);
+        crate::storage::LoadedEnds::assumed((self.shard, session), record.active, &[])
+    }
+
+    /// [`Serving::open_suffix`] of a planted cold start, on [`Serving::planted_ends`].
+    fn open_suffix_of_a_planted_cold_start(&self, records: &Shared) -> bool {
+        let ends = self.planted_ends(records);
+        let opened = self.open_certifying(records, suffix_bounds(), &ends);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
     fn open_suffix_under_refused_bounds(
         &self,
         records: &Shared,

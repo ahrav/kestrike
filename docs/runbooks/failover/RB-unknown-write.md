@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
 | Entry conditions | Alarm `unknown-recovery-write`, the blocker `RestartHeld` on a shard's row, a planned exit that reads `restarting-transfer-unknown`, or the referral of [RB-zone-return step 2](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a held restart's entry that the owner's report holds behind another blocker of the shard's row. |
 | Global abort | A step would retry the write, issue a device command, or act on a record read issued before the unknown reply. Stop and escalate. |
-| Required access | Read access to the host reports (`{report_viewer}`) and to the store table `{store_table}` (`{store_read_role}`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | Read access to the host reports (`{report_viewer}`) and to the store table `{store_table}` (`{store_read_role}`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` decides every step; every step is READ-ONLY. |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes; a second engineer may observe. |
@@ -60,8 +60,10 @@ wait entry the loop makes that
 reading only beside an owner whose report does not read `health` `unhealthy`, which a held owner's host seals
 (HOST-HEALTH in `host/agent.rs`), so the blocker stands beside a held restart only in a report whose health
 reading has yet to follow its entry. For a standby whose host reads `health` `unhealthy` on its
-last three accepted reports the loop makes the reading whatever the owner's report reads, so the blocker stands
-beside a held restart for as long as that count stands. The owner's entry and the page show the hold in both. The entry's tenure is the `(g, 2E)` of the record the restart read and
+last three accepted reports the loop makes the reading whatever the owner's report reads, except while
+that standby's own takeover of the shard is due or running, for the fence's bound and one silent window at most
+(`takes_over` in `failover/zone_loop/plan.rs`). Past that wait the blocker stands beside a held restart for as long
+as that count stands. The owner's entry and the page show the hold in both. The entry's tenure is the `(g, 2E)` of the record the restart read and
 names no session. Where the shard record names a standby on another host, the host-health rule reads the latched
 process held, the host's health bit reads false, and that standby's waiting process takes the shard over once
 ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host);
@@ -99,9 +101,11 @@ The capture takes the key `shard#<shard>`:
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
-    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+    0|2) probe='key refused';; *) probe='no decoder';;
   esac
+  [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
+    printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   [[ $pk == shard#* ]] || { echo 'key refused'; exit 2; }
   issued=$(date -u +%Y%m%dT%H%M%S.%NZ) && base=shard-${pk#shard#}.$issued &&
     : > "$base.reply" || { echo 'read failed'; exit 2; }
@@ -122,7 +126,10 @@ The capture makes the decoder's key check as the store read does and prints `pk:
 `issued:` and `saved:` with the name it saves under. It then makes the one request and prints `replied:`. The
 reply's bytes stand in `<name>.reply` as they came, and the key with the two times in `<name>.read`. The capture
 creates both files new, writes each once and refuses a name that exists. `key refused` and `no decoder` end it
-ahead of the request, as in the store read. `read failed` leaves the record unread: the request failed, or a
+ahead of the request, as in the store read, and where the key check ended it, the check's first line stands
+ahead of the word on standard error; a key of another kind than a shard record's prints `key refused` with no
+such line, since the decoder takes it.
+`read failed` leaves the record unread: the request failed, or a
 file could not be created or written, which the message on standard error names; what the request printed stays
 in `<name>.reply`. The request asks for the consumed capacity and for JSON output, so a reply that holds no item
 is still a JSON object, and an empty output is no reply.

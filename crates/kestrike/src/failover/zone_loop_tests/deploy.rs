@@ -1777,11 +1777,27 @@ fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_
 fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the_view_s_version() {
     use crate::failover::rollout::Kept;
     let mut zone = Zone::new();
-    assert!(zone.fixture.zone.handover().is_none());
+    let read = |zone: &Zone| {
+        let handed = zone.fixture.zone.handover().is_some();
+        (handed, zone.fixture.zone.rebuilt())
+    };
+    assert_eq!(
+        read(&zone),
+        (false, None),
+        "a closed phase hands on no record and reads no rebuild"
+    );
     zone.open(100);
-    assert!(zone.fixture.zone.handover().is_none());
+    assert_eq!(
+        read(&zone),
+        (false, Some(false)),
+        "an open phase hands on no record ahead of its gate's first rebuild, and reads the rebuild wait"
+    );
     zone.rebuild(Vec::new());
-    assert!(zone.fixture.zone.handover().is_some());
+    assert_eq!(
+        read(&zone),
+        (true, Some(true)),
+        "a gate whose first rebuild succeeded hands on its record"
+    );
     zone.step();
     let record = zone.record();
     let listing = zone.fixture.listing.as_mut().unwrap();
@@ -1803,7 +1819,11 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     zone.open(200);
     zone.step();
     assert_eq!(owners(&zone), []);
-    assert!(zone.fixture.zone.handover().is_none());
+    assert_eq!(
+        read(&zone),
+        (false, Some(false)),
+        "the gate of a reopen over a gate with no halt hands on no record ahead of its first rebuild"
+    );
     let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     assert_eq!(owners(&zone), [baseline]);
@@ -4620,9 +4640,19 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         matches!(handed.decisions[..], [Decision::Admitted(_)]),
         "{handed:?}"
     );
+    let admitted: Vec<_> = (started.admitted.iter())
+        .chain(&handed.admitted)
+        .copied()
+        .collect();
+    assert_eq!(admitted.len(), 2);
+    assert_eq!(
+        cell.zone.unreleased().unwrap(),
+        admitted,
+        "the readback holds both rows in admission order, each as its tick admitted it"
+    );
     let unreleased = |cell: &Actuated| -> Vec<u64> {
-        let gate = cell.zone.deploy.as_ref().unwrap().gate();
-        gate.unreleased().map(|action| action.host.get()).collect()
+        let rows = cell.zone.unreleased().unwrap();
+        rows.iter().map(|action| action.host.get()).collect()
     };
     let step = |cell: &Actuated, number: u32, named: u64| Step::Designate {
         shard: crate::net::ownership::Shard::new(number).unwrap(),
@@ -9068,7 +9098,12 @@ fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens
     assert_eq!(deployed_state(&cell), waiting);
     let unseeded = cell.zone.gate().unwrap();
     assert_eq!(unseeded.halt(), Some(Reason::Halted));
-    assert!(cell.zone.handover().is_none());
+    assert_eq!(
+        (cell.zone.handover().is_some(), cell.zone.rebuilt()),
+        (false, Some(false)),
+        "the presumed gate hands on no record ahead of its first rebuild, and the rebuild wait tells its \
+         open phase from a closed one"
+    );
     for (predecessor, halt) in [
         (Predecessor::Read, None),
         (Predecessor::Unread, Some(Reason::Halted)),

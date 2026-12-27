@@ -367,7 +367,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
-use crate::failover::zone_loop::silent::{Named, UNHEALTHY_REPORTS};
+use crate::failover::zone_loop::silent::{Named, Taking, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -858,6 +858,15 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !entry.held_unrefused_load()
 }
 
+pub(super) fn short_of_service(entry: &VolumeEntry) -> bool {
+    let early = matches!(
+        entry.phase,
+        Some(OwnerPhase::Starting | OwnerPhase::Recovering)
+    );
+    let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
+    device_hold(entry) || (early && unobserved)
+}
+
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
 #[inline]
 fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
@@ -925,6 +934,13 @@ pub(crate) fn nominated(
     }
     let elapsed_us = elapsed_us.checked_add(gap_us.saturating_sub(period_us));
     elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
+}
+
+/// NOMINATION-WAIT: `takes_over` returns `true` when the owner's attach of the active volume has ended, or when
+/// the named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
+pub(super) fn takes_over(bounds: &ZoneBounds, view: &HostView, records: &ShardRecords) -> bool {
+    let owner = records.record.owner;
+    records.active.ended(owner) || nominated(bounds, view, records, owner, 0)
 }
 
 fn refusals<'a>(
@@ -2084,10 +2100,11 @@ impl<'a> Zone<'a> {
             }
             let capped = protected && self.fence_capped(records);
             let (mut plan, work, silent) = match protected {
-                true => done(
-                    ShardState::Protected,
-                    self.protected_blocker(records, host_side),
-                ),
+                true => {
+                    let short = self.slots.short(shard).then_some(Blocker::MoveBound);
+                    let blocker = self.protected_blocker(records, host_side).or(short);
+                    done(ShardState::Protected, blocker)
+                }
                 false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
             };
             if capped {
@@ -2106,6 +2123,9 @@ impl<'a> Zone<'a> {
         }
         if need == Need::Standby && self.device_guard(records, owner) {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
+        }
+        if need == Need::Standby && self.slots.short(shard) {
+            return done(ShardState::NoCandidate, Some(Blocker::MoveBound));
         }
         let silent = self.silent(records);
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
@@ -2801,7 +2821,8 @@ impl<'a> Zone<'a> {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let deposes = |host| live && self.nominated(records, standby, host);
+        let acts = live && !self.silent.contains(&shard);
+        let deposes = |host| acts && self.nominated(records, standby, host);
         if volume.live(owner).is_some() && !deposes(owner) {
             return Vec::new();
         }
@@ -4741,6 +4762,8 @@ pub(crate) struct Memory {
     pub(super) unserved: Clocks,
     /// SILENT-STANDBY: each shard's current run of surveys on which the rule's evidence stands.
     pub(super) named: Named,
+    /// NOMINATION-WAIT: the takeovers that the unhealthy count of SILENT-STANDBY waits for.
+    pub(super) taking: Taking,
     pub(super) slots: Slots,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves

@@ -273,7 +273,7 @@
     "id": "moved-unserved",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.moved != null) | {shard, moved, blocker, class}`",
-    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, with each row's blocker and class, then the shard record and the owner host's entry of the shard; an observation"
+    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker"
   },
   {
     "id": "owner-lost-unfenced",
