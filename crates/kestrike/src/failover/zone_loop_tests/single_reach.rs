@@ -2700,7 +2700,11 @@ fn a_single_reach_shard_whose_owner_is_lost_reads_blocked_with_the_loss_unconfir
         assert!(!whole.1.contains(&stranded), "{reach:?}");
         assert_eq!(lost.1.last(), Some(&stranded), "{reach:?}");
         let first = lost.1.iter().position(|row| *row == stranded);
-        assert!(first.is_some_and(|at| at >= 20), "{reach:?}: {first:?}");
+        let window =
+            "the report of tick 19 is 40 s old at tick 23, past three report periods of 10 s";
+        assert_eq!(first, Some(23), "{reach:?}: {window}");
+        let later = lost.1[23..].iter().all(|row| *row == stranded);
+        assert!(later, "{reach:?}: {:?}", &lost.1[23..]);
         assert_eq!(lost.2, 0, "{reach:?}: the plan's steps");
         let apart = own(&fired(&whole.0), &fired(&lost.0));
         assert_eq!(apart, ["host-silent", "shard-blocked"], "{reach:?}");

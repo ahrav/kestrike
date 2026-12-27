@@ -150,6 +150,11 @@ fn a_file_of_another_form_is_refused_by_the_line_and_its_fault() {
             "a line of no known form",
         ),
         (
+            "[3,4,5,\"fill\",7,8076,\"acked\"]",
+            "[3,4,5,\"fill\",7,8076,\"mismatched\"]",
+            "a line of no known form",
+        ),
+        (
             "{\"phase\":\"refill\",\"end_us\":28}\n",
             "{\"phase\":\"refill\",\"end_us\":28}",
             "a last line with no line feed",
