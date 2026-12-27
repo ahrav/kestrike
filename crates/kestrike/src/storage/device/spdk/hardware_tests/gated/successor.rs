@@ -1180,6 +1180,11 @@ impl Record {
         {
             return Err("the Reports show another holder than the former owner first and the successor alone last".to_owned());
         }
+        if self.hosts.0 == self.hosts.1 {
+            return Err(
+                "the record names one pair as the former owner's and the successor's".to_owned(),
+            );
+        }
         Ok(())
     }
 }
