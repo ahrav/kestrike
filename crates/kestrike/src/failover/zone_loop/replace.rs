@@ -514,26 +514,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(receipt) = pending(records).cloned() else {
             let shards = tick.view.directory.shards();
             let listed = shards.iter().find(|entry| entry.shard == shard);
-            let layout = listed.map(|listed| listed.layout);
-            if !lost || (others == 0 && !admitted) {
-                let decision = unfenced_exit(&self.bounds, tick.view, records);
-                let at = (shard, target);
-                return self.exit(gate, at, (decision, layout), (budget, &*effects));
-            }
-            let Some(listed) = layout else {
-                return (Verdict::Wait(Reason::Unreported), None);
-            };
+            let listed = listed.map(|listed| listed.layout);
             // LOST-VOLUME-LAYOUT
             let held = records.active.layout;
             let creatable = held.check_created().is_ok();
+            let layout = listed.map(|listed| if creatable { held } else { listed });
+            let differs = creatable && listed.is_some_and(|listed| listed != held);
+            let tag = LayoutRefusal::Tag { listed: Some(held) };
+            if !lost || (others == 0 && !admitted) {
+                let decision = unfenced_exit(&self.bounds, tick.view, records);
+                let at = (shard, target);
+                let stop = (creatable, differs.then_some(tag));
+                return self.exit(gate, at, (decision, layout, stop), (budget, &*effects));
+            }
+            let Some(layout) = layout else {
+                return (Verdict::Wait(Reason::Unreported), None);
+            };
             // CORRELATED-HOLD: beside an impaired peer the step writes the held receipt under the record's layout
             // ahead of both layout stops. A held receipt sends no create.
             let stops = !(creatable && others > 0);
-            if stops && creatable && listed != held {
-                let differs = LayoutRefusal::Tag { listed: Some(held) };
-                return (self.failed(ReconcileError::Layout(differs)), None);
+            if stops && differs {
+                return (self.failed(ReconcileError::Layout(tag)), None);
             }
-            let layout = if creatable { held } else { listed };
             let layout = (layout, stops);
             return self.decide(gate, (shard, &record), others, layout, (budget, &*effects));
         };
@@ -1168,7 +1170,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         at: (Shard, Target),
-        (decision, layout): (Decision, Option<Layout>),
+        (decision, layout, (creatable, differs)): (
+            Decision,
+            Option<Layout>,
+            (bool, Option<LayoutRefusal>),
+        ),
         (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         let hold = matches!(decision, Decision::Hold(_));
@@ -1179,6 +1185,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(layout) = layout else {
             return (Verdict::Wait(Reason::Unreported), None);
         };
+        // LOST-VOLUME-LAYOUT, ADMIT-BEFORE-RECEIPT
+        if !(creatable && hold) {
+            let refused = differs.map_or_else(|| provider.admits(&layout), Err);
+            if let Err(refusal) = refused {
+                return (self.failed(ReconcileError::Layout(refusal)), None);
+            }
+        }
         if !budget.spend_write() && !hold {
             return (Verdict::Wait(Reason::Budget), None);
         }
