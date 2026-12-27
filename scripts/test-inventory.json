@@ -3623,6 +3623,8 @@
             "host::duties::roll_tests::a_roll_whose_owner_withdrew_submits_no_certify",
             "host::duties::roll_tests::a_roll_whose_publish_cut_at_the_bound_runs_again_after_a_lost_certify",
             "host::duties::roll_tests::a_roll_whose_queued_put_result_outlasts_the_deadline_resumes_in_place",
+            "host::duties::roll_tests::a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try",
+            "host::plan::tests::an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass",
             "host::duties::roll_tests::a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix",
             "host::duties::roll_tests::a_stage_refused_for_placement_rolls_to_a_restart_at_e_plus_one",
             "host::duties::roll_tests::a_step_that_finds_the_capture_mutex_held_starts_no_roll_and_cancels_none",

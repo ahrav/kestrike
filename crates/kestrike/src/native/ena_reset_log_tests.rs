@@ -1,0 +1,288 @@
+//! A port's recovery and the driver's reset log: what the reclaim that runs the recovery waits on, where the
+//! log's lines arrive, in which order and form, and what the bound of the start's writer refuses.
+//!
+//! Each case runs in a child of the test executable: descriptor 2 and DPDK's log stream are the process's,
+//! and a case points each of them elsewhere.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use spdk_sys as sys;
+
+use super::burst::{Burst, Link};
+use super::burst_tests::{LOCAL, PEERS};
+use super::ena::{EnaPort, Llq};
+use super::ena_tests::restartable;
+use super::env::Environment;
+use super::handoff::tests::{DEADLINE, Kept, gated, tally};
+use super::handoff::{Handoff, Tally};
+use super::hosted_tests::{fill, pipe};
+use super::mempool::Role;
+use super::mock;
+use super::pci_tests::Dir;
+use super::registration_tests::{Recorder, ready, undone};
+use super::wire::Wire;
+use crate::exact_child;
+use crate::net::Datagrams;
+use crate::storage::{EngineBudget, PoolKind};
+
+/// How long a recovery's reclaim may take while its writer's stream takes no byte, by a clock that stands
+/// around the reclaim alone. The scripted recovery itself runs in milliseconds, and a write that waits on
+/// the stream stands until the case reads it. A thread the host leaves unscheduled inside the call counts
+/// against the bound as well.
+const BOUND: Duration = Duration::from_secs(2);
+
+/// How long the reader of a full pipe waits for the reclaim's return before it reads the pipe, which lets a
+/// replay that stands in a write go. A round whose reader waited this long fails. It is shorter than the
+/// recovery watch's minute, so such a round fails by the case's assertion and not by the watch.
+const RESCUE: Duration = Duration::from_secs(30);
+
+/// The runs of each timed case.
+const ROUNDS: usize = 20;
+
+/// The lines the linked driver writes at a re-initialization, and a third of the case's own.
+const LOG: &str = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\n\
+                   ENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n\
+                   ENA_DRIVER: ena_device_init(): the case's third line\n";
+
+/// Points DPDK's log stream at `/dev/null` for the child's life. A detached port's ID names no port, so the
+/// ethdev library logs each call a recovery's service makes with it. Those lines are no part of the reset
+/// log: the service writes them outside the capture of a driver's re-initialization, and a scripted driver
+/// runs no capture.
+pub(super) fn dpdk_lines_leave_standard_error() {
+    // SAFETY: both arguments are C strings, and the stream is never closed, so DPDK may write to it for
+    // the child's life.
+    let null = unsafe { libc::fopen(c"/dev/null".as_ptr(), c"w".as_ptr()) };
+    assert!(
+        !null.is_null(),
+        "premise: `/dev/null` opens for DPDK's lines"
+    );
+    // SAFETY: `null` is an open stream, and the child's one thread sets DPDK's log stream.
+    assert_eq!(unsafe { sys::rte_openlog_stream(null.cast()) }, 0);
+}
+
+/// Gives `port` the writer `lines` for its reset log, as a start gives its port the start's writer.
+fn handed<'l>(mut port: EnaPort<'l>, lines: &'l Handoff) -> EnaPort<'l> {
+    port.replay_to(lines);
+    port
+}
+
+/// A scripted driver reset and the error number its restart step ends with.
+type Reset = (libc::c_int, i32);
+
+/// The driver's reset fails, so the step ends behind the log's hand-over.
+const FAILED: Reset = (-libc::EIO, libc::EIO);
+
+/// The driver's reset returns zero. Over a log that names no placement the step then ends at its placement
+/// check, so the row shows a reset that returned zero and no restart that succeeded.
+const UNPLACED: Reset = (0, libc::ENOTSUP);
+
+/// One recovery of a detached port whose writer is `lines`, through its transport's reclaim, the call an
+/// owner's poll makes each turn. The scripted driver's re-initialization writes `log` and returns `rc`, and
+/// the step ends with the error number `error` and no native call: behind the log's hand-over where the
+/// reset failed ([`FAILED`]), at the placement check where it returned zero ([`UNPLACED`]). Either way the
+/// restart fails and the recovery leaves the link down behind a second proven stop. `returned` is told how
+/// long the reclaim took as the reclaim returns, ahead of the fixture's own checks and its undoing.
+fn recovered(lines: &Handoff, log: &str, (rc, error): Reset, returned: impl FnOnce(Duration)) {
+    let (env, packets) = (Environment::detached(), mock::arena());
+    let mut registration = ready(&env, packets);
+    let dir = Dir::new(0x0406, Some(true));
+    let supervisor = Arc::new(Recorder::new());
+    let attached = Llq {
+        entry: 128,
+        push: 96,
+    };
+    let port = restartable(&dir, &mut registration, false, Arc::clone(&supervisor))
+        .driver_reset(attached, rc, log);
+    let port = handed(port, lines);
+    let pools = [
+        mock::arena_pool(packets, PoolKind::PacketHeader, Role::Header).state,
+        mock::payload_pool(packets, 8).state,
+        mock::arena_pool(packets, PoolKind::PacketReceive, Role::Receive).state,
+    ];
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
+    let (watch, mut budget) = (mock::watch(), EngineBudget::unlimited());
+    let mut burst = Burst::new(port, wire, pools, &registration, watch, 8, &mut budget).unwrap();
+    burst.port().request_reset();
+    let began = Instant::now();
+    burst.reclaim();
+    returned(began.elapsed());
+    assert_eq!(burst.link(), Link::Down, "the restart failed");
+    let report = burst.report();
+    assert_eq!((report.resets, report.restart_error), (1, Some(error)));
+    let mut port = burst.into_port();
+    let proof = port.stop_proof().expect("the failed restart stopped");
+    registration.device_stopped(proof).unwrap();
+    let _undone = undone(registration);
+    assert_eq!(supervisor.requests(), 0, "no containment was asked");
+}
+
+const WAITS: &str =
+    "native::ena_reset_log_tests::a_recovery_s_reclaim_returns_while_standard_error_takes_no_byte";
+
+/// Standard error is a pipe with room for no byte that nobody reads, and the port's writer stands in front of
+/// a duplicate of it, as the serving command's does. The reclaim that runs the recovery returns inside
+/// [`BOUND`]: a replay that writes the descriptor on the polling thread stands until the pipe is read, and
+/// the case reads it only once the reclaim has returned or [`RESCUE`] has passed, and a round that needed
+/// the rescue fails. From then on the reader keeps up, and the log's lines arrive whole and in order behind
+/// the fill.
+#[test]
+fn a_recovery_s_reclaim_returns_while_standard_error_takes_no_byte() {
+    exact_child::run(WAITS, 4 * DEADLINE, || {
+        dpdk_lines_leave_standard_error();
+        for round in 0..ROUNDS {
+            let (mut unread, stalled) = pipe();
+            fill(&stalled);
+            let (returned, returns) = mpsc::channel::<Duration>();
+            let reader = std::thread::spawn(move || {
+                let took = returns.recv_timeout(RESCUE).ok();
+                let mut arrived = Vec::new();
+                unread.read_to_end(&mut arrived).expect("the pipe ends");
+                (took, arrived)
+            });
+            // The sender moves into the body, so a body that unwinds ahead of its reclaim lets the reader go.
+            let ended = exact_child::on_standard_error(stalled.as_fd(), move || {
+                let error = io::stderr().as_fd().try_clone_to_owned().unwrap();
+                let lines = Handoff::over(File::from(error), "reset-log-waits", 16, 4096).unwrap();
+                recovered(&lines, LOG, FAILED, |took| {
+                    let _ = returned.send(took);
+                });
+                lines.finish(DEADLINE)
+            });
+            drop(stalled);
+            let (took, arrived) = reader.join().expect("the reader ends");
+            let ended = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            assert!(
+                took.is_some_and(|took| took < BOUND),
+                "round {round}: the reclaim took {took:?} while standard error took no byte, and `None` is \
+                 one that stood until the pipe was read"
+            );
+            let fill = arrived.iter().take_while(|&&byte| byte == b'.').count();
+            assert_eq!(
+                String::from_utf8_lossy(&arrived[fill..]),
+                LOG,
+                "round {round}: the log behind the fill"
+            );
+            assert_eq!(ended, tally(3, 0, 3, 0), "round {round}");
+        }
+    });
+}
+
+const ARRIVES: &str = "native::ena_reset_log_tests::\
+     a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes_none_of_it";
+
+/// A stream that takes a write whole where the write is one line, its one line feed at its end, and refuses
+/// every other write. Behind a handoff, whose drain thread gives its stream each taken line in one write, a
+/// refused write is a line the hand-over did not offer as one.
+struct OneLineAWrite(Kept);
+
+impl Write for OneLineAWrite {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match bytes.iter().position(|&byte| byte == b'\n') {
+            Some(feed) if feed + 1 == bytes.len() => self.0.write(bytes),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// The log a recovery's re-initialization wrote reaches the stream of the writer its start gave the port:
+/// every line whole and in the log's order, each offered as one line, and descriptor 2 takes no byte of it.
+/// The stream takes each write at once, as a reader that keeps up does, and takes it only where it is one
+/// line ([`OneLineAWrite`]), so a hand-over whose writes end anywhere but behind a line's feed fails. The
+/// first log holds a line of 1,500 bytes, an empty line and two lines that differ in their last byte alone;
+/// its expected bytes are the log's own. The second log ends without a line feed, and its last line arrives
+/// with one, as the writer's every line does; it is the log of a driver reset that returned zero, where the
+/// others are logs of a reset that failed. The third log holds a line of the writer's bound, 4,096 bytes
+/// with its feed, then a line one byte longer and a short line: the writer has room for all three, takes the
+/// first and the last and refuses the longer one whole, counted once, and no byte of it reaches the stream
+/// or descriptor 2. The fourth log is empty, as a capture's is where its stream did not open: the writer is
+/// offered no line.
+#[test]
+fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes_none_of_it() {
+    exact_child::run(ARRIVES, 2 * DEADLINE, || {
+        dpdk_lines_leave_standard_error();
+        let whole = format!("first\n{}\n\nlast a\nlast b\n", "x".repeat(1500));
+        let at_the_bound = format!("{}\n", "a".repeat(4095));
+        let past = format!("{at_the_bound}{}\nshort\n", "b".repeat(4096));
+        let around = format!("{at_the_bound}short\n");
+        for (log, reset, arrives, taken, refused) in [
+            (whole.as_str(), FAILED, whole.as_str(), 5, 0),
+            ("one\ntwo", UNPLACED, "one\ntwo\n", 2, 0),
+            (past.as_str(), FAILED, around.as_str(), 2, 1),
+            ("", FAILED, "", 0, 0),
+        ] {
+            let kept = Kept::default();
+            let stream = OneLineAWrite(kept.clone());
+            let lines = Handoff::over(stream, "reset-log-arrives", 16, 4096).unwrap();
+            let (mut error, writes) = pipe();
+            let recovery = exact_child::on_standard_error(writes.as_fd(), || {
+                recovered(&lines, log, reset, |_| ());
+            });
+            drop(writes);
+            recovery.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let ended = lines.finish(DEADLINE);
+            let mut stray = String::new();
+            error.read_to_string(&mut stray).expect("the pipe ends");
+            assert_eq!(kept.text(), arrives, "the writer's stream");
+            assert_eq!(ended, tally(taken, refused, taken, 0));
+            assert_eq!(stray, "", "descriptor 2 took no byte of the log");
+        }
+    });
+}
+
+const COUNTED: &str = "native::ena_reset_log_tests::\
+     a_reset_log_past_its_writer_s_bound_is_refused_line_by_line_and_counted";
+
+/// The writer holds four lines beside the one its drain thread writes, and its stream takes no byte until
+/// the case says so. With a line of the case's own in the drain thread's hand, a recovery whose log has nine
+/// lines returns from its reclaim inside [`BOUND`] with the log's first four lines taken and its last five
+/// refused, each counted: four is the queue's room and five the rest of nine. Descriptor 2, a pipe of the
+/// case's own with room for all nine, takes no byte of a refused line. Once the stream takes bytes it
+/// holds the case's line and those four in order, and no later line. A hand-over that ends at its first
+/// refused line counts one refusal.
+#[test]
+fn a_reset_log_past_its_writer_s_bound_is_refused_line_by_line_and_counted() {
+    exact_child::run(COUNTED, 4 * DEADLINE, || {
+        dpdk_lines_leave_standard_error();
+        let log: String = (1..=9).map(|line| format!("line {line}\n")).collect();
+        for round in 0..ROUNDS {
+            let (stream, begun, say, kept) = gated();
+            let lines = Handoff::over(stream, "reset-log-counted", 4, 4096).unwrap();
+            let mut own = &lines;
+            own.write_all(b"the case's own line\n").unwrap();
+            let standing = begun.recv_timeout(DEADLINE);
+            standing.expect("the drain thread stands in its first write");
+            let (mut error, writes) = pipe();
+            let mut took = None;
+            let recovery = exact_child::on_standard_error(writes.as_fd(), || {
+                recovered(&lines, &log, FAILED, |reclaim| took = Some(reclaim));
+            });
+            drop(writes);
+            recovery.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let at_the_bound: Tally = lines.tally();
+            assert_eq!(at_the_bound, tally(5, 5, 0, 0), "round {round}");
+            assert!(
+                took.is_some_and(|took| took < BOUND),
+                "round {round}: the reclaim took {took:?}"
+            );
+            let mut stray = String::new();
+            error.read_to_string(&mut stray).expect("the pipe ends");
+            assert_eq!(
+                stray, "",
+                "round {round}: descriptor 2 took no refused line"
+            );
+            drop(say);
+            assert_eq!(lines.finish(DEADLINE), tally(5, 5, 5, 0), "round {round}");
+            let arrived = "the case's own line\nline 1\nline 2\nline 3\nline 4\n";
+            assert_eq!(kept.text(), arrived, "round {round}");
+        }
+    });
+}
