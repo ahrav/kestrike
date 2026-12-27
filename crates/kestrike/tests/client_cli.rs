@@ -1849,6 +1849,7 @@ fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets
     }
 }
 
+/// The program waits up to two seconds for the state directory's lock.
 #[test]
 fn a_start_is_refused_once_a_holder_has_kept_the_state_directory_s_lock_for_two_seconds() {
     let client = Locked::new("kept");
