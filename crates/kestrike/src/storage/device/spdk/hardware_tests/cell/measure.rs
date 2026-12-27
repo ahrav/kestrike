@@ -1756,8 +1756,6 @@ pub(crate) fn tenures<T>(
     })
 }
 
-/// `tenures_by` refuses the tenure ahead of the binder's call where `of.state` does not open as the admitted directory. It hands the binder the path of its own descriptor of that directory, so in the head form of the binding file the owner lock's acquisition acts in the admitted directory whatever takes the name `of.state` behind the comparison. In the start form the lock goes by the path that descriptor resolves to.
-///
 /// `tenures_by` lends the lock to `drive` and holds it through `custody_ended`, keeping the custody mark in the locked directory. If `custody_ended` returns `Ok((_, Stopped::Unproven(_)))`, `tenures_by` transfers the lock to `custody`; otherwise it releases the lock. If `tenure_dir` or `custody_begun` fails after binding, `tenures_by` calls `unbound(env)`.
 pub(crate) fn tenures_by<T>(
     of: &Tenures<'_>,
@@ -1770,12 +1768,9 @@ pub(crate) fn tenures_by<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
-    let named = admitted_at(of.state, of.admitted).map_err(Untenured::refused)?;
-    let state = super::commands::pinned(&named);
     let (mut lock, env) = of
         .binder
-        .bound(&state, of.binding, of.boot, of.shape.cpus)?;
-    drop(named);
+        .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
     let held = match tenure_dir(&lock, of.state, of.admitted) {
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut).behind(unbound(env))),
@@ -1795,23 +1790,6 @@ pub(crate) fn tenures_by<T>(
     ended
 }
 
-/// The refusal of a tenure in another directory than the admitted one, whether `tenures_by` reads it at the state path ahead of the binder's call or `tenure_dir` reads it from the lock behind that call.
-const ANOTHER: &str =
-    "state-directory: the tenure's owner lock holds another directory than the admitted one";
-
-/// `admitted_at` opens the directory at `state` with `O_PATH`, following no link at its last name, and returns the descriptor where its device and inode are `admitted`, or else the words of the tenure's refusal. The open makes, changes and locks no entry.
-fn admitted_at(state: &Path, admitted: (u64, u64)) -> Result<File, String> {
-    let unread = |error: io::Error| format!("state-directory {:?}", error.kind());
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let named = (OpenOptions::new().read(true).custom_flags(flags)).open(state);
-    let named = named.map_err(unread)?;
-    let meta = named.metadata().map_err(unread)?;
-    match (meta.dev(), meta.ino()) == admitted {
-        true => Ok(named),
-        false => Err(ANOTHER.to_owned()),
-    }
-}
-
 /// `None` indicates that the drive transferred the owner lock to another holder.
 #[cfg(test)]
 pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
@@ -1824,7 +1802,10 @@ pub(crate) fn tenure_dir(
     held_dir(lock, state).map_err(|cut| cut.what)?;
     match state_of(lock) {
         Ok(held) if held == admitted => Ok(binding::held_state(lock)),
-        Ok(_) => Err(ANOTHER.to_owned()),
+        Ok(_) => Err(
+            "state-directory: the tenure's owner lock holds another directory than the admitted one"
+                .to_owned(),
+        ),
         Err(error) => Err(format!("state-directory {:?}", error.kind())),
     }
 }

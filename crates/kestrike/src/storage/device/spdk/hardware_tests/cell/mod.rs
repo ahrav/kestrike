@@ -43,7 +43,7 @@ pub(super) mod measure;
 #[cfg(test)]
 mod measure_steps_tests;
 #[cfg(test)]
-pub(super) mod measure_tests;
+mod measure_tests;
 pub(super) mod merge;
 #[cfg(test)]
 mod merge_tests;
