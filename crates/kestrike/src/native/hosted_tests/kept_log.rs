@@ -12,7 +12,7 @@ use super::super::hosted::{Locked, Logged, Streams, native_bench};
 use super::super::watchdog::Supervisor;
 use super::{
     DEADLINE, Kept, ROUTED, RUN, Taken, UNRETURNED, UNSTOPPED, credential, fails_over, free, full,
-    handler_of, lines_of, manager, reader, record, scratch, scripted, stalled, start_of,
+    handler_of, lines_of, manager, reaches, reader, record, scratch, scripted, stalled, start_of,
     stop_the_unit, value,
 };
 use crate::bind::{BOOT_MARK_NAME, OwnerLock};
@@ -289,7 +289,7 @@ fn the_bound_cuts_the_kept_log_behind_the_line_the_stream_was_taking() {
     );
 }
 
-/// The log goes out once. A start that ends writes it behind its end record, and a containment asked behind that finds the slot empty and writes no second copy: here a `start-fail` whose stages share their slot with the program's supervisor, whose write the case then calls with the park not entered.
+/// The log goes out once. A start that ends writes it behind its end record, and a containment asked behind that finds the slot empty and writes no second copy: here a `start-fail` whose stages share their slot with the program's supervisor, whose write the case then calls with the park not entered. The supervisor's handle of the error stream fills a capture of its own, which stays empty: the start's own stream is no witness of a second copy, since the helper of the start's last lines can still add a late line to it behind the start's return.
 ///
 /// The case rejects a supervisor that holds a copy of the log of its own, and stages that leave the log in the slot they wrote it from.
 #[cfg_attr(
@@ -301,7 +301,7 @@ fn a_containment_behind_a_log_written_with_the_end_record_writes_no_second_copy(
     crate::exact_child::run(ONCE, DEADLINE, || {
         let state = scratch("kept-once");
         let (err, said) = Kept::over(&state);
-        let contained = Kept::beside(&said, &state);
+        let (contained, again) = Kept::over(&state);
         let supervisor = Arc::new(OnceLock::new());
         let prepare = {
             let supervisor = Arc::clone(&supervisor);
@@ -317,12 +317,14 @@ fn a_containment_behind_a_log_written_with_the_end_record_writes_no_second_copy(
         };
         let status = fails_over(&state, prepare, err);
         assert_eq!(status, 0, "a start that failed at its stations and freed");
+        let both = || said.lock().unwrap().len() >= PROBE.lines().count();
+        assert!(reaches(both), "the premise: the start wrote its log");
         let written = lines_of(&said);
-        let logged = &written[..written.len().min(2)];
+        let logged = &written[..PROBE.lines().count()];
         assert_eq!(logged, probe(true), "the premise: the log, behind the end");
         let supervisor = supervisor.get().expect("the polling thread built it");
         supervisor.write_log();
-        assert_eq!(lines_of(&said), written, "a second copy of the log");
+        assert_eq!(lines_of(&again), Vec::new(), "a second copy of the log");
         let _ = std::fs::remove_dir_all(&state);
     });
 }
