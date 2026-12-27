@@ -5,225 +5,250 @@ use super::super::super::DISPATCH;
 use super::*;
 use crate::python::hexdigest;
 
-const PINNED: [[&str; 3]; 44] = [
+const PINNED: [[&str; 3]; 49] = [
     [
         "loss-unfenced-typecheck",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "792ae7e537a2d6828ca146cf6612b44fd659712a73ff5bfa322833cfccf4b721",
     ],
     [
         "loss-unfenced-safety-fresh",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "c92a6a9eb71ae450d793eaef7e37d76171d9aa74e2afd2ce99c72c36957d63dd",
     ],
     [
         "loss-unfenced-safety-living",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "c60966173dc6ca558c882243f24ee673a8d15d51101108f0239743efa9ee6b61",
     ],
     [
         "loss-unfenced-safety-replaced",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "0d38c74ce81da33a1e79fd45e0b79398375cc4cf88a151fede7a3e8178e8112e",
     ],
     [
         "loss-unfenced-safety-fencing",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "d8c39848200654a693b896a039936185c648c13d1cfa72ddb25b8bc0d442e168",
     ],
     [
         "loss-unfenced-safety-raced",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "9e09c04287dcc3caa5d7ffa9b902313030ae748545cd7190e585e0801c561fc1",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "a0fade5bbc23d6c81911028dae91624c56021d166d1a90ec3f676d3abfe4f2be",
     ],
     [
         "loss-unfenced-safety-served",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "473011b4719051c2cc24a4328bcbd3689173d483ef378b5cfd9d0da365345525",
     ],
     [
         "loss-unfenced-safety-sealed",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "9d8424b7eb97ff185dd41c05959250797b3bc2a4db1260680e4ed0a79b9f4a9c",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "0bdeca767a9014598d0dddaaf44c48b0f97d9c6d45b9a35782328f46e5fd2bd6",
     ],
     [
         "loss-unfenced-safety-exited",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "10bb7094f21364b92bea4cfcb756e7464cb8c882f320d9e8a97c8114d96b6697",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "a572da383f596d6420195b0988ee5cefe76b53c8021360ccfe5ffce6104951a3",
     ],
     [
         "loss-unfenced-safety-dueling",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "7042b7e5ded0a482d4efa28e6606363e2fc5d2a8f49481085f017797f065d4a9",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "0bcd4cccdb94932fcf3a39b38fed5e559dd04f3dc57e3997875d9f2ed5b30651",
     ],
     [
         "loss-unfenced-safety-spared",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "4f73a7fa3da908e0c6ff88c68d07daedd587f3e6216b1e2a8c04b6ed3068d7cb",
     ],
     [
+        "loss-unfenced-safety-holding",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "82288896e39145d4e532248b6fad22bc065954b324c0ad5b2c636d3d75828ecd",
+    ],
+    [
         "loss-unfenced-safety-lossy",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "8ac78fa991076f7576c0b87c121aa576d8282924c8965bcc2c70eef0932aef88",
     ],
     [
         "loss-unfenced-reach-witnessNewShardWaits",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "940864e3489b39ccb6768eed38fd8fc146f384cdc59784a1cb6f256fccfd03ba",
     ],
     [
         "loss-unfenced-reach-witnessLivingRetained",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "f3fddcc566a6bd2f85077aed7b350acf8af9128ce239ec95cb3606f19b516dd4",
     ],
     [
         "loss-unfenced-reach-witnessSealed",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "a0cb0d7cd45ca161f671026744534a088d7098a208369a3876166d4bff270b1e",
     ],
     [
         "loss-unfenced-reach-witnessFenceBehindSeal",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "bad8ec048a656c4e4c57a416a2f98a6e9a31306d36c882910306a89a9f9c84da",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "d52f291cb6905cd91da8ef536f1d35ed25c762a4983cd89ffcb681ca2bdb340e",
     ],
     [
         "loss-unfenced-reach-witnessSealWithdraws",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "fd2a1794270417bcddf54635e59ded4961c598ad78b8891e0c5ef7905a3eacee",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "3fc88e2fad355dfc611a542466ec698b2f6c5b5d09bd8edf1f176f2e99e2dc9c",
     ],
     [
         "loss-unfenced-reach-witnessSealBehindFence",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "2d318525cc49fc65df9cee370496206ae853e1a5f4e03d7945cb7f9cf86c6229",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "75207b82eed1fd3d34dd4fdc655dc35d9c1bdc99bca5c3a95472b20664be21e8",
     ],
     [
         "loss-unfenced-reach-witnessFencedRetained",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "ca4b59210d17fed7b48a711a37b955b86f7e3fa0033d82ebf7f8f19cf52ea85a",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "91b0735cc95240a6713da2da98e41e15ed789ce077526a9ae2b913139af6e2ca",
     ],
     [
         "loss-unfenced-reach-witnessExitOverActivation",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "b3254d50dbf19c4c9139fe8723805377349d2318fb7d78ba3d5016170c26f261",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "a1092b0af0d04159547e47fac89f70606f40dc5861786540ad463d8ebe5ceffe",
     ],
     [
         "loss-unfenced-reach-witnessSealFound",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "106b0933468dc326d3c88113c6fb965b92a1faea8acb34220e594b461364a9a2",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "eb27d8f91c24e8240cd8468fda9b1487bb20e79a70c8cc32467097df4ea2beec",
     ],
     [
         "loss-unfenced-reach-witnessExit",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "513519156b11af7b2572a1b61918ecb8fb8bfb33c15575143dc2b22415554dc1",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "30ffda13e7926175e0056bbea03a8a7439b1205a39ae468660de7fb955bd5ceb",
     ],
     [
         "loss-unfenced-reach-witnessFlipBehindBump",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "7a4fcf9a998197bd95262a92310c8274613d73fa7e4cf86889fc961cba2ba6b7",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "d9c5c330f3b57c09c1e8d312a5e59e6eae43156fb0f7fc557caecbe803f3f485",
     ],
     [
         "loss-unfenced-reach-witnessBumpBehindFlip",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "64ec7bcc7305d3cede2e9600f32f77e03a3ab28ace76667c1f3b9b5d2769c75e",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "52960fffb3d434789353bacd042fdb9600de40d3933c318a9d13c40fd8c66309",
     ],
     [
         "loss-unfenced-reach-witnessReturnBehindDetach",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "76f401aa20ee4b4cdb1a490e3d1807d98dd415a8646f5765a1b201a9c54da339",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "df7fe902e5315215d9c52456fa7562c8d67c8dfabacbd1de2e6cc669476b3b8c",
     ],
     [
         "loss-unfenced-reach-witnessSuccessorServes",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "99e5c4a11a229fc968e72e5f168241f11aba5a92879894f859d7944bc489a156",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "e50dfd34999b426684d1a16b5c1ae8ddaf9c3daa0286b2efc796eeec055f560a",
     ],
     [
         "loss-unfenced-reach-witnessSealedRespared",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "2ef25235e2fda8468dfa6cd87187f81e9bcd684d2e94cc207a053b2e0481dfe7",
     ],
     [
         "loss-unfenced-reach-witnessOwnerReturnsUnderMove",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
         "d36c878c5ce97fb717cb8a739d6119a5252a06f0eb7681f5c987e8e0f087ff4b",
     ],
     [
+        "loss-unfenced-reach-witnessHoldStopsSeal",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "5fde3e76d8664309939c58dbc991596c3e22b218be329d0b31a1a3ef5847872e",
+    ],
+    [
+        "loss-unfenced-reach-witnessSealStopsHold",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "f3b32809f89830f85a1a0be69c7469eb468cd8e5fa831d71df17ca3cb4a89081",
+    ],
+    [
         "loss-unfenced-run-whole",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "852f79d64de9d1a2d51f4fb4f01cf95b6afa8ef9841297bf6d3a19f024c151af",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "f19ba614c7d8bfcbac33d169ddfd2a5315195ffa02ff4c5d2d3bb17dd6a8cfe8",
     ],
     [
         "loss-unfenced-run-whole-reached",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "8342c8b25536f5eec20d89f906249b81a695a7d49f8203daab5c3809f2840d31",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "f064db04885a548833e1ad922fb8a0bd18f85313835ce2ee76b34be3a0db1446",
     ],
     [
         "loss-unfenced-run-refused-flip-retried",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "a9b7c4123a2f6e1f7bc9e171572f68121bdd9609bba80f01bb66e4078e0ba29d",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "1403d610907e9266efa2f8ad5cf3fcacd58fc5510c7987df50bea9fe4c769246",
     ],
     [
         "loss-unfenced-run-refused-flip-retried-reached",
-        "37921d8a1643a0ae2d0854c738d5c41e05f3ea49e3b9c5ed503d6d65ea6e33be",
-        "01a82f503165b191dad0b5e814fc70e331fa53a193169d2de02e124358410ef5",
+        "df45587812dd1b28fa755b2110314b5ebdb133bea652498a214a22804a87c61c",
+        "dd17390b3d5562968b333ef2438b2c5e315eb57786710050a7704c20617bcebb",
     ],
     [
         "loss-unfenced-mutant-step-skips-seal",
-        "229eb27f1c8201d2ec36b37cdb87cb3264eea682110f5e7779e9afa913791149",
+        "576a7097e3eab05bac8e53c93d652865e60ea97e0a04679f9ff251044cda50e1",
         "085df30d697e77e10b48047db1dbb2a8ca8358878f81cf2877823d7aa22a5358",
     ],
     [
         "loss-unfenced-mutant-seal-below-next-generation",
-        "ab33f83537cde330379903687babb2d231ddd25582fceea88f972a50d3ecd06c",
-        "1e726ab28fef40e379febaac5317505690824f1c5476d6ee4ba71e41bc6a79d7",
+        "08dea3cee4ce363adacfe47b4af2b1b29c73b75b05c9d60635602565daadad5c",
+        "71ea2c672ffe0ccad136900cf2660aed73875ff8011aaac650525a11559ab921",
     ],
     [
         "loss-unfenced-mutant-seal-ignores-version",
-        "7c5105c75b559444bc6fd9dfef932e0c15419f6e1f111b86a1a89d8993da5290",
+        "1d3375aa6045adfad94ea41991094fdeb1832e82bfe2d72c2fa50a07eb9a3734",
         "b9d2cfd561ace1bc862ccb9093eb970c1b6773da48d16617619b287f5154a8e2",
     ],
     [
         "loss-unfenced-mutant-seal-drops-entries",
-        "3ec75eb81d8c4e6aca32f166681b66926b0392a703471c7c8f5f63b610b87adb",
+        "3244112aac47a2f6b52bf377986a2b91f5481e1aef862bb0b393cb3d75c45571",
         "b9d2cfd561ace1bc862ccb9093eb970c1b6773da48d16617619b287f5154a8e2",
     ],
     [
         "loss-unfenced-mutant-step-ignores-fence",
-        "3c79a6ff593972fc69299ddaa88ef0a9bf98547a6fe3b3aaea404888daa4c805",
+        "36a518b630be3616d1267e4f7477af6a2abf9102a32eac9ff8c74cf5f162159d",
         "cbb5efcb19d1a759964973a34053c4f7e0b781f375c095961936f8bd7b2576b7",
     ],
     [
         "loss-unfenced-mutant-step-admits-first-generation",
-        "19b6a34a26b804057020e0964a2b0dd8d49ab0398ae268a495a000a608f7f231",
+        "371eb9dfbb95f023f9b0bfa73b251edde79cb92e65955ab8c82c23a78936372b",
         "a728bd82a8588facb4c5b6fd0afb79d9ef62a61dd6d861928f1b433203bdce0c",
     ],
     [
         "loss-unfenced-mutant-step-ignores-living-owner",
-        "30c1e0c09d970cb2e7af5769e6dfe33b22c57d518513e3d4d37d2a4022a22d36",
+        "e2dd9f2e8795fdc54f34860865c3889ccb86e74256b8066f92e7f6bfc6333132",
         "8da49837ca0c44ece7a4f9908d94b1ec542a8150a7f7c3f3e588e224d8c27620",
     ],
     [
         "loss-unfenced-mutant-flip-ignores-version",
-        "75a2668c6d3180eabd1ae80d3cd3020b3aecaee3c9ab2a85e51bcb887cdd4eda",
-        "2df21bbd2e8a91a77eb70359f781e42c74198cf1ec6523c15c753162f3e94716",
+        "d345f79e018115e975f708a917ff3c891e7f88dad46c9b2b7189ba4f07b78319",
+        "be5ac41a81bac383fc2bf1a5b165aa83f719d8265012ac662b1cb5ac80c40693",
     ],
     [
         "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume",
-        "4ee5272aacb13e96753fdf6d80fc0a5270a821c135baed8f6ccb433047a8bb34",
+        "7fed83ba21f8faee06d2956b60697b9c9813441ac8d70846842b21348cfc21fd",
         "39124d01de46155f9f5d91db3b02e4a992693c39adb1909b2844d308d20f178c",
     ],
     [
         "loss-unfenced-mutant-withdrawal-keeps-page-version",
-        "e2178a19c1b81839d8c317e04f43916d77f65f033de635f0e422a73010021d29",
+        "2bb2bd64f6ef167fcf8bba944e1ec685429dab1ade389e9c5f6b3f06612f713a",
         "893814913cd139496a4451429b1a9ebd19736129c533a2bb425a56323a74009c",
     ],
     [
         "loss-unfenced-mutant-seal-ignores-move",
-        "6240d413621c803de43921e773febec604c862514ea9d7ead6f79cd300794db3",
+        "4606ea7eb81aa03371092115c15aa1c4cdd3cdecba624e010fe5c8eb41fc1296",
         "893814913cd139496a4451429b1a9ebd19736129c533a2bb425a56323a74009c",
     ],
     [
+        "loss-unfenced-mutant-seal-writes-no-receipt-back",
+        "52e3efa592fca99861ff2661233137a8d2c1aab59d82a05c7c10b097c22309be",
+        "059b4d697562e0386c4baffccd335bd6754cbd5fbd4d4fae629e3781552d38d9",
+    ],
+    [
+        "loss-unfenced-mutant-hold-writes-no-page-back",
+        "00e052290d87ae499f3573309348e060e64125fdc0c0d9c349b1baf6f9199877",
+        "059b4d697562e0386c4baffccd335bd6754cbd5fbd4d4fae629e3781552d38d9",
+    ],
+    [
         "loss-unfenced-mutant-step-skips-seal-replaces-fenced",
-        "229eb27f1c8201d2ec36b37cdb87cb3264eea682110f5e7779e9afa913791149",
+        "576a7097e3eab05bac8e53c93d652865e60ea97e0a04679f9ff251044cda50e1",
         "611ef4f2db5353140e55cb58e00cf3eda9acbdf0b626e600e55e8c2054cb065b",
     ],
 ];
@@ -409,7 +434,7 @@ fn each_search_declares_its_bound_and_a_mutation_search_starts_from_its_root_s_s
     let spared: Vec<&str> = (roots.iter().filter(|root| root.moves != "step"))
         .map(|root| root.name)
         .collect();
-    assert_eq!(spared, ["spared"]);
+    assert_eq!(spared, ["spared", "holding"]);
     for &(witness, root) in WITNESSES {
         let root = find(&roots, root).unwrap();
         let case = named(&format!("loss-unfenced-reach-{witness}"));
