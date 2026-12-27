@@ -1116,13 +1116,14 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
 /// ends. The case deposes one live tenure by hand, as a takeover's preempt leaves it: the tenure submitted a Report in
 /// its last serving round, the shard's record then names its standby's host owner one attempt later, the pair the
 /// volume record enrolls for that host holds the reservation alone, and the tenure's device completes its medium
-/// commands with Reservation Conflict. It then offers the tenure one FILL, whose write and the Report stand at one
-/// pick, and takes the tenure's serving turns, which name the exit. With the Report handed over in that pick the
-/// authority withdraws on the recorded holder, names no exit while it is open and ends `Deposed` once a view of its
-/// duties reads the record. With the registry's budget holding the Report back through the FILL the authority
-/// withdraws on the write's status, and its first serving turn ends `Rerun(Withdrawn)`, the last row of
-/// `serve::ended`. In both runs the tenure publishes nothing, holds no INVALIDATE and leaves the media as it was,
-/// and the rule scripts the exit on its row's records and its authority's reading.
+/// commands with Reservation Conflict. It then offers the tenure one FILL and takes the tenure's serving turns, which
+/// name the exit. Each run hands the Report and the write's conflict over in different picks. In the first the tenure
+/// takes one serving turn ahead of the offer, whose pick hands the Report over alone: the authority withdraws on the
+/// recorded holder, that turn names no exit while the authority is open, the FILL behind it submits no write, and the
+/// tenure ends `Deposed` once a view of its duties reads the record. In the second the registry's budget holds the
+/// Report back through the FILL: the authority withdraws on the write's status, and its first serving turn ends
+/// `Rerun(Withdrawn)`, the last row of `serve::ended`. In both runs the tenure publishes nothing, holds no INVALIDATE
+/// and leaves the media as it was, and the rule scripts the exit on its row's records and its authority's reading.
 #[test]
 fn a_deposed_tenure_s_exit_follows_the_completion_its_authority_judges_first_and_the_rule_scripts_it()
  {
@@ -1193,12 +1194,13 @@ fn a_deposed_tenure_s_exit_follows_the_completion_its_authority_judges_first_and
                 );
                 assert_eq!(serving.records_seen().0, later);
                 assert!(serving.records_seen().1, "another pair holds");
-                // No Report went out behind the tenure's last round, so the Report the offer's pick meets is one the
+                // No Report went out behind the tenure's last round, so the Report its authority judges is one the
                 // tenure submitted ahead of its deposition.
                 assert_eq!(serving.registry.borrow().reports_by(own), submitted + 1);
 
                 // The offer: one FILL of a new object, and one INVALIDATE behind it of the first object the shard has
-                // not acknowledged one for. The budget holds back the completions of the tenure's own table.
+                // not acknowledged one for. Ahead of it one run takes a serving turn, whose pick hands the Report over
+                // alone. The other holds the completions of the tenure's own table back through the FILL.
                 let fill = fleet.fleet.config.shape.objects + 2;
                 let mut objects = 1..=fleet.fleet.config.shape.objects;
                 let invalidated = &fleet.fleet.cells[AT].invalidated;
@@ -1209,13 +1211,24 @@ fn a_deposed_tenure_s_exit_follows_the_completion_its_authority_judges_first_and
                 let media = world.a.media.borrow().clone();
                 if report_held_back {
                     serving.registry.borrow_mut().budget = Some(0);
+                } else {
+                    let turn = actors::duties(&mut serving);
+                    assert_eq!(
+                        (turn, serving.owner.authority_withdrawal()),
+                        (None, Some(Cause::RecordedHolder)),
+                        "an open authority under a recorded holder names no exit"
+                    );
                 }
                 let published = serving.fill(world, fill);
                 serving.registry.borrow_mut().budget = None;
                 let cause = serving.owner.authority_withdrawal();
                 let held = super::super::hold(&mut serving, invalidate) == Ok(true);
                 assert_eq!((published, held), (false, false));
-                assert_eq!(serving.conflicted.len(), 1, "the FILL's one write");
+                assert_eq!(
+                    serving.conflicted.len(),
+                    usize::from(report_held_back),
+                    "the FILL's one write, where the authority still served"
+                );
                 assert!(*world.a.media.borrow() == media, "the media changed");
                 assert_eq!(serving.owner.authority_state(), State::Withdrawn);
                 assert!(!serving.owner.has_successor());
@@ -1248,13 +1261,9 @@ fn a_deposed_tenure_s_exit_follows_the_completion_its_authority_judges_first_and
     let judged =
         |report: &Report| hosts::unscripted_exit(report).and_then(|verdict| verdict.rule());
 
-    // The Report handed over in the pick of the write's conflict is judged first.
-    let (cause, first, exit, records, report) = deposed(false);
+    // The Report handed over alone, a pick ahead of the offer, is judged first.
+    let (cause, _, exit, records, report) = deposed(false);
     assert_eq!(cause, Some(Cause::RecordedHolder));
-    assert_eq!(
-        first, None,
-        "an open authority under a recorded holder names no exit"
-    );
     assert_eq!(exit, Some(Exit::Deposed));
     assert_eq!((records.cause, records.successor), (cause, true));
     assert_eq!(judged(&report), None);
