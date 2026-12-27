@@ -1927,10 +1927,12 @@ fn patch_sets(installed: Option<&str>, committed: &str) -> String {
 /// did not take for [`PATIENCE_US`], a rate part whose opening ask got no answer inside its second, refused
 /// with its name, its place among the run's parts and the bound, a rate part that filled the storage of its
 /// rows, a part with a row that
-/// ended below its send or more than `u32::MAX` microseconds behind it, refused once the part ended with none
+/// ended more than `u32::MAX` microseconds behind its send, refused once the part ended with none
 /// of its rows written, a part in or ahead of which a clock read stood below the read before it, as [`risen`]
-/// holds the reads, refused the same way, and a failed write to `out`. Only the first two stand ahead of the
-/// header line.
+/// holds the reads, refused the same way, and a failed write to `out`. A run's pinger ends no row below its
+/// send, since each of the run's reads is held to the read before it; the first half of the refusal's
+/// sentence for a row is the pinger's own, for one that is driven without a run. Only the first two stand
+/// ahead of the header line.
 fn run<'a, D: Datagrams<'a>>(
     end: &mut End<'_, 'a, D>,
     (plan, tape, commit): (&Plan, &Tape, &str),
@@ -2277,10 +2279,10 @@ fn named(
     std::fs::hard_link(second, samples).map_err(unnamed)?;
     let Err(error) = removed(second) else {
         // The final name is the file's one name from here on: a sync that fails leaves it standing.
-        return synced(&directory).map_err(|error| {
+        return synced(&directory).map_err(|unsynced| {
             format!(
-                "the samples file's final name is not settled: {error}; the file stands under that name \
-                 alone, and its directory is not synced"
+                "the samples file's final name is not settled: {unsynced}; the file stands under that \
+                 name alone, and its directory is not synced"
             )
         });
     };

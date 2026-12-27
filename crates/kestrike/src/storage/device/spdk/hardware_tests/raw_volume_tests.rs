@@ -2268,27 +2268,23 @@ impl std::io::Write for Counted<'_> {
     }
 }
 
-/// SPAN: the run holds each clock read to the read before it. The clock rises a millisecond a read through the
-/// prefill, the open part and the begin of the part `read-1`. The three reads behind the first submit of that
-/// part stand at zero, below the part's begin, and the clock rises again behind them. The part runs to its end
-/// by reads that never fall, with no command left outstanding, and the run ends with that part's name: the
-/// samples hold the open part and no line of `read-1`. A rig that took the pick's read below the row's start,
-/// or a turn's read below the part's begin, would count a span or the part's time from the later read to the
-/// earlier one.
-#[test]
-fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
-    let (arena, mut disk) = scripted("fallen", 256 << 10);
+/// Runs the fixture's tape by the fixture's plan over the scripted driver named for `case`, under a clock that
+/// rises a millisecond a read and stands at zero for the three reads behind the first submit that follows the
+/// run's `after`-th flush: the header's is the first, behind the prefill, and the open part's the second. Returns
+/// the run's end, the flushes it made and the names of the parts it wrote, with no command outstanding.
+fn fallen(case: &str, after: usize) -> (Result<(), String>, usize, Vec<String>) {
+    let (arena, mut disk) = scripted(case, 256 << 10);
     let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
-    let (opened, low) = (Cell::new(None), Cell::new(0));
+    let (stood, low) = (Cell::new(None), Cell::new(0));
     let clock = || {
         let submits = SCRIPT.with_borrow(|script| script.submits.len());
-        // Behind the second flush the open part is written: the submits that stand at the next read are the
-        // prefill's and that part's, and a submit above them is the first of the part `read-1`.
-        if flushes.get() == 2 && opened.get().is_none() {
-            opened.set(Some(submits));
+        // The submits that stand at the first read behind that flush are those of what the run wrote and
+        // ran before it, and a submit above them is the first of the part that follows.
+        if flushes.get() == after && stood.get().is_none() {
+            stood.set(Some(submits));
         }
         let read = 1000 * reads.replace(reads.get() + 1);
-        if opened.get().is_some_and(|open| submits > open) && low.get() < 3 {
+        if stood.get().is_some_and(|stood| submits > stood) && low.get() < 3 {
             low.set(low.get() + 1);
             return 0;
         }
@@ -2299,15 +2295,42 @@ fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_p
         flushes: &flushes,
     };
     let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    assert_eq!(low.get(), 3, "three reads fell");
+    assert!(idle(), "no command is outstanding");
+    let text = String::from_utf8(out.text).unwrap();
+    let written = parts(&text).into_iter().map(|part| part.name).collect();
+    (ended, flushes.get(), written)
+}
+
+/// SPAN: the run holds each clock read to the read before it. The clock rises a millisecond a read through the
+/// prefill, the open part and the begin of the part `read-1`. The three reads behind the first submit of that
+/// part stand at zero, below the part's begin, and the clock rises again behind them. The part runs to its end
+/// by reads that never fall, with no command left outstanding, and the run ends with that part's name: the
+/// samples hold the open part and no line of `read-1`. A rig that took the pick's read below the row's start,
+/// or a turn's read below the part's begin, would count a span or the part's time from the later read to the
+/// earlier one.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
+    let (ended, flushes, written) = fallen("fallen", 2);
     assert_eq!(
         ended.unwrap_err(),
         "a clock read stood below the read before it, at the part read-1 or ahead of it"
     );
-    assert_eq!((low.get(), flushes.get()), (3, 2), "three reads fell");
-    assert!(idle(), "no command is outstanding");
-    let text = String::from_utf8(out.text).unwrap();
-    let written: Vec<String> = parts(&text).into_iter().map(|part| part.name).collect();
-    assert_eq!(written, ["open"]);
+    assert_eq!((flushes, written), (2, vec!["open".to_owned()]));
+}
+
+/// SPAN: a clock read that falls in the open part ends the run with that part's name and none of its rows
+/// written. The three reads behind the open part's first submit stand at zero. The part runs to its end, and
+/// the run ends there: the samples hold the header alone. A run that held the rate parts to the guard and not
+/// the open part would write the open part's lines and end at the part `read-1`.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_the_open_part_ends_the_run_with_no_part_written() {
+    let (ended, flushes, written) = fallen("fallen-open", 1);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!((flushes, written), (1, Vec::<String>::new()));
 }
 
 /// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
@@ -2696,8 +2719,9 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// second name's removal is refused here, behind a link that was made: the final name is removed again, the
 /// file stands whole under its second name, and the sentence says that the name is removed and its directory
 /// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
-/// may. The removals are the case's own, which refuse an entry by its path; the link, the directory's handle
-/// and its syncs are the file system's.
+/// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
+/// settled. The removals are the case's own, which refuse an entry by its path, and so is the sync that
+/// fails; the link, the directory's handle and its other syncs are the file system's.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
@@ -2729,6 +2753,15 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         std::fs::read(&second).unwrap(),
         b"a run's lines\n",
         "the file keeps its second name"
+    );
+    // The same with a sync of the directory that fails behind the final name's removal: the refusal says
+    // that the removal is not settled.
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, second_held, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name may still stand, \
+         since its removal is not settled either: the directory takes no sync"
     );
     // Both removals are refused: the link stands.
     let both_held = |entry: &Path| match entry == second {

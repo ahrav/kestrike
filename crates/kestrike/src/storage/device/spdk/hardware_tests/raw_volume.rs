@@ -1977,10 +1977,10 @@ fn named(
     std::fs::hard_link(second, samples).map_err(unnamed)?;
     let Err(error) = removed(second) else {
         // The final name is the file's one name from here on: a sync that fails leaves it standing.
-        return synced(&directory).map_err(|error| {
+        return synced(&directory).map_err(|unsynced| {
             format!(
-                "the samples file's final name is not settled: {error}; the file stands under that name \
-                 alone, and its directory is not synced"
+                "the samples file's final name is not settled: {unsynced}; the file stands under that \
+                 name alone, and its directory is not synced"
             )
         });
     };
