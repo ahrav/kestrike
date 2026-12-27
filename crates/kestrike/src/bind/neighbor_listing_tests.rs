@@ -185,9 +185,9 @@ fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
         format!(
             "{{\"dst\":\"10.0.1.9\",\"later\":{{\"dst\":\"10.0.1.40\",\"lladdr\":\"0a:00:00:00:01:40\",\"state\":[\"NOARP\"],\"proxy\":null}},\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}\n"
         ),
-        // An unread member nests to the form's bound, six containers.
+        // An unread member nests to the form's bound, seven containers.
         format!(
-            "{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"],\"later\":[[[[7]]]]}}\n"
+            "{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"],\"later\":[[[[[7]]]]]}}\n"
         ),
     ];
     for entries in entries {
@@ -405,7 +405,7 @@ fn an_entry_outside_its_row_refuses_the_read() {
 /// the two
 /// commands, text
 /// between or behind them, a member name twice, a raw control byte, a
-/// container past the form's bound of six, each of the three in either
+/// container past the form's bound of seven, each of the three in either
 /// listing, and the words the tool prints
 /// without `-json`.
 #[test]
@@ -448,9 +448,9 @@ fn an_output_outside_the_form_refuses_the_read() {
             format!("[{}]\n", own.replace('}', ",\"protocol\":\"a\tb\"}")),
         ),
         (
-            "a seventh container",
+            "an eighth container",
             "[]\n".to_owned(),
-            format!("[{}]\n", own.replace('}', ",\"later\":[[[[[7]]]]]}")),
+            format!("[{}]\n", own.replace('}', ",\"later\":[[[[[[7]]]]]]}")),
         ),
         (
             "a member name twice in the proxy listing",
@@ -463,8 +463,8 @@ fn an_output_outside_the_form_refuses_the_read() {
             format!("[{own}]\n"),
         ),
         (
-            "a seventh container in the proxy listing",
-            format!("[{}]\n", proxy.replace('}', ",\"later\":[[[[[7]]]]]}")),
+            "an eighth container in the proxy listing",
+            format!("[{}]\n", proxy.replace('}', ",\"later\":[[[[[[7]]]]]]}")),
             format!("[{own}]\n"),
         ),
         (

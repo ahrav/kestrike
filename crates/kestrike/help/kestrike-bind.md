@@ -255,7 +255,7 @@ unsigned whole number, its `ifname` a string and its `altnames`, where
 it has any, an array of strings, and of the device at the ENI's index
 the `link_type` and the `address` as strings; strings with the seven
 escapes `ip` prints and no raw control byte, numbers in JSON's form, no
-member name twice in one object, no space between values, at most six
+member name twice in one object, no space between values, at most seven
 arrays and objects inside one another and nothing behind the array but
 one newline. A listing outside that form fails the release at its
 `network` step, before any command at the first listing and before any

@@ -263,29 +263,83 @@ fn a_number_is_json_s_and_reads_as_a_value_only_unsigned_and_whole() {
     }
 }
 
-/// A listing nests six containers at the most, the array of its command
-/// among them: the deepest listing the tool prints is a device with an
-/// XDP program, whose object holds an array of attached programs, each an
-/// object with a `prog` object. That listing is taken, and one container
-/// more, or seven arrays, leaves the form where the seventh opens.
+/// A listing nests seven containers at the most, the array of its command
+/// among them. The deepest listing the tool prints is a route listing of
+/// iproute2 6.3.0 and later, in two shapes: a next hop whose `seg6local`
+/// encapsulation holds a segment list, and a next hop whose `ip`
+/// encapsulation holds an option. Each is taken, and one container more
+/// in either, or eight arrays, leaves the form where the eighth opens.
+/// The two listings are what the route printer of those releases writes
+/// for such a route, by its source. A device with an XDP program, whose
+/// object holds an array of attached programs, each an object with a
+/// `prog` object, nests a sixth container and is taken, with one
+/// container more inside it as well.
 #[test]
-fn a_listing_nests_six_containers_and_no_seventh() {
-    let deepest = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"xdp\":{\"mode\":1,\"prog\":{\"id\":7,\
-                   \"tag\":\"a04f5eef06a7f555\",\"jited\":1},\"attached\":[{\"mode\":1,\"prog\":{\"id\":7,\
-                   \"tag\":\"a04f5eef06a7f555\",\"jited\":1}}]}}]\n";
-    assert_eq!(named(deepest, 6), Ok(("ens6".to_owned(), vec![])));
-    let deeper = deepest.replace("\"jited\":1}}]", "\"jited\":1,\"maps\":[]}}]");
+fn a_listing_nests_seven_containers_and_no_eighth() {
+    let segments = "[{\"type\":\"1\",\"dst\":\"2001:db8:2::/64\",\"table\":\"254\",\"protocol\":\"4\",\
+                    \"scope\":\"0\",\"flags\":[],\"nexthops\":[{\"encap\":{\"encap_type\":\"seg6local\",\
+                    \"action\":\"End.B6\",\"srh\":{\"segs\":[\"2001:db8::2\",\"2001:db8::1\"]}},\
+                    \"dev\":\"eth0\",\"weight\":1,\"flags\":[]},{\"gateway\":\"fe80::1\",\"dev\":\"eth1\",\
+                    \"weight\":1,\"flags\":[]}]}]\n";
+    let options = "[{\"type\":\"1\",\"dst\":\"10.9.0.0/16\",\"table\":\"254\",\"protocol\":\"4\",\
+                   \"scope\":\"0\",\"flags\":[],\"nexthops\":[{\"encap\":{\"encap_type\":\"ip\",\"id\":7,\
+                   \"src\":\"0.0.0.0\",\"dst\":\"192.0.2.1\",\"ttl\":0,\"tos\":0,\"geneve_opts\":[{\"class\":258,\
+                   \"type\":3,\"data\":\"0a0b\"}]},\"gateway\":\"10.0.0.1\",\"dev\":\"eth0\",\"weight\":1,\
+                   \"flags\":[]}]}]\n";
+    assert_eq!([leaves(segments), leaves(options)], [None, None]);
+    let past_segments = segments.replace("\"2001:db8::1\"]", "[\"2001:db8::1\"]]");
+    let eighth = past_segments.find("[\"2001:db8::1\"]]");
+    assert!(eighth.is_some(), "premise: a segment that is an array");
+    assert_eq!(leaves(&past_segments), eighth);
+    let past_options = options.replace("\"data\":\"0a0b\"", "\"data\":{\"hex\":\"0a0b\"}");
+    let eighth = past_options.find("{\"hex\"");
+    assert!(
+        eighth.is_some(),
+        "premise: an option's member that is an object"
+    );
+    assert_eq!(leaves(&past_options), eighth);
+    let xdp = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"xdp\":{\"mode\":1,\"prog\":{\"id\":7,\
+               \"tag\":\"a04f5eef06a7f555\",\"jited\":1},\"attached\":[{\"mode\":1,\"prog\":{\"id\":7,\
+               \"tag\":\"a04f5eef06a7f555\",\"jited\":1}}]}}]\n";
+    assert_eq!(named(xdp, 6), Ok(("ens6".to_owned(), vec![])));
+    let deeper = xdp.replace("\"jited\":1}}]", "\"jited\":1,\"maps\":[]}}]");
     assert_ne!(
-        deeper, deepest,
+        deeper, xdp,
         "premise: the inner program holds one container more"
     );
-    let seventh = deeper
-        .find("[]}}]")
-        .expect("premise: the seventh container");
-    assert_eq!(leaves(&deeper), Some(seventh));
-    assert_eq!(leaves("[[[[[[]]]]]]\n"), None);
-    assert_eq!(leaves("[[[[[[[]]]]]]]\n"), Some(6));
-    assert_eq!(leaves("[[[[[[{}]]]]]]\n"), Some(6));
+    assert_eq!(named(&deeper, 6), Ok(("ens6".to_owned(), vec![])));
+    assert_eq!(leaves("[[[[[[[]]]]]]]\n"), None);
+    assert_eq!(leaves("[[[[[[[[]]]]]]]]\n"), Some(7));
+    assert_eq!(leaves("[[[[[[[{}]]]]]]]\n"), Some(7));
+}
+
+/// The link listing of a CAN FD device whose driver gives TDC constants
+/// nests a seventh container: inside `linkinfo` and `info_data` the tool
+/// prints the object `data_bittiming_const`, its `tdc` object and inside
+/// that an object for each of `tdcv`, `tdco` and `tdcf`. The listing
+/// stands at the bound and is taken: it gives the ENI and the CAN device
+/// their names, and the binder reads no member of the block. An eighth
+/// container inside one of those objects leaves the form where it opens.
+#[test]
+fn a_can_fd_device_s_tdc_constants_nest_a_seventh_container_and_are_taken() {
+    let listed = "[{\"ifindex\":6,\"ifname\":\"ens6\"},{\"ifindex\":9,\"ifname\":\"can0\",\"linkinfo\":{\
+                  \"info_kind\":\"can\",\"info_data\":{\"data_bittiming_const\":{\"name\":\"mcp251xfd\",\
+                  \"tdc\":{\"tdcv\":{\"min\":0,\"max\":63},\"tdco\":{\"min\":0,\"max\":63},\"tdcf\":{\"min\":0,\
+                  \"max\":0}}}}}}]\n";
+    assert_eq!(
+        [named(listed, 6), named(listed, 9)],
+        [
+            Ok(("ens6".to_owned(), vec![])),
+            Ok(("can0".to_owned(), vec![]))
+        ]
+    );
+    let past = listed.replace("\"tdcf\":{\"min\":0,", "\"tdcf\":{\"steps\":[],\"min\":0,");
+    let eighth = past.find("[],\"min\":0,\"max\":0}");
+    assert!(
+        eighth.is_some(),
+        "premise: a container inside the last object"
+    );
+    assert_eq!(leaves(&past), eighth);
 }
 
 /// A member name stands once in an object: a second member of one name

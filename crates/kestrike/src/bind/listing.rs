@@ -37,19 +37,27 @@
 //! ([`Running::listing`](super::tool::Running::listing)), so the text read
 //! here is the tool's bytes as it wrote them.
 //!
-//! [`DEPTH`] is the depth of the deepest listing the form takes, which the
-//! tool prints under `-json -details` without `-statistics` at both ends of
-//! that range of releases: the array of devices, a device, its `xdp`
+//! [`DEPTH`] is the depth of the deepest listing the form takes, a route
+//! listing that the tool prints under `-json -details` from 6.3.0 on, in
+//! two shapes. One is the array of routes, a route, its `nexthops` array,
+//! a next hop, that hop's `encap` object, the `srh` object of a
+//! `seg6local` encapsulation and its `segs` array. The other, for an `ip`
+//! or `ip6` encapsulation with options, is the same down to the `encap`
+//! object, then the array `geneve_opts`, `vxlan_opts` or `erspan_opts`
+//! and an option's object. At 6.2.0 the tool prints an encapsulation's
+//! members beside the next hop's own, and both shapes end at a sixth
+//! container. A link listing under `-json -details` without `-statistics`
+//! reaches a sixth at both ends of that range of releases: the array of
+//! devices, a device, its `xdp`
 //! object, that object's `attached` array, an element of it and the
 //! element's `prog` object. A VLAN's priority map, a CAN device's `tdc`
 //! block under `data_bittiming` and a virtual function's `vlan_list` reach
-//! the same depth. One listing reaches a seventh, and the form refuses it:
+//! the same depth. One link listing reaches the seventh, and the form
+//! takes it as it takes every listing at the bound:
 //! for a CAN FD device whose driver gives TDC constants the tool prints,
 //! inside `linkinfo` and `info_data`, the object `data_bittiming_const`,
 //! its `tdc` object and inside that an object for each of `tdcv`, `tdco`
-//! and `tdcf`. A release on a host with such a device fails its `network`
-//! step at the first listing, with the record kept, while the device
-//! stands. An address listing holds its device's object as a link
+//! and `tdcf`, none of which the binder reads. An address listing holds its device's object as a link
 //! listing prints it, with `addr_info` beside the other members: the
 //! array of addresses stands third and an address fourth, under the
 //! bound. A neighbor listing nests three deep: the array of entries, an
@@ -88,7 +96,7 @@ pub(crate) const FLOOR: Version = Version(6, 2, 0);
 
 /// The most containers, arrays and objects, a listing nests, the array of
 /// its command included.
-pub(crate) const DEPTH: usize = 6;
+pub(crate) const DEPTH: usize = 7;
 
 /// The version an `ip -V` line names, as its three numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
