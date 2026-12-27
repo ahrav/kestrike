@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 136 |
+| Revision | 137 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -305,7 +305,9 @@ status), in either case built from the same process's recovery status for this v
   `duties: the holder names another volume than the bump committed`, the duties' guard ended the incarnation
   ahead of any entry for the shard (`Duties::turn` in `host/duties.rs`): open
   [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold) at its `holder-volume`
-  item, which escalates with the fault text, the shard record's `active` volume and the host's mappings file. The
+  item, which escalates with the fault text, the shard record's `active` volume and the host's mappings file. Where
+  its `open` line reads `SingleReachCheck::Window`, open
+  [A single-reach sequence that refused](#a-single-reach-sequence-that-refused) at its `window` paragraph. The
   command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`: where the text is unread, record
   the report with no entry for the shard and escalate to `{escalation_owner}` with it and the shard record.
 - **Retry or reconcile:** none.
@@ -3208,7 +3210,7 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   (`SingleReachCheck::Reread`; a `confirm` that reruns reads `entries.ended` `rerun`), `driver` where
   the SPDK configuration was refused (`SpdkAttachError::Config`), by the fresh acquisition's admission or by the
   restart's connect, each before its bump, or where the fencer refused the mapped kind or
-  `begin` refused the mapped entry's volume (both below),
+  `begin` refused the mapped entry's volume (both below), `window` where the owner's serving window is above 10 s (below),
   and a coverage refusal of the classes that [a coverage fencing refusal](#a-coverage-fencing-refusal) parks. No
   retirement request stands behind a park: escalate to `{escalation_owner}` with the entry, the shard record and
   the volume record's layout, which bounds a named checkpoint's slot and unit count. A `named` park behind a
@@ -3252,6 +3254,32 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   the `reach:` line with the kind and the PCI pair that the host's mappings name. The read of the host's mappings
   file: `TBD - BLOCKS EXECUTION`. Retain the volume, change neither the record nor the mappings by hand, and
   escalate to `{escalation_owner}` with the entry, the `format:` and `reach:` lines and the mapping where it was read.
+  A `window` park is a setting to correct: `window_us` in the owner's configuration file is above 10,000,000
+  microseconds (`SingleReachCheck::Window`, `WINDOW_MAX_US` in `failover/single_reach.rs`). The refusal comes ahead of
+  every store write, the host-local record and the connect, so the shard record and the device are as they were, and
+  each start with that setting parks again. The host's report carries the park's entry, of a restart and of a fresh
+  acquisition, with the check `window`, and an absent entry alone does not show that no such park stands. The
+  incarnation's `open` line, which reads `SingleReachCheck::Window` and `window_us=`, states the value where the line
+  matches this host, its boot, the active volume and the incarnation; reading that line on the host:
+  `TBD - BLOCKS EXECUTION`. Where neither the entry nor the line is read, change nothing and escalate to
+  `{escalation_owner}`. Set `window_us` to 10,000,000 or below. The file loads only where that
+  window is above `report_period_us` + `report_deadline_us` + `clock_error_us` (`Bounds::new`), and above
+  `report_deadline_us` + `view_us` + twice `store_deadline_us` + the longer of `listing_deadline_us` and twice
+  `store_deadline_us` (`Periods::within`), and where `view_us` is above twice `store_deadline_us` + the longer of
+  `listing_deadline_us` and `store_deadline_us`. Lower those times with the window only to values that hold on the
+  host: `clock_error_us` and `store_deadline_us` state the host's clock error and the longest store call, and no code
+  enforces either, so a lower `store_deadline_us` needs the store client's own deadline lowered with it
+  ([RB-activation](RB-activation.md), step 2). Where the times that hold do not fit a window of 10 s, change nothing
+  and escalate to `{escalation_owner}`. The loader has further rules: check the whole new file ahead of the stop:
+  `TBD - BLOCKS EXECUTION` (no command checks a file without starting an owner). The parked process then has to end,
+  since a process reads the file at its start alone. It holds no tenure and serves nothing, so step T2's proofs of a
+  stall and of a standby do not apply: `{oncall}` and `{approver}` agree on the process whose latest `open` line is
+  this refusal. Stopping it: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). The stop
+  leaves its supervisor free to start the next incarnation, which runs the sequence: return to step 2 on the next
+  report.
+  Leave the shard record, the volume and the zone's configuration as they are: none of them causes this park, of
+  the owners' times that the zone's configuration states the reconciler's loop reads none, and owners of shared
+  volumes may keep a longer window.
   Each park above publishes its entry as it begins and again in each status period, over a shard record of single
   reach alone: role `owner`, kind `restart` or `fresh`, outcome `refused`, the check, a store label where the check
   has one, and a null `entries.tenure`. The zone loop joins an entry with a null tenure to no shard, so the shard's

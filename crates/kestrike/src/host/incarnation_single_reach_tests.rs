@@ -32,7 +32,7 @@ use crate::failover::restart::tests::shard_now;
 use crate::failover::retire::Target;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
-    Locals, execution_bytes, fresh_store, instance, named_checkpoint, single,
+    Locals, execution_bytes, first_generation, fresh_store, instance, named_checkpoint, single,
 };
 use crate::host::cause::Cause;
 use crate::host::duties::Periods;
@@ -141,6 +141,7 @@ enum Drive {
     LongPark,
     Unwindowed,
     Unvetted,
+    Window(u64),
 }
 
 impl Drive {
@@ -148,6 +149,7 @@ impl Drive {
         let fixed = inputs();
         let (window, periods) = match self {
             Self::Unwindowed => super::periods_past_their_sum(),
+            Self::Window(window) => (window, linked().periods),
             Self::Late(_) => {
                 let bounds = bounds_with(limits(), WINDOW_US, 0);
                 let periods = Periods::new(&bounds, 2_500, 125_000, (500, 1_000));
@@ -230,7 +232,9 @@ fn incarnation_over<C: Connect<SimDisk>>(
         Drive::Gets(keys) => (keys, false),
         Drive::Fails(keys) => (keys, false),
         Drive::Late(keys) => (keys, true),
-        Drive::Stops | Drive::LongPark | Drive::Unwindowed | Drive::Unvetted => (&[], false),
+        Drive::Stops | Drive::LongPark | Drive::Unwindowed | Drive::Unvetted | Drive::Window(_) => {
+            (&[], false)
+        }
     };
     let calls = match drive {
         Drive::LongPark => LONG_PARK,
@@ -469,7 +473,10 @@ fn attached() -> Reach {
 #[test]
 fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_opens_cold() {
     for reach in [instance(), attached()] {
-        let store = fresh_store(single(fresh_tests::shard_record(0), reach));
+        let store = fresh_store(first_generation(single(
+            fresh_tests::shard_record(0),
+            reach,
+        )));
         let device = media(MEDIA);
         let mut local = Locals::default();
         let handed = (Handed::Single(reach), false);
@@ -591,7 +598,7 @@ fn fresh_at(reach: Reach) -> (Shared, Locals) {
     let record = fresh_tests::shard_record(0);
     let store = match reach {
         Reach::Shared => fresh_tests::store(record, fresh_tests::volume_record()),
-        single_reach => fresh_store(single(record, single_reach)),
+        single_reach => fresh_store(first_generation(single(record, single_reach))),
     };
     (store, Locals::default())
 }
@@ -709,6 +716,16 @@ fn parked_in_silence(ran: &Ran, arm: &str) {
 }
 
 fn refused_with_nothing_written(
+    world: (Shared, Locals),
+    handed: (Handed, Connector),
+    refusal: (SingleReachCheck, Refused),
+    arm: &str,
+) {
+    refused_under(Drive::Stops, world, handed, refusal, arm);
+}
+
+fn refused_under(
+    drive: Drive,
     (store, mut local): (Shared, Locals),
     (handed, connector): (Handed, Connector),
     (check, refused): (SingleReachCheck, Refused),
@@ -718,7 +735,7 @@ fn refused_with_nothing_written(
     let device = media(MEDIA);
     let untouched = device.borrow().clone();
     let handed = (handed, false, connector);
-    let ran = connected_by((&store, &device), &mut local, handed, Drive::Stops);
+    let ran = connected_by((&store, &device), &mut local, handed, drive);
     match refused {
         Refused::Parks => {
             let exit = Exit::Refused(Refusal::SingleReach(check.clone()));
@@ -731,6 +748,9 @@ fn refused_with_nothing_written(
                 Exit::Refused(Refusal::SingleReach(
                     SingleReachCheck::Unsupplied | SingleReachCheck::Attach(_),
                 )) => RecoveryCheck::Driver,
+                Exit::Refused(Refusal::SingleReach(SingleReachCheck::Window(_))) => {
+                    RecoveryCheck::Window
+                }
                 _ => RecoveryCheck::Records,
             };
             match (before.reach, before.attempts) {
@@ -758,6 +778,7 @@ fn refused_with_nothing_written(
         Refused::Parks => 1 + PARK_CALLS / 2,
         Refused::Leaves => 1,
     };
+    let role_reads = role_reads + usize::from(matches!(drive, Drive::Window(_)));
     assert_eq!(
         ran.requests,
         vec![role_read; role_reads].concat(),
@@ -1171,6 +1192,35 @@ fn negative_control_a_park_that_publishes_nothing_fails_the_entry_s_rule() {
     assert_eq!(ran.exit, Exit::Refused(Refusal::SingleReach(reach)));
     let records = (RecoveryKind::Restart, RecoveryCheck::Records, None);
     reads_its_entry(&ran, records, "a restart whose status is lost");
+}
+
+#[test]
+fn a_window_above_the_ceiling_parks_a_single_reach_incarnation_and_a_corrected_one_serves() {
+    let one = instance();
+    let handed = Handed::Single(one);
+    let over = |world, arm| {
+        let refusal = (SingleReachCheck::Window(10_000_001), Refused::Parks);
+        let handed = (handed, Connector::Admitting);
+        refused_under(Drive::Window(10_000_001), world, handed, refusal, arm);
+    };
+    over(restart_at(one), "restart");
+    let record = first_generation(single(fresh_tests::shard_record(0), one));
+    let store = fresh_store(record);
+    over((store.clone(), Locals::default()), "fresh");
+    let (device, mut local) = (media(MEDIA), Locals::default());
+    let world = (&store, &device);
+    let corrected = incarnation(
+        world,
+        &mut local,
+        (handed, false),
+        Drive::Window(10_000_000),
+    );
+    assert_eq!(corrected.exit, Exit::Stopped, "{:?}", corrected.open);
+    assert!(
+        matches!(&corrected.open, Opening::Fresh(_, a) if a.get() == 2),
+        "the same record starts under a window at the ceiling: {:?}",
+        corrected.open
+    );
 }
 
 #[test]
