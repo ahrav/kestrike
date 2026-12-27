@@ -83,7 +83,7 @@ pub const PORT_READ_INTERVAL_US: u64 = 1_000_000;
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it.
+    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it. A dataplane value that the bring-up's own check refuses ahead of its first stage, zero payload descriptors or a batch of zero, reads as this stage too, with the process's one start unspent.
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
@@ -98,7 +98,7 @@ pub enum Stage {
 pub enum Failure {
     /// The operating system refused the polling thread.
     Spawn(std::io::ErrorKind),
-    /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so does a thread that is allowed no CPU the native environment can name.
+    /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so do a value the bring-up's own check refuses and a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
     /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
     Budget(EngineBudgetExceeded),

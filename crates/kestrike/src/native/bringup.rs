@@ -291,7 +291,9 @@ pub enum StartError<E> {
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
-    /// [`DataplaneConfig::check_values`] rejects an invalid configuration value before the first stage begins.
+    /// A value [`DataplaneConfig::check_values`] refuses: a reserve at or above the receive count, zero payload
+    /// descriptors or a batch of zero. The check runs behind the inventory's and ahead of the caller's claim; no
+    /// stage ran, this start reserved nothing, and the process's one start is not spent.
     Value(ValueError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
@@ -1179,9 +1181,13 @@ impl<P: Platform> Stages<P> for Native {
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
 /// over an inventory that is not this host's, from this boot, returns
-/// [`StartError::Inventory`] before anything else; a caller's stage whose
+/// [`StartError::Inventory`] before anything else; a start whose reserve,
+/// payload descriptor count or batch
+/// [`DataplaneConfig::check_values`] refuses returns
+/// [`StartError::Value`] behind that check, with the caller's claim not
+/// asked; a caller's stage whose
 /// claim of its device refuses returns [`StartError::CallerClaim`] behind
-/// that check and before any stage, so the environment is given no address;
+/// both and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
 /// [`StartError::Second`] before any stage.
@@ -1304,7 +1310,7 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
-    // Value validation preserves the caller's unclaimed state on failure.
+    // A value the check refuses ends the start here, ahead of the caller's claim, the reservation, the arena and the environment, so the refusal holds nothing and the process's one start stays unspent.
     if let Err(error) = config.check_values() {
         return unstarted(StartError::Value(error));
     }
