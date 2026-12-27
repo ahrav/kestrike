@@ -47,6 +47,7 @@ mod identity;
 mod interrupted_notify;
 mod judged_directory;
 mod level;
+mod lock_fixture;
 mod proc_rule;
 mod record_bound;
 mod two_mounts;
