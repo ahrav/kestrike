@@ -863,7 +863,7 @@
     | 8 | `ExecMainCode=1` with another `ExecMainStatus`, or an `ExecMainCode` of 2 or 3 | The run ended by another exit status, or by a signal, whose number `ExecMainStatus` then holds. | The branch for any other exit status or a death by a signal. |
     | 9 | Every other reply, as an `ExecMainCode` of 0 | The service manager holds no ended run. | Start and repair nothing. Escalate to `{escalation_owner}` with the reply. |
 
-    The journal read, for rows 3 and 5:
+    The journal read, for rows 3 and 5, and ahead of each start:
     `journalctl _PID=1 UNIT=kestrike-reconciler.service -n 20 --no-pager -o short-iso-precise; echo "journal=$?"`.
     It prints the service manager's own records of the unit, the last 20, each with its time to the
     microsecond, and no line of the program. The read counts only where it prints `journal=0` and a `Started`
@@ -907,7 +907,8 @@
     start: record it in place of the earlier one and take the table from its first row. A start is tried
     behind at most two such reads: where the second reply gets no start either, issue none in this step
     and escalate to `{escalation_owner}` with each reply. Issue no start either where the journal read
-    shows the unit's last two runs in a row, by the rule below, and the Deviation counts both: the
+    shows the unit's last two runs in a row, by the rule below, and the Deviation counts both, or where
+    this step's evidence holds a stop by the Deviation and no later start by `{escalation_owner}`: the
     Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Ahead of a start, where
     step 1's Action allows a read of the last `status.json`, record its shard rows whose `moved` is an
     object, which the start clears. Where the start command exits above 0, or has not returned at
@@ -952,8 +953,7 @@
     ([the reconciler guide](../../agents/reconciler.md#credential-read)); escalate to `{escalation_owner}` with
     the line and, for `kind: InvalidData`, with the time `date -u` prints on `{reconciler_host}` beside a
     reference clock's, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
-    line's party reports the cause ended, take the start rule above. Where the journal already holds two runs in a row that ended by
-    exit 1, issue no start either. In every other case the start goes by the start rule above.
+    line's party reports the cause ended, take the start rule above. In every other case the start goes by the start rule above.
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
@@ -1647,6 +1647,8 @@
   start followed, the row or the branch's sentence that gave none; for a failed open
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
+  For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
+  that `{escalation_owner}` gave behind it, its time and who gave it.
 
 ### Step 4: Reconcile provider operations left unknown
 

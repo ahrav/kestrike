@@ -3729,8 +3729,8 @@ followed its correction, a verifier refuses each status of the new host as
 copy that belongs to another user, or that grants its group or others a
 permission, starts the same way, behind
 `the state directory's status.sealed could not be read (<error>), ...`.
-Where that host is gone,
-or no copy is shown to hold every mark its runs raised, start nothing and
+Where the former host is gone,
+or no copy of its `watermark` is shown to hold every mark its runs raised, start nothing and
 take step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which keeps
 the service stopped until a copy is proved and two persons agree.
 
@@ -3808,7 +3808,14 @@ and start, beside the new host's own lock. Under those locks:
 
 A restore's hold in part 1 or part 3 is waited out. Every other part that
 does not read so stops the takeover, which escalates as stated above for
-one that was cut. Behind the four parts the run makes the two commands on
+one that was cut. Beside part 4, where the former host holds a
+`status.sealed`,
+`sha256sum -- /var/lib/kestrike-reconciler/status.sealed` prints one
+digest on both hosts, and
+`LC_ALL=C stat -c '%U %G %a' -- /var/lib/kestrike-reconciler/status.sealed`
+prints `kestrike-reconciler kestrike-reconciler 600` on the new one. A
+reading of that file that differs stops no takeover: make the copy again
+first. Behind the four parts the run makes the two commands on
 the new host and then releases both locks.
 
 An upgrade, or a way back, on a host whose unit runs goes in this order.
@@ -3958,10 +3965,12 @@ config=/etc/kestrike-reconciler/config.json
   { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"; echo "verdict $?"; }
 ```
 
-Go on only behind a line `verdict 0` or `verdict 5`. Behind `verdict 5`,
-enter the second block only where the last document of the loop that runs
-reads `complete.store` true: a new run exits 1 at the table's open while
-the store does not answer, where the loop that runs goes on. A run that
+Go on only behind a line `verdict 0` or `verdict 5`. Where a loop runs,
+enter the second block only where its last document reads
+`complete.store` true, behind `verdict 0` as behind `verdict 5`:
+`verdict` opens no table, and a new run exits 1 at the table's open while
+the store does not answer, where the loop that runs goes on. Where no loop
+runs, this condition holds nothing back. A run that
 prints no `verdict` line ended at an earlier command, whose own line says
 why; the first test prints none.
 
@@ -4051,8 +4060,22 @@ kept=<the kept copy of the configuration file>
 Read each printed name against the record of its change. Where the former
 build is to run with another value of a field, write that value into
 `config.json.kept` and enter the block's last line again. Go on only
-behind `verdict 0` or `verdict 5`, and behind `verdict 5` under the
-upgrade's condition on `complete.store`. Record in the deployment's record
+behind `verdict 0` or `verdict 5`, under the upgrade's condition on a loop
+that runs. A new build that ends at each start or stays stopped leaves no
+loop and no document, and the way back holds without one. Three reads then
+stand in the document's place: the kept executable's `verdict` on
+`config.json.kept`, which shows that the former build loads its file; the
+reply of the `describe-table` read of
+[step 1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-1-confirm-the-outage),
+which shows the table's identity (`Table.TableId`) and, from the
+operator's own host, that the store answers the `DescribeTable` a start
+opens the table with; and the read of the holds that the second
+block opens with. The escalation owner of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
+who rules whether the kept file goes back, approves the second block on
+those three, also where the table's read fails: while the store does not
+answer, the former build ends at exit 1 at the table's open and starts
+again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
 read of the new run. The second block is the upgrade's with
 the kept files in the new ones' places, under the same lock and behind
