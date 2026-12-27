@@ -303,7 +303,7 @@ impl Refused {
     pub(crate) fn local_check(&self) -> Option<bool> {
         match self.check {
             _ if self.recovery.is_some() => Some(true),
-            Check::Unfenced => Some(true),
+            Check::Unfenced | Check::Unvetted(_) => Some(true),
             Check::Local(Local::Ended) => None,
             Check::Local(_) => Some(false),
             _ => None,

@@ -4921,6 +4921,11 @@ fn a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_
             recovery: None,
         };
         assert_eq!(refused, expected);
+        assert_eq!(
+            refused.local_check(),
+            Some(true),
+            "the host-local record's check passed ahead of the step"
+        );
         assert!(matches!(takeover.next(&refused), Next::Stop));
         assert_eq!(keyed(&recorder), step_one_reads(), "two reads and no write");
         assert_eq!(shard_now(&store), shard_record(), "no ownership write");
