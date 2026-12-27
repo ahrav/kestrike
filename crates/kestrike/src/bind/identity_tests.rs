@@ -9593,10 +9593,10 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
 /// directory: spelled from a directory beside the base it gives the base's place, and nothing once that
 /// directory is gone or where the kernel reports no mount ID or no inode, by which the walk holds the
 /// directory's printed name to the directory the thread holds. The walk follows 40 links, as the kernel does on
-/// the fixture's own links, where a chain of
-/// 40 resolves and a chain of 41 fails as a loop: it gives the 40 links and the base's place behind them, and
-/// nothing behind 41. The rule counts an entry as covered where this walk gives nothing; no fixture reaches that
-/// arm through the rule, since the base's canonical name fails first on the same inputs.
+/// the fixture's own links, where a chain of 40 resolves and a chain of 41 fails as a loop: it gives the 40
+/// links and the base's place behind them, and nothing behind 41. The rule counts an entry as covered where this
+/// walk gives nothing; no fixture reaches that arm through the rule, since the base's canonical name fails
+/// first on the same inputs.
 #[test]
 fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_end() {
     super::fixture::in_own_working_directory(|| {
