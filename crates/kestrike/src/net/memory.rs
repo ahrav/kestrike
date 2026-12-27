@@ -150,6 +150,7 @@ pub struct EndpointMemory<'a, T> {
 
 impl EndpointConfig {
     /// Validation checks the endpoint configuration against `arena` and computes the request table's byte charge for `T`. `ring` counts receive buffers the caller's transport keeps posted. Validation requires `ring + batch <= receive_reserve` and computes the sum in `u64`.
+    /// Passing `0` for `ring` reduces the reserve check to `batch <= receive_reserve`.
     ///
     /// # Errors
     ///
