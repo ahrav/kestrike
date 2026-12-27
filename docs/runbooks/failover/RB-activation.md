@@ -200,49 +200,47 @@ blocked for a host that lacks one of the three conditions of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Step 4's refusal age | Step 4 | 479 | the read of the detector window a host agent is built with, and of the longest local record read of a standby |
-| Steps 7, 9 and 10's conditions | Step 7 | 696 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 893 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 947 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 954 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1009 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 706 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 715 | the read of the send the bound counts from |
+| Step 4's refusal age | Step 4 | 477 | the read of the detector window a host agent is built with, and of the longest local record read of a standby |
+| Steps 7, 9 and 10's conditions | Step 7 | 694 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 891 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 945 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 952 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1007 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 704 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 713 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1059 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1057 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Required access | 12 | the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1224 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
-| Step 11's format sets | Step 11 | 1238 | the read of the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1239 | the read of a release's listed sets |
+| Step 11's format sets | Step 11 | 1224 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler service's running build and the executables its deployment can start, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 1062 | the read of which build each zone's reconciler service runs |
-| Step 11's reconciler builds | Step 11 | 1128 | the read of which build the reconciler service runs and of the executables its deployment can start |
-| Step 11's gate and controller evidence | Step 11 | 1287 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1314 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1341 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1349 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1351 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1358 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1300 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1151 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1362 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1475 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1679 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1060 | the read of which build each zone's reconciler service runs |
+| Step 11's reconciler builds | Step 11 | 1126 | the read of which build the reconciler service runs and of the executables its deployment can start |
+| Step 11's gate and controller evidence | Step 11 | 1285 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1312 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1339 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1347 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1349 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1356 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1298 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1149 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1360 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1473 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1677 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1672 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1673 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1694 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1707 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1721 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1622 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 1670 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1671 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1692 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1705 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1719 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1620 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1733 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1750 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1808 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1818 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1731 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1748 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1806 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1816 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1221,8 +1219,13 @@ blocked for a host that lacks one of the three conditions of its Pass.
   in both directions (`rollout::compatible`). An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a build's declared set: `kestrike-inspect format-set`, run from that build with no further argument. It prints the line `format-set=1`, the line `executable-sha256=` with the SHA-256 of the `kestrike-inspect` file it runs from, and one line for each family with the read range and the write range its build declares, each bound in decimal, so the recovery block versions `0x8004` and `0x8005` print as 32772 and 32773; it exits 0 where it printed the set whole and 2 otherwise. That digest names the `kestrike-inspect` file and no other executable of the build. A build earlier than the word answers it with `unknown argument format-set` at exit 2: the word reads no such build's set, and no other build's `kestrike-inspect` prints it. `kestrike-inspect format-compare --present FILE --target FILE` reads two printed sets, each row by its family's name, and answers as `rollout::compatible` does with the first as the present build and the second as the target: exit 0 with the one line `compatible`; exit 1 with the one line `incompatible refusal=` that names `PresentReads` or `TargetReads` and the first family that fails; exit 2 and no verdict for a file it refuses, one of another form and one that does not name each family of its own build once among them. Every other output is no verdict, the version answer that `--version` or `-V` among the arguments takes among them. The line of exit 1 names one family and one direction: a pair that fails can fail in further families and in the other direction, which the word does not print. The read of a
-  release's listed sets, the read of the declared set of a build earlier than the word, and the read that binds the digest an entry names to the build whose `kestrike-inspect` printed a set: `TBD - BLOCKS EXECUTION` (no production command prints a
-  release's listed sets, and this repository holds no record that binds the two digests). No code of this repository compares a listed set with an
+  release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, an
+  owner build that is no lab build and an artifact built before the word among them, and the read that binds the
+  digest an entry names to the build whose program printed a set: `TBD - BLOCKS EXECUTION` (no command of this
+  repository reads a release descriptor, and none writes one, and this repository holds no record that binds the
+  two digests); the artifacts this Action compares under its status row and its form-0 rule are built before the
+  word.
+  No code of this repository compares a listed set with an
   artifact but `kestrike-inspect formats compare`, which holds a file of listed sets to a file of the sets that builds printed. The other programs of a build answer the word `format-set` as its `kestrike-inspect` does, each under the SHA-256 of its own file: `kestrike-bind format-set`,
   `kestrike-client format-set`, `env -i {soak_executable} format-set` and `kestrike-reconciler format-set` each print the line `format-set=1`, the line
   `executable-sha256=` with the SHA-256 of the executable they were started from and the rows of the set that build declares, as the sentence on the reconciler's word
@@ -1232,12 +1235,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   built before the program read its command line reads no argument and runs the mode its environment selects, a soak run where the
   environment names its mappings file, and one built behind that change and before the word refuses `format-set` with status 2 and prints nothing, so its declared set is read as that of a build whose program answers no such word. The
   owner's program answers the word in a lab build alone (`kestrike-owner format-set`, behind its lab line): a default
-  build of it prints its refusal alone and exits 2. The read of
-  the declared set of a build whose program answers no such word, an owner build that is no lab build and an
-  artifact built before the word among them:
-  `TBD - BLOCKS EXECUTION`; the artifacts this Action compares under its status row and its form-0 rule are built
-  before the word. The read of a release's listed sets: `TBD - BLOCKS EXECUTION` (no command of this repository
-  reads a release descriptor, and none writes one). `kestrike-inspect formats listed`, given one file of sets,
+  build of it prints its refusal alone and exits 2. `kestrike-inspect formats listed`, given one file of sets,
   the text the word `format-set` writes, prints each entry of it, and
   `kestrike-inspect formats compare`, given a listed file and then a printed file, holds each listed entry of a printed set's
   digest to that set, family by family, over each family that `Family::ALL` names and any family
