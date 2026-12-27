@@ -7,7 +7,7 @@
 //! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. A waiting operation is offered to one endpoint of its slot at a time, and to a later one only past an endpoint whose engine refused it with nothing sent or that holds its slot's fault; a waiting get or put that such a refusal meets where it waited for the engine's room is also offered, once, to an earlier endpoint that holds the slot's route, as the router's module states; an operation an engine admitted is offered to no other endpoint. Nothing sent is the transport's word: where a transport reports no datagram taken for a post it may have placed, an INVALIDATE that waited for the engine's room at one endpoint may have reached that endpoint's owner and may be sent to a later endpoint of its slot as well. An invalidate is offered only while no sent invalidate of its key and interval holds it back, so the owner, which holds one asker for a key and an interval under a session, answers each: a pending one holds the next back until the slot's route has moved from its endpoint to another endpoint of the slot, behind which the next goes to another owner's session. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
 //! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned and the epoch of the session that sent its INVALIDATE, and only an INVALIDATED that names that request field with the invalidate's own key and interval, and whose record carries that epoch, acknowledges it. The driver's module text states why an acknowledgment belongs to that session and what an epoch tells apart. The engine admits an INVALIDATED only under the session that stands at its frame and hands it on with that session's epoch, so one admitted ahead of the READY of its poll came under the invalidate's own session and acknowledges, and one admitted behind a READY that replaced that session carries the replacing session's epoch, which inside one owner boot is another, so it acknowledges nothing and is counted as a late result. The order of a turn's passes stands: the turn that takes a later session's activating READY, which by EVERY ACTIVATION IS SEEN of the driver's invariants is the turn in which the driver sees that session's activation, matches its acknowledgments, then ends `Failed` every invalidate sent before it, then makes its offers, so no invalidate is pending under a session that became active after its own.
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
-//! - SHOWN TO THE POLICY BY THE REQUEST: what the session policy learns of a request comes from that request's own admission and ending, never from a count over the client's life or over a turn. An admission keeps the turn it happened in: its time, its session generation and the driver's count of the peer's datagrams, which are the datagrams the client's polls accepted, the poll report's `accepted`. The engine request's ending is read behind the terminal as well, which the deadline may write first, until the request retires, the turn's second read behind an unsent INVALIDATE among its reads, and counts only under the generation of its admission, never at the generation's last value, where sessions no longer differ by it. That generation is read for a get or a put alone: no invalidate's terminal reads one. A put the engine ended `Unknown` is a candidate for silence only together with no datagram accepted since its admission, so an `Unknown` that the owner's own reply brought shows none, and a datagram the client dropped since the admission, whoever sent it, changes nothing: a healthy owner all of whose datagrams since the admission the client dropped reads as silent. A terminal's absent endpoint is never read as silence: under the generation of the request's admission, the engine's outcome and decider, whether the transport took the first GET frame of a get its wait or the caller's cancel ended, the engine's time of that cancel and of the first frame's take, and that count decide, and the terminal's endpoint never does. A session that a spent send sequence ended shows as the `NoSession` refusal of the next admission, or first as the ending of a get it held in flight. An invalidate that waits unoffered behind a sent one of its key and interval meets no engine call, so it shows no refusal until the turn that offers it.
+//! - SHOWN TO THE POLICY BY THE REQUEST: what the session policy learns of a request comes from that request's own admission and ending, never from a count over the client's life or over a turn. An admission keeps the turn it happened in: its time, its session generation and the driver's count of the peer's datagrams, which are the datagrams the client's polls accepted, the poll report's `accepted`. The engine request's ending is read behind the terminal as well, which the deadline may write first, until the request retires, the turn's second read behind an unsent INVALIDATE among its reads, and counts only under the generation of its admission, never at the generation's last value, where sessions no longer differ by it. That generation is read for a get or a put, for a sent invalidate where the question's schedule reads whether it waits unheard, and for one that the route's leaving its session ended, which shows a lost session: no other invalidate's terminal reads one. A put the engine ended `Unknown` is a candidate for silence only together with no datagram accepted since its admission, so an `Unknown` that the owner's own reply brought shows none, and a datagram the client dropped since the admission, whoever sent it, changes nothing: a healthy owner all of whose datagrams since the admission the client dropped reads as silent. A terminal's absent endpoint is never read as silence: under the generation of the request's admission, the engine's outcome and decider, whether the transport took the first GET frame of a get its wait or the caller's cancel ended, the engine's time of that cancel and of the first frame's take, and that count decide, and the terminal's endpoint never does. A session that a spent send sequence ended shows as the `NoSession` refusal of the next admission, or first as the ending of a get it held in flight. An invalidate that waits unoffered behind a sent one of its key and interval meets no engine call, so it shows no refusal until the turn that offers it.
 
 use crate::net::client::{AdmissionRefusals, Client, GetRefused, Invalidated, PutRefused};
 use crate::net::datagram::Datagrams;
@@ -38,7 +38,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, or in the turn whose step reads that the shard route stopped admitting its session, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
@@ -551,7 +551,10 @@ impl Operation {
     }
 
     pub(super) fn unheard(&self, turn: Turn) -> Option<u64> {
-        let held = matches!(self.engine, Engine::Get { .. } | Engine::Put { .. });
+        let held = matches!(
+            self.engine,
+            Engine::Get { .. } | Engine::Put { .. } | Engine::Invalidate { .. }
+        );
         let admission = self.admitted_under(turn.generation)?;
         (self.pending() && held && admission.accepted == turn.accepted).then_some(admission.now_us)
     }
@@ -796,7 +799,7 @@ impl Operation {
                 }
                 None
             }
-            // Only an INVALIDATED, a later session's activation, the deadline or a cancel ends a sent invalidate.
+            // Only an INVALIDATED, a later session's activation, the route's leaving its session, the deadline or a cancel ends a sent invalidate.
             Engine::Invalidate { .. } => None,
         }
     }
@@ -806,6 +809,19 @@ impl Operation {
         if self.invalidation().is_some() {
             self.end(Ending::local(Outcome::Failed), now_us);
         }
+    }
+
+    /// Ends a pending sent invalidate `Failed` at `turn`, for the driver's pass over the invalidates whose session the shard route stopped admitting, and returns what that ending shows the session policy: a lost session, where the invalidate was admitted under the turn's generation and that is not the count's last value. The ending claims nothing: the invalidate may have applied, and an INVALIDATED the engine admits for it later names no pending invalidate.
+    pub(super) fn left_by_route(&mut self, turn: Turn) -> Option<Signal> {
+        self.invalidation()?;
+        let shown = self.admitted_under(turn.generation).map(|_| Signal::Lost);
+        #[cfg(test)]
+        if planted(Plant::RouteLeftAcknowledges) {
+            self.acknowledge(turn.now_us);
+            return shown;
+        }
+        self.end(Ending::local(Outcome::Failed), turn.now_us);
+        shown
     }
 
     /// Retires the engine's request of an ended operation as soon as the engine lets it go: a GET once its CANCEL, if any, left, and an upload once `abandon` accepted an `Unknown` outcome and the device returned its source slots.

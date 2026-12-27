@@ -50,6 +50,7 @@ mod invalidates;
 mod occupied;
 mod offers;
 mod owners;
+mod purge_asks;
 mod questions;
 mod session_limits;
 mod sessions;
@@ -153,15 +154,31 @@ pub(super) enum Plant {
     /// The driver suppresses WHO HOLDS transmissions.
     NoQuestion,
     HolderHeard,
+    /// A sent invalidate ends `Failed` in each turn whose poll took a HOLDER, whatever tenure the HOLDER names.
+    AnyHolderEndsPurge,
+    /// A sent invalidate whose session the shard route stopped admitting ends `Acknowledged`.
+    RouteLeftAcknowledges,
 }
 
 thread_local! {
     static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+    /// Whether a poll of the turn under way took a HOLDER, which [`Plant::AnyHolderEndsPurge`] reads.
+    static HOLDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether `plant` stands on this thread.
 pub(super) fn planted(plant: Plant) -> bool {
     PLANT.get() == Some(plant)
+}
+
+/// Notes for this thread whether a poll of the turn under way took a HOLDER.
+pub(super) fn note_holder(taken: bool) {
+    HOLDER.set(taken);
+}
+
+/// Whether a poll of the turn under way took a HOLDER.
+pub(super) fn holder_taken() -> bool {
+    HOLDER.get()
 }
 
 /// A planted defect, taken out again when the guard drops.

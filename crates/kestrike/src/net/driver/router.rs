@@ -257,6 +257,11 @@ impl Router {
         })
     }
 
+    /// Whether the shard route left the session `seen` reads: a session is active and the route is not bound to its tenure. That is the route's half of what the session's client reads where its poll ends the session's gets and puts and its admission refuses each request with nothing sent, read here through the observer and the shared table as [`holds`](Self::holds) reads it. The driver ends the invalidates that session sent on this reading, of which the client holds no request.
+    pub(super) fn left(&self, seen: SessionObserved) -> bool {
+        (seen.active).is_some_and(|active| !self.routes.binds(active.shard, active.tenure))
+    }
+
     /// Whether the slot's route has moved from `endpoint` to another endpoint of its slot: `endpoint` does not hold it and another does. A route bound to one tenure is bound to none below it again, so until `endpoint`'s next activating READY its client refuses every request of the slot with nothing sent, and the route admits no reply to what its session sent before.
     pub(super) fn moved_from<'m, D: Datagrams<'m>>(
         &self,
