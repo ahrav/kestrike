@@ -10,10 +10,14 @@
 //! fresh `proc` below it, changes root into it and judges over its own
 //! mount table, through [`Host::system`] or a host whose `proc` base a
 //! layout spells. The kernel's answer for each refused spelling is held
-//! beside the rule's: a plain read by that spelling gives the text of a
-//! file mounted over the boot ID, where the boot ID by its own path reads
-//! as the kernel's. Each refusal is held to its reason by the error's
-//! text.
+//! beside the rule's. Three layouts mount a file over a boot ID: there a
+//! plain read by the refused spelling gives that file's text, where the
+//! boot ID by its own path reads as the kernel's. The layout of the
+//! covered working directory mounts no such file: a plain read by its
+//! refused spelling gives the boot ID itself, and the texts of two links
+//! show that the directory the thread holds and the directory at its
+//! printed name lead to `proc` by different routes. Each refusal is held
+//! to its reason by the error's text.
 
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -35,7 +39,8 @@ const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 /// The boot ID's path under the copy's `proc`, and that path below a base.
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const BELOW: &str = "sys/kernel/random/boot_id";
-/// The text of the file `/cover`, which each layout mounts over a boot ID.
+/// The text of a file that a layout mounts over a boot ID. The layout of
+/// the covered working directory mounts none.
 const COVER: &str = "the text of a file mounted over the boot ID";
 
 /// Exit codes of the copies, beside [`NO_MOUNT`] and [`MOUNT_FAILED`].
@@ -132,8 +137,8 @@ fn settled(outcome: i32, layout: &str) {
         NO_LAYOUT => panic!("premise: a step of {layout} other than a mount failed"),
         NO_COVER => panic!(
             "premise: under {layout}, a plain read by the refused spelling gives the text of the \
-             file mounted over the boot ID, a descriptor's link prints the path it was opened \
-             by, and the boot ID by its own path reads as the kernel's"
+             file mounted over the boot ID; where the layout reads them, the boot ID by its own \
+             path reads as the kernel's and a descriptor's link prints the path it was opened by"
         ),
         OWN_PATH_UNREAD => {
             panic!("under {layout}, the boot ID by its own path did not read as the kernel's")
