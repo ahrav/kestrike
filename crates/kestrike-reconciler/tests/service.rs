@@ -1386,6 +1386,74 @@ mod check {
         assert!(!scratch.path().join("state").exists());
     }
 
+    const EXAMPLE_PATHS: [(&str, &str); 3] = [
+        ("\"/var/lib/kestrike-reconciler\"", "\"@DIR@/state\""),
+        (
+            "\"/etc/kestrike-reconciler/directory/directory.json\"",
+            "\"@DIR@/directory.json\"",
+        ),
+        (
+            "\"/etc/kestrike-reconciler/status.key\"",
+            "\"@DIR@/status.key\"",
+        ),
+    ];
+
+    /// Returns, in the guide's order, the lines between each line `` ```json `` and the next line `` ``` ``, or
+    /// the end of `guide` where no such line follows.
+    fn json_blocks(guide: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let mut lines = guide.lines();
+        while let Some(line) = lines.next() {
+            if line == "```json" {
+                let body: Vec<&str> = lines.by_ref().take_while(|line| *line != "```").collect();
+                blocks.push(body.join("\n"));
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn the_guide_s_example_files_pass_check_as_a_first_file_and_init_loads_them() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = fs::read_to_string(root.join("docs/agents/reconciler.md")).unwrap();
+        let blocks = json_blocks(&guide);
+        let [config, directory] = blocks.as_slice() else {
+            panic!(
+                "the guide holds {} `json` blocks, and its examples are two: the configuration file and the \
+                 directory file",
+                blocks.len()
+            );
+        };
+        let mut config = config.clone();
+        for (named, placed) in EXAMPLE_PATHS {
+            assert_eq!(config.matches(named).count(), 1, "{named}");
+            config = config.replace(named, placed);
+        }
+        let scratch = Scratch::new("guide-examples");
+        let config = scratch.write("config.json", &config);
+        let candidate = scratch.write("directory.json.new", directory);
+        let configured = scratch.path().join("directory.json");
+
+        let checked = check(&config, &candidate, None);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+        let first = format!(
+            "kestrike-reconciler: candidate {}: no directory file stands at {}, so the candidate is compared \
+             with no earlier directory and passes the directory file's checks: ",
+            candidate.display(),
+            configured.display()
+        );
+        let printed = String::from_utf8_lossy(&checked.stdout).into_owned();
+        assert!(printed.starts_with(&first), "{printed}");
+
+        scratch.write("directory.json", directory);
+        scratch.write("status.key", fixture::STATUS_KEY);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        assert!(init.stderr.is_empty(), "{}", stderr(&init));
+        assert!(scratch.path().join("state/watermark").is_file());
+    }
+
     #[test]
     fn check_counts_the_disks_of_format_3_and_exits_2_for_a_list_under_format_2() {
         let scratch = Scratch::new("check-disks");
