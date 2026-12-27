@@ -1491,8 +1491,8 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<Mappings, BindError> {
         let unread = |error| BindError::Mappings(MappingsError::Io(error));
         let owner = lock.directory().metadata().map_err(unread)?.uid();
-        let trusted = Trusted::read(owner).map_err(unread)?;
         let record = checkpoint::step("readRecord", "", || {
+            let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
             lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
         })
         .map_err(BindError::Mappings)?;
