@@ -1143,6 +1143,14 @@ const ALARMED: (State, Option<Reason>) = (State::Halted, Some(Reason::StoreRegre
 type Change = fn(&mut World);
 
 fn ended_handoff(window_us: u64, latched: bool) -> (Gate, World, Action) {
+    ended_handoff_behind(window_us, latched, None)
+}
+
+fn ended_handoff_behind(
+    window_us: u64,
+    latched: bool,
+    ahead: Option<Change>,
+) -> (Gate, World, Action) {
     let bounds = || Bounds::new(1, 1, window_us, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut world = World::new();
     let mut earlier = Gate::new(bounds());
@@ -1163,6 +1171,12 @@ fn ended_handoff(window_us: u64, latched: bool) -> (Gate, World, Action) {
         world.later(1);
         tick(&mut earlier, &mut world, Vec::new());
         assert_eq!(earlier.unreleased().count(), 1, "no standby is enrolled");
+    }
+    if let Some(ahead) = ahead {
+        ahead(&mut world);
+        world.later(1);
+        tick(&mut earlier, &mut world, Vec::new());
+        assert_eq!(earlier.unreleased().count(), 1);
     }
     assert_eq!(kept_shards(&earlier), [1]);
     let mut reopened = Gate::succeeding(bounds(), &earlier);
@@ -1271,34 +1285,43 @@ fn an_ended_handoff_is_read_on_its_first_fitting_tick_alone() {
 #[test]
 fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeover_behind_the_resume()
  {
-    let rows: [(&str, bool, Change); 7] = [
-        ("host 1 reports no exit", false, |world| {
+    let rows: [(&str, bool, Option<Change>, Change); 8] = [
+        ("host 1 reports no exit", false, None, |world| {
             world.departed.clear()
         }),
-        ("host 3 recovered by a restart", false, |world| {
+        ("host 3 recovered by a restart", false, None, |world| {
             world.entry(1).recovery.kind = Some(RecoveryKind::Restart)
         }),
-        ("host 3 reports load damage", false, |world| {
+        ("host 3 reports load damage", false, None, |world| {
             world.entry(1).retention = damaged()
         }),
-        ("host 4 took the shard over", true, |world| {
+        ("host 4 took the shard over", true, None, |world| {
             take_over(world, 1, 4)
         }),
         (
             "the record reads one attempt below host 3's bump",
             true,
+            None,
             |world| world.records.get_mut(&shard(1)).unwrap().attempts -= 1,
         ),
-        ("host 1 reports a resume in place", true, |world| {
+        ("host 1 reports a resume in place", true, None, |world| {
             world.departed.last_mut().unwrap().1.exit = exit(operation(7), resumed())
         }),
-        ("host 1 reports the transfer refused", true, |world| {
+        (
+            "host 1 reported a resume in place ahead of the rebuild, and reports its exit again",
+            true,
+            Some(|world| world.departed.last_mut().unwrap().1.exit = exit(operation(7), resumed())),
+            |world| {
+                world.departed.last_mut().unwrap().1.exit = exit(operation(7), ExitStatus::Exited)
+            },
+        ),
+        ("host 1 reports the transfer refused", true, None, |world| {
             let refused = ExitStatus::Restarting(Restart::TransferRefused);
             world.departed.last_mut().unwrap().1.exit = exit(operation(7), refused)
         }),
     ];
-    for (name, latched, short) in rows {
-        let (mut gate, mut world, action) = ended_handoff(10, latched);
+    for (name, latched, ahead, short) in rows {
+        let (mut gate, mut world, action) = ended_handoff_behind(10, latched, ahead);
         if !latched {
             world.complete(&action);
         }
@@ -1310,6 +1333,10 @@ fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeov
             (ALARMED, vec![1]),
             "{name}"
         );
+        let ended: Vec<ExitOperation> = (gate.handover().abandoned().iter())
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(ended, [action.id], "{name}: the row stays abandoned");
         world.later(1);
         let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
         assert_eq!(

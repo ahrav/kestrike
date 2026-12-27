@@ -375,23 +375,52 @@ fn a_former_owner_that_never_ends_its_planned_exit_holds_no_host_under_a_presume
 fn a_presumed_gate_counts_an_unverified_transfer_of_the_record_it_took_as_sent() {
     let halted = (State::Halted, Some(Reason::Halted));
     let takeover = (State::Halted, Some(Reason::Takeover));
+    let alarmed = (State::Halted, Some(Reason::StoreRegression));
     let rows = [
-        ("the transfer ran as admitted", true, false, halted, None),
+        (
+            "the transfer ran as admitted",
+            (true, false),
+            false,
+            halted,
+            None,
+        ),
         (
             "host 3 serves at the attempt the transfer wrote",
-            true,
+            (true, false),
             true,
             halted,
             Some(Reason::Takeover),
         ),
-        ("an open that read the gate", false, false, takeover, None),
+        (
+            "an open that read the gate",
+            (false, false),
+            false,
+            takeover,
+            None,
+        ),
+        (
+            "the record holds the halt of a store alarm, and the transfer ran as admitted",
+            (true, true),
+            false,
+            alarmed,
+            None,
+        ),
     ];
-    for (name, presumed, served, under, behind) in rows {
+    let cases = (rows.into_iter()).flat_map(|row| [false, true].map(|handed_on| (row, handed_on)));
+    for ((name, (presumed, alarm), served, under, behind), handed_on) in cases {
+        let name = format!("{name}, handed on {handed_on}");
         let mut world = World::new();
         let mut earlier = gate();
         let command = handoff(&world, 1, 7);
         let admitted = earlier.tick(&world.observation(), vec![command]);
         let action = admitted.admitted[0];
+        if alarm {
+            world.later(1);
+            world.inputs.store_alarm = true;
+            let latched = earlier.tick(&world.observation(), Vec::new());
+            assert_eq!((latched.state, latched.reason), alarmed, "{name}");
+            world.inputs.store_alarm = false;
+        }
         let mut gate = Gate::new(bounds());
         if presumed {
             gate.presume();
@@ -399,6 +428,12 @@ fn a_presumed_gate_counts_an_unverified_transfer_of_the_record_it_took_as_sent()
         let record = earlier.handover();
         let rebuilt = gate.rebuild(earlier.logged(), [], record, world.now_us);
         assert_eq!(rebuilt, Ok(()), "{name}");
+        if handed_on {
+            let mut reader = Gate::new(bounds());
+            let read = reader.rebuild(gate.logged(), [], gate.handover(), world.now_us);
+            assert_eq!(read, Ok(()), "{name}");
+            gate = reader;
+        }
         match served {
             false => world.complete(&action),
             true => {
