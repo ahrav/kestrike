@@ -513,6 +513,40 @@ fn a_stray_own_ledger_on_the_former_s_cell_exits_1_with_the_ledger_s_reason() {
 }
 
 #[test]
+fn a_mark_that_the_former_s_own_ledger_lacks_exits_2_whenever_its_acknowledgment_is_dated() {
+    let lines = |cell: &Cell| {
+        let (own, _) = Book::open(cell.dir(), &cell.exercise.header())
+            .unwrap()
+            .unwrap();
+        own.lines.len() as u64
+    };
+    let (cell, mut mem) = former_s_cell(&ANSWERED);
+    mem.held.clear();
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!(
+        (exit, result.map(|(ok, _)| ok)),
+        (0, Some(true)),
+        "the fixture's record marks the own ledger's last line and passes"
+    );
+    drop(cell);
+    for (at, what) in [
+        ("2026-12-24T09:59:30Z", "ahead of the listings"),
+        ("2026-12-24T10:10:01Z", "behind the second listing"),
+    ] {
+        let (mut cell, mut mem) = former_s_cell(&ANSWERED);
+        mem.held.clear();
+        let mut record = read(&cell.exercise).unwrap().unwrap();
+        let last = record.last_acknowledged.as_mut().unwrap();
+        (last.seq, last.at) = (lines(&cell), at.to_owned());
+        given(&mut cell, &record);
+        let before = (mem.asked, cell.connects.get());
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str()), (2, ""), "an acknowledgment {what}");
+        assert_eq!((mem.asked, cell.connects.get()), before, "no connect");
+    }
+}
+
+#[test]
 fn a_peer_ledger_that_gains_a_row_behind_the_check_s_read_of_it_is_held_to_the_bytes_that_read_took()
  {
     let (mut cell, _) = taken_over(Opened::Warm, true);

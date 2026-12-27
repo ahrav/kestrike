@@ -597,6 +597,7 @@ impl Record {
                 session,
             },
             last_seq: self.timely(),
+            marked: self.last_acknowledged.as_ref().map(|last| last.seq),
             replies: &self.replies,
             store,
             silent: self.silent.is_some(),
