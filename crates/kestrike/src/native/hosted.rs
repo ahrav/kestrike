@@ -2101,7 +2101,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     }
     told("host").then(|| {
         format!(
-            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings {file:?} were held against no identity: "
         )
     })
 }
