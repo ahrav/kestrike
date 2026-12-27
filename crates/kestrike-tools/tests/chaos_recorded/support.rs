@@ -168,32 +168,32 @@ pub const DOCUMENTS: [(&str, &str, usize); 17] = [
     (
         "judge_core_invariant_recorded.json",
         include_str!("judge_core_invariant_recorded.json"),
-        585,
+        584,
     ),
     (
         "judge_core_validity_recorded.json",
         include_str!("judge_core_validity_recorded.json"),
-        535,
+        534,
     ),
     (
         "judge_ordering_figure_recorded.json",
         include_str!("judge_ordering_figure_recorded.json"),
-        559,
+        558,
     ),
     (
         "judge_ordering_validity_recorded.json",
         include_str!("judge_ordering_validity_recorded.json"),
-        505,
+        504,
     ),
     (
         "judge_reach_reach_recorded.json",
         include_str!("judge_reach_reach_recorded.json"),
-        618,
+        617,
     ),
     (
         "judge_reach_validity_recorded.json",
         include_str!("judge_reach_validity_recorded.json"),
-        522,
+        521,
     ),
     (
         "judges_command_recorded.json",
