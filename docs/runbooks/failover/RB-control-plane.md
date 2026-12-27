@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -72,7 +72,8 @@
 - A running service names on standard error, one line a source and tick, the first store read or zone listing
   that failed in the tick: `tick <n>: store: GetItem of <key> returned <fault>`, `tick <n>: instances: <failure>`
   or `tick <n>: volumes: <failure>` ([the reconciler guide](../../agents/reconciler.md#failed-reads)). No decision
-  of the loop reads the cause.
+  of the loop reads the cause but the second send of a lost read
+  ([Store reads](../../agents/reconciler.md#store-reads)).
 - Inside the last ten minutes of its credentials each of the service's three clients asks the metadata
   service for new ones at most once in 5 s of the host's wall clock while it holds unexpired ones. A call
   whose refresh finds that service silent waits up to 500 ms for it and then signs with the credentials it

@@ -3902,6 +3902,7 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
         report.lines().join("\n")
     );
     assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
     let named = (report.recon.designations.iter())
         .find(|designation| designation.shard == first)
         .expect("the shard's successor");
