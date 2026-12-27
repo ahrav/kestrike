@@ -683,6 +683,212 @@ fn a_paused_reservation_under_an_impaired_volume_leaves_its_enrollment_unit_to_a
     assert_eq!(slot.map(|slot| slot.host), Some(successor));
 }
 
+/// LISTED-STANDBY beside a doubt: a reservation that the attach bound of an unlisted standby gave goes on. The
+/// zone admits one enrollment at a time. Shard 1's standby is on a silent host beside a healthy instance, a
+/// second host is silent too, so the source stays in doubt, and the volume's listing omits the standby's
+/// instance: the slot's clock fails the standby and the plan reserves another host. The process of shard 2's
+/// standby stops then, and the reserved host's first four attach requests are answered unknown and do not
+/// land. Each request goes out again inside the doubt, the reserved host is designated inside it, and shard 2
+/// asks for the one unit and takes no reservation until then. A pause that stands the request's clock sends no second request for as long as the
+/// doubt lasts, and one that takes the slot's unit starts shard 2's enrollment beside the one under way.
+#[test]
+fn a_reservation_at_the_attach_bound_of_an_unlisted_standby_keeps_its_requests_and_its_unit_in_a_doubt()
+ {
+    use super::super::directory::instance;
+    use super::super::world::AttachFault;
+    use crate::failover::zone_loop::status::Limit;
+    let mut config = config_of(2);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(12, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    for _ in 0..3 {
+        tick(&mut cell);
+    }
+    let (first, second) = (cell.shard(1), cell.shard(2));
+    let (quiet, other) = (first.standby.unwrap(), second.standby.unwrap());
+    let named = [first.owner, quiet, second.owner, other];
+    assert!(quiet != second.owner && quiet != other, "{named:?}");
+    let bystander = (1..=12).map(host).find(|host| !named.contains(host));
+    let bystander = bystander.unwrap();
+    cell.silent.extend([quiet.get(), bystander.get()]);
+    let mut unknown = false;
+    for _ in 0..6 {
+        let (survey, ..) = tick(&mut cell);
+        unknown = verdict_of(&survey, quiet) == HostEvidence::Unknown;
+    }
+    assert!(unknown, "the silent host reads unknown");
+    (cell.fixture.world).detach(first.active, instance(quiet.get()));
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let ticks = (stuck_us / (10 * SECOND)) as usize + 20;
+    let reserved = reserved(&mut cell, ticks);
+    let (_, successor) = reserved.expect("a reservation at the attach bound");
+    assert!(![first.owner, quiet, bystander].contains(&successor));
+    cell.fixture.stopped.insert((other.get(), 2));
+    let unknown = AttachFault::Unknown { attached: false };
+    cell.fixture.world.faults.attach.extend([unknown; 4]);
+    let to = (first.active, instance(successor.get()));
+    let sent = |cell: &Cell| {
+        cell.attach_calls()
+            .iter()
+            .filter(|call| **call == to)
+            .count()
+    };
+    let (mut limited, mut designated) = (Vec::new(), false);
+    for at in 0..24 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(slot, Some(successor), "tick {at}");
+        assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "tick {at}");
+        designated = named == Some(successor);
+        if designated {
+            break;
+        }
+        let reserves =
+            |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(2));
+        let starts = survey.plan().steps.iter().any(reserves);
+        assert!(!starts, "tick {at}: shard 2 starts beside the enrollment");
+        limited.push(survey.plan().shards[1].limit);
+    }
+    assert!(sent(&cell) >= 5, "the attach requests inside the doubt");
+    assert!(
+        designated,
+        "the reserved host is designated inside the doubt"
+    );
+    let waited = limited.contains(&Some(Limit::EnrollInflightMax));
+    assert!(
+        waited,
+        "shard 2 waits for the enrollment's unit: {limited:?}"
+    );
+}
+
+/// A paused reservation holds no unit on a survey that reads its record, whatever the survey reads of the two
+/// hosts. The reservation stands behind a proven silence, the volume reads impaired, and from then on no
+/// instance listing is read, so each survey reads the owner and the standby's host unknown and keeps the run.
+/// The row reads `VolumeImpaired` with no unit on each of those surveys. A unit that asks the two hosts'
+/// verdicts again, in place of the survey's one decision, reads the slot as held while its clocks stand.
+#[test]
+fn a_paused_reservation_under_an_impaired_volume_holds_no_unit_while_no_instance_listing_is_read() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let (mut cell, quiet, _) = quieted(12);
+    let active = cell.shard(1).active;
+    let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+    let impaired =
+        super::super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(active, impaired);
+    cell.fixture.world.faults.instances = true;
+    for at in 0..6 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!((named, slot), (Some(quiet), Some(successor)), "tick {at}");
+        let row = &survey.plan().shards[0];
+        let read = (row.state, row.unit);
+        assert_eq!(
+            read,
+            (ShardState::VolumeImpaired, Unit::Absent),
+            "tick {at}"
+        );
+    }
+}
+
+/// A reserved host that the directory lists retired is judged inside a doubt, its attach's end too. The
+/// reserved host's recorded attach binds no instance, so the attach step refuses it and the plan ends it by
+/// its sighting alone. One bystander's read goes unanswered from then on. Where the directory lists the
+/// reserved host retired, the plan ends its attach inside the doubt; where the host stays active, no survey
+/// of the doubt ends it. A pause that stands the sighting of a retired host's attach leaves that attach live
+/// for as long as the doubt lasts.
+#[test]
+fn a_retired_slot_host_s_attach_is_ended_inside_a_doubt_and_an_active_one_s_is_kept() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    for retired in [true, false] {
+        let (mut cell, quiet, _) = quieted(12);
+        let record = cell.shard(1);
+        let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+        let (survey, ..) = tick(&mut cell);
+        assert_eq!(kinds(&survey), [("record", successor)]);
+        super::super::reclaim::rebind(&cell, successor, None);
+        let apart = |other: &Host| ![record.owner, quiet, successor].contains(other);
+        let bystander = (1..=12).map(host).find(apart).unwrap();
+        cell.fixture.world.faults.reports.insert(bystander);
+        if retired {
+            cell.list(successor, DirectoryState::Retired);
+        }
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        let mut ended = false;
+        for at in 0..stuck_us / (10 * SECOND) + 10 {
+            let (survey, ..) = tick(&mut cell);
+            assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "tick {at}");
+            ended = kinds(&survey).contains(&("end", successor));
+            if ended {
+                break;
+            }
+        }
+        assert_eq!(ended, retired, "retired {retired}");
+        let live = cell.volume(1).live(successor).is_some();
+        assert_eq!(live, !retired, "retired {retired}");
+    }
+}
+
+/// The third end of an owner's loss behind the reservation. No survey moves a role while the silent standby
+/// reads unknown. Once that standby's instance ends and its host reads lost, the shard has a fresh need: the
+/// plan designates the reserved host on its slot, and that host takes the shard over. A plan that kept the
+/// reserved host waiting for a live owner behind both losses would leave the shard with no owner.
+#[test]
+fn a_silent_standby_that_reads_lost_behind_the_lost_owner_leaves_the_shard_to_the_reserved_host() {
+    let (mut cell, quiet, _) = quieted(12);
+    let owner = cell.shard(1).owner;
+    let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+    cell.lose(owner.get());
+    for at in 0..10 {
+        let (_, named, slot) = tick(&mut cell);
+        assert_eq!((named, slot), (Some(quiet), Some(successor)), "tick {at}");
+    }
+    cell.lose(quiet.get());
+    cell.run_until(60, |cell| cell.shard(1).standby == Some(successor));
+    assert_eq!(take_over(&cell, 1), successor);
+    assert_eq!(cell.shard(1).owner, successor);
+}
+
+/// What a retired host's read still counts for. Beside one silent host, a retired host that publishes nothing
+/// leaves the source whole. One unanswered read of that host puts the source in doubt, and so does its first
+/// reply of bytes older than the report the loop holds of it, which the loop counts as a read that told it
+/// nothing; the same bytes on the next survey leave the source whole. A reading that left every read of a
+/// retired host out would read the source whole under an outage that reaches that host's key alone.
+#[test]
+fn an_unanswered_read_of_a_retired_host_and_its_first_reply_of_older_bytes_put_the_source_in_doubt()
+{
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let (mut cell, quiet, _) = quieted(12);
+    let record = cell.shard(1);
+    let apart = |other: &Host| *other != record.owner && *other != quiet;
+    let retired = (1..=12).map(host).find(apart).unwrap();
+    let older = cell.fixture.world.reports.get(&retired).cloned();
+    let older = older.expect("a report of the host");
+    let mut read = Reports::Whole;
+    for _ in 0..5 {
+        let (survey, ..) = tick(&mut cell);
+        read = reports_of(&cell, &survey);
+    }
+    assert_eq!(read, Reports::Beside(quiet));
+    cell.list(retired, DirectoryState::Retired);
+    cell.silent.push(retired.get());
+    let (survey, ..) = tick(&mut cell);
+    let silent = reports_of(&cell, &survey);
+    assert_eq!(silent, Reports::Beside(quiet), "a retired host is silent");
+    cell.fixture.world.faults.reports.insert(retired);
+    let (survey, ..) = tick(&mut cell);
+    let unanswered = reports_of(&cell, &survey);
+    assert_eq!(unanswered, Reports::Doubted, "an unanswered read");
+    cell.fixture.world.faults.reports.clear();
+    let (survey, ..) = tick(&mut cell);
+    assert_eq!(reports_of(&cell, &survey), Reports::Beside(quiet));
+    cell.fixture.world.reports.insert(retired, older);
+    let (survey, ..) = tick(&mut cell);
+    let first = reports_of(&cell, &survey);
+    assert_eq!(first, Reports::Doubted, "the first reply of older bytes");
+    let (survey, ..) = tick(&mut cell);
+    let again = reports_of(&cell, &survey);
+    assert_eq!(again, Reports::Beside(quiet), "the same bytes again");
+}
+
 #[test]
 fn a_retired_host_s_unheard_missing_or_refused_report_leaves_the_source_whole() {
     use crate::failover::zone_loop::directory::DirectoryState;

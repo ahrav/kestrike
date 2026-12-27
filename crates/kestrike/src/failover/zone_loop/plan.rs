@@ -1107,7 +1107,7 @@ fn end_deferred(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
 }
 
 /// Whether the directory lists `host` draining or retired.
-fn retiring(view: &ZoneView, host: Host) -> bool {
+pub(super) fn retiring(view: &ZoneView, host: Host) -> bool {
     let entry = view.directory.host(host);
     entry.is_some_and(|entry| entry.state != DirectoryState::Active)
 }
@@ -1769,8 +1769,7 @@ impl<'a> Zone<'a> {
     }
 
     fn paused(&self, records: &ShardRecords) -> bool {
-        let slot = self.census.slot(records.record.shard);
-        self.displaced(records).is_none() && displaced(self.view, records, slot, true).is_some()
+        self.slots.paused(records.record.shard)
     }
 
     /// For the shard's census entry, [`displaced`] identifies the SLOT-HOST.
