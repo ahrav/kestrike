@@ -44,12 +44,15 @@ use crate::failover::route::HighWater;
 mod ended;
 mod full_volume;
 mod invalidates;
+mod linked_owners;
 mod occupied;
 mod offers;
 mod owners;
 mod session_limits;
 mod sessions;
 mod waits;
+
+pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {

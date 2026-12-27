@@ -47,6 +47,7 @@ use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolS
 
 mod further_counts;
 mod port_counts;
+mod slot_of_two;
 
 const KEY: [u8; 32] = [9; 32];
 
