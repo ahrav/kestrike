@@ -59,14 +59,21 @@
 //! rate and the time its rest takes at that rate. A pass shorter than the
 //! period writes no such line, and no such line stands on standard output:
 //! the report of an image is the same however long its reads take. The
-//! digest takes a reading ahead of each read of its megabyte and the scan
-//! where its reads have advanced a stride, so a pass whose last line is
-//! older than the period has read less than that since: its read has not
-//! returned, or a write of its report has not. The scan writes the lines
-//! it holds ahead of each progress line, so a record's line stands in the
-//! report once a progress line names an offset past it, and where the two
-//! streams are one file no progress line parts a line of the report. A
-//! line that standard error refuses changes nothing of the scan.
+//! digest takes a reading ahead of each read of its megabyte, and the scan
+//! where a read stands a stride or more past the read of its last reading,
+//! and each pass counts from its own start. So a pass that takes no
+//! reading writes no line: where a pass's last line is older than the
+//! period, no read of it has begun that far on since the line fell due, as
+//! where a read does not return or a write of the report does not. The
+//! scan's first line can stand two periods behind the digest's last. The
+//! scan writes the lines it holds ahead of each progress line, so a
+//! record's line stands in the report once a progress line names an
+//! offset past it, and where the two streams are one open file, as under
+//! `2>&1`, no progress line parts a line of the report. A line that
+//! standard error refuses changes nothing of the scan, and a standard
+//! error that neither takes nor refuses it, as a pipe nobody reads, holds
+//! the scan at that line as such a standard output holds it at a line of
+//! the report.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -2925,7 +2932,7 @@ mod scan_tests {
     /// or more apart: at the first read at each of the three strides, and at the root slots' read at offset 0
     /// behind them. Each reading writes a line that names its seconds, which are the count of the reads
     /// ahead of it, and the last names the third stride, the farthest reading: a scan that handed its
-    /// progress no reading, each read, or the readings of the held lines' writes alone gives other lines.
+    /// progress no reading, or each read, gives other lines.
     /// With the clock still the scan writes no line, and its report is the same.
     #[test]
     fn a_scan_hands_each_reading_of_its_clock_to_its_progress() {

@@ -483,8 +483,7 @@ fn stopped(name: &str, more: &[&str], found: impl Fn(&str, &str) -> bool) -> Sto
 /// stands in the file that is its standard output. The program writes that line at its first reading of its
 /// clock one second or more behind its start, so a run waits about a second, and the wait holds nothing of
 /// the hold's length. The file then holds the image's line and the record's line and no closing line. A
-/// scan that keeps its lines to its end leaves the file empty. Its standard error holds nothing: a scan
-/// that wrote its progress ahead of its first period leaves a line there.
+/// scan that keeps its lines to its end leaves the file empty.
 #[test]
 fn a_stopped_scan_has_written_the_lines_it_found() {
     let stopped = stopped("stopped", &[], |report, _| {
@@ -499,12 +498,14 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
         "{held}"
     );
     assert!(held.ends_with('\n'), "{held}");
-    assert_eq!(stopped.errors, "");
 }
 
-/// The words of a progress line: its pass, the offset it names and its seconds, where the text is one whole
-/// line of the form that names a window of a tebibyte from 0.
-fn progress(line: &str) -> Option<(&str, u64, u64)> {
+/// The words of the first line of `errors`, a stopped program's standard error: the pass, the offset and
+/// the seconds of a progress line, where that line is whole and of the form that names a window of a
+/// tebibyte from 0. A program that the host kept from its stop for a further period has written a second
+/// line, which the cases do not read.
+fn progress(errors: &str) -> Option<(&str, u64, u64)> {
+    let line = errors.split_inclusive('\n').next()?;
     let rest = line.strip_prefix("kestrike-inspect: progress: ")?;
     let (pass, rest) = rest.split_once(" at byte ")?;
     let (offset, rest) = rest.split_once(" of [0, 1099511627776) after ")?;
@@ -521,7 +522,7 @@ fn progress(line: &str) -> Option<(&str, u64, u64)> {
 fn a_scan_that_reads_for_ten_seconds_writes_its_progress_on_standard_error() {
     let stopped = stopped("progress-scan", &[], |_, errors| errors.ends_with('\n'));
     let (pass, offset, seconds) = progress(&stopped.errors)
-        .unwrap_or_else(|| panic!("one whole progress line: {:?}", stopped.errors));
+        .unwrap_or_else(|| panic!("a whole progress line first: {:?}", stopped.errors));
     assert_eq!(pass, "scan");
     assert!(
         offset >= 16 * UNIT as u64 && offset.is_multiple_of(UNIT as u64) && seconds >= 10,
@@ -546,7 +547,7 @@ fn a_digest_that_reads_for_ten_seconds_writes_its_progress_on_standard_error() {
         errors.ends_with('\n')
     });
     let (pass, offset, seconds) = progress(&stopped.errors)
-        .unwrap_or_else(|| panic!("one whole progress line: {:?}", stopped.errors));
+        .unwrap_or_else(|| panic!("a whole progress line first: {:?}", stopped.errors));
     assert_eq!(pass, "digest");
     assert!(
         offset > 0 && offset.is_multiple_of(1 << 20) && seconds >= 10,

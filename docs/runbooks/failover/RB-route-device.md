@@ -202,8 +202,9 @@ shard, and every shard of the host moves once its heartbeats stop.
   `kestrike-inspect: progress: <digest|scan> at byte <offset> of [<start>, <end>) after <seconds> s`: the
   offset and the seconds of one line give the pass's rate, and the bytes left at that rate the time left.
   The lines are no part of a report and differ between two scans of one image. A running scan whose
-  standard error gains no line for longer has read less than 65,536 bytes of the image since its last
-  line, or less than 1,048,576 of a digest's: a read of it has not returned.
+  standard error gains no line for thirty seconds has, for ten of them or more, begun no read 65,536
+  bytes past the read at which it last read its clock, or 1,048,576 bytes in a digest: a read of it has
+  not returned, or its reads are that slow.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
   cannot tell from a damaged record in service. A verdict `failed header version expected <n> found <m>` is of
