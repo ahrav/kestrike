@@ -33,7 +33,7 @@
     "id": "replacement-issued",
     "earlier_ticks": null,
     "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Issued\")` for a receipt that no hold keeps, and naming every counted shard takes each listed shard's receipt and shard record from the store",
-    "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
+    "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick and `.status_schema`, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
   },
   {
     "id": "replacement-exhausted",
@@ -105,7 +105,7 @@
     "id": "store-unread",
     "earlier_ticks": "status line: `blockers=StoreUnavailable:<n>`",
     "names": "`.shards[] | select(.blocker == \"StoreUnavailable\") | {shard, source, error, ticks}`",
-    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads"
+    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold"
   },
   {
     "id": "sources-unread",
@@ -273,7 +273,7 @@
     "id": "moved-unserved",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.moved != null) | {shard, moved, blocker, class}`",
-    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, with each row's blocker and class, then the shard record and the owner host's entry of the shard; an observation"
+    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker"
   },
   {
     "id": "owner-lost-unfenced",

@@ -49,8 +49,8 @@
 //!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
-//!   `u64::MAX`. A planned end or the end of an incarnation that published `Serving` resets the streak to
-//!   zero.
+//!   `u64::MAX`. `Core::end` sets the streak to zero for a planned end, for the end of an incarnation that published a
+//!   status for which [`Status::served`] holds, or when `held` is true.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -82,9 +82,8 @@
 //!   as it was. The final status of a hold on a `collided` or `metadata-failed` load latches at the agent and
 //!   leaves the agent's count as it stood. The run-behind bound covers ends whose silence the agent counts. The
 //!   agent exempts a `Parked`
-//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold. The agent's count ends at
-//!   the successor's first status only among the first eight starts since the shard's last `Serving` status
-//!   (HOST-HEALTH), so the sum bounds the silence of those restarts. The sum holds for one restart: a
+//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold.
+//!   The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
@@ -466,7 +465,7 @@ enum Arm {
     Keep,
     /// A tick with no incarnation running: start the next one once it is due.
     Start,
-    /// A status while an incarnation runs: note a `Serving` status of that incarnation.
+    /// Record a status from the running incarnation when [`Status::served`] holds for that status.
     Note,
     /// An end while the state holds a child. The end that names that child takes the exit behind a forwarded
     /// stop request, and otherwise the hand-over of its final status or the backoff. A planned end uses the
@@ -555,6 +554,7 @@ pub struct Core {
     carry: Carry,
 }
 
+/// `Core` sets `Start::unsettled` to `true` for `Takeover` and `Unknown`, and to `false` for `Settled`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carry {
     Settled,
@@ -594,7 +594,6 @@ impl Core {
         self.last
     }
 
-    /// The count of ends since the last planned end or end of an incarnation that published `Serving`.
     pub const fn streak(&self) -> u32 {
         self.streak
     }
@@ -695,10 +694,8 @@ impl Core {
     }
 
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
-    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
-    /// the exit label, resets the streak on a planned end or the end of an incarnation that published
-    /// `Serving` and counts each other end,
-    /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
+    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records the
+    /// exit label and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
     /// (STALE-DROPPED).
@@ -722,8 +719,12 @@ impl Core {
                 return None;
             }
         };
-        self.streak = if served || planned {
+        let held = now_us.saturating_sub(started_us) > RESTART_GRACE_US;
+        let moved = label == Some(Ended::RoleChanged) && self.ended != Some(Ended::RoleChanged);
+        self.streak = if served || planned || held {
             0
+        } else if moved {
+            self.streak
         } else {
             self.streak.saturating_add(1)
         };

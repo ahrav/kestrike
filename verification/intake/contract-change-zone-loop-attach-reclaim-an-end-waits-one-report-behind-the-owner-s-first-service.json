@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-an-end-waits-one-report-behind-the-owner-s-first-service",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim in verification/obligations.json, with Zone::newly_serves of crates/kestrike/src/failover/zone_loop/plan.rs and Exposure::serve of crates/kestrike/src/failover/zone_loop/status.rs. The takeover fence's End of an owner went out on the first survey that read the named standby's nomination, also where that survey was the first to read the owner serving at the record's tenure and the standby had sealed the nomination ahead of that service. The End now waits there until the standby's report has advanced once. An owner that has served through one report of the standby is ended on the nomination's tick as before, and so is an owner that reads no serving.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The record states the wait, its bound for an owner that restarts in every report, and what a new loop does, and lists five cases of the loop and one of the simulated fleet at store outages of 72, 112, 152 and 192 rounds."
+  }
+}

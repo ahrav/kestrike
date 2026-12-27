@@ -8,6 +8,7 @@ const START: &str = include_str!("cell_form.start.rs");
 const DRIVER: &str = include_str!("../io2/characterize.rs");
 const MEASURE: &str = include_str!("../io2/measure.rs");
 const KIND_START: &str = include_str!("../io2/cell_form.start.rs");
+const CELL: &str = include_str!("../cell/measure.rs");
 
 /// The calls that the kind's files make by another path than this module's, each with its form here, and the rows that the kind's conversion makes from finished ones, which a table names itself.
 const CALLS: [(&str, &str); 14] = [
@@ -44,7 +45,7 @@ const CALLS: [(&str, &str); 14] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 26] = [
+const CURED: [(&str, &str); 27] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -107,6 +108,11 @@ const CURED: [(&str, &str); 26] = [
     (
         "Ok((ended, proven)) => { let exit = printed(&ended, &mut Printed); if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } exit }",
         "Ok((ended, proven)) => reported(ended, Printed, (&mut clock_us, &mut pause), || { if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } }),",
+    ),
+    // The volume is read by this module's probe, which reads the serial as the node's check does. `PROBED` lists where it departs from the cell's.
+    (
+        r#"let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock)); let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;"#,
+        "let device = probed(&inputs.base(), &binder, &lock)?;",
     ),
     // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
     (
@@ -177,8 +183,74 @@ const CURED: [(&str, &str); 26] = [
     ),
 ];
 
+/// The places where the module's probe departs from the cell's, `device_by` of `cell/measure.rs`, each with the cell's text and the text here.
+const PROBED: [(&str, &str); 6] = [
+    // The admission compares the serial behind the probe, and `probed` reads the stop mark ahead of it, so the probe is handed neither.
+    (
+        "inputs: &Base, admitted: Option<&str>, kind",
+        "inputs: &Base, kind",
+    ),
+    (
+        "lock: &OwnerLock, read: impl FnOnce(&Path, &str) -> Result<(), String>",
+        "lock: &OwnerLock",
+    ),
+    (
+        r#"let same = |serial: &str| match admitted {
+            Some(admitted) if admitted != serial => Err(format!(
+                "the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+            )),
+            _ => Ok(()),
+        };
+        let host = kind.host();"#,
+        "let host = kind.host();",
+    ),
+    // The read of a record looks for a discarded one where no record stands. Any record that stands refuses the run.
+    (
+        r#"let state = match inputs.launch {
+            Some(_) => inputs.state.clone(),
+            None => binding::held_state(lock),
+        };
+        read(&state, &boot)?;
+        binding::discard_vacant(lock).map_err(|refused| format!("the mappings file: {refused}"))?;
+        let held = kind.held"#,
+        "let held = kind.held",
+    ),
+    // A binding of this boot is refused by its step, so nothing of sysfs is read for it.
+    (
+        r#"same(nvme.serial())?;
+        if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
+            return Err(format!("the block listing: {:?}", error.kind()));
+        }
+        match fs::symlink_metadata(&named) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{namespace} is a live node beside the bound volume"
+                ));
+            }
+            Err(error) => return Err(format!("{namespace}: {:?}", error.kind())),
+        }
+        if !host.on_vfio(nvme.bdf()) {
+            return Err(format!(
+                "the recorded controller {} is off vfio-pci beside the bound volume",
+                nvme.bdf()
+            ));
+        }
+        return Ok"#,
+        "return Ok",
+    ),
+    // The serial is read as the node's check reads it, over zeroed records and with the root of sysfs held open.
+    (
+        r#"let serial = shown_attribute(host.sys(), &named.join("device/serial"));
+        let serial = serial.ok_or("the serial is unreadable")?;
+        same(&serial)?;"#,
+        r#"let serial = serial_shown(host.sys(), &named.join("device/serial"));
+        let serial = serial.ok_or("the serial is unreadable")?;"#,
+    ),
+];
+
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 30] = [
+const ADDED: [&str; 31] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
@@ -204,6 +276,7 @@ const ADDED: [&str; 30] = [
     "Collected::output_sha256",
     "Collected::receipt_sha256",
     "Admission::lock",
+    "probed",
     "serial_admitted",
     "DISCARD",
     "swept",
@@ -306,10 +379,10 @@ fn items(source: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The names of `own`'s functions, constants and macros that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`], [`TABLED`], [`ADDED`] and [`ANEW`].
+/// The names of `own`'s functions, constants and macros that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`], [`PROBED`], [`TABLED`], [`ADDED`] and [`ANEW`].
 fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     let mut sealed: Vec<_> = sealed.iter().flat_map(|source| items(source)).collect();
-    for (from, to) in CALLS.iter().chain(&CURED) {
+    for (from, to) in CALLS.iter().chain(&CURED).chain(&PROBED) {
         let (from, to) = (tokens(from), tokens(to));
         for (_, text) in &mut sealed {
             *text = text.replace(&from, &to);
@@ -333,7 +406,7 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls, the listed cures, the caller's table and the operator's note: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form. The files and the five beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the kind's text, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls, the listed cures, the caller's table and the operator's note: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the five beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
@@ -350,6 +423,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         ("node.rs", node, &[DRIVER, KIND_START]),
         ("notes.rs", include_str!("notes.rs"), &[DRIVER]),
         ("pinned.rs", include_str!("pinned.rs"), &[]),
+        ("probe.rs", include_str!("probe.rs"), &[CELL]),
         ("raw.rs", include_str!("raw.rs"), &[DRIVER]),
         ("receipt.rs", include_str!("receipt.rs"), &[DRIVER]),
         (
@@ -383,9 +457,11 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let kind: Vec<_> = ([DRIVER, MEASURE, KIND_START].iter())
         .flat_map(|source| items(source))
         .collect();
-    for (from, _) in CALLS.iter().chain(&CURED) {
+    let cell = items(CELL);
+    let rows = (CALLS.iter().chain(&CURED)).map(|row| (row, &kind));
+    for ((from, _), texts) in rows.chain(PROBED.iter().map(|row| (row, &cell))) {
         let stands = |(_, text): &(String, String)| text.contains(&tokens(from));
-        assert!(kind.iter().any(stands), "no text of the kind: {from}");
+        assert!(texts.iter().any(stands), "no text of its source: {from}");
     }
     for name in ADDED {
         let stands = kind.iter().any(|(held, _)| held == name);

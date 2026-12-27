@@ -77,15 +77,31 @@
 //! listing of every table prints with its `table` word, the capture judges
 //! the IPv6 listings by a witness of their own, and refuses with
 //! `"tables"` where no route of either, with no `encap` block, lists a
-//! `table`. A namespace with no IPv6 address may hold no IPv6 route at
-//! all, and there the IPv6 listings refuse nothing: an IPv6 route of the
-//! device that such a namespace holds in a table the listing left out is
-//! not seen. The capture drops what the kernel derives: the `secondary` and `dynamic`
+//! `table`. A namespace with no IPv6 address can hold an IPv6 route all
+//! the same: a device that is up with IPv6 enabled can take one, and
+//! holds the kernel's `multicast ff00::/8` in the local table once its
+//! link is ready. On a host with
+//! IPv6, where the IPv6 listings hold no witness and the namespace no
+//! address, the capture therefore reads, behind both programs' end, the
+//! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
+//! (see `settled_table`), which no table's name narrows and which rests
+//! on the state of no one device. Where that listing holds a route, or
+//! cannot be read, the capture refuses with `"tables"`, as beside an
+//! address; where it holds nothing but the entries the kernel lists for
+//! the roots of its tables (see `null_entry6`), the namespace holds no IPv6 route for
+//! a listing to have left out, and the capture asks no witness of the
+//! IPv6 listings. A namespace with no IPv6 address
+//! that holds an IPv6 route and none outside the main table therefore
+//! refuses beside listings of every table, as a namespace does whose only
+//! IPv6 addresses hold no local-table entry and whose listings hold no
+//! other route that lists its table. The capture drops what the kernel derives: the `secondary` and `dynamic`
 //! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
-//! the kernel's IPv6 entries of its one link-local address: `fe80::/64`, its
-//! `local` entry and `multicast ff00::/8`. It refuses every other address
+//! the kernel's own IPv6 entries: `fe80::/64` and the `local` entry of its
+//! one link-local address, and `multicast ff00::/8`, which a device whose
+//! link is up and ready with IPv6 enabled holds with or without an
+//! address. It refuses every other address
 //! word, including another scope, any label other than the device's name,
 //! `peer` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule naming the device by its name or an altname, or one of its
@@ -100,7 +116,22 @@
 //! also derives a `broadcast` entry for a prefix's network address, which
 //! refuses with `"routes"`. The capture finishes both of its `ip` programs
 //! ahead of its first judgment of either listing, so each of its answers
-//! waits for both programs to end, inside each program's bounds. Its
+//! behind their feed waits for both finishes, inside each program's bounds.
+//! A refusal ahead of the feed leaves both programs to their drops, each
+//! of which kills the first run of a settled listing run of the system
+//! kernel, a listing run, and awaits its reap for up to the tool runner's
+//! cleanup bound; no further run has started by then. Each
+//! program is a settled listing run (`Kernel::start_settled_listing`): the
+//! kernel flags no listing of routes or of rules whose table changed
+//! between two of its replies, so the capture runs each program again
+//! until two runs in a row agree and hold each line of the runs before
+//! them, six runs at the most that share the first run's deadline for
+//! their input, output and exit waits, and refuses with `"ip"` where
+//! none do, as it does for a route that leaves a table while the capture
+//! reads it. No one change of a table hides a route from both of those
+//! runs, and two listings that agree are no snapshot of a table
+//! (`HostRoutes` states what they can still leave
+//! out). Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
@@ -125,9 +156,12 @@
 //! holds, and its release then fails at its `network` step: a record with
 //! no route is spared the judgment of the tables alone, and not the read. A
 //! route another device gains between the read and a route's command is not
-//! seen, and neither is a route that stood through the read while the
-//! kernel's listing left it out, as a listing of several replies can while
-//! the route table changes; a route's command can still fail on such a
+//! seen, and neither is a route that stood through the read while every
+//! run of it left the route out, as each listing of several
+//! replies can while the route table changes under it, and as each can
+//! on a host that nothing changes where a reply ends among a route's
+//! cached exceptions; a route's command
+//! can still fail on such a
 //! route or write over it (`HostRoutes` lists what the read does not see).
 //! The kernel derives the returned device's other
 //! entries from those addresses and the host's IPv6 settings at release:
@@ -188,8 +222,10 @@ pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// come from the kernel's `if_inet6` table.
 const IP_SHOW6: [&str; 4] = ["-6", "-o", "-batch", "-"];
 const IFF_UP: u32 = 1;
-/// Listings of one table [`settled_table`] takes before it refuses.
-const TABLE_LISTINGS: usize = 6;
+/// Listings of one table [`settled_table`] takes before it refuses, and
+/// runs of one program a settled listing run takes
+/// ([`Kernel::start_settled_listing`]).
+pub(super) const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
@@ -251,6 +287,29 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
     ))
 }
 
+/// Whether `line` of `ipv6_route` under `proc/thread-self/net` reads as the entry the kernel keeps at the root of
+/// an IPv6 table and lists with the table's routes while the table holds no route to `::/0`: the destination
+/// `::/0` from no source at the metric
+/// `ffffffff` with the flags `00200200`, those of a reject route with no next hop. A line holds ten fields, in
+/// this order: the destination and its prefix length, the source and its prefix length, the next hop, the
+/// metric, the reference count, a word the kernel prints as zero, the flags and the device. Beside that entry
+/// the kernel
+/// gives those flags to a route it holds as a reject route, whose next hop it puts on the loopback device. A
+/// reject route to `::/0` with no source at that metric, which a caller wrote, therefore lists in the root's
+/// words, word for word: it stands on the loopback device, is no route of an ENI, and the capture asks nothing
+/// for it, so a bind leaves it where it stands.
+fn null_entry6(line: &str) -> bool {
+    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+    fields.len() == 10
+        && fields[0].len() == 32
+        && fields[0].bytes().all(|digit| digit == b'0')
+        && fields[1] == "00"
+        && fields[2] == fields[0]
+        && fields[3] == "00"
+        && fields[5] == "ffffffff"
+        && fields[8] == "00200200"
+}
+
 /// The `if_inet6` scope bits of host, link and site addresses. An address
 /// with all three bits clear has global scope.
 const IPV6_LOCAL_SCOPES: u32 = 0x10 | 0x20 | 0x40;
@@ -280,9 +339,21 @@ const READS: [Duration; 4] = [
 ];
 
 /// The `ip IP_SHOW` and `ip IP_SHOW6` programs a network read feeds and
-/// finishes, each a listing run ([`Kernel::start_listing`]): a listing
-/// beside which `ip` wrote to its standard error fails its run, and the
-/// read refuses as it refuses a failed run.
+/// finishes, each a settled listing run
+/// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
+/// to its standard error fails its run, a listing of which no two runs in
+/// a row agree and hold each line of the runs before them fails it as
+/// well, and the read refuses as
+/// it refuses a failed run. The kernel flags no listing of routes or of
+/// rules whose table changed between two of its replies, so each program
+/// is run again until two runs in a row agree and hold each line of the
+/// runs before them: a route that leaves a table while its program runs
+/// is a line the later runs lack, and the read refuses with `"ip"` for
+/// it. The IPv6 listings are settled by
+/// that agreement alone: no count of the IPv6 tables' changes
+/// (`route_census`) is read around the runs, as one is around each
+/// listing of the address table, so two runs that each lost the same
+/// IPv6 route to a change of the tree between two replies agree and pass.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
@@ -291,8 +362,8 @@ pub(crate) struct IpShows<'k> {
 impl<'k> IpShows<'k> {
     pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start_listing("ip", &IP_SHOW, None)?,
-            ip6: kernel.start_listing("ip", &IP_SHOW6, None)?,
+            ip: kernel.start_settled_listing("ip", &IP_SHOW)?,
+            ip6: kernel.start_settled_listing("ip", &IP_SHOW6)?,
         })
     }
 }
@@ -612,14 +683,19 @@ pub enum EniError {
     /// remove, a multipath route with a next hop on the device, a route of
     /// the complete listing that names no device, a route line with
     /// whitespace outside ASCII, or an IPv6 route of the device other than
-    /// the kernel's
-    /// link-local entries (`"routes"`), a line behind the first address or
+    /// three entries of the kernel's, the main table's `fe80::/64` and the
+    /// local table's `local` entry of its one link-local address and the
+    /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first address or
     /// rule, or behind the first IPv6 rule or the link line, that no index
     /// leads, as the words behind a newline of an address's label, of the
     /// device name a rule selects by or of a
     /// link's alias print (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
-    /// one table a host names `all` (`"tables"`), an IPv4 rule naming the device, one of its
+    /// one table a host names `all`, or such IPv6 route listings in a
+    /// network namespace that holds an IPv6 address, or, on a host with
+    /// IPv6, that holds none while the kernel's own listing of its IPv6
+    /// routes holds a route or
+    /// cannot be read (`"tables"`), an IPv4 rule naming the device, one of its
     /// altnames or one of its IPv4 addresses, or an IPv6 rule naming the
     /// device, one of its altnames or its link-local address (`"rules"`),
     /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
@@ -1151,7 +1227,9 @@ impl Host {
 
     /// The [`settled_table`] of `table` under `proc/thread-self/net`, read where no
     /// mount [covers](Self::kernel) the table or the census that settles
-    /// it.
+    /// it. The cover check is a snapshot of the mount table taken ahead of
+    /// the opens of the table and of the census, so a mount placed between
+    /// that check and an open is not judged.
     ///
     /// # Errors
     ///
@@ -1234,7 +1312,9 @@ impl Host {
     /// with the detail [`EniError::Unverifiable`] names, no route of the
     /// IPv4 route listings shows them to be of every table, or none of the
     /// IPv6 route listings in a network namespace that holds an IPv6
-    /// address (`"tables"`), or the host's uevent
+    /// address, or, on a host with IPv6, that holds none and whose IPv6
+    /// route table the kernel lists a route in or cannot be read
+    /// (`"tables"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1267,7 +1347,8 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. `ip` runs once, so a read the counter moved across
+    /// after the read. The pass is made once, each of its two programs a
+    /// settled listing run, so a read the counter moved across
     /// refuses and is not repeated.
     ///
     /// # Errors
@@ -1312,7 +1393,10 @@ impl Host {
 
     /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
-    /// listings, each read by the name `netdev`.
+    /// listings, each read by the name `netdev`, and behind them, on a host
+    /// with IPv6, where the IPv6 listings hold no witness of their tables
+    /// in a network namespace with no IPv6 address, the kernel's IPv6 route
+    /// table, which decides whether that witness is asked.
     fn net_state_pass(
         &self,
         shows: IpShows<'_>,
@@ -1424,15 +1508,28 @@ impl Host {
         // reads the kernel while `ip IP_SHOW` does. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // either listing: a refusal below returns with no program left to
-        // its drop, whose reap of a killed tool has no bound, and a finish
+        // its drop, and a finish
         // that fails has reaped its tool or given it up inside its own
-        // cleanup bound. The two finishes follow one another, so the pair
-        // ends within the later program's deadline and one cleanup bound for
-        // each of the two. The IPv6
-        // run's failure is judged where its listing is read, behind every
-        // judgment of the IPv4 listing. Each answer of the capture waits for
-        // both programs to end: a refusal of the IPv4 listing is answered
-        // behind the IPv6 program's end, and a resolution of the ENI that
+        // cleanup bound. A refusal above returns ahead of the feed and
+        // leaves both programs to their drops. Where the system kernel's
+        // `start_settled_listing` started them, each drop kills the first
+        // run, a listing run, and awaits its reap for up to the cleanup
+        // bound (`Drop for Running` in `tool.rs`); no further run has
+        // started by then. Each finish runs its program again, one run behind
+        // the end of the one before, until two runs in a row agree and hold
+        // each line of the runs before them; the runs of one program share
+        // the first run's deadline for their input, output and exit waits.
+        // The two finishes follow one another, so the pair
+        // ends within the later program's deadline, one cleanup bound for
+        // each of the two and the start of a further run. The IPv6
+        // run's failure is judged where its listing is read: behind the
+        // judgment of each address and each route line of the IPv4 listing,
+        // and ahead of the judgment of the IPv4 rules, of the words
+        // `ip -batch` takes, of the complete listing's copies of the
+        // device's routes against the listing by device, and of the tables.
+        // Each answer behind this feed waits for
+        // both finishes: a refusal of the IPv4 listing is answered
+        // behind the IPv6 run's finish, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
         // that refusal where the IPv6 program runs past it.
         let (ip, ip6) = (ip.feed(&input), ip6.feed(&input6));
@@ -1671,10 +1768,23 @@ impl Host {
         // shows what the capture judges, and no route in them shows otherwise: this judgment stands last,
         // behind every refusal of what the listings do hold. The IPv6 program looks the word up on its
         // own, in names files it reads on its own, so its listings are judged by a witness of their own:
-        // each address of the namespace has an entry in the local table, so where the namespace holds an
-        // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
-        // IPv6 address may hold no IPv6 route, and its listings refuse nothing.
-        if !witnessed || (addressed6 && !witnessed6) {
+        // an address in use has an entry in the local table, so where the namespace holds an IPv6 address
+        // a listing of every table holds a route that lists its table; where its only addresses have no
+        // such entry, as a tentative address on a device that is down, and no other route lists its
+        // table, the capture refuses as beside a narrowed listing. A namespace with no
+        // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
+        // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
+        // no witness stands and the namespace holds no address, that listing decides, read here, behind
+        // both programs' end: with a route in it, or unread, the witness is asked; with nothing but the
+        // entries the kernel keeps at its tables' roots, the namespace holds no IPv6 route for a listing
+        // to have left out, and no witness is asked of the IPv6 listings.
+        let routed6 = || {
+            ipv6 && match self.shown_table("ipv6_route") {
+                Ok(table) => table.lines().any(|line| !null_entry6(line)),
+                Err(_) => true,
+            }
+        };
+        if !witnessed || (!witnessed6 && (addressed6 || routed6())) {
             return Err(EniError::Unverifiable("tables"));
         }
         Ok(NetState {
@@ -2025,10 +2135,11 @@ fn spaced(line: &str) -> bool {
 /// address is `link_local`, and returns the device's names: `netdev` and
 /// every `altname` its link line lists. Each IPv6 route of the device must
 /// read, apart from the `linkdown` and `dead` flags, exactly as the kernel
-/// prints its own entry of that link-local address: the main table's
-/// `fe80::/64 proto kernel metric 256 pref medium`, the local table's `local`
-/// entry of the address at metric 0 and its `multicast ff00::/8` at metric
-/// 256. A route a user labels `proto kernel` with a gateway, next hops or
+/// prints one of its own entries: the main table's
+/// `fe80::/64 proto kernel metric 256 pref medium` and the local table's `local`
+/// entry of that link-local address at metric 0, and the local table's
+/// `multicast ff00::/8` at metric 256, which a device can hold with or without
+/// an address. A route a user labels `proto kernel` with a gateway, next hops or
 /// another metric causes the check to fail, because the kernel regenerates
 /// only its own entries when the device returns. The check also fails if an
 /// IPv6 rule names the device by any of its names or its link-local address.
@@ -2147,9 +2258,10 @@ fn ipv6_state<'o>(
 
 /// Whether `listed`, the words of a line of the IPv6 listing by device,
 /// read, apart from the `linkdown` and `dead` flags, as the kernel prints
-/// an entry it derives from the device's one link-local address
-/// `link_local`: the main table's `fe80::/64` route, the local table's
-/// `local` entry of the address, and its `multicast ff00::/8`.
+/// an entry of its own for the device: the main table's `fe80::/64` route
+/// and the local table's `local` entry of the device's one link-local
+/// address `link_local`, and the local table's `multicast ff00::/8`, which
+/// a device can hold with or without an address.
 fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
     let words: Vec<&str> = (listed.iter().copied())
         .filter(|word| !matches!(*word, "linkdown" | "dead"))
@@ -3157,7 +3269,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 }
 
 /// What a release reads of the host's IPv4 routes between its replay of the
-/// recorded addresses and of the recorded routes, through one `ip IP_SHOW`
+/// recorded addresses and of the recorded routes, through a settled listing
+/// run of `ip IP_SHOW`
 /// fed [`HostRoutes::shows`], with the name the host's link listing gives
 /// the device at the ENI's interface index
 /// ([`listing::sole_name`](super::listing::sole_name)).
@@ -3209,7 +3322,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// listing the kernel flagged as interrupted, for a dump it reports as
 /// ended early and for a reply that reached it cut short
 /// ([`Running::listing`](super::tool::Running::listing)), and so does a
-/// listing whose bytes are no valid UTF-8: the replay that made the read
+/// listing whose bytes are no valid UTF-8, and a read of which no two runs
+/// in a row agree and hold each line of the runs before them: the replay that made the read
 /// fails at its `network` step ahead of every route command. The restore
 /// then looks the returned ENI up again, and replays from its first
 /// command, with a read of its own, where the ENI's name changed
@@ -3238,13 +3352,33 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   recorded route through a gateway that only the derived route reached
 ///   then fails at its command, with the record kept, and where no
 ///   recorded route needs it the derived route stays off the host.
-/// - A route that stood through the whole read and that its listing left
-///   out. The kernel answers a listing in several replies once the routes
+/// - A route that stood through the whole read and that every run of it
+///   left out. The kernel answers a listing in several
+///   replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no
 ///   listing as interrupted; it resumes among the routes of one destination
 ///   by their count, so a route of that destination removed between two
-///   replies leaves a later one out of the listing. A recorded route under
-///   the key of a route left out that way is replaced, and the replace
+///   replies leaves a later one out of the listing. The read is therefore
+///   a settled listing run ([`Kernel::start_settled_listing`]), as each
+///   program of a capture is: `ip` runs again until two runs in a row
+///   agree and hold each line of the runs before them. No one change of
+///   the table hides a route from both of those runs, and a route that
+///   any run of the read printed is not missing from the listing it hands
+///   out: the read fails instead. Two outputs that agree are still no
+///   snapshot of the table, and a route is left out where each run lost
+///   it. Two removals by a program that takes no route-step lock can do
+///   that. On a host with no rule of its own the main and the local table
+///   share one trie, and the count the kernel resumes by passes over the
+///   other table's routes of a destination without printing them: a local
+///   route of the destination removed between two replies of the first
+///   run, and a main route of it removed between two replies of the
+///   second, each make the kernel pass over the same later route, and the
+///   two outputs are equal. A route is also left out of every run on a
+///   host that nothing changes. An `ip -batch` listing is no strict one,
+///   so the kernel walks each route's cached exceptions inside it, and
+///   where a reply ends among them the kernel passes over each later
+///   route of that leaf, in each run alike. A recorded route under
+///   the key of a route left out in one of those ways is replaced, and the replace
 ///   writes over that route, or is refused where the recorded route stands
 ///   behind it.
 /// - A route of the device under a recorded key in other words than the
@@ -3261,13 +3395,24 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and its
 ///   routes read as the ENI's own: a recorded route it lists in the
 ///   recorded words gets no command where another route holds the key.
-/// - A route the listing by device leaves out as a listing of several
-///   replies can: a recorded route that stands on the ENI then reads as
+/// - A route that the listing by device leaves out in each run. The kernel counts the
+///   routes of every device where it resumes, and the listing by device
+///   prints the device's alone, so a removal of another device's route
+///   of one destination between two replies leaves a
+///   route of the ENI under that destination out of that listing. A run's
+///   whole output is compared, the complete listing behind the listing by
+///   device with it, and the complete listing shows such a removal: two
+///   runs agree on a listing by device that lacks the route only where
+///   the table's changes leave their complete listings equal as well.
+///   Where they do, a recorded route that stands on the ENI reads as
 ///   absent, is appended beside another device's route of its key, and the
-///   kernel refuses the append, so that run fails at its `network` step.
+///   kernel refuses the append, so that run fails at its `network` step. A
+///   capture holds each route of the complete listing that names its
+///   device, apart from the entries the kernel derives, to the listing by
+///   device, and refuses with `"routes"` where that listing lacks one.
 /// - A name that moves inside the read. `ip` prints each route of the
 ///   complete listing under the name its process first resolved for the
-///   route's device, and the link listing, which a second process prints
+///   route's device, and the link listing, which another process prints
 ///   behind the routes,
 ///   gives each device's name as it then stands. A rename of the ENI
 ///   between the first of its routes that `ip` prints and the link listing

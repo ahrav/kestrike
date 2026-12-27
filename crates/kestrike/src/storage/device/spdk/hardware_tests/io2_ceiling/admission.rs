@@ -9,15 +9,16 @@ use std::path::{Path, PathBuf};
 use super::super::cell::binding::{self, Host, OwnerLock};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::json;
-use super::super::cell::measure::{Checked, Reads, checked, clock_us, device, regular, settled};
+use super::super::cell::measure::{Checked, Reads, checked, clock_us, regular, settled};
 use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_errors};
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
 use super::alone::held_alone;
 use super::cell_form;
 use super::fio::{fio_named, fio_of, fio_placed};
-use super::held::{guarded_lock_beside, held_admitted, unmarked};
+use super::held::{guarded_lock_beside, held_admitted};
 use super::node::{UNNAMED, node_of, node_opened, serial_admitted, volume_admitted};
+use super::probe::probed;
 use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
 use super::sums::Sums;
 
@@ -187,8 +188,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     fio_placed(&held_inputs.state, &fio)?;
     // The checks above compare paths. A hard link of a reserved entry is found by its numbers alone.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
-    let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
-    let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
+    let device = probed(&inputs.base(), &binder, &lock)?;
     // The probe is asked with no serial of the caller's, so the volume it read is held to that serial here, ahead of all that a run does to it.
     serial_admitted(&named, &device.serial)?;
     volume_admitted((device.step, device.size), inputs.bytes)?;

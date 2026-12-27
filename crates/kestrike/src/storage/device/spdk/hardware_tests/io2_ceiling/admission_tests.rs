@@ -1,12 +1,13 @@
-//! The refusals of a characterization's admission. The class is refused through the admission itself. The node, the volume's size, a binding on record and the owner lock stand behind the admission's refusal of a caller that is not root in the host's PID namespace, so each is entered through the part the admission calls for it. The first three stand behind the probe of a real volume as well, so no case without a device reaches them through the admission, whatever user runs it.
+//! The refusals of a characterization's admission. The class is refused through the admission itself. The probe, the node, the volume's size, a binding on record and the owner lock stand behind the admission's refusal of a caller that is not root in the host's PID namespace, so each is entered through the part the admission calls for it. The node, the size and the binding stand behind the probe of a real volume as well, so no case without a device reaches them through the admission, whatever user runs it.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
+use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock, Recorded, Resolved};
 use super::super::cell::inputs::Inputs;
+use super::super::cell::measure::Reads;
 use super::super::cell::record::Binding;
 use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
@@ -19,6 +20,7 @@ use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, unmarked};
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
 use super::pinned::regular_opened;
+use super::probe::probed;
 use super::reserved::unlocked;
 use crate::storage::CpuSet;
 
@@ -166,7 +168,7 @@ fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     assert_eq!(sized(1_073_745_919), Err(short.to_owned()));
 }
 
-/// A volume with a binding on record is refused by the device's variable at each step that the cell's probe gives for one, where the volume has room behind the span and where it has none: the binding is refused ahead of the size.
+/// A volume with a binding on record is refused by the device's variable at each step that the probe gives for one, where the volume has room behind the span and where it has none: the binding is refused ahead of the size.
 #[test]
 fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     let refusal = "KESTRIKE_CELL_DEVICE: the state directory records a binding of the volume, and this entry runs on the kernel node of a volume with none on record";
@@ -342,6 +344,55 @@ fn an_attribute_is_opened_with_its_root_held_open() {
         let through = format!("/proc/self/fd/{next}/serial");
         let shown = serial_shown(root.path(), Path::new(&through));
         assert_eq!(shown.as_deref(), Some("vol0123456789abcdef"));
+    });
+}
+
+/// A host with no binding on record. Its resolver finds no controller and names the serial it was asked for.
+struct Unresolved(Host);
+
+impl Reads for Unresolved {
+    fn host(&self) -> &Host {
+        &self.0
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        Ok(None)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Err(format!("none of {serial}"))
+    }
+}
+
+/// The admission's probe reads the volume's serial with the root of sysfs held open, and asks the resolver for that serial. The volume's entry in the case leads through the descriptor that the read opens the root by, so a reader that closes the root ahead of the attribute finds no serial. A stop mark of this boot refuses the probe with nothing asked of the resolver. The case runs in a child of its own, where no other thread takes the descriptor's number.
+#[test]
+fn the_probe_reads_the_serial_with_the_root_of_sysfs_held_open() {
+    use std::os::fd::AsRawFd;
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::admission_tests::",
+        "the_probe_reads_the_serial_with_the_root_of_sysfs_held_open",
+    );
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let (root, state) = (Dir::new(), Dir::new());
+        let volume = Unresolved(Host::rooted(root.path(), INSTANCE, BOOT));
+        let variables = variables(root.path(), "characterization");
+        let inputs = Inputs::read(&|name| variables.get(name).cloned()).unwrap();
+        let lock = OwnerLock::acquire(state.path()).unwrap();
+        let (sys, entry) = (volume.0.sys(), volume.0.sys().join("block/nvme1n1"));
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(sys.join("serial"), "vol0123456789abcdef \n").unwrap();
+        // An open takes the lowest free number, so the read's first open takes the one freed here.
+        let next = std::fs::File::open(sys).unwrap().as_raw_fd();
+        let through = format!("/proc/self/fd/{next}");
+        std::os::unix::fs::symlink(through, entry.join("device")).unwrap();
+        let read = || probed(&inputs.base(), &volume, &lock).map(drop);
+        let asked = "KESTRIKE_CELL_DEVICE: the controller: none of vol0123456789abcdef";
+        assert_eq!(read(), Err(asked.to_owned()));
+        std::fs::write(state.path().join("cell-unstopped"), BOOT).unwrap();
+        let marked = "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind";
+        assert_eq!(read(), Err(marked.to_owned()));
     });
 }
 
