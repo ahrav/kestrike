@@ -1972,7 +1972,8 @@ record then names another disk, and the next `start` is refused.
 The case exits 0 behind `ok` and 1 behind a row that fails. It exits 2, with no row and ahead of its first
 survey, for:
 
-- a missing status record, a status with no entry that the host's agent admits, a last start with no start or
+- a missing status record, a status with no entry that the host's agent admits, under `replace` an entry that is
+  no parked one of a blank or another disk, a last start with no start or
   open record, and an end record beside a status whose `ended` is false;
 - a seed or a key count other than the last start's;
 - a `KESTRIKE_CELL_OTHER_VOLUME` that is set beside another entry than `OtherDevice`, or unset beside one;
@@ -2031,7 +2032,7 @@ record out of the state directory first.
   run under `KESTRIKE_CELL_EVENT=replace`; the `start` and the `check` of the former disk run under `return`;
   every other step runs with no event. A `check` with no event publishes its report, and a later `check` of
   the same start under `replace` then exits 2.
-- **The second `fill`.** Behind its connect and ahead of its first act it lodges `cell-second-fill.<ordinal>`. A
+- **The second `fill`.** Ahead of its first act it lodges `cell-second-fill.<ordinal>`. A
   `fill` beside that record exits 2, since the owner may hold an act that the ledger lacks, and so does one whose
   ledger holds no act of the first pattern.
 - **The disk.** The `start` on the blank disk keeps the former disk's `KESTRIKE_CELL_VOLUME`. `loop`, the

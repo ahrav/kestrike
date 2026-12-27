@@ -9060,7 +9060,7 @@ fn a_seeding_cut_behind_its_volume_record_is_refused_store_at_the_next_start_and
     assert_eq!(judged, (false, "check:5".to_owned(), None));
 }
 
-fn first_attach(setup: &Setup) -> AttachmentEvent {
+pub(super) fn first_attach(setup: &Setup) -> AttachmentEvent {
     let binding = crate::failover::fresh::tests::local_record()
         .binding()
         .clone();

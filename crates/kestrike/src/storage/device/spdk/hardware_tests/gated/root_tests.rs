@@ -42,6 +42,9 @@ fn a_root_area_is_read_and_written_through_one_opened_disk_of_the_stated_serial(
         }
     };
     let own = libc::makedev(259, 7);
+    let twin = sys.join("dev/block/259:8/device");
+    std::fs::create_dir_all(&twin).unwrap();
+    std::fs::write(twin.join("serial"), format!("{SERIAL}\n")).unwrap();
     for (what, nodes, serial) in [
         ("a regular file", raw(own, false), SERIAL),
         ("another number", raw(libc::makedev(259, 8), true), SERIAL),

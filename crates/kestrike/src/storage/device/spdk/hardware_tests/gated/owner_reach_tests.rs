@@ -247,6 +247,13 @@ fn an_empty_store_over_a_device_one_host_reaches_opens_fresh_under_its_reach_and
         assert_eq!((rig.stops, drivers.get()), (1, 1), "{kind:?}");
         let seeded = shard_record(&setup);
         assert_eq!((seeded.reach, seeded.attempts), (reach, 1), "{kind:?}");
+        let own = crate::failover::fresh::tests::local_record();
+        let instance = crate::failover::attachments::InstanceId::new(&own.binding().instance);
+        let named = super::owner_tests::first_attach(&setup).instance;
+        assert!(
+            instance.is_some() && named == instance,
+            "{kind:?}: {named:?}"
+        );
         assert_eq!(
             seeded.label.map(|label| label.state),
             Some(LabelState::Committed),

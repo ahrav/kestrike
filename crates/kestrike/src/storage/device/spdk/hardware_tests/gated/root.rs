@@ -301,7 +301,10 @@ fn blanked(
             "a root record stands: a cycle zeroes one area".to_owned(),
         ));
     }
-    unchanged(dir).map_err(refused)?;
+    let name = record_name(ROOT, rest.last);
+    unchanged(dir)
+        .and_then(|()| unstaged(dir, &[&name]))
+        .map_err(refused)?;
     presented(base, disks, volume).map_err(refused)?;
     let disk = (base.device.as_path(), disks.serial.as_str());
     let (area, bytes) = (node.nodes.area(disk, true, base.limit_s)).map_err(refused)?;
@@ -317,7 +320,6 @@ fn blanked(
         sha256: sha256_of(whole),
         area: hex(whole),
     };
-    let name = record_name(ROOT, rest.last);
     state::lodged_first(dir, &name, line(&kept).as_bytes())
         .map_err(|error| failed(format!("{name}: {:?}", error.kind())))?;
     zeroed(&area, whole, &|| backed(dir, base, (&kept, whole))).map_err(failed)?;

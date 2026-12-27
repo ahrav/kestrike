@@ -297,6 +297,7 @@ impl<C> Noted<C> {
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
+    claim: Option<(&'n Path, String, String)>,
 }
 
 impl<C: Call> Call for Relay<'_, C> {
@@ -304,6 +305,11 @@ impl<C: Call> Call for Relay<'_, C> {
         let noted = self.noted;
         let mut held = noted.call.borrow_mut();
         let call = held.as_mut().ok_or("the fill holds no connection")?;
+        if let Some((dir, name, line)) = &self.claim {
+            state::lodged_first(dir, name, line.as_bytes())
+                .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+            self.claim = None;
+        }
         noted.sent.store(true, Ordering::Release);
         let reply = call.call(request);
         let connected = noted.session().ok();
@@ -473,7 +479,14 @@ pub(super) fn streamed<C: Call>(
             "the ledger's rows are not the pattern's {acts} acts, each once in order under session {session}"
         ));
     }
-    let (keys, mut call) = (filled(&ledger), Relay { noted, ask: None });
+    let (keys, mut call) = (
+        filled(&ledger),
+        Relay {
+            noted,
+            ask: None,
+            claim: None,
+        },
+    );
     if keys.is_empty() {
         return Ok(());
     }
@@ -695,7 +708,6 @@ pub(super) fn filling_with<C: Call>(
         Ok(successor) => successor.flatten().is_some(),
         Err(why) => return usage(&why),
     };
-    let claim = record_name(SECOND, last);
     if second {
         let ahead = Book::open(dir, &exercise.header()).and_then(|book| {
             let written = book.is_some_and(|(ledger, _)| !ledger.lines.is_empty());
@@ -741,14 +753,18 @@ pub(super) fn filling_with<C: Call>(
         if stands()? != last {
             return Err(another());
         }
-        if second {
-            let line = json!({"form": FORM, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": last});
-            state::lodged_first(dir, &claim, format!("{line}\n").as_bytes())
-                .map_err(|error| format!("{claim}: {:?}", error.kind()))?;
-        }
         *noted.call.borrow_mut() = Some(call);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));
-        Ok(Relay { noted: &noted, ask })
+        let claim = second.then(|| {
+            let base = &exercise.base;
+            let line = json!({"form": FORM, "run": base.run, "cycle": base.cycle, "ordinal": last});
+            (dir, record_name(SECOND, last), format!("{line}\n"))
+        });
+        Ok(Relay {
+            noted: &noted,
+            ask,
+            claim,
+        })
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done);

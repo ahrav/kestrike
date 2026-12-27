@@ -681,7 +681,13 @@ fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_a
         assert_ne!(periodic, line, "premise: the parked owner's last status");
         cycle.publish("cell-status.2", &periodic);
     };
-    let shared: [(&str, Spoils<'_>); 8] = [
+    let shared: [(&str, Spoils<'_>); 9] = [
+        ("the status of an earlier start", &|cycle| {
+            let line = state::read(&cycle.setup.state, "cell-status.1")
+                .unwrap()
+                .unwrap();
+            cycle.publish("cell-status.2", &line);
+        }),
         ("a host key that another user can read", &|cycle| {
             use std::os::unix::fs::PermissionsExt;
             let key = cycle.setup.state.join(crate::bind::HOST_KEY_NAME);
@@ -739,6 +745,13 @@ fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_a
     }
 
     let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut serving = Cycle::new(DeviceKind::Nvme);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut disk, _) = rig(&arena);
+    assert_eq!(serving.started(1, &mut disk, &put).open, Opened::Cold);
+    serving.lost(&disk);
+    let asked = serving.looped(&[("EVENT", "replace")]);
+    assert_eq!(asked, (2, None), "an entry that asks for no replacement");
     let mut killed = parked_cycle(DeviceKind::Nvme);
     unended(&mut killed);
     gone("cell-end.2")(&mut killed);
@@ -985,6 +998,10 @@ fn a_loop_beside_a_live_owner_is_refused_ahead_of_the_store_s_open() {
     }
 }
 
+fn dir_of(cycle: &Cycle, name: &str) -> std::path::PathBuf {
+    cycle.setup.state.with_extension(name)
+}
+
 fn whole_cycle(kind: DeviceKind) {
     if !hosted() {
         return;
@@ -1007,12 +1024,22 @@ fn whole_cycle(kind: DeviceKind) {
         "no change stands"
     );
     if kind == DeviceKind::Hdd {
+        let nodes = numbered(&dir_of(&cycle, "other"), "vol0c", &node);
         let other = [("SERIAL", "vol0c")];
+        let refused = cycle.stepped_on(Step::Blank, &other, &nodes);
         assert_eq!(
-            cycle.stepped(Step::Blank, &other),
+            refused,
             (2, None),
-            "another disk"
+            "another disk than the identity record's"
         );
+        let staged = cycle.setup.state.join("cell-root.1.tmp");
+        std::fs::create_dir(&staged).unwrap();
+        assert_eq!(
+            cycle.stepped(Step::Blank, &[]),
+            (2, None),
+            "a staged record"
+        );
+        std::fs::remove_dir(&staged).unwrap();
         assert!(bytes() == whole, "a refused blank writes nothing");
         let (exit, row) = cycle.stepped(Step::Blank, &[]);
         assert_eq!((exit, &row.unwrap()["zeroed"]), (0, &true.into()));

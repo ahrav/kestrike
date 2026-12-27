@@ -497,7 +497,9 @@ pub(crate) fn run<S: Store, L: WatermarkLog>(
         settled = left;
         let acted = zone_loop.actuate(&gate, &tick.survey, Boot(clock), &mut called);
         ran.discarded += u64::from(acted.is_err());
-        acted_us = now_us;
+        if shown.is_some() {
+            acted_us = now_us;
+        }
         wait(tick_us.saturating_sub(read()?.saturating_sub(now_us)));
         now_us = read()?;
     }
@@ -736,6 +738,11 @@ fn admitted(
         let name = record_name(status::STATUS, last);
         format!("{name} holds a status with no entry of the owner that its host's agent admits")
     })?;
+    if replacing && !lost_disk(&entry) {
+        let parked =
+            "the last start parked on no blank or other disk, so the loop has nothing to move";
+        return Err(parked.to_owned());
+    }
     let labelled = lost_disk(&entry) && entry.metadata == Some(Metadata::OtherDevice);
     if stated.other.is_some() != labelled {
         let rule = "set where the parked entry reads OtherDevice, and there alone";
