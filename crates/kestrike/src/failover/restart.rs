@@ -112,14 +112,16 @@
 //!   and its bump and on each such rerun, as [`Check::Reach`], [`Check::PastLimit`], [`Check::SuffixOnly`],
 //!   [`Check::Named`] and [`Check::Coverage`] state. A page count lowered on that read refuses there by the
 //!   successor rule, and the rerun, which reads the lowered count as its first, refuses it at step 2 where a
-//!   written page stands past the count (COUNT-STANDS), so no later run adopts a count lowered below a page a
-//!   tenure fenced. The refusal of a later checkpoint, of a higher cut and of a suffix of the arm's own session
-//!   holds for the run that makes it: a rerun reads the record it finds as its first, where a later checkpoint and
-//!   a suffix of an earlier session are ordinary forms and no check holds them to an earlier record, so the rerun
-//!   passes its two record steps and runs on, and completes over that record where its device steps and its fencing
-//!   pass. The sequence drops the record that the arm's shard read ahead of its preempt returns and checks that
-//!   read's tenure and active volume alone. The self preempt completes on the record its own bump committed, which
-//!   differs in `E` alone from the step-1 record that step 2 judged.
+//!   written page stands past the count (COUNT-STANDS), so no later shared-reach restart and no later takeover
+//!   adopts a count lowered below a page a tenure fenced; the fresh first acquisition and the two single-reach
+//!   sequences make no such check and take the page count of their first read. The refusal of a later checkpoint,
+//!   of a higher cut and of a suffix of the arm's own session holds for the run that makes it: a rerun reads the
+//!   record it finds as its first, where a later checkpoint and a suffix of an earlier session are ordinary forms
+//!   and no check holds them to an earlier record, so the rerun passes its two record steps and runs on, and
+//!   completes over that record where its device steps and its fencing pass. The sequence drops the record that the
+//!   arm's shard read ahead of its preempt returns and checks that read's tenure and active volume alone. The self
+//!   preempt completes on the record its own bump committed, which differs in `E` alone from the step-1 record that
+//!   step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed

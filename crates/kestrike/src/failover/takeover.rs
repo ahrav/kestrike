@@ -153,13 +153,14 @@
 //!   `restart::Check` states for each: a restart refused there issues no device command either, and one that passes
 //!   both steps issues its own. A page count lowered on the final read refuses there by the successor rule, and the
 //!   restart that follows, which reads the lowered count as its first, refuses it at its step 2 where a written
-//!   page stands past the count (COUNT-STANDS), so no later run adopts a count lowered below a page a tenure
-//!   fenced. The refusal of a later checkpoint, of a higher cut and of a suffix of the takeover's own session holds
-//!   for the run that makes it: the restart reads the record it finds as its first, where a later checkpoint and a
-//!   suffix of an earlier session are ordinary forms and no check holds them to an earlier record, so the restart
-//!   passes its two record steps and runs on, and completes over that record where its device steps and its fencing
-//!   pass. The sequence drops the record that the shard read ahead of the preempt returns and checks that read's
-//!   tenure and active volume alone.
+//!   page stands past the count (COUNT-STANDS), so no later shared-reach restart and no later takeover adopts a
+//!   count lowered below a page a tenure fenced; the fresh first acquisition and the two single-reach sequences
+//!   make no such check and take the page count of their first read. The refusal of a later checkpoint, of a higher
+//!   cut and of a suffix of the takeover's own session holds for the run that makes it: the restart reads the
+//!   record it finds as its first, where a later checkpoint and a suffix of an earlier session are ordinary forms
+//!   and no check holds them to an earlier record, so the restart passes its two record steps and runs on, and
+//!   completes over that record where its device steps and its fencing pass. The sequence drops the record that the
+//!   shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
