@@ -18,7 +18,7 @@ use crate::storage::store::{
 
 use super::config::config_of;
 use super::loss::garble;
-use super::observe::{Fixture, S, START, ZONE, condition, id, volume};
+use super::observe::{Fixture, S, START, ZONE, condition, error, id, volume};
 use super::survey::state_of;
 use super::world::UNITS;
 
@@ -205,7 +205,7 @@ fn a_tick_makes_sixteen_second_sends_where_the_store_loses_every_read() {
     assert!(unread(&observation));
     assert_eq!(sends(&script), lost_tick(1..=SHARDS, 16));
     assert_eq!(unavailable(&zone), 36);
-    let repeated = observed(&mut zone, &mut fixture, START);
+    let repeated = observed(&mut zone, &mut fixture, START + 5 * S - 1);
     assert!(unread(&repeated));
     assert_eq!(sends(&script), lost_tick(1..=SHARDS, 0));
     assert_eq!(zone.resent(), 16);
@@ -279,4 +279,44 @@ fn the_restart_read_draws_on_the_tick_s_sixteen_second_sends() {
     assert_eq!(sends(&script), expected);
     assert_eq!(zone.resent(), 16);
     assert_eq!(unavailable(&zone), 17);
+}
+
+#[test]
+fn the_reads_of_unnamed_volumes_draw_on_the_tick_s_sixteen_second_sends() {
+    const SHARDS: u32 = 5;
+    for erring in [false, true] {
+        let mut fixture = Fixture::new(2, SHARDS);
+        let unnamed = ["vol-0e", "vol-0f"].map(|name| VolumeId::new(name).unwrap());
+        for volume in unnamed {
+            fixture.world.volumes.push(ListedVolume {
+                volume,
+                condition: condition(ListedVolumeState::InUse, VolumeStatus::Impaired),
+                attachments: Vec::new(),
+                units: UNITS,
+                layout: None,
+            });
+        }
+        if erring {
+            let active = volume(1);
+            let rows = fixture.world.volumes.iter_mut();
+            let row = rows.filter(|row| row.volume == active).last().unwrap();
+            row.condition = error();
+        }
+        let (mut zone, script) = scripted(&fixture, SHARDS);
+        let shards: Vec<Key> = (1..=SHARDS).flat_map(shard_reads).collect();
+        let lookups = unnamed.map(Key::Volume);
+        for key in shards.iter().chain(&lookups) {
+            lose(&script, *key, &[Fault::Transport]);
+        }
+        let observation = observed(&mut zone, &mut fixture, START);
+        let mut expected = vec![Key::Standbys(ZONE)];
+        expected.extend(shards.iter().flat_map(|key| [*key, *key]));
+        expected.extend([lookups[0], lookups[0], lookups[1]]);
+        assert_eq!(sends(&script), expected, "erring {erring}");
+        assert_eq!(zone.resent(), 16, "erring {erring}");
+        assert_eq!(unavailable(&zone), 17, "erring {erring}");
+        let view = observation.zone.as_ref().unwrap();
+        assert_eq!(view.unnamed, None, "erring {erring}");
+        assert!(!observation.complete.store, "erring {erring}");
+    }
 }
