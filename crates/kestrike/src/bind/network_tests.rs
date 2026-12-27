@@ -849,13 +849,29 @@ const IGNORE: &str =
 
 /// Runs the QEMU inventory's exact namespace members after the binder's
 /// release. Each member completes its own oracle before its guest witness.
-/// Each namespace case binds and releases through the guest's `ip`, so the
-/// campaign first holds the line the guest's `ip -V` prints to the
-/// listing's admission and prints it: a guest whose `ip` stands below the
-/// floor fails here, ahead of its first case, and the lane's record shows
-/// the tool its cases ran under.
+/// A namespace case captures the device's state, and some replay it,
+/// through the binder's runner, which starts the first `ip` of its own
+/// four directories and reads no `PATH`; a case reaches that capture with
+/// no read of the tool's version, which a bind and a release make
+/// themselves. So the campaign first reads `ip -V` through that runner,
+/// holds the line to the listing's admission and prints it: a guest whose
+/// binder would refuse its `ip` fails here, ahead of its first case, and
+/// the lane's record shows the version line of the tool a capture starts.
+/// The cases' own setup commands and snapshots start the `ip` on `PATH`,
+/// so the campaign requires that tool to print the same line ahead of its
+/// ready line. The two lines being one shows one version and not one
+/// file.
 pub(super) fn guest_namespace_campaign() {
-    let version = run("ip", &["-V"]);
+    guest_campaign(&|| SysfsKernel.list("ip", &["-V"], ""));
+}
+
+/// The campaign of [`guest_namespace_campaign`], with `binder_ip` as the
+/// read of `ip -V` through the binder's runner.
+fn guest_campaign(binder_ip: &dyn Fn() -> io::Result<String>) {
+    let version = match binder_ip() {
+        Ok(version) => version,
+        Err(error) => panic!("the binder's runner read no version of the guest's ip: {error}"),
+    };
     let admitted = super::listing::admitted(&version);
     assert!(
         admitted.is_ok(),
@@ -869,6 +885,11 @@ pub(super) fn guest_namespace_campaign() {
     ] {
         run(program, args);
     }
+    let on_path = run("ip", &["-V"]);
+    assert_eq!(
+        on_path, version,
+        "the ip on PATH prints another version line than the ip the binder starts"
+    );
     println!("guest-binder: namespace tools ready");
     let base = temp_base();
     for (id, deadline) in guest_namespace_cases() {
@@ -944,22 +965,54 @@ impl Drop for Stubs {
     }
 }
 
-/// Missing guest tools fail before namespace success can be reported, and
-/// so does an `ip` below the floor. Each row runs the campaign over stub
-/// tools: with one of the four missing, and with all four present and an
-/// `ip` that prints the version line of iproute2 6.1.0. A campaign whose
-/// `ip` prints the floor's line reports that line ahead of the tool it
-/// then misses, and one whose `ip` stands below the floor reports none.
+/// The variable through which a row of the stub case gives the campaign's
+/// child the line its stand-in for the binder's runner reads. A child
+/// without it reads a failed run.
+const BINDER_IP: &str = "KESTRIKE_STUB_BINDER_IP";
+
+/// One row of the stub case: the tool missing from `PATH`, the line the
+/// stand-in for the binder's runner reads (`None` for a failed run), the
+/// line the stub `ip` on `PATH` prints, whether the campaign reports its
+/// tools ready, and words of the campaign's own refusal on its standard
+/// error. The campaign reports the binder's line exactly where the binder
+/// admits it.
+struct ToolsRow {
+    missing: Option<&'static str>,
+    binder: Option<&'static str>,
+    on_path: &'static str,
+    ready: bool,
+    refusal: Option<&'static str>,
+}
+
+/// The campaign reports its tools ready only where the binder's runner
+/// reads a version line the binder admits, each of the four tools stands
+/// on `PATH`, and the `ip` there prints the same line. Each row runs the
+/// campaign over stub tools on `PATH` and a stand-in for the binder's
+/// runner, so the two readings are the row's own and none is the test
+/// host's `ip`: one of the four tools missing; a line of iproute2 6.1.0
+/// from both, and from the binder's runner alone beside an admitted `ip`
+/// on `PATH`, each refused by its number; a failed run of the binder's
+/// runner; and two admitted lines that differ. The campaign reports the
+/// line the binder's runner read, whole, exactly where the binder admits
+/// it, and no line otherwise. The two rows with every tool present and
+/// one admitted line, at the floor and above it with a libbpf version,
+/// report the tools ready and then fail at the first namespace case,
+/// which the stub `unshare` does not run: they show readiness alone.
 #[test]
 fn the_guest_campaign_requires_each_namespace_tool() {
     let id = "bind::network_tests::the_guest_campaign_requires_each_namespace_tool";
     if exact_child::is_child(id) {
-        guest_namespace_campaign();
+        let line = std::env::var(BINDER_IP).ok().map(|line| line + "\n");
+        guest_campaign(&|| {
+            (line.clone()).ok_or_else(|| io::Error::other("the stand-in runner failed"))
+        });
         return;
     }
     use std::os::unix::fs::PermissionsExt;
     const AT_THE_FLOOR: &str = "ip utility, iproute2-6.2.0";
+    const ABOVE: &str = "ip utility, iproute2-6.10.0, libbpf 1.3.0";
     const BELOW: &str = "ip utility, iproute2-6.1.0, libbpf 1.3.0";
+    const REPORT: &str = "guest-binder: ip version ";
     let tools = ["ip", "unshare", "mount", "umount"];
     // The child resolves guest tool names through the stub directory in its `PATH`.
     let base = std::env::var_os("HOME")
@@ -970,47 +1023,80 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     let stubs = Stubs(crate::scratch::own_dir(&base, "guest-tools", 0o700));
     let dir = fs::canonicalize(&stubs.0).unwrap();
     let path = sole_path_entry(&dir).unwrap();
-    let rows = (tools
-        .map(|missing| (Some(missing), AT_THE_FLOOR))
-        .into_iter())
-    .chain([(None, BELOW)]);
-    for (missing, version) in rows {
+    let row = |binder, on_path, ready, refusal| ToolsRow {
+        missing: None,
+        binder,
+        on_path,
+        ready,
+        refusal,
+    };
+    let missing = tools.map(|missing| ToolsRow {
+        missing: Some(missing),
+        ..row(Some(AT_THE_FLOOR), AT_THE_FLOOR, false, None)
+    });
+    let below = Some("Below(Version(6, 1, 0))");
+    let rows = missing.into_iter().chain([
+        row(Some(AT_THE_FLOOR), AT_THE_FLOOR, true, None),
+        row(Some(ABOVE), ABOVE, true, None),
+        row(Some(BELOW), BELOW, false, below),
+        row(Some(BELOW), AT_THE_FLOOR, false, below),
+        row(None, AT_THE_FLOOR, false, Some("read no version")),
+        row(
+            Some(AT_THE_FLOOR),
+            ABOVE,
+            false,
+            Some("another version line"),
+        ),
+    ]);
+    for ToolsRow {
+        missing,
+        binder,
+        on_path,
+        ready,
+        refusal,
+    } in rows
+    {
         for tool in tools {
             let path = dir.join(tool);
             if Some(tool) == missing {
                 let _ = fs::remove_file(path);
             } else {
                 let stub = match tool {
-                    "ip" => format!("#!/bin/sh\necho '{version}'\n"),
+                    "ip" => format!("#!/bin/sh\necho '{on_path}'\n"),
                     _ => "#!/bin/sh\nexit 0\n".to_owned(),
                 };
                 fs::write(&path, stub).unwrap();
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        let outcome = ExactChild::spawn(id, &[("PATH", OsStr::new(&path))])
+        let mut env = vec![("PATH", OsStr::new(&path))];
+        env.extend(binder.map(|line| (BINDER_IP, OsStr::new(line))));
+        let outcome = ExactChild::spawn(id, &env)
             .unwrap()
             .finish(Instant::now() + SCRIPTED);
-        let exact_child::Outcome::Failed { stdout, .. } = &outcome else {
-            panic!("{missing:?} under {version:?}: {outcome:?}");
+        let named = format!("{missing:?} missing, the binder's {binder:?}, PATH's {on_path:?}");
+        let exact_child::Outcome::Failed { stdout, stderr, .. } = &outcome else {
+            panic!("{named}: {outcome:?}");
         };
-        assert!(
-            (stdout.iter()).all(|line| !line.contains("guest-binder: namespace tools ready")),
-            "{missing:?} under {version:?}: {outcome:?}"
-        );
-        let reported = format!("guest-binder: ip version {AT_THE_FLOOR}");
-        let admitted = stdout.iter().any(|line| line.contains(&reported));
+        let readied =
+            (stdout.iter()).any(|line| line.contains("guest-binder: namespace tools ready"));
+        assert_eq!(readied, ready, "{named}: {outcome:?}");
+        // The first report can stand behind the harness's own words on its line.
+        let reports: Vec<&str> = (stdout.iter())
+            .filter_map(|line| line.split_once(REPORT).map(|(_, reported)| reported))
+            .collect();
+        let admitted: Vec<&str> = (binder.into_iter()).filter(|line| *line != BELOW).collect();
         assert_eq!(
-            admitted,
-            missing.is_some_and(|missing| missing != "ip"),
-            "the version line of an admitted ip stands in the report: {missing:?} under \
-             {version:?}: {outcome:?}"
+            reports, admitted,
+            "the campaign reports the line of an ip the binder admits, whole and once: {named}: \
+             {outcome:?}"
         );
-        assert!(
-            (stdout.iter())
-                .all(|line| !line.contains("guest-binder: ip version ip utility, iproute2-6.1")),
-            "{outcome:?}"
-        );
+        if let Some(refusal) = refusal {
+            assert!(
+                stderr.iter().any(|line| line.contains(refusal)),
+                "the campaign's own refusal names {refusal:?}: {named}: {outcome:?}"
+            );
+        }
     }
     drop(stubs);
 }
