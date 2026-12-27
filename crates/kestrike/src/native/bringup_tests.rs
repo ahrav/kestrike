@@ -3637,6 +3637,13 @@ fn a_start_whose_caller_s_check_holds_the_receive_view_is_refused_as_in_use_and_
     );
     let report = ended.release.expect("the release ran to its end");
     assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
+    let mapped = memory.mapped();
+    assert_eq!(mapped.len(), 1, "premise: the start maps one range");
+    assert_eq!(
+        memory.ranges(Op::Unmap),
+        mapped,
+        "the release unmaps the arena"
+    );
     assert_eq!(memory.live(), 0, "the arena is unmapped");
 }
 
