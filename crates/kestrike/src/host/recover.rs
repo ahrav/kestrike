@@ -46,6 +46,8 @@
 //!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
+//!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
+//!   EARLY-END status that `held_back_status` builds.
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -1109,12 +1111,11 @@ where
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let read_us = now();
             let attempt = recovery.takeover(read_us);
-            let refusals = match (arrived.is_some(), recorded(&holder, volume, shard)) {
-                (true, _) => recovery.refusals(),
-                (false, false) => recovery.checked(false),
-                (false, true) => match contain(|| restart::bound(&holder, local, volume)) {
-                    Ok(checked) => recovery.checked(checked.is_err()),
-                    Err(_) => return Some(Err(Exit::Rerun(Rerun::Unwound))),
+            let refusals = match arrived {
+                Some(_) => recovery.refusals(),
+                None => match local_check(&holder, local, (volume, shard), recovery) {
+                    Ok(refusals) => refusals,
+                    Err(exit) => return Some(Err(exit)),
                 },
             };
             let refused = refusals >= LOCAL_REFUSALS;
@@ -1177,36 +1178,40 @@ where
                 };
                 let fresh =
                     arrived.filter(|fresh| !armed || fresh.target == target || newer(fresh));
-                if fresh.is_none() && marked.is_none() {
-                    return None;
-                }
-                let peers = inputs::peers(&holder, &volume, instance)?;
-                let accepted_us = now();
-                let nominated = fresh.and_then(|fresh| {
-                    let takeover =
-                        inputs::takeover(inputs, &peers, &fresh, accepted_us, attachments)?;
-                    Some((fresh, takeover))
-                });
-                let at_mark = || {
-                    let mark = marked?;
-                    Some((mark, inputs::at_mark(inputs, &peers, &mark, attachments)?))
+                let peers = match fresh.is_some() || marked.is_some() {
+                    true => inputs::peers(&holder, &volume, instance),
+                    false => None,
                 };
-                let (witness, takeover) = nominated.or_else(at_mark)?;
-                recovery.start_takeover(witness.target, accepted_us);
+                let started = peers.as_deref().and_then(|peers| {
+                    let accepted_us = now();
+                    let nominated = fresh.and_then(|fresh| {
+                        let takeover =
+                            inputs::takeover(inputs, peers, &fresh, accepted_us, attachments)?;
+                        Some((fresh, takeover))
+                    });
+                    let at_mark = || {
+                        let mark = marked?;
+                        Some((mark, inputs::at_mark(inputs, peers, &mark, attachments)?))
+                    };
+                    let (witness, takeover) = nominated.or_else(at_mark)?;
+                    recovery.start_takeover(witness.target, accepted_us);
+                    Some(takeover)
+                });
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
-                let ran = contain(|| takeover.run(client, local, &mut fencer));
+                let ran = started.map(|takeover| {
+                    let ran = contain(|| takeover.run(client, local, &mut fencer));
+                    (takeover, ran)
+                });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
                 let checked = match &ran {
-                    Ok(Ok(_)) => Some(true),
-                    Ok(Err(refused)) => refused.local_check(),
-                    Err(_) => None,
+                    Some((_, Ok(Ok(_)))) => Some(true),
+                    Some((_, Ok(Err(refused)))) => refused.local_check(),
+                    Some((_, Err(_))) | None => None,
                 };
-                if let Some(passed) = checked.filter(|_| arrived.is_some()) {
-                    recovery.checked(!passed);
-                }
-                match ran {
-                    Ok(Ok(restarted)) => Some(Ok(Ok(restarted))),
-                    Ok(Err(refused)) => match takeover.next(&refused) {
+                let ended = match ran {
+                    None => None,
+                    Some((_, Ok(Ok(restarted)))) => Some(Ok(Ok(restarted))),
+                    Some((takeover, Ok(Err(refused)))) => match takeover.next(&refused) {
                         // The wait goes on, so the refusal ends its attempt here; the others end in `finish`.
                         Next::Stop => {
                             recovery.refuse(RecoveryRefusal::from(&refused));
@@ -1221,8 +1226,21 @@ where
                             ))))
                         }
                     },
-                    Err(_) => Some(Err(Exit::Rerun(Rerun::Unwound))),
+                    Some((_, Err(_))) => Some(Err(Exit::Rerun(Rerun::Unwound))),
+                };
+                match (arrived, checked) {
+                    (Some(_), Some(passed)) => {
+                        recovery.checked(!passed);
+                    }
+                    (Some(_), None) if ended.is_none() => {
+                        if let Err(exit) = local_check(&holder, local, (&volume, &shard), recovery)
+                        {
+                            return Some(Err(exit));
+                        }
+                    }
+                    _ => {}
                 }
+                ended
             }
         })();
         // Takeover takes precedence over shard write-back in each view period.
@@ -1283,6 +1301,21 @@ where
 
 /// `LOCAL_REFUSALS` sets the threshold for reporting a refused local check.
 pub(crate) const LOCAL_REFUSALS: u32 = 3;
+
+fn local_check(
+    holder: &Holder,
+    local: &impl LocalSource,
+    (volume, record): (&VolumeRecord, &ShardRecord),
+    recovery: &mut RecoveryStatus,
+) -> Result<u32, Exit> {
+    if !recorded(holder, volume, record) {
+        return Ok(recovery.checked(false));
+    }
+    match contain(|| restart::bound(holder, local, volume)) {
+        Ok(checked) => Ok(recovery.checked(checked.is_err())),
+        Err(_) => Err(Exit::Rerun(Rerun::Unwound)),
+    }
+}
 
 /// One step of the shard write-back a waiting process owes for its host's enrolled pair, from `stage`: one read of
 /// the shard record and at most one exact-version write of the value that read returned. Returns the next stage.
@@ -1591,6 +1624,30 @@ pub(super) fn unsupported_status(
     recovery: RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
+    matches!(metadata, MetadataOutcome::Unsupported { .. })
+        .then(|| root_hold_status(key, exit, (state, Metadata::Unsupported), recovery, now_us))
+        .flatten()
+}
+
+/// When the volume's guard holds back a first format before `Live`, `held_back_status` reports an EARLY-END
+/// status with entry metadata `Metadata::Unformatted`.
+pub(super) fn held_back_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    state: State,
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    root_hold_status(key, exit, (state, Metadata::Unformatted), recovery, now_us)
+}
+
+fn root_hold_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, metadata): (State, Metadata),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
     let Exit::Held { recovery: target } = *exit else {
         return None;
     };
@@ -1600,10 +1657,8 @@ pub(super) fn unsupported_status(
         State::Closed => Phase::Closing,
         State::Serving => return None,
     };
-    matches!(metadata, MetadataOutcome::Unsupported { .. }).then(|| {
-        let observed = (Some(Metadata::Unsupported), recovery.recovery(now_us));
-        early_end(key, (phase, exit), Some(target), observed)
-    })
+    let observed = (Some(metadata), recovery.recovery(now_us));
+    Some(early_end(key, (phase, exit), Some(target), observed))
 }
 
 /// Publishes `status`, an incarnation's final status, to `cell`, trying up to `tries` times and yielding the thread

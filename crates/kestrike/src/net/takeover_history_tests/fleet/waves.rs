@@ -28,8 +28,8 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Reason, Release,
-    State, Versions, Wave,
+    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Order, Reason,
+    Release, State, Versions, Wave,
 };
 use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
@@ -236,6 +236,7 @@ pub(crate) struct Transfer {
 struct Controller {
     opened: bool,
     renew: bool,
+    sent: u32,
     started: Option<usize>,
     /// The index in [`COLORS`] of the last color whose restarts [`Fleet::log_wave`] read at a `Done` outcome.
     checked: Option<usize>,
@@ -869,9 +870,11 @@ impl<'c> Fleet<'c> {
             target: DIGEST,
             until_us,
         };
+        controller.sent += 1;
         let started = zone_loop.command(Command::Start {
             release: self.sealing.map_or_else(release, release_sealing),
             authorization,
+            order: Order::of(STARTED_S + opens, controller.sent),
         });
         started.expect("the deploy phase queues the start");
         if controller.started == Some(next) {

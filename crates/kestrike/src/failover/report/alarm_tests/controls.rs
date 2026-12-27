@@ -758,6 +758,13 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
     }
 }
 
+pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::Unformatted),
+        clean: Some(Metadata::Open),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -862,7 +869,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 86] = [
+    let rows: [(&'static str, Build); 87] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1384,6 +1391,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = absent_pair().pick(f);
             entries(span(row), |at, e| {
                 e.absent_pairs = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("first_format_held", |row, f| {
+            entries(span(row), |_, e| {
+                e.metadata = first_format_held().pick(f);
+                (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
             })
         }),
     ];

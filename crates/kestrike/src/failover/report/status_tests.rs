@@ -1162,7 +1162,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 37] = [
+    let cases: [Edit<'_>; 38] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
@@ -1209,6 +1209,12 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason owns, a command's decision",
             &[(gate + 1, code(Reason::Owns))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason overtaken, a command's decision",
+            &[(gate + 1, code(Reason::Overtaken))],
             0,
             ReportError::Field,
         ),
