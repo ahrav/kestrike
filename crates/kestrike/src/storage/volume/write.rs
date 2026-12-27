@@ -4,7 +4,7 @@
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
 //! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads.
-//! READ-ORDER: On a device of the kind `hdd` (`one_queue`), the first payload write held back by a GET's read command in the read share starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state.
+//! READ-ORDER: On a device of the kind `hdd` (`one_queue`), the first payload write held back by a GET's read command in the read share starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state. A record with an empty payload submits its one segment through [`Volume::write_empty_record`], which asks the round nothing: its PUT sends READY behind that write. A following read's send ends an open round and yields the idle device to the held write.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
 //!
 //! In-flight write right: while any command of a set is outstanding, the set holds one right in its slot's count.
@@ -294,6 +294,11 @@ impl ReadOrder {
         kept
     }
 
+    /// Ends the round and returns whether one was open.
+    pub(super) fn take_round(&mut self) -> bool {
+        self.round.take().is_some()
+    }
+
     /// An accepted payload write ends a round in which [`ORDER_READS`] read commands ended.
     fn sent(&mut self, report: &super::attach::VolumeReport) {
         let spent =
@@ -506,6 +511,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
+        self.write_segment(set, buffer, offset_units, true)
+    }
+
+    pub(crate) fn write_empty_record(
+        &mut self,
+        set: WriteSet,
+        buffer: Buffer<'a>,
+    ) -> Result<(), (Buffer<'a>, Refusal)> {
+        self.write_segment(set, buffer, 0, false)
+    }
+
+    fn write_segment(
+        &mut self,
+        set: WriteSet,
+        buffer: Buffer<'a>,
+        offset_units: u32,
+        ordered: bool,
+    ) -> Result<(), (Buffer<'a>, Refusal)> {
         // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
         let mut room = if self.write_join == 0 {
             self.write_room()
@@ -597,7 +620,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // READ-ORDER: When READ-ORDER holds a segment, `Volume::write_at` returns `Refusal::TableFull` before checking the device range.
         let share = (self.read_commands, self.read_free);
         let standing = ReadOrder::stands(share, self.following.as_ref());
-        if (self.order).keeps(standing, &mut self.report, &self.storage.platform) {
+        if ordered && (self.order).keeps(standing, &mut self.report, &self.storage.platform) {
             return Err((
                 buffer,
                 Refusal::TableFull {

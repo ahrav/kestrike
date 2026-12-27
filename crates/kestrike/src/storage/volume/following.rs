@@ -3,7 +3,7 @@
 //! A read is *whole* where one command carries its record, and *short* where that command is shorter than three quarters of a following read.
 //! A following read starts at the short read's first unit unless it would extend past the payload area; then it starts at the last unit from which it fits.
 //!
-//! - FOLLOW-SPARES: After the tick applies a whole short read's terminal, the work step may submit one following read. Submission requires a command table that holds following reads alone, an empty waiting set, zero joined write runs or staged metadata commands awaiting submission, available tick submit quota, an open volume, a live device, serving authority that admits a read, and at least two free read-response buffers and two free read-share slots. The work step discards the opportunity if any check fails. At most [`MOST`] following reads can be outstanding; each occupies a read-share slot from accepted submission through terminal application.
+//! - FOLLOW-SPARES: After the tick applies a whole short read's terminal, the work step may submit one following read. Submission requires a command table that holds following reads alone, an empty waiting set, zero joined write runs or staged metadata commands awaiting submission, available tick submit quota, an open volume, a live device, serving authority that admits a read, and at least two free read-response buffers and two free read-share slots. The work step discards the opportunity if any check fails. A work step that passes those checks while a READ-ORDER round is open ends the round and discards the opportunity, so the held write is the device's next command. At most [`MOST`] following reads can be outstanding; each occupies a read-share slot from accepted submission through terminal application.
 //! - FOLLOW-SILENT: A following read's token maps to `Owner::Following`. Every terminal releases the read-share slot, returns the buffer to the pool, and increments `following_ended`. GET reads own the read records, checksums, [`ReadEvent`](super::ReadEvent)s, and read counters. The table retains the following-read command until its terminal across `close`, loss, and proven stop. A driver unwind during submit loses the volume under the tick's arm and readiness guard. A `Failed` terminal also increments `following_failed` and ends following-read submission for the tenure. The remaining following reads still count toward FOLLOW-CLOSE.
 //! - FOLLOW-CLOSE: A `close` returns `Draining` and leaves the driver running while four conditions hold: following reads are the only commands outstanding, the volume is live, every earlier `close` returned from this wait, and the platform's monotonic clock reads less than [`CLOSE_WAIT_NS`] past its sample at the first such `close`. A `close` whose sample is `None` goes on to the table's quiesce. From the first `close` that reaches the table's quiesce, every later `close` goes on to it.
 
@@ -128,6 +128,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             ))
             .is_err()
         {
+            return 0;
+        }
+        if self.order.take_round() {
             return 0;
         }
         let units = u64::from(len) / IO_UNIT as u64;

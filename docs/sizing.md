@@ -181,7 +181,11 @@ whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes
 for each 8 such commands that end, and every held write goes once 1,000 ms
 have passed since the first was held. A put keeps its place and its READY
-through that wait and ends by its own deadline. A put
+through that wait and ends by its own deadline. The count and the time start
+again behind each write that the count lets go, and held puts go in the
+order of their BEGINs, so while reads end at fewer than 8 a second the last
+of four held puts waits close to 4,000 ms. A put of an object with no byte
+meets no such wait: its one write goes beside a standing read. A put
 holds its place from its BEGIN until the owner releases its record behind
 the put's end. A BEGIN that arrives at one of those limits ends `Failed`
 with status 7: the attempt did not publish, and the status names a limit on

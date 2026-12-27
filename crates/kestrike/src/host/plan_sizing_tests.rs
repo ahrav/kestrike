@@ -448,6 +448,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         8,
         grouped(1_000)
     ));
+    page.states(&format!(
+        "so while reads end at fewer than {} a second the last of four held puts waits close to {} ms",
+        8,
+        grouped(u64::from(hdd.0.0) * 1_000)
+    ));
     assert_eq!(
         owner.caps.window, put.window,
         "one window for a GET and a PUT"

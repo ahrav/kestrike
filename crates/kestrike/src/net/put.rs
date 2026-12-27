@@ -2177,6 +2177,7 @@ impl<'m> PutCore<'m> {
         let starved = !refused
             && self.report.write_commands == written
             && result.as_ref().is_ok_and(|&taken| taken < bytes.len());
+        self.report.write_commands = self.report.write_commands.saturating_sub(kept);
         put.staged = refused
             || (put.staged
                 && matches!(
