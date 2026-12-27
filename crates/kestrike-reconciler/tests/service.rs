@@ -115,12 +115,11 @@ fn under_header(version: u16, digest: &str) -> Vec<u8> {
     file
 }
 
-const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
-                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+const KEPT_STEP: &str = "with the service stopped, move no kept staging entry and put no file in the place of \
+                         `watermark` or under a staging name; see RB-control-plane step 3";
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                             and run the binary that wrote the `watermark`, which reads it or names its damage; \
-                            move aside by hand only a staging entry that binary keeps as well";
+                            a staging entry that binary keeps as well goes by that binary's own line";
 const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version: \
                            Too many levels of symbolic links (os error 40)";
@@ -162,6 +161,47 @@ fn limit_child(limited: &mut Command) {
             }
         })
     };
+}
+
+/// The child retains the soft and hard `RLIMIT_CORE` values, in bytes, across `exec`.
+fn core_limit_child(limited: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between `fork` and `exec` the closure calls `setrlimit`, which changes the child's core limit alone.
+    unsafe {
+        limited.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: soft,
+                rlim_max: hard,
+            };
+            match libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+}
+
+fn hard_core_limit() -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) },
+        0
+    );
+    limit.rlim_max
+}
+
+/// Returns the soft and hard core limits from `/proc/<pid>/limits`.
+fn core_limit(pid: u32) -> Option<(String, String)> {
+    let limits = fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;
+    let mut values = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max core file size"))?
+        .split_whitespace();
+    Some((values.next()?.to_owned(), values.next()?.to_owned()))
 }
 
 fn binary(args: &[&std::ffi::OsStr]) -> Output {
@@ -723,7 +763,8 @@ mod init {
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
             "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; with the \
-             service stopped, move each kept staging entry aside by hand",
+             service stopped, move no kept staging entry and put no file in the place of `watermark` or under a \
+             staging name; see RB-control-plane step 3",
             state.display()
         );
         assert!(stderr(&second).contains(&named), "{}", stderr(&second));
@@ -830,7 +871,7 @@ mod init {
             "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
         );
         let rows = [
-            ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
+            ("a watermark this build reads", Some(MARKED), KEPT_STEP),
             ("a watermark of version 4", Some(&unread[..]), &writer[..]),
             ("a symbolic link at the watermark's name", None, KEPT_FAILED),
         ];
@@ -1230,6 +1271,61 @@ mod init {
                 "{word}"
             );
         }
+    }
+
+    /// The full stdout socket blocks the child's `--help` output, keeping the child alive while the test reads
+    /// its limits.
+    #[test]
+    fn the_program_bounds_its_core_at_one_byte_at_its_entry_under_a_soft_limit_of_zero() {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        let hard = hard_core_limit();
+        let bound = hard.min(1).to_string();
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        command
+            .arg("--help")
+            .stdout(Stdio::from(OwnedFd::from(writer)))
+            .stderr(Stdio::piped());
+        core_limit_child(&mut command, 0, hard);
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut read = core_limit(child.id());
+        while read != Some((bound.clone(), bound.clone())) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            read = core_limit(child.id());
+        }
+        let waits = child.try_wait().unwrap().is_none();
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let printed = drained.join().unwrap().unwrap();
+        assert_eq!(
+            (read, waits, output.status.code()),
+            (Some((bound.clone(), bound)), true, Some(0)),
+            "(the soft and hard core limit of the running program, it waits on its stream, its exit)"
+        );
+        assert!(String::from_utf8_lossy(&printed).ends_with("(in the source repository)\n"));
+    }
+
+    /// A hard `RLIMIT_CORE` of zero fixes an unprivileged child's soft limit at zero.
+    #[test]
+    fn the_program_runs_its_command_under_a_hard_core_limit_of_zero() {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        command.arg("--help");
+        core_limit_child(&mut command, 0, 0);
+        let output = command.output().unwrap();
+        assert_eq!(
+            (output.status.code(), stderr(&output).as_str()),
+            (Some(0), "")
+        );
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
@@ -2668,7 +2764,7 @@ mod runs {
             let unread = cause.starts_with("format version");
             let step = match unread {
                 true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
-                false => MOVE_ASIDE.to_owned(),
+                false => KEPT_STEP.to_owned(),
             };
             let stand = (
                 fs::read(&watermark).unwrap() == file,

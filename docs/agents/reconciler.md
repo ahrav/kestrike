@@ -81,22 +81,22 @@ configuration, and no command ends by that signal.
   and the open refuses with that line. Behind a kept entry the open loads the
   `watermark` once, and that one load picks the line's step. Where the load
   returns a watermark, finds no file, or refuses the file for what it is or
-  holds as this build reads it, the line's act names a move of that
-  entry aside by hand, with the service stopped and no staging entry put in
-  the place of `watermark`.
-  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 holds
-  over that act: it keeps the service stopped, moves nothing and escalates
+  holds as this build reads it, the line's act says to move no kept staging
+  entry, with the service stopped and no file put in the place of
+  `watermark` or under a staging name, and ends `see RB-control-plane step 3`.
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 gives
+  that act: it keeps the service stopped, moves nothing and escalates
   with the line, and the entry moves on the escalation's word alone. The
   command of the item on a kept staging entry in
   [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3,
   `kestrike-bind --move-kept`, takes a directory that holds a `bind.lock`,
   and the state directory holds none. A missing or damaged `watermark` is
   restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. The
-  move is for a line
-  whose act says to move each kept staging entry aside; a line whose act says
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  line whose act says
   to keep the `watermark` and each kept staging entry in place asks for no
-  move, whether or not it names a format version. Behind the move, an `init`
+  move either, whether or not it names a format version. Behind a move that
+  the escalation rules, an `init`
   over a directory that holds no `watermark` still refuses, since the moved
   entry stands in the directory: it ends with the line of a directory that
   holds another entry, which states its own act. Each open also prints one
@@ -113,8 +113,8 @@ configuration, and no command ends by that signal.
   build does not read: run the build that wrote the file
   and restore nothing ([State directory](#state-directory)). A kept
   staging entry beside such a `watermark` stays in place for that build, which
-  reads the `watermark` or names its damage, and only an entry that build
-  keeps as well is moved aside; the line names the version ahead of that
+  reads the `watermark` or names its damage, and an entry that build
+  keeps as well goes by that build's own line; the line names the version ahead of that
   step, also where the entry is kept for its own bytes.
   An entry at `watermark.displaced` beside such a `watermark` stays in place
   for that build as well: this build cannot show what that `watermark` holds,
@@ -1558,7 +1558,7 @@ first start, in 28.6 s at most. The model is no measurement of a table.
 | Code | Meaning |
 | --- | --- |
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. For `init`, `verdict`, `check` and `install`, standard output took the report. |
-| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set, the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, and `entity not found` where the name holds another file than the one the run wrote. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
@@ -2837,8 +2837,8 @@ run the build that wrote it, which reads the file or names its damage. A
 marked `watermark.tmp` beside such a file is kept; where it is kept for the
 log beside it, its line names the same version and its step says to keep
 both files in place and to run the build that wrote the `watermark`, which
-reads it or names its damage: only a stage that build keeps
-as well is moved aside. A `watermark.tmp` that the open keeps for its own
+reads it or names its damage: a stage that build keeps
+as well goes by that build's own line. A `watermark.tmp` that the open keeps for its own
 bytes beside such a file gets the same step from the open's one load of the
 `watermark`, and its line names the version behind the entry's bytes.
 
@@ -4984,8 +4984,18 @@ host (kernel 6.12, systemd 252, the core pattern piped to
 deaths of 9, and the journal's line of its end read `code=killed`; under
 `LimitCORE=0` each of 9 left an entry with no core file, and the line read
 `code=dumped`. The process was a `sleep` under a user's service manager,
-and a host of another kernel or collector is read on that host. For a
-diagnosis an operator raises the limit by a drop-in of the unit on an
+and a host of another kernel or collector is read on that host. The
+program sets the same limit for itself first in `main`, ahead of its read
+of the command line, so `init`, `verdict`, `check`, `install` and `marks` run by
+hand hold it whatever limit their shell holds, and so does a `run` under a
+unit whose limit a drop-in raised. A shell's own word sets another value:
+`ulimit -c 1` of Bash 5.2 sets 1,024 bytes, and 512 in its POSIX mode,
+where `prlimit --core=1:1` sets 1 byte (one run each on that host). Where
+the hard limit is zero and the process may not raise it, as under a
+drop-in's `LimitCORE=0`, the limit stays zero, under which the kernel
+writes no core file and still starts a collector. A dump for a diagnosis
+therefore takes a privileged change of the running process's limit
+(prlimit(2)), which no run here made, on an
 isolated host whose directory file, status key and credentials are
 disposable and are thrown away afterward. A dump that a host holds of this
 service stays on that host and is sent to nobody.
