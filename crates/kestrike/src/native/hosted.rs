@@ -1912,7 +1912,7 @@ pub(crate) fn printed(
     written
 }
 
-/// A start refused ahead of its guard: its reason on the error stream through [`complained`], so the start waits at most [`SAID`] on a stream that takes none of the line, and status 1 whether or not the line went out.
+/// [`complained`] waits at most [`SAID`] to write `reason` to standard error. `refused` returns status 1 regardless of the write outcome.
 fn refused(reason: impl Display) -> u8 {
     complained(vec![reason.to_string()]);
     1
@@ -3044,10 +3044,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let mut counts = || free_hugepages(Path::new(HUGEPAGES));
             match out {
                 Ok(out) => checked(&state, &mut counts, &mut File::from(out)),
-                Err(error) => {
-                    complained(vec![format!("standard output: {error}")]);
-                    1
-                }
+                Err(error) => refused(format_args!("standard output: {error}")),
             }
         }
         Step::Ask { state, ask, line } => {
