@@ -14996,7 +14996,7 @@ pub(super) fn the_two_held_case_fails_when_declarations_count_on(root: u64, rule
         "{run:?}"
     );
     assert_eq!(shard_owner_changes(&run.report)[3], 0, "s3 never moves");
-    assert_eq!(taken(&run.report), [(6, H0)], "H0 takes s5 after the heal");
+    assert_eq!(taken(&run.report), [(6, H5)], "H5 takes s5 after the heal");
 }
 
 /// Three hosts that declare at once: on `small`, s3's, s4's and s5's volumes stall together, so H3, H2 and H4 each
