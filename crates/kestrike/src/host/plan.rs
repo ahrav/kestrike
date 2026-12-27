@@ -112,8 +112,6 @@
 //! bound. A fresh tenure that has named no checkpoint holds no suffix and stands in neither state, so it does
 //! not roll either, whatever the record names.
 //!
-//! The 10-second roll cap limits a capture pass to at most 4,100,000 entries (`ROLL_PASS_ENTRIES`).
-//!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
