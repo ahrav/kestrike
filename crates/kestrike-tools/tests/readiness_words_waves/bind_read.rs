@@ -147,6 +147,15 @@ fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
     shell_within(LIMIT, script, arguments, variables)
 }
 
+/// The script's own line that sets the text of a slot that shows no name, which its ring scan and
+/// the filter behind that scan read.
+fn unnamed(block: &str) -> &str {
+    block
+        .lines()
+        .find(|line| line.starts_with("unnamed="))
+        .unwrap_or_else(|| panic!("{SCRIPT}: no text of a slot that shows no name: {block}"))
+}
+
 /// The ring scan prints each registered file whose name is one of the looked-for names, with or without
 /// the kernel's escaped ` (deleted)` behind it, and no other slot that shows a name: the kernel prints an
 /// unlinked file's name with that suffix, and the bind tool strips the suffix before it compares the name.
@@ -155,10 +164,7 @@ fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
 #[test]
 fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_registered() {
     let block = read(SCRIPT);
-    let unnamed = block
-        .lines()
-        .find(|line| line.starts_with("unnamed="))
-        .unwrap_or_else(|| panic!("{SCRIPT}: no text of a slot that shows no name: {block}"));
+    let unnamed = unnamed(&block);
     let scans: Vec<&str> = block
         .lines()
         .filter_map(|line| line.split_once("xargs -r ").map(|(_, command)| command))
@@ -213,6 +219,7 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
 #[test]
 fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_read() {
     let block = read(SCRIPT);
+    let unnamed = unnamed(&block);
     let scans = block
         .split_once("paste -s -d ';'\n")
         .unwrap_or_else(|| panic!("{SCRIPT}: the script prints no looked-for numbers"))
@@ -256,7 +263,7 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
     .expect("the ring's listing is written");
     let want = format!("regular file 0:0 {proc}");
     let ran = shell(
-        &scans.replace("/proc", &proc),
+        &format!("{unnamed}\n{}", scans.replace("/proc", &proc)),
         &[],
         &[("want", &want), ("names", "nvme7n1|nvme7")],
     );
