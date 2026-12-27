@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -56,39 +57,50 @@ fn working_directory() -> PathBuf {
     std::ffi::OsString::from_vec(template).into()
 }
 
-/// Starts `program` with the word on a standard output that is a regular file at the process's file size
-/// limit, and returns the run with the file's length behind it. A shell sets that limit to zero and becomes
-/// the program. The file has no name, in the directory for temporary files, so the run leaves no entry. The
-/// premise shows that under the same limit a write to the same file ends a process that keeps the limit's
-/// signal at its default disposition, as the shell itself does: a case whose own process ignored the signal
-/// would hand that to its children, and a word that never took the signal as an error would pass there.
-fn at_the_file_size_limit(program: &Path) -> (Output, u64) {
-    let nameless = fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_TMPFILE)
-        .open(std::env::temp_dir())
-        .unwrap();
-    let limited = |script: &str, words: &[&OsStr]| -> Output {
+/// Starts `program` with the word on a standard output that is a regular file under a file size limit of
+/// `blocks` blocks, and returns the run, the bytes its file holds behind it, and the limit in bytes. A shell
+/// sets that limit, `ulimit -f` with `blocks`, and becomes the program. Each file has no name, in the
+/// directory for temporary files, so the run leaves no entry. The premise runs `write`, a shell command that
+/// writes more than the limit takes, under the same limit to a file of its own, and shows that the write ends
+/// a process that keeps the limit's signal at its default disposition, as the shell itself does: a case whose
+/// own process ignored the signal would hand that to its children, and a word that never took the signal as
+/// an error would pass there. The bytes the premise's file holds are the limit: none under a limit of zero,
+/// and one block of the shell's under a limit of one.
+fn at_the_file_size_limit(program: &Path, blocks: u32, write: &str) -> (Output, Vec<u8>, u64) {
+    let nameless = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_TMPFILE)
+            .open(std::env::temp_dir())
+            .unwrap()
+    };
+    let limited = |file: &File, script: &str, words: &[&OsStr]| -> Output {
         Command::new("/bin/sh")
             .env_clear()
             .args(["-c", script, "sh"])
             .args(words)
             .stdin(Stdio::null())
-            .stdout(nameless.try_clone().unwrap())
+            .stdout(file.try_clone().unwrap())
             .output()
             .unwrap()
     };
-    let premise = limited("ulimit -f 0; echo line", &[]);
+    let (probe, mut file) = (nameless(), nameless());
+    let premise = limited(&probe, &format!("ulimit -f {blocks}; {write}"), &[]);
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
         "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
     );
     let output = limited(
-        "ulimit -f 0; exec \"$@\"",
+        &file,
+        &format!("ulimit -f {blocks}; exec \"$@\""),
         &[program.as_os_str(), "format-set".as_ref()],
     );
-    (output, nameless.metadata().unwrap().len())
+    let mut held = Vec::new();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_to_end(&mut held).unwrap();
+    (output, held, probe.metadata().unwrap().len())
 }
 
 /// Starts `program` with the one word `format-set`, an empty environment and no standard input, and holds the
@@ -96,13 +108,16 @@ fn at_the_file_size_limit(program: &Path) -> (Output, u64) {
 /// line, the digest line with the SHA-256 of `program`'s own file, as [`hashed`] gives it, and the rows of
 /// the set this build declares, with nothing behind them. A program that printed another file's digest, in
 /// the same 64 digits, fails the comparison. The reader of one set takes the text back as that digest and
-/// that set. Three further runs, on a standard output that takes no set, are each held to exit status 2 and
-/// the line `<name>: format-set: writing the answer: ` with the kernel's error: a descriptor opened for
+/// that set. Four further runs, on a standard output that takes no set whole, are each held to exit status 2
+/// and the line `<name>: format-set: writing the answer: ` with the kernel's error: a descriptor opened for
 /// reading alone, where a program that printed through the process's own handle, which reports such a write
-/// as done, would end 0; a device that takes no byte; and a regular file at the process's file size limit,
+/// as done, would end 0; a device that takes no byte; a regular file at the process's file size limit,
 /// where a word that kept the limit's signal at its default disposition would end by the signal, with no
-/// status. The runs with a working directory start in [`working_directory`], which holds no entry behind
-/// them: a word that made a file beside its set fails there. Returns the set's text.
+/// status; and a regular file whose size limit, one block, lies inside the set, which then holds the set's
+/// first bytes up to the limit and nothing else: a word that took the count of one `write` for the whole set
+/// would end 0 there, behind a set that is cut short. The runs with a working directory start in
+/// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
+/// there. Returns the set's text.
 pub fn printed_set(program: &Path, name: &str) -> String {
     let dir = working_directory();
     let run = |unwritable: Option<File>| {
@@ -120,7 +135,8 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let unwritten = run(Some(File::open(program).unwrap()));
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
     let full = run(Some(full.unwrap()));
-    let (limited, taken) = at_the_file_size_limit(program);
+    let (limited, taken, _) = at_the_file_size_limit(program, 0, "echo line");
+    let (short, prefix, room) = at_the_file_size_limit(program, 1, "printf '%02000d' 0");
     let output = run(None);
     let left: Vec<_> = (fs::read_dir(&dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -146,6 +162,11 @@ pub fn printed_set(program: &Path, name: &str) -> String {
             "File too large (os error 27)",
             "a file at the file size limit",
         ),
+        (
+            &short,
+            "File too large (os error 27)",
+            "a file whose size limit lies inside the set",
+        ),
     ] {
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
@@ -158,7 +179,11 @@ pub fn printed_set(program: &Path, name: &str) -> String {
             "{program:?}, standard output on {stream}: {refused:?}"
         );
     }
-    assert_eq!(taken, 0, "{program:?}: the file at the limit took no byte");
+    assert_eq!(
+        taken.len(),
+        0,
+        "{program:?}: the file at the limit took no byte"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
     assert_eq!(stderr, "", "{program:?}");
@@ -169,6 +194,17 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         declared_rows()
     );
     assert_eq!(set, expected, "{program:?}");
+    let room = usize::try_from(room).unwrap();
+    assert!(
+        0 < room && room < expected.len(),
+        "premise: the limit of one block, {room} bytes, lies inside the set's {} bytes",
+        expected.len()
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&prefix),
+        &expected[..room],
+        "{program:?}: the file under the limit of {room} bytes holds the set's first bytes and no other"
+    );
     let declared = kestrike::version::Declared::read(&set).unwrap_or_else(|refusal| {
         panic!("{program:?}: the set's reader refuses the set: {refusal}")
     });
