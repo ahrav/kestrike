@@ -9,7 +9,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::arguments::KEYED;
-use super::checker::PROFILED;
+use super::checker::{PROFILED, TAG_COMPARE};
 use super::credit::{CheckerAnswers, Lane, Workspace, blocked_lines, credit, credited_modules};
 use super::fault::Fault;
 use super::policy::{PENDING_JOBS, selected_jobs};
@@ -46,7 +46,7 @@ const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
 const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
-const PEAK: &str = "lib-0a\texited\t11534336\t4194304\n";
+const PEAK: &str = "lib-0a\texit 0\t11534336\t4194304\n";
 
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("the case's JSON")
@@ -100,6 +100,7 @@ impl World {
             ("evidence/contract.txt", CONTRACT),
             ("evidence/peak-rss.txt", PEAK),
             ("evidence/extra.txt", "kept"),
+            ("evidence/exit.txt", "0\n"),
         ] {
             let path = top.0.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -211,6 +212,17 @@ fn judge(
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    judge_under(world, (job, module), receipt, unheld, asked, true)
+}
+
+fn judge_under(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<String>, Refusals), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -218,7 +230,7 @@ fn judge(
         asked.set(asked.get() + 1);
         Ok(unheld.map(Text::from))
     };
-    let lane = Lane {
+    let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
         revision: &revision,
@@ -245,6 +257,9 @@ fn judge(
             unheld_gap: &unheld_gap,
         }),
     };
+    if !bounded {
+        lane.workspace = None;
+    }
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
@@ -747,6 +762,7 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
     // A Quint join receipt must bind both `quint-shards.json` and `pins.txt` by digest.
     let shards = world.evidence().join("quint-shards.json");
     fs::write(shards, "[]").unwrap();
+    fs::create_dir(world.evidence().join("shards")).unwrap();
     let bound = format!(r#""{}""#, python::hexdigest(b"[]"));
     let join: Edits<'_> = &[
         ("inputs:quint-shards.json", &bound),
@@ -776,6 +792,165 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
             "- b: y withheld at g2; no credit",
         ]
     );
+}
+
+#[test]
+fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0_alone() {
+    let world = World::new("credit-lane-end");
+    let set = |name: &str, text: Option<&str>| {
+        let path = world.evidence().join(name);
+        match text {
+            Some(text) => fs::write(path, text).unwrap(),
+            None => drop(fs::remove_file(path)),
+        }
+    };
+    let digest = format!(r#""{}""#, python::hexdigest(b"{}"));
+    set("results.json", Some("{}"));
+    set("quint-shards.json", Some("{}"));
+    let shards = ["shards/quint-0", "shards/quint-1"];
+    for shard in shards {
+        fs::create_dir_all(world.evidence().join(shard)).unwrap();
+    }
+    let ends = |job: &str, module: Option<&str>, edits: Edits<'_>| {
+        let quoted = module.map_or("null".to_owned(), |module| format!(r#""{module}""#));
+        let cfg = match job {
+            "workspace" => r#""ordinary""#,
+            "loom" => r#""loom""#,
+            _ => "null",
+        };
+        let receipt = planted(honest(job, &quoted, cfg), edits);
+        let (_, refusals) = judge(&world, (job, module), &receipt, None, &Cell::new(0)).unwrap();
+        let ended = |(code, _, _): &(String, String, String)| code != "uncovered-lane";
+        refusals.into_iter().filter(ended).collect::<Refusals>()
+    };
+    let gap = |why: &str| {
+        let head = "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: ";
+        one("tool-failure", &format!("{head}{why}"))
+    };
+    let failed = gap("the evidence holds failure.txt, which the lane writes where it fails");
+    let absent = gap("the evidence holds no exit.txt, which the lane writes behind its judge");
+    let other = |exit: &str| {
+        gap(&format!(
+            "exit.txt holds \"{exit}\", where a lane that ends behind its judge's credit records 0"
+        ))
+    };
+    let results: Edits<'_> = &[("inputs:results.json", &digest)];
+    let join: Edits<'_> = &[("inputs:quint-shards.json", &digest)];
+    for (job, module, edits) in [
+        ("rc11", None, &[][..]),
+        ("genmc", Some("pr"), &[]),
+        ("verus", None, &[]),
+        ("kani", Some("pr"), &[]),
+        ("tlc", Some("pr"), &[]),
+        ("quint", None, results),
+        ("quint", None, join),
+        ("rc11", None, join),
+        ("genmc", Some("pr"), join),
+        ("verus", None, join),
+        ("kani", Some("pr"), join),
+        ("tlc", Some("pr"), join),
+    ] {
+        let joined = job == "quint" && edits == join;
+        let ended = || ends(job, module, edits);
+        set("exit.txt", Some("0\n"));
+        assert_eq!(ended(), [], "{job}: the lane ended on its judge's credit");
+        for (exit, shown) in [
+            ("143\n", "143\\n"),
+            ("0", "0"),
+            ("0\n0\n", "0\\n0\\n"),
+            ("", ""),
+        ] {
+            set("exit.txt", Some(exit));
+            assert_eq!(ended(), other(shown), "{job}: {exit:?}");
+        }
+        set("exit.txt", None);
+        let unended = if joined { Vec::new() } else { absent.clone() };
+        assert_eq!(ended(), unended, "{job}: no end record");
+        for failure in ["Cargo.lock changed during the lane\n", ""] {
+            set("failure.txt", Some(failure));
+            assert_eq!(ended(), failed, "{job}: no end record and {failure:?}");
+            set("exit.txt", Some("0\n"));
+            assert_eq!(ended(), failed, "{job}: {failure:?}");
+            set("exit.txt", None);
+            set("failure.txt", None);
+        }
+        set("exit.txt", Some("1\n"));
+        set("failure.txt", Some("the judgment refused\n"));
+        let refused = [
+            edits,
+            &[
+                ("selection.credited", "false"),
+                ("selection.reason", r#""c1: outcome mismatch""#),
+            ],
+        ]
+        .concat();
+        assert_eq!(
+            ends(job, module, &refused),
+            one("selection-refused", "c1: outcome mismatch"),
+            "{job}: the judge's own refusal"
+        );
+        set("failure.txt", None);
+    }
+    for (shard, record) in shards
+        .iter()
+        .flat_map(|shard| ["exit.txt", "failure.txt"].map(|record| (shard, record)))
+    {
+        let below = format!("{shard}/{record}");
+        let stopped = gap(&format!(
+            "the join holds {below}, which a shard's lane writes only where it fails or is stopped"
+        ));
+        for end in [Some("0\n"), None] {
+            set("exit.txt", end);
+            assert_eq!(ends("quint", None, join), [], "both shards ended");
+            set(&below, Some("143\n"));
+            assert_eq!(ends("quint", None, join), stopped, "{below}");
+            set(&below, None);
+        }
+    }
+    for job in TAG_COMPARE {
+        for callers in ["0\n", "1\n"] {
+            set("exit.txt", Some(callers));
+            assert_eq!(ends(job, None, &[]), [], "{job}: the callers' exit");
+            set("failure.txt", Some("Cargo.lock changed during the lane\n"));
+            assert_eq!(ends(job, None, &[]), failed, "{job}");
+            set("failure.txt", None);
+        }
+    }
+    set("elsewhere", Some("0\n"));
+    for name in ["exit.txt", "failure.txt"] {
+        set("exit.txt", Some("0\n"));
+        set(name, None);
+        symlink("elsewhere", world.evidence().join(name)).unwrap();
+        let receipt = honest("tlc", r#""pr""#, "null");
+        let lane = ("tlc", Some("pr"));
+        let fault = judge(&world, lane, &receipt, None, &Cell::new(0)).unwrap_err();
+        let linked = format!("'{name}' is a symbolic link");
+        assert!(fault.to_string().contains(&linked), "{name}: {fault}");
+        set(name, None);
+    }
+    let ran = "     Running unittests src/lib.rs (target/debug/deps/lib-0a)\n";
+    set("run.txt", Some(ran));
+    let log = format!(r#""{}""#, python::hexdigest(ran.as_bytes()));
+    for (job, module) in [("workspace", None), ("loom", None)] {
+        for exit in [Some("143\n"), None] {
+            set("exit.txt", exit);
+            let refusals = ends(job, module, &[("inputs:run.txt", &log)]);
+            assert_eq!(refusals, [], "{job}: {exit:?}");
+        }
+    }
+    let kept = "loom-env.txt holds a LOOM_ variable that the lane's environment kept";
+    for (environment, refused) in [
+        ("", Vec::new()),
+        ("LOOM_MAX_BRANCHES=1\n", one("tool-failure", kept)),
+    ] {
+        set("loom-env.txt", Some(environment));
+        let bound = format!(r#""{}""#, python::hexdigest(environment.as_bytes()));
+        let edits = [("inputs:run.txt", &*log), ("inputs:loom-env.txt", &*bound)];
+        assert_eq!(ends("loom", None, &edits), refused, "{environment:?}");
+        let stopped = [&edits[..], &[("completion", r#""timeout""#)]].concat();
+        let timeout = one("timeout", "completion 'timeout'");
+        assert_eq!(ends("loom", None, &stopped), timeout, "{environment:?}");
+    }
 }
 
 /// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping
@@ -848,8 +1023,8 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
     rebind("contract.txt", CONTRACT);
     let gap = "no peak-rss.txt that the receipt binds shows each library test process within its \
                bounds";
-    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\t4194305\n");
-    let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
+    let over = rebind("peak-rss.txt", "lib-0a\texit 0\t4194305\t4194305\n");
+    let line = "the library's test process lib-0a (exit 0) peaked at 4097 MiB resident, above \
                 its bound of 4096 MiB, and the largest process of its tree at 4097 MiB resident, \
                 within that tree's bound of 11264 MiB";
     assert_eq!(
@@ -886,6 +1061,18 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
                 "{gap}: the receipt binds no run.txt that names the executables the run started"
             )
         )
+    );
+}
+
+#[test]
+fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
+    let world = World::new("credit-no-bounds");
+    let receipt = honest("workspace", "null", r#""ordinary""#);
+    let lane = ("workspace", None);
+    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
+    assert_eq!(
+        judged.expect_err("credit has no bounds").to_string(),
+        "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"
     );
 }
 

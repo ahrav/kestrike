@@ -34,14 +34,15 @@ impl Drop for Place {
     }
 }
 
-/// `scratch_parent` returns `/tmp` if `named` is absent or empty.
-pub(super) fn scratch_parent(named: Option<OsString>) -> io::Result<PathBuf> {
+pub(super) fn scratch_parent(named: Option<OsString>) -> Result<PathBuf, String> {
     let named = named.filter(|directory| !directory.is_empty());
-    fs::canonicalize(named.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from))
+    let named = named.unwrap_or_else(|| "/tmp".into());
+    fs::canonicalize(&named)
+        .map_err(|e| format!("{}: {}", Text::from_os(&named).repr(), strerror(&e)))
 }
 
 fn place() -> Result<Place, String> {
-    let base = scratch_parent(env::var_os("TMPDIR")).map_err(|e| strerror(&e).to_string())?;
+    let base = scratch_parent(env::var_os("TMPDIR"))?;
     let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
     let path = directory.join("own");
     let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))

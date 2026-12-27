@@ -123,16 +123,16 @@ impl RunnerView for NativeView {
     }
 
     fn constants(&self, case: &Case) -> Result<Object, Error> {
-        let settings = DISPATCH
-            .constants(case)
-            .map_err(|refusal| Error::Value(refusal.to_string()))?;
-        Ok(object(
-            settings
-                .entries()
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        ))
+        DISPATCH
+            .stated_constants(case)
+            .map_err(|refusal| Error::Value(refusal.to_string()))
     }
+    fn stated(&self, case: &Case) -> Result<(&'static str, Object), Error> {
+        DISPATCH
+            .stated(case)
+            .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
     fn replays(&self, case: &Case) -> Result<bool, Error> {
         DISPATCH
             .replay_steps(case)

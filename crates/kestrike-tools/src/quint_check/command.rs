@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,7 +20,7 @@ use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
-use crate::judge_quint::{CI_RUN, HOST_RUN};
+use crate::judge_quint::{CI_RUN, HOST_RUN, REGISTRY, declared_versions};
 use crate::kani::top::{CEILING, LEVEL, below, ceiling, unredirected};
 use crate::paths;
 use crate::process::{self, Interrupt, Interrupted, Overlong};
@@ -319,6 +320,8 @@ fn run(
         .into_os_string();
     let evidence = [b"Evidence: ", output.as_os_str().as_bytes(), b"\n"].concat();
     written(out, &evidence).map_err(Stop::Output)?;
+    unsignalled(setting.interrupt)?;
+    found(values.get("--quint").unwrap_or_default(), &quint)?;
     let mut record = heading(setting, err, &quint, top)?;
     let mut results = Vec::new();
     let mut ended = None;
@@ -500,6 +503,81 @@ fn selected<'a>(
         .collect())
 }
 
+fn found(given: &OsStr, quint: &OsStr) -> Result<(), Stop> {
+    let unfound = |path: &OsStr, reason: &str| {
+        Stop::Failed(text!(
+            "Quint was not found at ",
+            Text::from_os(path).repr(),
+            ": ",
+            reason
+        ))
+    };
+    if given.is_empty() {
+        return Err(unfound(given, "the path is empty"));
+    }
+    match fs::metadata(Path::new(quint)) {
+        Err(error) => Err(unfound(quint, &error.to_string())),
+        Ok(entry) if entry.is_dir() => Err(unfound(quint, "it is a directory")),
+        Ok(entry) if !entry.is_file() || entry.permissions().mode() & 0o111 == 0 => {
+            Err(unfound(quint, "it is no executable file"))
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+fn release(version: &str) -> Option<u64> {
+    let digits = version.bytes().take_while(u8::is_ascii_digit).count();
+    version[..digits].parse().ok()
+}
+
+fn released(runtime: &str, declared: &Text) -> Result<(), Stop> {
+    let floor = declared.to_str().and_then(release).ok_or_else(|| {
+        Stop::Failed(text!(
+            REGISTRY,
+            " declares the Java version ",
+            declared.repr(),
+            ", which opens with no release number"
+        ))
+    })?;
+    let Some((_, behind)) = runtime.split_once("version \"") else {
+        return Ok(());
+    };
+    let stated = behind.split(['"', '\n']).next().unwrap_or_default();
+    let closed = behind[stated.len()..].starts_with('"');
+    match release(stated).filter(|_| closed) {
+        Some(found) if found >= floor => Ok(()),
+        _ => Err(Stop::Failed(text!(
+            "java reports version ",
+            Text::from(stated).repr(),
+            " and ",
+            REGISTRY,
+            " declares ",
+            declared,
+            ": the models run under Java ",
+            floor.to_string(),
+            " or later"
+        ))),
+    }
+}
+
+fn housed(setting: &Setting<'_>, err: &mut dyn Write) -> Result<(), Stop> {
+    if environ::get(setting.environ, "QUINT_HOME").is_some() {
+        return Ok(());
+    }
+    let place = match environ::get(setting.environ, "HOME").filter(|home| !home.is_empty()) {
+        Some(home) => Text::from_os(Path::new(home).join(".quint").as_os_str()),
+        None => Text::from(".quint of the home directory"),
+    };
+    let line = text!(
+        TOOL,
+        ": QUINT_HOME is unset, so Quint keeps Apalache in ",
+        place,
+        " and downloads it there where it is absent\n"
+    );
+    let line = line.to_os().unwrap_or_default();
+    written(err, line.as_bytes()).map_err(|_| Stop::Stream)
+}
+
 /// Both Git probes use the resolved `top` as their work tree, under a [`Pin`].
 fn heading(
     setting: &Setting<'_>,
@@ -508,9 +586,25 @@ fn heading(
     top: &Path,
 ) -> Result<Object, Stop> {
     process::refuse_ignored_sigchld().map_err(|sentence| Stop::Failed(Text::from(sentence)))?;
+    let [pinned, java_pinned] =
+        declared_versions(top).map_err(|error| Stop::Failed(Text::from(error.to_string())))?;
     let version = probe(setting, err, quint, &["--version".as_ref()], Streams::Apart)?;
+    let reported = Text::from(version).strip();
+    if reported != pinned {
+        return Err(Stop::Failed(text!(
+            quint,
+            " reports version ",
+            reported.repr(),
+            " and ",
+            REGISTRY,
+            " declares ",
+            pinned
+        )));
+    }
     let java = OsStr::new("java");
     let runtime = probe(setting, err, java, &["-version".as_ref()], Streams::Joined)?;
+    released(&runtime, &java_pinned)?;
+    housed(setting, err)?;
     let git = OsStr::new("git");
     let tree = paths::resolve(top).map_err(|error| failed(top, &error))?;
     let ceiling =
@@ -537,7 +631,7 @@ fn heading(
         "dirty",
         Value::Array(lines.into_iter().map(Value::String).collect()),
     );
-    record.insert("quint", Value::String(Text::from(version).strip()));
+    record.insert("quint", Value::String(reported));
     record.insert("runtime", Value::String(Text::from(runtime)));
     Ok(record)
 }

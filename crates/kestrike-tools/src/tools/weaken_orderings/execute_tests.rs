@@ -4,6 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Launch, execute, stop};
+use crate::measurement_frame::test_support::shell_word;
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
 use crate::process::tests::{
@@ -468,17 +469,27 @@ fn a_further_signal_ends_the_grace_and_the_one_that_ended_the_wait_keeps_it() {
 }
 
 /// An output name a link already takes is refused before the child starts: the link's target keeps its
-/// bytes and the command never runs.
+/// bytes and the command never runs. The command's text, run through `sh -c` ahead of the call, writes
+/// its mark, so the mark's absence behind the refusal shows that the command never ran.
 #[test]
 fn an_output_name_already_taken_is_refused_before_the_child_starts() {
     let scratch = Scratch::new("weaken-taken");
     let outside = scratch.0.join("outside");
     std::fs::write(&outside, "kept").expect("written");
     std::os::unix::fs::symlink(&outside, scratch.0.join("out")).expect("linked");
+    let mark = scratch.0.join("ran");
+    let touch = format!("touch {}", shell_word(&mark));
+    let control = Command::new("sh")
+        .args(["-c", &touch])
+        .status()
+        .expect("the shell starts");
+    assert!(control.success(), "the text ends with status 0: {control}");
+    assert!(mark.exists(), "the text writes its mark where it runs");
+    std::fs::remove_file(&mark).expect("the mark is removed");
     let interrupt = Interrupt::new();
     let ran = execute(
         &Launch::new(&interrupt),
-        &words(&["sh", "-c", &format!("touch {}/ran", scratch.0.display())]),
+        &words(&["sh", "-c", &touch]),
         Path::new("."),
         None,
         Duration::from_secs(10),

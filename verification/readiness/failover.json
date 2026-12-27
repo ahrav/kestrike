@@ -2,11 +2,11 @@
  "record": "failover-readiness",
  "version": 1,
  "pins": {
-  "acceptance_sha256": "a5937e64c35df6aced4f0b3c0456420e914cefba47e8ff1782839f93dc08748a",
-  "hardware_profiles_sha256": "735990d42d5d3fc9e3161917234455b3c938502ef1f7fe362d91d999daba26ae",
+  "acceptance_sha256": "b926d171393ea94416f1a2e86b1fcea449bf225db6b584d3b0d9be205bb44c15",
+  "hardware_profiles_sha256": "99b61a5b1373e073716ec28cb31412178fd2e63cd0c20db14b1550fad0dc2920",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "a1e92f3772e5dbd2ac63d800bd210893547f7229eab1efaff217b2492ef44f56",
-  "runbooks_sha256": "fb71933fdcad1cc80a198e07a36303f72e3b0b51ff391e46990093ea5b02befc",
+  "gamedays_sha256": "a24ed555f4857bdd56e39f905cb08c29abf2f67e330bb95f3e3626352c89bbea",
+  "runbooks_sha256": "d95d180b51cbb7e477f60f68132571d190da188619069e190740dec59bff553e",
   "alarms_sha256": null
  },
  "kinds": [
@@ -499,7 +499,7 @@
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "deploy-waves"},
   {"id": "report-schema", "domain": "change-and-compatibility", "class": null, "requirement": "R9",
-   "criterion": "host report schema 6 round-trips its fixtures and its reader refuses every other schema",
+   "criterion": "host report schema 9 round-trips its fixtures and its reader refuses every other schema",
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "host-report-schema"},
   {"id": "end-contract", "domain": "dependencies", "class": null, "requirement": "R3",
@@ -515,7 +515,7 @@
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner (O-6)"},
   {"id": "clock-prerequisite", "domain": "dependencies", "class": null, "requirement": "R3",
-   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
+   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them, on an AArch64 host, check 12.12 and, on an x86-64 host, check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["revision", "runbook", "policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner of the bounded-clock reader"},
   {"id": "route-monotonic", "domain": "overload-and-client-behavior", "class": null, "requirement": "R1",

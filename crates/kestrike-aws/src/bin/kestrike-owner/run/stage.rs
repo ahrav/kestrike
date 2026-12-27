@@ -30,10 +30,9 @@ use std::time::Duration;
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
-use kestrike::host::plan;
 use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered};
 use kestrike::storage::device::BoundClaim;
-use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits};
+use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
 
 /// How long a stop of the controller keeps polling for its proof.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -45,6 +44,7 @@ pub(crate) struct Stage<'l> {
     /// The owner lock the attach borrowed, which the connect reads a restart's local record through.
     pub(crate) lock: &'l OwnerLock,
     inventory: &'l Mappings,
+    spdk: SpdkConfig,
     limits: ReservationLimits,
     /// The bound claim of the inventory's device entry, from the stage's claim until its attach takes it.
     claim: Option<BoundClaim>,
@@ -59,12 +59,14 @@ impl<'l> Stage<'l> {
         host: &'l Host,
         lock: &'l OwnerLock,
         inventory: &'l Mappings,
+        spdk: SpdkConfig,
         limits: ReservationLimits,
     ) -> Self {
         Self {
             host,
             lock,
             inventory,
+            spdk,
             limits,
             claim: None,
             pending: Cell::new(None),
@@ -124,7 +126,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
             self.host,
             self.lock,
             registration,
-            plan::SPDK,
+            self.spdk,
             self.inventory,
             self.limits,
             claim,

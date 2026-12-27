@@ -11,8 +11,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{LIMIT, Traces, verify_fixtures};
-use super::{Case, Command, Refusal, Settings, forms};
+use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
+use super::{Case, Command, Refusal, Settings, forms, suffix};
+use crate::json::{Object, Value};
 use crate::text::newlines;
 
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["allowance"],
     &["report"],
     &["creation"],
+    &["endbind"],
     &["standbys"],
     &["parked"],
     &["register"],
@@ -120,6 +122,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
     ("detect", &super::detect_route::FAMILY),
+    ("endbind", &super::endbind::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
     ("extent", &super::extent::FAMILY),
@@ -150,7 +153,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("settle", &super::settle::FAMILY),
     ("standbys", &super::standbys::FAMILY),
     ("starting", &super::starting::FAMILY),
-    ("suffix", &super::suffix::SUFFIX),
+    ("suffix", &suffix::SUFFIX),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
@@ -227,6 +230,39 @@ impl Dispatch {
         Ok(Settings::overlaid(constants, &case.fields().settings))
     }
 
+    /// The member of a case's result and of its receipt that states what the case ran under, with its name:
+    /// `constants`, the case's [`Dispatch::stated_constants`]. Those of the suffix replay describe its own case text and
+    /// not the thirty traces, so that replay states `trace_bounds`, each trace's own from the declaration that binds
+    /// the fixtures.
+    ///
+    /// # Errors
+    ///
+    /// `stated` propagates refusals from [`Dispatch::constants`], [`Dispatch::replay_traces`] and
+    /// [`Dispatch::replay_steps`].
+    pub fn stated(&self, case: &Case) -> Result<(&'static str, Object), Refusal> {
+        if case.fields().family == suffix::FAMILY
+            && let (Some(declared), Some(driven)) =
+                (self.replay_traces(case)?, self.replay_steps(case)?)
+        {
+            return Ok(("trace_bounds", suffix::trace_bounds(&declared, &driven)));
+        }
+        Ok(("constants", self.stated_constants(case)?))
+    }
+
+    /// The case's [`Dispatch::constants`] as the object its result and its receipt state: each setting's value as a
+    /// text under the setting's name.
+    ///
+    /// # Errors
+    ///
+    /// `stated_constants` propagates refusals from [`Dispatch::constants`].
+    pub fn stated_constants(&self, case: &Case) -> Result<Object, Refusal> {
+        let mut constants = Object::new();
+        for (name, value) in self.constants(case)?.entries() {
+            constants.insert(name.as_str(), Value::String(value.as_str().into()));
+        }
+        Ok(constants)
+    }
+
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
     /// to the lexical parent of `source` and normalized by `paths::pure_bytes`, against the models under
@@ -270,6 +306,12 @@ impl Dispatch {
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
     /// only the argument following the first `--step`.
+    ///
+    /// # Errors
+    ///
+    /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
+    /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
+    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
     pub fn command(
         &self,
         case: &Case,
@@ -278,27 +320,38 @@ impl Dispatch {
         port: Option<u16>,
         model: Option<&str>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
+        let family = self.family_checks(case)?;
+        if case.fields().command == Command::Replay
+            && matches!(self.binding(family, case), Traces::Bound(_))
+        {
+            unaltered(case)?;
+        }
+        let argv = (family.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
     }
 
     /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
-    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+    /// `replay_test` returns the refusal of [`Self::command`] for a replay whose command is refused.
+    pub(super) fn replay_test(&self, case: &Case) -> Result<Option<String>, Refusal> {
         self.operand(case, Command::Replay, "--exact")
     }
 
     pub(super) fn main_module(&self, case: &Case) -> Option<String> {
-        self.operand(case, Command::Tlc, "--main")
+        self.operand(case, Command::Tlc, "--main").ok()?
     }
 
-    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+    fn operand(
+        &self,
+        case: &Case,
+        command: Command,
+        option: &str,
+    ) -> Result<Option<String>, Refusal> {
         if case.fields().command != command {
-            return None;
+            return Ok(None);
         }
-        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
-        let argv = argv.ok()?;
-        let named = argv.iter().position(|argument| argument == option)?;
-        argv.get(named + 1)?.to_str().map(str::to_owned)
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None)?;
+        let named = argv.iter().position(|argument| argument == option);
+        Ok(named.and_then(|named| argv.get(named + 1)?.to_str().map(str::to_owned)))
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,

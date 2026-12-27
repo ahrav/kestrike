@@ -10,6 +10,8 @@ mod fixture;
 fn every_record_has_its_observed_code_and_line() {
     let rows = fixture::rows();
     assert_eq!(rows.len(), 124);
+    let endless = rows.iter().filter(|r| r.data == b"\t\t0\n").count();
+    assert_eq!(endless, 1);
     for r in rows {
         let (code, line) = verdict(
             &r.data,
@@ -19,7 +21,12 @@ fn every_record_has_its_observed_code_and_line() {
             r.what.as_deref().map(OsStr::new),
         );
         assert_eq!(code, r.code, "{}: {}", r.group, r.line);
-        fixture::assert_line(&r.data, line.to_str().unwrap(), &r.line);
+        let expected = if r.data == b"\t\t0\n" {
+            r"peak-rss.txt line 1 is not a file name, an end and a peak in KiB parted by tabs: '\t\t0'"
+        } else {
+            &r.line
+        };
+        fixture::assert_line(&r.data, line.to_str().unwrap(), expected);
     }
 }
 
@@ -572,8 +579,8 @@ fn each_bound_is_held_over_every_matching_row() {
 
 #[test]
 fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first() {
-    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is no \
-                 signal's, ahead of an own peak at most as large, parted by tabs: ";
+    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                 ahead of an own peak at most as large, parted by tabs: ";
     for row in [
         "kestrike-0a\texit 0\t5\t6",
         "kestrike-0a\texit 0\t5\t",
@@ -583,6 +590,13 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         "kestrike-0a\texit 0",
         "kestrike-0a\tsignal 9\t5\t4",
         "kestrike-0a\tsignal 9\t5\t5",
+        "kestrike-0a\t\t5\t4",
+        "kestrike-0a\tsignal\t5\t4",
+        "kestrike-0a\texited\t5\t4",
+        "kestrike-0a\texit \t5\t4",
+        "kestrike-0a\texit 256\t5\t4",
+        "kestrike-0a\texit +1\t5\t4",
+        "kestrike-0a\texit 01\t5\t4",
     ] {
         let record = format!("other-1\texit 0\t9\t9\n{row}\n");
         let (code, line) = judged(&record, "other-[0-9a-f]+", 1, 1);
@@ -593,7 +607,7 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         );
         assert_eq!(line, refusal);
     }
-    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\n";
+    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\nkestrike-0b\texit 255\t5\t4\n";
     assert_eq!(judged(ended, "other-[0-9a-f]+", 1, 1).0, 0);
     let cut = "kestrike-0a\texit 0\t5\t4";
     assert!(
@@ -606,6 +620,61 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         "no peak resident memory recorded for a test process named other-[0-9a-f]+ in peak-rss.txt"
     );
     assert_eq!(judged("no row\n", "(?=x)", 1, 1).0, 2);
+}
+
+#[test]
+fn a_tree_s_peak_alone_stands_beside_an_exit_or_a_signal_and_its_number() {
+    let checked = |row: &str| {
+        let (code, line) = verdict(
+            format!("other-1\texit 0\t9\n{row}\n").as_bytes(),
+            "peak-rss.txt".as_ref(),
+            "other-1".as_ref(),
+            &1u64.into(),
+            None,
+        );
+        (code, line.to_str().unwrap().to_owned())
+    };
+    let owned = |row: &str| judged(&format!("other-1\texit 0\t9\t9\n{row}\n"), "other-1", 1, 1);
+    for end in ["exit 0", "exit 255", "signal 1", "signal 64"] {
+        let row = format!("kestrike-0a\t{end}\t5");
+        assert_eq!((checked(&row).0, owned(&row).0), (0, 0), "{end}");
+    }
+    for end in [
+        "",
+        "exit",
+        "exited 0",
+        "exit -1",
+        "exit 01",
+        "exit 256",
+        "signal",
+        "signal +9",
+        "signal 09",
+        "signal 0",
+        "signal 65",
+        "exit 0 signal 9",
+    ] {
+        let row = format!("kestrike-0a\t{end}\t5");
+        for (shape, (code, line)) in [
+            (
+                " is not a file name, an end and a peak in KiB",
+                checked(&row),
+            ),
+            (
+                " is not a file name, an end and a tree's peak in KiB",
+                owned(&row),
+            ),
+        ] {
+            assert_eq!(code, 1, "{end}: {line}");
+            assert!(
+                line.starts_with(&format!("peak-rss.txt line 2{shape}")),
+                "{end}: {line}"
+            );
+            assert!(
+                line.ends_with(&crate::text::Text::from(row.as_str()).repr()),
+                "{line}"
+            );
+        }
+    }
 }
 
 #[test]

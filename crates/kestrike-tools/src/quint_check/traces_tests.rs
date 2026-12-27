@@ -548,6 +548,34 @@ fn a_replay_takes_the_declaration_of_its_own_family() {
 }
 
 #[test]
+fn an_altered_replay_named_for_the_detect_witnesses_is_refused_whatever_family_owns_it() {
+    let altered = |recorded: &str, name: &str| {
+        let mut f = REPLAYS[recorded].0.clone();
+        f.name = name.into();
+        f.extra = "  val more = true\n".into();
+        Case::try_from(f).unwrap()
+    };
+    let command = |rows: &Dispatch, case: &Case| {
+        rows.command(case, OsStr::new("quint"), Path::new("/run"), None, None)
+    };
+    let sentence = format!(
+        "{DETECT_WITNESS_REPLAY}: a replay of committed traces applies no mutation, recipe or extra text"
+    );
+    for rows in [&MADE, &DISPATCH] {
+        for owner in ["connect-replay", DETECT_WITNESS_REPLAY] {
+            let case = altered(owner, DETECT_WITNESS_REPLAY);
+            let refused = rows.inputs(&case, &source()).unwrap_err();
+            assert_eq!(refused.to_string(), sentence, "{owner}");
+            assert_eq!(rows.replay_traces(&case), Err(refused.clone()), "{owner}");
+            assert_eq!(rows.replay_steps(&case), Err(refused.clone()), "{owner}");
+            assert_eq!(command(rows, &case), Err(refused), "{owner}");
+        }
+        let unbound = altered("connect-replay", "connect-replay");
+        assert_eq!(rows.replay_traces(&unbound), Ok(None));
+    }
+}
+
+#[test]
 fn a_replay_counts_the_steps_of_its_own_model() {
     let replays = rows("replays");
     assert_eq!(replays.len(), 10);

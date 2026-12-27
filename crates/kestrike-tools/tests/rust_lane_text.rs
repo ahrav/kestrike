@@ -273,7 +273,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .captures(&lane_script)
                 .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
             let calls = find_all(
-                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                &format!(r"(?m)^{SPACE}*(?:step {NONSPACE}+ )?deadline{SPACE}+({NONSPACE}+)"),
                 body_of.get(1).expect("group 1 matched").as_str(),
             );
             let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
@@ -437,14 +437,6 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     );
 }
 
-/// The fuzz host links one native install into each archive it builds, and the archive build checks the
-/// first patch alone. The host's guide therefore holds the comparison of the patch set between the
-/// install's revision and the checked-out one, over the directory the install script takes its patch set
-/// from. The command stands once in the guide, in the step that checks the revision out: behind the
-/// checkout and ahead of the archive build's command. That step states what each exit status asks for and
-/// what the comparison holds for. The step that builds the install states where each build of it starts,
-/// when the kept commit id is deleted and kept, and what a host without one does. The paragraph on
-/// following `main` names the comparison of the step that holds it.
 #[test]
 fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -1414,7 +1406,13 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(
         named,
-        ["build", "build-net", "build-failover", "build-storage"]
+        [
+            "build",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell"
+        ]
     );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
@@ -1640,29 +1638,30 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         .checked_add(total(&seconds))
         .expect("the total fits in i128");
     let budgets = budgets(&job("workspace"));
-    let margin = times(second(&budgets, "workspace"), 60)
-        .checked_sub(spent)
-        .expect("the margin fits in i128");
-    assert!(
-        margin >= 5 * 60,
-        "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
-    );
-    // The lane's comment states the sum of the lane's deadlines, the minutes that sum leaves and the workflow's
-    // step, and the three figures are the ones this case counts: a minute that a deadline gives up and no other
-    // takes moves the sum off the stated one.
-    let comment = lane.replace("\n  # ", " ");
-    let stated = matched(
-        r"sum to (\d+) minutes, leaving (\d+) minutes in the workflow's (\d+)-minute step\.",
-        &comment,
-    );
+    let step = times(second(&budgets, "workspace"), 60);
+    let above = spent
+        .checked_sub(step)
+        .expect("the difference fits in i128");
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pattern = r"sum to (\d+) minutes, (\d+) minutes above the workflow's (\d+)-minute step\.";
     assert_eq!(
-        (spent, margin, times(second(&budgets, "workspace"), 60)),
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one sentence of the sum of the lane's deadlines"
+    );
+    let stated = matched(pattern, &guide);
+    assert_eq!(
+        (spent, above, step),
         (
             times(int(&stated[1]), 60),
             times(int(&stated[2]), 60),
             times(int(&stated[3]), 60)
         ),
-        "lane deadlines {nested:?} minutes and {seconds:?} seconds"
+        "the guide's sentence states the sum of the lane's deadlines, the minutes of that sum above the workflow's \
+         step and the step: workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
     );
 }
 
@@ -1717,6 +1716,39 @@ fn each_build_step_s_deadline_holds_from_1_8_to_3_times_its_recorded_build_and_c
     }
 }
 
+/// The deadline tests pair the first four durations with workspace steps by position and use the fifth for the
+/// `lab-owner` build.
+fn behind_the_suite() -> [i128; 5] {
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pattern = r"`contract` took (\d+) s, `lab-clippy` (\d+) s, `lab-test` (\d+) s, `lab-doc` (\d+) s and `lab-owner` (\d+) s\.";
+    assert_eq!(
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one record of the steps behind the suite"
+    );
+    let record = matched(pattern, &guide);
+    std::array::from_fn(|at| int(&record[at + 1]))
+}
+
+#[test]
+fn the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs()
+ {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let names = ["contract", "lab-clippy", "lab-test", "lab-doc"];
+    for (name, took) in names.into_iter().zip(behind_the_suite()) {
+        let minutes = &matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1];
+        let limit = times(int(minutes), 60);
+        assert!(
+            times(took, 9) <= times(limit, 5) && limit <= times(took, 3),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
+}
+
 #[test]
 fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
  {
@@ -1726,7 +1758,7 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
     let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
     let suite = int(&format!("{}{}", &suite[1], &suite[2]));
     let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
-    let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
+    let [.., build] = behind_the_suite();
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
     for (name, took, minutes, hundredths) in [
         ("the suite's watchdog", suite, watchdog, 184),
@@ -1767,8 +1799,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
-/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
+/// `supervise` and `status`, each file's in its
+/// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1851,6 +1884,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
         ("run::tests", "run/tests.rs"),
+        ("supervise_tests", "supervise_tests.rs"),
     ]
     .into_iter()
     .flat_map(|(module, file)| {
@@ -1917,11 +1951,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
 /// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
-/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
-/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
-/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
-/// fails here, and so does one that writes the line ahead of the signals' setting.
+/// holds `main` whole. `answered`, which answers the five lab words (`init`, `reset`, `run`, `supervise` and
+/// `status`), opens with the setting of the write signals and, behind it, the one write of the lab line whole,
+/// its words, the pair the lab module renders from the kernel crate's item and the line feed in one buffer, by
+/// its text: an `answered` that hands the line to standard error in pieces, as a formatting write does on that
+/// unbuffered stream, fails here, and so does one that writes the line ahead of the signals' setting.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);

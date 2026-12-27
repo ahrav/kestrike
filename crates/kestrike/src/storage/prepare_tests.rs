@@ -586,11 +586,11 @@ fn read_at<T>(place: &T) -> Hinted {
     (std::ptr::from_ref(place).addr(), false)
 }
 
-fn summary_line(storage: &Storage<TestPlatform>, key: &Key) -> Hinted {
+pub(super) fn summary_line(storage: &Storage<TestPlatform>, key: &Key) -> Hinted {
     read_at(search_start(storage, key).1)
 }
 
-fn bucket_lines(storage: &Storage<TestPlatform>, key: &Key) -> [Hinted; 2] {
+pub(super) fn bucket_lines(storage: &Storage<TestPlatform>, key: &Key) -> [Hinted; 2] {
     let (first, _) = read_at(search_start(storage, key).0);
     [(first, false), (first + size_of::<Bucket>() / 2, false)]
 }

@@ -9,10 +9,11 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
+use super::super::keyops::tests::bound;
 use super::super::{Case, DISPATCH, InputTexts, Refusal, Traces, names_tests, recorded_tests};
 use super::super::{CaseFields, Command, forms};
 use super::FAMILY;
-use crate::json::{self, Value};
+use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
 use crate::text::Text;
@@ -189,9 +190,12 @@ pub(in crate::quint_check) fn holds_recording(
         |case| (family.argv)(case, quint, evidence, Some(1), None),
     )
     .unwrap();
+    let mut listed = DISPATCH.cases(&source).unwrap();
+    listed.retain(|case| case.fields().family == direct[0].fields().family);
+    listed.retain(|case| !names_tests::added(&case.fields().name));
     let through = |rows: &[Value]| {
         compare(
-            &recorded_of(&DISPATCH.family_cases(&direct[0], None).unwrap()),
+            &listed,
             rows,
             holds,
             |case| DISPATCH.inputs(case, &source),
@@ -411,8 +415,78 @@ fn prefix_module() -> &'static str {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fails() {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 44);
+    assert_eq!(cases.len(), 44 + ADDED.len() + 1);
     recorded_tests::control(DOCUMENT, "coverage", 44);
+}
+
+/// One row for each coverage case of `added_cases.json`, in that document's order, but for the
+/// replay, which stands last: the case, a recorded case with the same argv, and SHA-256 digests for
+/// the case's `coverage.qnt` and `case.qnt`.
+const ADDED: [[&str; 4]; 5] = [
+    [
+        "coverage-run-repeatRestsOnAcknowledgedWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d",
+        "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
+    ],
+    [
+        "coverage-mutant-repeat-from-coverage",
+        "coverage-mutant-ack-on-failed-reply",
+        "e55387332046105fa37a396ca8240ccb4f7973c80de2263d9167933f8a491ee1",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-repeat-on-committed-timeout",
+        "coverage-mutant-ack-on-failed-reply",
+        "e984db9bdf5a6540e136b9b8225425d3886474016474c0f3275d962b7ccb69ad",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-repeatBesideSuccessorsFences",
+        "coverage-run-fencedBeforeFirstFill",
+        "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d",
+        "3fc97247ec5aa791f083fa7eaa55a784361fca593669524db1d68ffd69c431ad",
+    ],
+    [
+        "coverage-mutant-repeat-without-acknowledged-write",
+        "coverage-mutant-ack-on-failed-reply",
+        "efcf441a585b327d71fa0298214dd5ad70c663a2eccd7d4aa56785327179252e",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+];
+
+#[test]
+fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
+    let listed: Vec<&str> = super::super::names_tests::ADDED
+        .iter()
+        .filter(|case| case.family == "coverage")
+        .map(|case| case.name.as_str())
+        .collect();
+    let mut rows = ADDED.map(|row| row[0]).to_vec();
+    rows.push("coverage-replay");
+    assert_eq!(listed, rows);
+    let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    for [name, recorded, model, instance] in ADDED {
+        let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
+        let row = inputs.iter().find(named).expect(recorded);
+        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
+            .iter()
+            .map(|word| text(word).into())
+            .collect();
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
+        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+        assert_eq!(
+            DISPATCH.command(case, quint, directory, Some(9999), None),
+            Ok(argv),
+            "{name}"
+        );
+        let texts = [("coverage.qnt", model), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        let held = recorded_tests::row_holds(case, &texts, &source(), "coverage.qnt", true);
+        assert_eq!(held, Ok(()), "{name}");
+    }
 }
 
 #[test]
@@ -432,7 +506,7 @@ fn stray(f: CaseFields) -> Case {
 }
 
 #[test]
-fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_no_traces() {
+fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_its_traces() {
     let mut unknown = CaseFields::new("stray");
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
@@ -458,6 +532,7 @@ fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_bi
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["coverage.qnt", "case.qnt"]);
+    assert!(matches!(FAMILY.binds_traces, Traces::Bound(_)));
     let constants = DISPATCH
         .constants(&forms::safety("coverage").unwrap())
         .unwrap();
@@ -502,6 +577,72 @@ fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_a
         strings(&named[named.len() - 2..]),
         ["--invariant", "safety"]
     );
+}
+
+/// The family's last case, its one replay, with the fields that a replay has.
+fn replay() -> Case {
+    let listed = (FAMILY.module.cases)(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    let replay = listed.last().unwrap().clone();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "coverage".into(),
+        ..CaseFields::new("coverage-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    replay
+}
+
+#[test]
+fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
+    let replay = replay();
+    let argv = DISPATCH.command(&replay, OsStr::new("quint"), Path::new("/e"), None, None);
+    let test = "storage::coverage_replay_tests::generated_coverage_traces_replay";
+    assert_eq!(argv, Ok(forms::replay_argv(test)));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    let case = concat!(
+        "module coverageCase {\n",
+        "  import coverage(BOUND = 9, TENURES = 2, FENCED_FIRST = true).* from \"./coverage\"\n}\n"
+    );
+    assert_eq!(texts[1], ("case.qnt".into(), case.into()));
+}
+
+/// The declaration names one committed trace for each registered run whose recipe holds no `repeat`, in the runs'
+/// order and with the run's count of steps, 215 together.
+#[test]
+fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
+    let steps = [
+        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17,
+    ];
+    assert_eq!(steps.iter().sum::<usize>(), 215);
+    let replay = replay();
+    let declared = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(declared, steps.map(Integer::from));
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let fixtures = "crates/kestrike/src/storage/coverage_replay_fixtures";
+    assert_eq!(
+        (declared.directory(), declared.key()),
+        (fixtures, "coverage")
+    );
+    let listed = (FAMILY.module.cases)(None).unwrap();
+    let runs = listed
+        .iter()
+        .filter_map(|case| case.fields().name.strip_prefix("coverage-run-"));
+    let runs: Vec<&str> = runs.collect();
+    let repeats = [
+        "repeatRestsOnAcknowledgedWrite",
+        "repeatBesideSuccessorsFences",
+    ];
+    assert!(repeats.iter().all(|run| runs.contains(run)));
+    let runs = runs.into_iter().filter(|run| !repeats.contains(run));
+    assert!(declared.traces().iter().map(|trace| trace.name()).eq(runs));
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    let first = "successorRefusesAckedFill";
+    bound(&replay(), (first, "coverage", "coverage.qnt"));
 }
 
 #[test]

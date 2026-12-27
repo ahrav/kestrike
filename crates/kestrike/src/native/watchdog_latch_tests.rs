@@ -10,7 +10,7 @@ use super::{Shared, State, Supervisor, Timer, run};
 
 /// Counts the containments the worker asks for.
 #[derive(Default)]
-struct Counting(AtomicUsize);
+pub(super) struct Counting(pub(super) AtomicUsize);
 
 impl Supervisor for Counting {
     fn contain(&self) {

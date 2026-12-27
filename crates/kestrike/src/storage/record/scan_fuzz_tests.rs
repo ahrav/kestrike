@@ -29,7 +29,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 
 use super::fuzz_tests::{
-    apply, claimed_payload, crc32c, header_len, literal_claim, read_bytes, u32_at,
+    apply, claimed_payload, crc32c, header_len, literal_claim, read_bytes, u32_at, u64_at,
 };
 use super::geometry_fuzz_tests::Geometry;
 use super::{Crc32c, Finding, HeaderMismatch, Image, Report, Verdict, Window, inspect};
@@ -317,7 +317,14 @@ impl LiteralScan<'_> {
                 finding.identity = Some(claim.identity);
                 finding.header_crc = Some(claim.header_crc);
                 finding.record_len = Some(record_len);
-                if record_len > room {
+                let placed = u64::from(u32_at(&header, 88)) * 253_952;
+                let stored = u64_at(&header, 96);
+                if stored != placed {
+                    finding.verdict = Verdict::Header(HeaderMismatch::Offset {
+                        expected: placed,
+                        found: stored,
+                    });
+                } else if record_len > room {
                     finding.verdict = Verdict::Truncated {
                         end: offset.saturating_add(record_len),
                     };
@@ -676,6 +683,37 @@ mod tests {
             found[0].verdict,
             Verdict::Header(HeaderMismatch::ContextCrc { .. })
         ));
+        assert_eq!(found[1].verdict, Verdict::Valid);
+    }
+
+    #[test]
+    fn a_moved_offset_under_a_matching_context_crc_fails_both_scans_at_the_offset() {
+        let geometry = Geometry::of(0x8c);
+        let (_, valid) = geometry.record(0);
+        let (header, record) = geometry.record_len(0);
+        let mut moved = valid;
+        moved[96] = 1;
+        let payload = &moved[header as usize..record as usize];
+        let context = [&moved[8..12], &moved[16..80], &moved[88..104], payload].concat();
+        let mut input = vec![0x8c, 0, 0, 0, 96, 1, 0];
+        for (at, byte) in (104..).zip(crc32c(&context).to_le_bytes()) {
+            input.extend([0, at, byte, 0]);
+        }
+        assert!(
+            matches!(scan_mode(&input, true), Class::Pass { .. }),
+            "the literal scan holds the stored offset to its index as the scan does"
+        );
+        let case = case(&input, true).expect("a scan case");
+        let scanned = case.inspected(usize::MAX);
+        let found = findings(&scanned);
+        assert_eq!(
+            found[0].verdict,
+            Verdict::Header(HeaderMismatch::Offset {
+                expected: 0,
+                found: 1
+            }),
+            "the ops set the offset to 1 and the context crc to the one that seals it"
+        );
         assert_eq!(found[1].verdict, Verdict::Valid);
     }
 

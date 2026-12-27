@@ -2,9 +2,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::super::DISPATCH;
 use super::super::case_tests::{array, fields, object, text};
 use super::super::recorded_tests::{blobs, control, frozen_module_blob, rows};
+use super::super::{DISPATCH, InputTexts};
 use super::*;
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
@@ -229,20 +229,8 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
     for probe in &probes {
         let row = object(probe);
         let defect = text(row.get("defect").unwrap());
-        let scratch = Scratch::new("keyops-traces");
-        let source = scratch.0.join("quint");
-        let directory = scratch.0.join(declared.directory());
-        fs::create_dir(&source).unwrap();
-        fs::create_dir_all(&directory).unwrap();
-        crate::quint_check::sweep_tests::staged(&tree.join("quint"), MODEL, &source).unwrap();
-        for trace in declared.traces() {
-            let leaf = format!("{}.itf.json", trace.name());
-            let candidate = directory.join(&leaf);
-            fs::copy(fixtures.0.join(leaf), &candidate).unwrap();
-            fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        damage(&directory, ("expiry", FAMILY_NAME), defect);
-        let result = DISPATCH.inputs(&case, &source);
+        let first = ("expiry", FAMILY_NAME, MODEL);
+        let result = planted(&case, &fixtures.0, first, defect);
         match row.get("refusal").unwrap() {
             Value::Null => assert_eq!(result.unwrap().len(), 2),
             sentence => assert_eq!(result.unwrap_err().to_string(), text(sentence), "{defect}"),
@@ -257,8 +245,8 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
 pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &str, &str)) {
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
     let committed = top().join(declared.directory());
-    let leaf = committed.file_name().unwrap().to_str().unwrap();
-    let names = format!("{leaf}: fixture names differ from the declaration");
+    let own = committed.file_name().unwrap().to_str().unwrap();
+    let names = format!("{own}: fixture names differ from the declaration");
     let drifted = format!("{first}: fixture model, recipe or bounds drifted");
     let short = format!("{first}: fixture stopped before its final action");
     for (defect, refusal) in [
@@ -269,25 +257,37 @@ pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &
         ("recipe", Some(&drifted)),
         ("digest", Some(&drifted)),
     ] {
-        let scratch = Scratch::new(&format!("{key}-traces"));
-        let source = scratch.0.join("quint");
-        let directory = scratch.0.join(declared.directory());
-        fs::create_dir(&source).unwrap();
-        fs::create_dir_all(&directory).unwrap();
-        crate::quint_check::sweep_tests::staged(&top().join("quint"), model, &source).unwrap();
-        for trace in declared.traces() {
-            let leaf = format!("{}.itf.json", trace.name());
-            let candidate = directory.join(&leaf);
-            crate::quint_check::sweep_tests::staged(&committed, &leaf, &directory).unwrap();
-            fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        damage(&directory, (first, key), defect);
-        let inputs = DISPATCH.inputs(replay, &source);
+        let inputs = planted(replay, &committed, (first, key, model), defect);
         match refusal {
             None => assert_eq!(inputs.unwrap().len(), 2),
             Some(sentence) => assert_eq!(inputs.unwrap_err().to_string(), *sentence, "{defect}"),
         }
     }
+}
+
+/// The inputs of `replay`, a case of the family `key` over the model file `model`, beside a copy of that model
+/// and of the traces it declares, taken from the directory `traces`, with `defect` planted on the trace `first`.
+fn planted(
+    replay: &Case,
+    traces: &Path,
+    (first, key, model): (&str, &str, &str),
+    defect: &str,
+) -> Result<InputTexts, Refusal> {
+    let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
+    let scratch = Scratch::new(&format!("{key}-traces"));
+    let source = scratch.0.join("quint");
+    let directory = scratch.0.join(declared.directory());
+    fs::create_dir(&source).unwrap();
+    fs::create_dir_all(&directory).unwrap();
+    crate::quint_check::sweep_tests::staged(&top().join("quint"), model, &source).unwrap();
+    for trace in declared.traces() {
+        let leaf = format!("{}.itf.json", trace.name());
+        let candidate = directory.join(&leaf);
+        crate::quint_check::sweep_tests::staged(traces, &leaf, &directory).unwrap();
+        fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    damage(&directory, (first, key), defect);
+    DISPATCH.inputs(replay, &source)
 }
 
 /// Plants `defect` in the committed traces copied to `directory`: on the trace `first`, whose record

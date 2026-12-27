@@ -26,6 +26,7 @@ mod above;
 mod impls;
 mod judge;
 mod names;
+mod road;
 mod samples;
 mod storm;
 
@@ -77,6 +78,20 @@ fn tape_command(workload: &Path, seed: &str) -> Command {
 fn tool(args: &[&str]) -> Output {
     command(args).output().expect("the binary starts")
 }
+
+fn manual() -> String {
+    let run = tool(&["--help"]);
+    assert_eq!(String::from_utf8_lossy(&run.stderr), "");
+    assert_eq!(run.status.code(), Some(0));
+    String::from_utf8(run.stdout).expect("UTF-8")
+}
+
+const USAGE_LINES: &str = "\
+usage: measure-tape tape --workload FILE --seed N
+       measure-tape fio-job --workload FILE
+       measure-tape fio-shape-job --workload FILE --shape FILE --devices FILE
+       measure-tape --help
+";
 
 fn tape_of(workload: &Path, seed: &str) -> Output {
     tape_command(workload, seed)
@@ -803,14 +818,20 @@ fn a_usage_fault_exits_2_with_no_output() {
         assert_eq!(run.status.code(), Some(2), "{args:?}");
         assert!(run.stdout.is_empty(), "{args:?} prints no tape");
         let text = String::from_utf8_lossy(&run.stderr);
-        assert!(
-            text.contains("usage: measure-tape tape"),
-            "{args:?}: {text}"
-        );
+        let lines = match args.first() {
+            Some(&"tape") => "usage: measure-tape tape --workload FILE --seed N\n",
+            Some(&"fio-job") => "usage: measure-tape fio-job --workload FILE\n",
+            _ => USAGE_LINES,
+        };
+        let (cause, usage) = text.split_once('\n').unwrap_or_default();
+        assert!(cause.starts_with("measure-tape: "), "{args:?}: {text}");
+        assert_eq!(usage, lines, "{args:?}");
     }
     let run = tool(&["tape", "--seed", SEED, "--workload", "--seed"]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("\"--workload\" takes a value"), "{text}");
+    let text = manual();
+    assert!(text.starts_with(USAGE_LINES), "{text}");
     for sentence in [
         "Exit 0 once the tape is written whole.",
         "These statuses hold for the faults the tool detects.",
@@ -1791,6 +1812,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("pub const W: u16 = r#type as u16;\npub type T = r#as::Thing;", "line 2 names as"),
         ("pub const W: u16 = union as u16;\npub type T = r#as::Thing;", "line 2 names as"),
         ("const W: u16 = r#fn as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("const W: u16 = union as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("static P: *const Vec<regex::Regex> = std::ptr::null();", "line 1 names regex"),
         ("let pair = (r#impl < regex, regex::Regex::new(\"a\"));", "line 1 names regex"),
     ]
     .into_iter()

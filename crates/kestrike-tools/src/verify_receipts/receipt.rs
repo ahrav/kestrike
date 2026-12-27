@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
 use super::envelope::ARCHIVE_ROWS;
-use super::evidence::{named, opened, read_committed, read_open};
+use super::evidence::{bytes_of, named, read_committed};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
@@ -45,6 +45,9 @@ const INPUTS: [&str; 17] = [
     "peak-rss.txt",
     ARCHIVE_ROWS,
 ];
+
+/// The evidence file that names the commit a lane ran on: the commit's id and one line feed.
+pub(crate) const COMMIT_RECORD: &str = "commit.txt";
 
 /// The members of a selection report in which a saved report can differ from the judged one.
 const VERDICT_FIELDS: [&str; 6] = ["code", "credited", "cfg", "module", "rows", "targets"];
@@ -206,14 +209,15 @@ pub fn selection_args(
     Ok(Some(vec![text!("--cfg=", cfg)]))
 }
 
-/// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
-/// the name.
-fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
-    let path = named(evidence, name);
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &path, limit).map(Some),
-        None => Ok(None),
+/// `other_commit` returns `None` when `record` is `revision` followed by one line feed, and
+/// otherwise returns `Some` containing up to 80 bytes from the start of `record`,
+/// ASCII-escaped and enclosed in double quotes.
+pub(super) fn other_commit(record: &[u8], revision: &[u8]) -> Option<String> {
+    if record.strip_suffix(b"\n") == Some(revision) {
+        return None;
     }
+    let head = &record[..record.len().min(80)];
+    Some(format!("\"{}\"", head.escape_ascii()))
 }
 
 /// `Selected` holds the text the selector derives from a file's bytes or the error it returns
@@ -689,6 +693,21 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
             }
         },
     };
+    if matches!(job.to_str(), Some("workspace" | "loom" | "tlc"))
+        && let Some(record) = held.bytes(COMMIT_RECORD)?
+        && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
+    {
+        let reason = text!(
+            "the evidence's ",
+            COMMIT_RECORD,
+            " holds ",
+            stated,
+            ", and the receipt's revision is ",
+            lane.revision.repr(),
+            ": the lane ran on another commit than the receipt would name"
+        );
+        return Err(Fault::new("Refusal", reason));
+    }
     let exit_text = held.text("exit.txt")?;
     let cfg_args = selection_args(lane.inventory, job, module)?;
     let exit_code = match &exit_text {
@@ -794,6 +813,9 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         .collect(),
         None => Vec::new(),
     };
+    if *job == "loom" {
+        held.digest("loom-env.txt")?;
+    }
     let qualified = match job.to_str() {
         Some(job) if ENVELOPED.contains(&job) => Some(held.record("qualified.json")?),
         _ => None,

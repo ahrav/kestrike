@@ -6,6 +6,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::check::{Mode, PATH, check};
+use super::operator::{self, Operator};
 use super::{NAME, record, runbook};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::environ::set;
@@ -18,8 +19,7 @@ use crate::tools::no_python::{SETS, STORED};
 use crate::tools::record_places::top::{Launch, level};
 
 const USAGE: &str = "usage: activation-records [-h] {check} ...";
-const CHECK_USAGE: &str =
-    "usage: activation-records check [-h] --record FILE [--commit REV] [--partial]";
+const CHECK_USAGE: &str = "usage: activation-records check [-h] --record FILE [--commit REV] [--operator FILE] [--partial]";
 
 /// The most bytes of a record the tool takes: it reads one byte more to tell a longer file.
 const RECORD_LIMIT: u64 = 1 << 24;
@@ -31,7 +31,7 @@ const fn option(names: &'static [&'static str], kind: Kind) -> Opt {
     Opt { names, kind }
 }
 
-const CHECK: [Opt; 4] = [
+const CHECK: [Opt; 5] = [
     option(&["-h", "--help"], Kind::Help),
     option(
         &["--record"],
@@ -42,6 +42,13 @@ const CHECK: [Opt; 4] = [
     ),
     option(
         &["--commit"],
+        Kind::Value {
+            required: false,
+            check: any,
+        },
+    ),
+    option(
+        &["--operator"],
         Kind::Value {
             required: false,
             check: any,
@@ -167,7 +174,13 @@ fn brief(sentence: &str) -> String {
 /// text for standard output and the text for standard error: 0 with the pass's line, 1 with one
 /// line for each refusal, and 2 with one line where the record or the runbook gives no reading.
 /// Each line holds its sentence as [`brief`] cuts it.
-fn checked(top: &Path, file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, String) {
+fn checked(
+    top: &Path,
+    file: &OsStr,
+    rev: &OsStr,
+    operator: Option<&OsStr>,
+    mode: Mode,
+) -> (u8, String, String) {
     let line = |sentence: &str| format!("{NAME}: {}\n", escaped(&brief(sentence)));
     let unread = |what: String, reason: String| {
         (
@@ -189,7 +202,21 @@ fn checked(top: &Path, file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, St
         Ok(runbook) => runbook,
         Err(reason) => return unread(format!("the runbook {PATH} at {commit}"), reason),
     };
-    match check(&record, &runbook, mode) {
+    let operator = match operator {
+        None => None,
+        Some(file) => {
+            let path = Path::new(file).display().to_string();
+            let slots = &runbook.slots;
+            let read = record_text(file)
+                .and_then(|text| Operator::read(path.clone(), &text, slots))
+                .map_err(|reason| format!("{reason}; {}", operator::form(slots)));
+            match read {
+                Ok(read) => Some(read),
+                Err(reason) => return unread(format!("the operator file {path}"), reason),
+            }
+        }
+    };
+    match check(&record, &runbook, operator.as_ref(), mode) {
         Ok(pass) => (0, format!("{pass}\n"), String::new()),
         Err(refusals) => (
             1,
@@ -242,7 +269,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             } else {
                 Mode::Strict
             };
-            checked(top, file, rev, mode)
+            checked(top, file, rev, values.get("--operator"), mode)
         }
         Parsed::Help(text) => (0, text, String::new()),
         Parsed::Refused { code, text } => (code, String::new(), text),

@@ -117,6 +117,7 @@ pub(super) fn stated(config: &Config) -> Stated {
         entries: config.entries,
         metadata_cap: config.metadata_cap,
         body_cap: config.body_cap,
+        key_function: abi::key_function(config.key_function),
         port: *port,
     };
     Stated {
@@ -241,6 +242,7 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
         entries: BROAD + 65,
         metadata_cap: BROAD + 66,
         body_cap: BROAD + 67,
+        key_function: abi::key_function(KeyFunction::KeyNumber),
         port: 6_868,
     };
     let pool = |kind, count, buffer_len| PoolSpec {

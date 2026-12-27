@@ -12,8 +12,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::dispatch::DETECT_WITNESS_REPLAY;
-use super::{Case, Command, Dispatch, Refusal};
+use super::dispatch::{DETECT_WITNESS_REPLAY, Family};
+use super::{Case, Command, Dispatch, Expected, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership;
@@ -178,6 +178,17 @@ pub enum Traces {
 }
 
 impl Dispatch {
+    /// `family` must own `case`.
+    pub(super) fn binding(&self, family: &Family, case: &Case) -> Traces {
+        if case.fields().name != DETECT_WITNESS_REPLAY {
+            return family.binds_traces;
+        }
+        match self.registered("detect").map(|detect| detect.binds_traces) {
+            Some(bound @ Traces::Bound(_)) => bound,
+            _ => Traces::Pending,
+        }
+    }
+
     /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup. A replay named
     /// [`DETECT_WITNESS_REPLAY`] takes its declaration from the `Bound` function of the family
     /// registered as `detect`, whatever family owns the case.
@@ -186,28 +197,25 @@ impl Dispatch {
     ///
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
-    /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`.
+    /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
+    /// binds committed traces gives the refusal of `unaltered` where it carries a setting, a mutation, a recipe or extra
+    /// text, or declares a violation, a depth or a lasso.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
             return Ok(None);
         }
         let family = self.family_checks(case)?;
-        let traces = if f.name == DETECT_WITNESS_REPLAY {
-            match self.registered("detect").map(|detect| detect.binds_traces) {
-                Some(bound @ Traces::Bound(_)) => bound,
-                _ => Traces::Pending,
-            }
-        } else {
-            family.binds_traces
-        };
-        match traces {
+        match self.binding(family, case) {
             Traces::None => Ok(None),
             Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
             ))),
-            Traces::Bound(declare) => declare(case).map(Some),
+            Traces::Bound(declare) => {
+                unaltered(case)?;
+                declare(case).map(Some)
+            }
         }
     }
 
@@ -229,6 +237,36 @@ impl Dispatch {
                 .collect()
         }))
     }
+}
+
+/// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, or that declares a
+/// violation, a depth or a lasso. Its test reads the checkout's model and the declared recipes and would apply none of
+/// the first four, and its verdict is the agreement of every trace, which shows none of the last three. A setting is
+/// refused first, with the sentence of `Dispatch::inputs`.
+pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
+    let f = replay.fields();
+    if !f.settings.entries().is_empty() {
+        return Err(Refusal(format!("{}: a replay applies no settings", f.name)));
+    }
+    if !(f.mutations.is_empty() && f.recipe.is_empty() && f.extra.is_empty()) {
+        return Err(Refusal(format!(
+            "{}: a replay of committed traces applies no mutation, recipe or extra text",
+            f.name
+        )));
+    }
+    if declares_more_than_agreement(replay) {
+        return Err(Refusal(format!(
+            "{}: a replay of committed traces shows no violation, depth or lasso",
+            f.name
+        )));
+    }
+    Ok(())
+}
+
+/// Holds where `case` declares an outcome that an agreement of traces does not show: a violation, a depth or a lasso.
+pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
+    let f = case.fields();
+    f.expected != Expected::Ok || f.depth.is_some() || f.lasso
 }
 
 /// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and

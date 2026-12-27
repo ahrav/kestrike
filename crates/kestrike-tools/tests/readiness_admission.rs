@@ -464,7 +464,16 @@ fn control_each_seal_other_than_the_pinned_one_is_refused_missing_by_both_seals(
         "the evidence's seal {SEAL} differs from the seal_sha256 {OTHER} its inputs entry pins: the \
          collection was sealed again after the pinned seal, and the record is refused"
     );
-    for (stated, pinned, reason) in [(OTHER, SEAL, stated_other), (OTHER, OTHER, evidence_other)] {
+    let agreed_other = format!(
+        "the record's seal {SEAL} differs from the seal_sha256 {OTHER} its inputs entry pins: the \
+         record is refused"
+    );
+    let rows = [
+        (OTHER, SEAL, stated_other),
+        (OTHER, OTHER, evidence_other),
+        (SEAL, OTHER, agreed_other),
+    ];
+    for (stated, pinned, reason) in rows {
         let top = Top::new(&record("HELD", SEAL), 0);
         let path = top.stated("stated.json", &record("HELD", stated));
         let ran = top.admit("other", &path, pinned);
