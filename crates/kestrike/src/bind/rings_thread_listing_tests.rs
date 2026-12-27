@@ -23,9 +23,9 @@
 //! The cases hold [`ONE_CHILD`], so one such child lives at a time.
 //!
 //! One more case stands here beside the helpers that make a real ring. It
-//! reads the record the kernel prints for a ring of this process at two
+//! reads the record the kernel prints for a ring of its process at two
 //! sizes of its table, for the record's length against a ceiling of its
-//! slots, on the test's own thread and with no child.
+//! slots, in a one-case child of its own, which starts none of those threads.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
