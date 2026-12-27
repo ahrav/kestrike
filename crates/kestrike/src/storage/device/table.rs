@@ -1212,6 +1212,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         // `token` is unique among outstanding tokens: the slot's generation just advanced and never repeats, the driver came to the table with nothing outstanding (`new`), and by I9 no other value reports this driver's commands.
         // The table has exclusive submission access until `release_idle` returns the driver after every command it issued ended.
         let result = unsafe {
+            let _p = crate::probe::scope(crate::probe::DEV);
             match reservation_command {
                 Some(command) => self.disk.submit_reservation(token, command, memory),
                 None => match op {
@@ -1223,6 +1224,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         match result {
             Ok(()) => {
                 reservation.accept();
+                crate::probe::note_submit();
                 self.admission = custody::relayed(self.admission, self.reported_loss());
                 Ok(token)
             }
@@ -1388,6 +1390,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         let recorded = self.recorded_loss();
         let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _p = crate::probe::scope(crate::probe::DEV);
             self.disk
                 .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
             let drained = self.disk.drained();

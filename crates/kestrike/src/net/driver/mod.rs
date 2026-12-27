@@ -356,6 +356,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave behind a poll whose transport refused no send, and else the retry time of the refused send; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; the time at which an endpoint's next question is due while its record reads up; `now_us` while an ended request waits to retire, in a turn in which the policy opened a session, whatever retry time a send that the poll's transport refused left in the engine, and behind a turn whose receive returned a datagram, whether or not a client accepted it or the hub filed it, since one turn makes one receive call and the transport may hold more than that call returned; and THE INTERVAL'S TURN, `now_us` plus the interval of an endpoint's client ([`Client::capacity_interval_us`], the lesser of its fetch and upload retry intervals), for each of two waits for local capacity that no datagram brings back: an INVALIDATE this turn offered at that endpoint and the engine left unsent, whatever the cause, a session whose send sequence that offer spent among them, and a put whose next fragment the engine refused a source slot for in this turn's step. The turn at that time offers the INVALIDATE again, and supplies the fragment where the device has returned a slot. The operation's own deadline stands among the deadlines, so the lesser of the two is returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it, and so does the first turn that finds the slot's route moved from the pending one's endpoint to another, which the READY that moves it brings. A GET GAINS NO WAKE, refused for a request slot or for receive room, and neither does a put that waits for a request slot: the driver takes and drops each fragment lease inside its own step, so the room that a get or a put that waits for a request slot needs returns where the driver retires the request that holds it, ahead of that turn's offers, which offer it again. Two limits stand. Where an INVALIDATE stays unsent, the pass behind the offers can end and retire a request that the INVALIDATE's offer ended with its session, so its room returns behind the offers, and the INVALIDATE's own time, at most its deadline, brings the turn that offers again a get or a put that waits for a request slot, and a get that waits for receive room. And the rule rests on a release board that carries no lease of an earlier client when the driver is built, and on no caller that holds a lease across the driver's turns: the return of such a lease brings no datagram and no turn. `None` when the driver knows of no such time. The returned time bounds no caller's sleep and gives no leave to sleep past it. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does, and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. So a caller turns again within a period of its own, whatever time a turn returned. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
+        let _dr = crate::probe::scope(crate::probe::DR_REST);
+        let turn_from = crate::probe::driver_begin();
         // ONE RECEIVE A TURN: the hub files what the transport returned, and each client's poll takes its own endpoint's datagrams.
         let received = self.hub.borrow_mut().receive();
         // Whether a decision of this turn opened a session, whose HELLO then waits for the next turn's poll.
@@ -416,6 +418,13 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 router.check(at, clients[at].observe(), now_us);
             }
         }
+        #[cfg(test)]
+        {
+            let pool = self.hub.borrow().pool();
+            crate::probe::client_peak(0, u64::from(pool.report().data));
+            crate::probe::client_peak(2, u64::from(self.clients[0].reserved()));
+            crate::probe::client_peak(4, u64::from(pool.not_free()));
+        }
         // NO LEASE BEHIND A TURN: what no client took is dropped.
         self.hub.borrow_mut().finish();
         if failed.is_some() {
@@ -447,7 +456,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 continue;
             }
-            let (dropped, shown) = operation.advance(&mut self.clients[endpoint], turn);
+            let (dropped, shown) = {
+                let _p = crate::probe::scope(crate::probe::DR_STEP);
+                operation.advance(&mut self.clients[endpoint], turn)
+            };
             self.late_results += u64::from(dropped);
             if let Some(admitted_us) = operation.unheard(turn) {
                 self.router.waits(endpoint, admitted_us);
@@ -641,7 +653,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .filter_map(|operation| operation.wake_us(now_us));
         // A turn makes one receive call, and a transport promises no empty queue behind a call that returned datagrams, whether or not a client accepted any of them. One that returned none proves no empty queue either, and that wait is the caller's to bound.
         let more = (received > 0).then_some(now_us);
-        (self.clients.iter())
+        let next = (self.clients.iter())
             .filter_map(Client::next_deadline_us)
             .chain(more)
             .chain(armed_us.map(|interval_us| now_us.saturating_add(interval_us)))
@@ -649,7 +661,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .chain(opened.then_some(now_us))
             .chain(self.router.wake_us())
             .chain(wakes)
-            .min()
+            .min();
+        crate::probe::driver_end(turn_from, received);
+        next
     }
 
     /// Drops the operation of `entry` from the table and takes the entry out of the occupied set: the one removal, which a take and a turn's step share.

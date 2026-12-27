@@ -425,6 +425,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Option<Exit> {
         let capture = self.capture.as_mut()?;
+        let stage: u8 = match &capture.pass {
+            Pass::Idle => 0,
+            Pass::Walking { .. } => 1,
+            Pass::Walked { .. } => 2,
+            Pass::Encoding { .. } => 3,
+            Pass::Writing { unit, .. } => match unit {
+                Unit::Write(_) => 4,
+                Unit::Written(_) => 5,
+                Unit::Read(_) => 6,
+                Unit::Reading(_) => 7,
+            },
+            Pass::Proving { .. } => 8,
+            Pass::Publishing { .. } => 9,
+            Pass::Finishing { .. } => 10,
+        };
+        crate::probe::set_pass(stage);
+        let _p = crate::probe::scope(match stage {
+            0 => crate::probe::DUTIES,
+            1 => crate::probe::PASS_WALK,
+            4..=7 => crate::probe::PASS_UNIT,
+            _ => crate::probe::PASS_REST,
+        });
         if std::mem::take(&mut capture.landed) {
             return None;
         }

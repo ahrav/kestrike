@@ -221,6 +221,10 @@ impl Wire {
     pub(crate) fn pool(&self) -> PacketPool<'_> {
         PacketPool::new(&self.packets, PoolKind::PacketReceive, 8).expect("a packet pool")
     }
+
+    pub(crate) fn pool_reserving(&self, reserve: u32) -> PacketPool<'_> {
+        PacketPool::new(&self.packets, PoolKind::PacketReceive, reserve).expect("a packet pool")
+    }
 }
 
 pub(crate) fn endpoint<'w, 'm>(

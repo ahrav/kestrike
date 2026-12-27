@@ -5576,3 +5576,75 @@ fn releases_inside_send_keep_the_waiting_slots_within_their_capacity() {
     );
     client.check_timers();
 }
+
+/// A GET of eight fragments under a window of four whose fragments arrive one a poll, each released by the application as it arrives. The receipt ACK of the fourth fragment carries the grant of the three releases before it, 7 of the object's 8 fragments. The fourth release raises the grant to 8, the object's end, and the client sends that grant by itself, so the owner need not wait for the receipt of a fragment the first window's grant already covers.
+#[test]
+fn a_grant_that_reaches_the_objects_end_leaves_without_a_receipt() {
+    crate::probe::set_tail_grant(std::env::var_os("HB_TAIL_GRANT").is_some());
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let config = FetchConfig { window: 4, ..FETCH };
+    let mut client =
+        Fetcher::new(config, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let session = Admitted {
+        caps: Caps {
+            slots: 8,
+            window: 4,
+        },
+        ..SESSION
+    };
+    let id = client
+        .fetch(session, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let mut get = None;
+    client.poll(0, 4, |ask| {
+        get = Some(ask.header);
+        true
+    });
+    let get = get.unwrap();
+    let start = Header {
+        kind: Kind::Start,
+        allocation: 9,
+        total: 8 * 8192,
+        body_len: 8 * 8192,
+        metadata_len: 0,
+        count: 8,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    client.start(session, &start, 0);
+    let grants = |client: &mut Fetcher<'_>| {
+        let mut grants = Vec::new();
+        client.poll(0, 4, |ask| {
+            grants.push((ask.header.index, ask.header.grant));
+            true
+        });
+        grants
+    };
+    assert_eq!(
+        grants(&mut client),
+        [(0, 4)],
+        "the manifest ACK carries the initial grant"
+    );
+    let mut receipts = Vec::new();
+    let mut alone = Vec::new();
+    for index in 0..4 {
+        deliver(&mut client, &pool, crc, session, &start, index);
+        receipts.extend(grants(&mut client));
+        drop(client.take(id).unwrap());
+        alone.push(grants(&mut client));
+    }
+    assert_eq!(
+        receipts,
+        [(1, 4), (2, 5), (3, 6), (4, 7)],
+        "each receipt ACK carries the releases before its fragment"
+    );
+    assert_eq!(
+        alone,
+        [vec![], vec![], vec![], vec![(4, 8)]],
+        "the release that raises the grant to the object's end sends it"
+    );
+}

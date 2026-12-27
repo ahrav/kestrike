@@ -1624,7 +1624,12 @@ impl<'m> PutCore<'m> {
             if lease.retain_as_data().is_err() {
                 return false;
             }
-            lane.digests[header.index as usize] = self.key.digest(&lease.bytes()[HEADER_LEN..]);
+            lane.digests[header.index as usize] = if crate::probe::no_resend_digest() {
+                [0; DATA_DIGEST_LEN]
+            } else {
+                let _p = crate::probe::scope(crate::probe::PUT_DIGEST);
+                self.key.digest(&lease.bytes()[HEADER_LEN..])
+            };
             lane.ring[at] = Some(lease);
             put.held += 1;
             while put.base < put.granted && lane.ring[(put.base % window) as usize].is_some() {
