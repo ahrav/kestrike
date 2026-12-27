@@ -30,6 +30,10 @@ const WITNESS_REPLAY_TEST: &str =
     "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay";
 const WITNESS_FIXTURES: &str = "crates/kestrike/src/failover/detect_witness_fixtures";
 const FIXTURES: &str = "crates/kestrike/src/failover/detect_route_fixtures";
+const RESTART_REPLAY: &str = "detect-restart-replay";
+const RESTART_REPLAY_TEST: &str =
+    "failover::detect_route_replay_tests::generated_detect_restart_traces_replay";
+const RESTART_FIXTURES: &str = "crates/kestrike/src/failover/detect_restart_fixtures";
 
 /// The scheduler gets `FREE` turns after each prefix.
 const FREE: usize = 3;
@@ -186,6 +190,24 @@ fn recipes(family: &str) -> Recipes {
 }
 
 #[rustfmt::skip]
+fn restart_recipes() -> Recipes {
+    let behind = |tail: &[&str]| owned(&[&DECLARED[..], &["reattempt", "beat(4, 1, false)", WINDOW], tail].concat());
+    let nominated = nominate("declaredVotes: true, observation: 2, second: false");
+    vec![
+        ("Reattempted", owned(&["beat(1, 1, false)", WINDOW, "beat(2, 1, true)", "reattempt", WINDOW])),
+        ("DeclaredAfterReattempt", behind(&[])),
+        ("NominateAfterReattempt", [behind(&[r#"probe("a")"#, r#"probe("b")"#]), vec![nominated]].concat()),
+    ]
+}
+
+pub(crate) fn fixture_model(set: &str) -> &str {
+    match set {
+        "restart" => "detect",
+        model => model,
+    }
+}
+
+#[rustfmt::skip]
 fn route_recipes() -> Recipes {
     let r = receive;
     let bound = vec![r(F)];
@@ -220,6 +242,9 @@ fn route_recipes() -> Recipes {
 
 #[rustfmt::skip]
 pub(crate) fn fixture_recipes(family: &str) -> Recipes {
+    if family == "restart" {
+        return restart_recipes();
+    }
     if family == "detect" {
         let incident = [&NOMINATE[..], &[
             r#"nominate("a", { ...ready, answers: 0 })"#, r#"nominate("b", ready)"#,
@@ -289,7 +314,16 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.push(forms::typecheck(family)?);
         cases.push(forms::safety(family)?);
         let replays = if family == "detect" {
-            vec![format!("{family}-replay"), WITNESS_REPLAY.into()]
+            cases.push(Case::try_from(CaseFields {
+                invariant: Some("safety".into()),
+                step: Some("restartStep".into()),
+                ..fields(family, "detect-safety-restart".into())
+            })?);
+            vec![
+                format!("{family}-replay"),
+                WITNESS_REPLAY.into(),
+                RESTART_REPLAY.into(),
+            ]
         } else {
             vec![format!("{family}-replay")]
         };
@@ -299,7 +333,11 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
                 ..fields(family, name)
             })?);
         }
-        for (witness, recipe) in recipes(family) {
+        let mut reached = recipes(family);
+        if family == "detect" {
+            reached.extend(restart_recipes());
+        }
+        for (witness, recipe) in reached {
             let prop = format!("witness{witness}");
             let mut f = forms::reach(family, &prop)?.fields().clone();
             let fault = FAULTS.iter().any(|&(name, _)| name == witness);
@@ -396,6 +434,19 @@ fn mutants() -> Result<Vec<Case>, Refusal> {
             "val declared = if (declaring(p)) cap(kept + 1, 3) else kept",
             "val declared = if (declaring(p)) cap(kept + 1, 3) else if (observed and not(p.seen)) 0 else kept",
         )]),
+        detect("retrack-keeps-declared", "DeclaredCountFollowsWindows", owned(&["beat(1, 1, false)", WINDOW, "retrack"]), &[(
+            "{ ...fresh, generation: 2, trackedSince: now, seq: peer.seq, progress: peer.progress }",
+            "{ ...fresh, generation: 2, trackedSince: now, seq: peer.seq, progress: peer.progress, declared: peer.declared }",
+        )]),
+        detect("reattempt-ends-declared", "DeclaredCountFollowsWindows", owned(&["beat(1, 1, false)", WINDOW, "reattempt"]), &[(
+            "declared: if (peer.affirmed) 0 else peer.declared }",
+            "declared: 0 }",
+        )]),
+        detect("reattempt-keeps-declared-on-healthy", "DeclaredCountFollowsWindows",
+            owned(&["beat(1, 1, false)", WINDOW, "beat(2, 1, true)", "reattempt"]), &[(
+            "declared: if (peer.affirmed) 0 else peer.declared }",
+            "declared: peer.declared }",
+        )]),
         // The mutant reads an unobserved window after a declaration as declared.
         detect("gap-reads-declared", "DeclaredReadingIsFresh",
             owned(&[&DECLARED[..], &["beat(4, 1, false)", "closeWindow(false, false)"]].concat()),
@@ -445,15 +496,17 @@ fn mutants() -> Result<Vec<Case>, Refusal> {
 }
 
 fn after_prefixes() -> Result<Vec<Case>, Refusal> {
-    let run = |name: String, prefix: &[&str], invariant: &str| {
+    let scheduled = |name: String, prefix: &[&str], invariant: &str, scheduler: &str| {
         let f = CaseFields {
             invariant: Some(invariant.into()),
             step: Some("prefixed".into()),
-            extra: prefixed(prefix)?,
+            extra: prefixed(prefix, scheduler)?,
             ..fields("detect", name)
         };
         Ok::<_, Refusal>(bounded(f, prefix.len() + FREE))
     };
+    let run =
+        |name: String, prefix: &[&str], invariant: &str| scheduled(name, prefix, invariant, "step");
     let reach = |name: String, prefix: &[&str], reached: &str| {
         let mut f = run(name, prefix, "unreached")?;
         f.expected = Expected::Violation;
@@ -495,13 +548,33 @@ fn after_prefixes() -> Result<Vec<Case>, Refusal> {
             "HealthyWindowNeverDeclares",
         )?
     });
+    rows.push(scheduled(
+        "detect-safety-restart-after-declared".into(),
+        &DECLARED,
+        "safety",
+        "restartStep",
+    )?);
+    rows.push(CaseFields {
+        expected: Expected::Violation,
+        after: Some(Integer::from(DECLARED.len())),
+        mutations: pairs(&[(
+            "val declares = declaring(p) and declared >= 3",
+            "val declares = declared >= 3",
+        )]),
+        ..scheduled(
+            "detect-mutant-empty-window-declares-behind-reattempt".into(),
+            &DECLARED,
+            "DeclaredNeedsOnsetCount",
+            "restartStep",
+        )?
+    });
     rows.into_iter().map(Case::try_from).collect()
 }
 
-/// `prefixed` schedules each action of `prefix` at its turns and the model's `step` from the
+/// `prefixed` schedules each action of `prefix` at its turns and the model's `scheduler` action from the
 /// prefix's end on. It returns a `Refusal` when the recipe text of a nonempty prefix lacks the
 /// `recipe` frame it strips.
-fn prefixed(prefix: &[&str]) -> Result<String, Refusal> {
+fn prefixed(prefix: &[&str], scheduler: &str) -> Result<String, Refusal> {
     let grouped = fixtures::case::grouped(Some(prefix));
     let branches = if prefix.is_empty() {
         ""
@@ -512,7 +585,7 @@ fn prefixed(prefix: &[&str]) -> Result<String, Refusal> {
             .ok_or_else(|| Refusal(format!("the recipe text lacks its frame: {grouped:?}")))?
     };
     Ok(format!(
-        "  action prefixed = any {{\n{branches}    all {{ turn >= {}, step }},\n  }}\n",
+        "  action prefixed = any {{\n{branches}    all {{ turn >= {}, {scheduler} }},\n  }}\n",
         prefix.len()
     ))
 }
@@ -584,14 +657,15 @@ fn command(
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
     match f.command {
-        Command::Replay if f.name == WITNESS_REPLAY => {
-            return Ok(forms::replay_argv(WITNESS_REPLAY_TEST));
-        }
         Command::Replay => {
-            let test = format!(
-                "failover::detect_route_replay_tests::generated_{}_traces_replay",
-                f.family
-            );
+            let test = match f.name.as_str() {
+                WITNESS_REPLAY => WITNESS_REPLAY_TEST.to_owned(),
+                RESTART_REPLAY => RESTART_REPLAY_TEST.to_owned(),
+                _ => format!(
+                    "failover::detect_route_replay_tests::generated_{}_traces_replay",
+                    f.family
+                ),
+            };
             return Ok(forms::replay_argv(&test));
         }
         Command::Typecheck => {
@@ -633,21 +707,22 @@ fn declaration(case: &Case) -> Result<Declaration, Refusal> {
         metadata.insert("recipe", Value::Array(actions));
         Trace::new(name, model, metadata)
     };
-    if case.fields().name == WITNESS_REPLAY {
-        let traces = witness_recipes()
-            .into_iter()
-            .map(|row| trace(row, "detect.qnt"))
-            .collect::<Result<_, _>>()?;
-        return Declaration::new(WITNESS_FIXTURES, "cores", traces);
-    }
+    let (directory, sets) = match case.fields().name.as_str() {
+        WITNESS_REPLAY => (WITNESS_FIXTURES, vec![("detect", witness_recipes())]),
+        RESTART_REPLAY => (RESTART_FIXTURES, vec![("restart", restart_recipes())]),
+        _ => {
+            let both = ["detect", "route"].map(|family| (family, fixture_recipes(family)));
+            (FIXTURES, both.to_vec())
+        }
+    };
     let mut traces = Vec::new();
-    for family in ["detect", "route"] {
-        let model = format!("{family}.qnt");
-        for row in fixture_recipes(family) {
+    for (set, rows) in sets {
+        let model = format!("{}.qnt", fixture_model(set));
+        for row in rows {
             traces.push(trace(row, &model)?);
         }
     }
-    Declaration::new(FIXTURES, "cores", traces)
+    Declaration::new(directory, "cores", traces)
 }
 
 static MODULE: Module = Module {

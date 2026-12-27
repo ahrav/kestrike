@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-successor-write-exact-version-refusals-of-a-held-and-a-marked-receipt",
+  "kind": "contract-change",
+  "changed": "One invariant of verification/obligations.json, single-reach-successor-write-exact-version, at four places. Before: \"Exhausted at the last generation, and Layout for a displaced layout whose prefix leaves fewer than two payload units inside the locator range or holds no delta block\". Now: \"Exhausted at the last generation, and, where it opens a receipt, ForeignVolume for a displaced volume whose record names another shard and Layout for\" the same layout. Before: \"a held one answers Held, as a create beside another impaired volume does with no write\". Now: \"a held one answers Held at the create, the attach and the shard write, as a create beside another impaired volume does with no write; latch answers SingleReach with no write for a receipt that holds a tenure; an abandon beside another impaired volume opens the next attempt held under the same tenure, and the operator's release lets its create go on\". Before: \"a refused or unknown write ends the call with no further write\". Now the clause goes on: \"except that a volume create refused on its condition over a stored record equal to its own is followed by the receipt's write\". Every other clause stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-successor-write-exact-version",
+    "reason": "A claim over a displaced volume that belongs to another shard would have retired that shard's volume behind the shard write. An attach over a held receipt, and a hold latched over a receipt that names its evidence, each wrote where the operator's hold or the judged tenure forbids it. The last clause states what a repeat over its own landed create does, which the code did before."
+  }
+}
