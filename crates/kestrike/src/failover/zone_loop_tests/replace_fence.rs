@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use super::super::actuate::{Cell, Faults, plant_record, plant_stored, shard};
 use super::super::directory::instance;
-use super::super::observe::{S, in_use};
+use super::super::observe::{S, in_use, unvalued};
 use super::super::turns::replace_of;
 use super::super::world::{DetachFault, Event};
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, peer, receipt, record_of};
@@ -1502,12 +1502,14 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(returned),
+        undated: false,
     };
     zone.detached.insert((lost.active, owner), sent);
     let requested = zone.fence_requested(&witness, 0);
     assert!(requested.is_some_and(|at| at >= returned), "{requested:?}");
     let unreturned = Sent {
         returned_us: None,
+        undated: false,
         ..sent
     };
     zone.detached.insert((lost.active, owner), unreturned);
@@ -1531,6 +1533,7 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(cell.now_us + TICK_US),
+        undated: false,
     };
     cell.zone.detached.insert((lost.active, first), sent);
     let mut due = vec![first, second, first];
@@ -1553,7 +1556,12 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
         .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let again = cell.now_us + SETTLE_US;
-    cell.zone.fence_sent(&witness, first, again);
+    let repeat = Sent {
+        at_us: again,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, first, repeat);
     cell.zone.detached.clear();
     let mut due = vec![first, second];
     cell.zone
@@ -1632,7 +1640,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone.keep_clean((lost.active, seq), shard(1), owner);
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
-    cell.zone.fence_sent(&witness, owner, cell.now_us);
+    let request = crate::failover::zone_loop::reclaim::Sent {
+        at_us: cell.now_us,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, owner, request);
     assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
     assert!(
         cell.zone
@@ -1951,6 +1964,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                 held: false,
                 released: true,
                 fence: None,
+                cause: crate::failover::loss::Cause::Loss,
                 judged: None,
             };
             let key = Key::Replacement(shard(1));
@@ -2601,6 +2615,31 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     }
     let (spare, _) = cell.shard(3).spare.expect("a spare named within 20 ticks");
     plant_record(&cell, spare, |held| held.shard = None);
+    refuses_and_keeps_no_call(&mut cell);
+}
+
+#[test]
+fn a_lost_volume_under_another_shard_s_name_keeps_no_call_and_alarms_on_a_spent_tick() {
+    use super::super::observe::error;
+    use super::super::turns::two_attaches_requesting;
+    use crate::failover::zone_loop::plan::Step;
+    for issued in [false, true] {
+        let (mut cell, before, _) = two_attaches_requesting();
+        cell.fixture.world.volume(before.active, error());
+        plant_record(&cell, before.active, |held| held.shard = Some(shard(1)));
+        if issued {
+            let layout = crate::failover::sim::layout();
+            super::issued_at(&mut cell, &before, layout, true);
+        }
+        cell.planned(|step| matches!(step, Step::Replace { .. }));
+        refuses_and_keeps_no_call(&mut cell);
+        let phase = receipt(&cell, 3).map(|held| held.phase);
+        assert_eq!(phase, issued.then_some(Phase::Issued));
+        assert_eq!(cell.fixture.world.provider.calls, 0);
+    }
+}
+
+fn refuses_and_keeps_no_call(cell: &mut Cell) {
     let foreign = Some(Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)));
     let others = [1, 2].map(|number| cell.shard(number).active);
     let bounds = cell.bounds.clone();
@@ -2613,7 +2652,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
         let (_, outcomes) = cell.tick();
         let step = replace_of(&outcomes, 3).map(|step| step.verdict);
         assert_eq!(step, foreign, "spent {spent}");
-        let requests = attach_requests(&cell, from);
+        let requests = attach_requests(cell, from);
         let to_others = requests
             .iter()
             .filter(|(volume, _)| others.contains(volume));
@@ -3369,6 +3408,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         named: BTreeSet::new(),
         settling: BTreeSet::new(),
         fenced: BTreeSet::new(),
+        marks: BTreeSet::new(),
         silent: &waiting,
         failed: &timed,
     };
@@ -3654,7 +3694,7 @@ fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_
         let Fenced { mut cell, lost, .. } = fenced_zone();
         let first = turn(&mut cell);
         assert!(!first.detaches.is_empty(), "{change}");
-        cell.fixture.world.volume(lost.active, in_use());
+        cell.fixture.world.volume(lost.active, unvalued());
         let mut other = super::super::actuate::owner(cell.store());
         let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
         match change {
@@ -3780,7 +3820,7 @@ fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
         assert!(!first.detaches.is_empty(), "{short}");
         let held = receipt(&cell, 1).unwrap();
         assert_eq!(held.fence, Some(mark), "{short}: the first mark stands");
-        cell.fixture.world.volume(lost.active, in_use());
+        cell.fixture.world.volume(lost.active, unvalued());
         if !short {
             turns_to_flip(&mut cell, &lost);
             generation_once(&cell, &lost);

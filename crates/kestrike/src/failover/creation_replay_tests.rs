@@ -426,7 +426,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String, Str
                                 *read.value() == creation(arg)
                             })
                         }
-                        "provision" => outcome(reconciler.provision(sid(), volume, asked), "ok", |read| {
+                        "provision" => outcome(reconciler.provision(sid(), volume, asked, crate::failover::records::Reach::Shared), "ok", |read| {
                             *read.value() == provisioning(volume, layout())
                         }),
                         "attach" => outcome(

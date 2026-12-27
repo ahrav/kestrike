@@ -284,10 +284,10 @@ Beside the section, three rules hold:
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
-  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`,
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan:: reach_paths::`,
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
-  The pre-push hook runs those cases on Linux for the cell's directory, the
+  The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the
   cases' and the spawner. Where it skips them, run the command on the
   same tree on Linux before pushing. On a host without `/proc`, macOS among
   them, the hook refuses the push, so run the command, and push, on a Linux

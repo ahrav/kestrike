@@ -99,6 +99,8 @@ mod fence;
 #[cfg(test)]
 mod first_attach_tests;
 #[cfg(test)]
+mod first_format_tests;
+#[cfg(test)]
 mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
@@ -110,11 +112,15 @@ mod following;
 #[cfg(test)]
 mod following_tests;
 #[cfg(test)]
+mod format_clear_tests;
+#[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
+#[cfg(test)]
+mod generation_wait_tests;
 #[cfg(test)]
 mod grant_exhausted_tests;
 #[cfg(test)]
@@ -154,8 +160,10 @@ mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;
+pub(crate) use next_start::Counted;
 pub use next_start::{
-    ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal,
+    ChainMember, ChainShort, MemberCount, NextStart, PlanMember, PlanShort, RecordShort,
+    StartRefusal,
 };
 #[cfg(test)]
 pub(crate) mod next_start_tests;

@@ -111,8 +111,9 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
     };
     let (slot_kept, blocks_kept) = (kept(&slot), kept(&blocks));
     assert!(
-        !slot_kept.is_empty() && !blocks_kept.is_empty(),
-        "units of the dropped checkpoint on the device: slot {slot_kept:?}, blocks {blocks_kept:?}"
+        !slot_kept.is_empty() && blocks_kept.is_empty(),
+        "the dropped checkpoint's slot units stand on the device and the cold tenure's RESET cleared its \
+         suffix blocks: slot {slot_kept:?}, blocks {blocks_kept:?}"
     );
 
     let keys = [9, 1, 2, 3, 4, CAPTURED];

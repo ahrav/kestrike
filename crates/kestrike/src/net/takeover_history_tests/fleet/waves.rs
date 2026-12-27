@@ -28,7 +28,8 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
+    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Order, Reason,
+    Release, State, Versions, Wave,
 };
 use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
@@ -103,6 +104,22 @@ pub(crate) fn release() -> Release {
     }
 }
 
+pub(crate) fn release_sealing(schema: u16) -> Release {
+    let current = FormatSet::current();
+    let (low, high) = current.versions(Family::Report).reads;
+    let schema = u32::from(schema);
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Report.position()] = Versions {
+        reads: (low.min(schema), high.max(schema)),
+        writes: (schema, schema),
+    };
+    let set = FormatSet::new(rows).expect("a set that reads what it writes");
+    Release {
+        formats: vec![(DIGEST, set)],
+        ..release()
+    }
+}
+
 /// The shard whose transfer the duty stores watch and its target, in the planned handoff's ended form: the first
 /// write of that shard's record that names the target owner ends the target's live attach first
 /// ([`end_before_transfer`]).
@@ -150,15 +167,28 @@ pub(crate) fn handoff_id() -> crate::failover::report::ExitOperation {
     crate::failover::report::ExitOperation::new([0x16; 16]).expect("a nonzero operation")
 }
 
-/// Opens `zone_loop`'s deploy phase under [`bounds`] of `hosts` hosts and rebuilds its gate from an empty action log.
-fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us: u32) {
+fn open(
+    zone_loop: &mut super::reconcile::Loop,
+    (hosts, deadline_us): (u8, u32),
+    record: &Record,
+    now: u64,
+) {
     let gate = crate::failover::reconcile::StandbyGate::qualified();
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
+    let started_s = STARTED_S + record.opens;
     let opened =
-        zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S, Predecessor::Read);
+        zone_loop.open_deploy(&gate, bounds(hosts), deadline, started_s, Predecessor::Read);
     opened.expect("the deploy phase opens");
-    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), None, now);
-    assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
+    let handed = record.handed.clone();
+    let rebuilt = zone_loop.rebuild_deploy(record.log.clone(), Vec::new(), handed, now);
+    assert_eq!(rebuilt, Some(Ok(())), "the controller's record rebuilds");
+}
+
+#[derive(Debug, Default)]
+struct Record {
+    log: Vec<crate::failover::rollout::Action>,
+    handed: Option<crate::failover::rollout::Handover>,
+    opens: u32,
 }
 
 /// A request the sink routed: `tenure` is the tenure the routed request binds, and `taken` holds when the serving
@@ -205,6 +235,8 @@ pub(crate) struct Transfer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Controller {
     opened: bool,
+    renew: bool,
+    sent: u32,
     started: Option<usize>,
     /// The index in [`COLORS`] of the last color whose restarts [`Fleet::log_wave`] read at a `Done` outcome.
     checked: Option<usize>,
@@ -216,6 +248,7 @@ struct Controller {
     handed: bool,
     /// Whether a fault cell's controller abandoned the resumed handoff.
     abandoned: bool,
+    refused: bool,
 }
 
 /// What the waves of a run did, which the wave scenario's checks read: the requests the sink routed; each admission
@@ -225,6 +258,7 @@ struct Controller {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WaveLog {
     pub(crate) handed: Vec<Handed>,
+    pub(crate) replayed: Vec<usize>,
     pub(crate) admitted: Vec<(u64, u16, u64, u32)>,
     pub(crate) colors: Vec<(u64, u16, u16)>,
     pub(crate) states: Vec<(u64, u16, State, Option<String>)>,
@@ -283,8 +317,18 @@ pub(crate) struct WaveLog {
     pub(crate) owners: Vec<(u64, u32, u64, u32)>,
     /// Each transfer a deploy phase released, in the order its gate released them.
     pub(crate) released: Vec<Released>,
+    pub(crate) refusals: Vec<(u64, u16, Reason, Option<Detail>)>,
+    pub(crate) resealed: u32,
     pub(crate) admissions: Vec<crate::failover::rollout::Action>,
     pub(crate) unreleased: Vec<(u16, crate::failover::rollout::Action)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefusedCommand {
+    pub(crate) round: u64,
+    pub(crate) zone: u16,
+    pub(crate) reason: Reason,
+    pub(crate) outcome: (State, Option<Reason>),
 }
 
 /// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
@@ -333,6 +377,8 @@ pub(super) struct Met {
 pub(crate) struct Waves {
     links: Rc<RefCell<BTreeMap<usize, &'static Link>>>,
     controllers: BTreeMap<u16, Controller>,
+    records: BTreeMap<u16, Record>,
+    pub(super) lost: Vec<u64>,
     pending: Vec<(u16, u64, usize, u32)>,
     /// Each admitted restart that restarted its shard on its host, while a bring-up of that cell is listed
     /// (`Fleet::rising_at`): the zone, the host and the cell. The restart's warm load runs inside that bring-up,
@@ -354,6 +400,7 @@ pub(crate) struct Waves {
     /// The handoff fault cell's hook, which the duty stores share.
     pub(super) fault: super::handoff_faults::FaultHook,
     log: Rc<RefCell<WaveLog>>,
+    pub(super) refused: Rc<RefCell<Vec<RefusedCommand>>>,
 }
 
 impl Waves {
@@ -672,17 +719,6 @@ impl<'c> Fleet<'c> {
         })
     }
 
-    /// The controller's turn at the start of reconciler `r`'s loop, ahead of the loop's first survey, in a wave or
-    /// planned-handoff scenario: it opens the zone's deploy phase once and rebuilds the gate from an empty action log
-    /// with no standing move, so the loop's first survey reads the known empty set of moves (SERVED in
-    /// `failover::zone_loop::deploy`). A planned handoff's phase caps one host in flight, and its deadline fault cell
-    /// gives each request a deadline of 1 us.
-    ///
-    /// # Panics
-    ///
-    /// When the zone's phase was opened on an earlier loop: the fleet's controller keeps no action log to rebuild a
-    /// later loop from, and a served loop it does not open reads every host as under a move for the rest of the
-    /// run.
     pub(super) fn control_open(&mut self, r: usize) {
         let scenario = self.config.scenario;
         let (hosts, deadline_us) = match (scenario.hands_off(), scenario.wave()) {
@@ -699,17 +735,57 @@ impl<'c> Fleet<'c> {
         let zone = self.reconcilers[r].zone;
         let now = loop_now(self.round);
         let controller = self.waves.controllers.entry(zone.0).or_default();
-        assert!(
-            !controller.opened,
-            "a later loop of served zone {}: the fleet's controller keeps no action log to rebuild it from",
-            zone.0
-        );
+        let record = self.waves.records.entry(zone.0).or_default();
+        record.opens += u32::from(controller.opened);
+        controller.renew = controller.opened;
+        if controller.opened {
+            (self.waves.log.borrow_mut().replayed).push(record.log.len());
+        }
         let zone_loop = self.reconcilers[r]
             .zone_loop
             .as_mut()
             .expect("an open loop");
-        open(zone_loop, hosts, now, deadline_us);
+        open(zone_loop, (hosts, deadline_us), record, now);
         controller.opened = true;
+    }
+
+    pub(super) fn lose_loop(&mut self) {
+        let round = self.round.saturating_sub(self.host_start);
+        let due = self.host_start > 0 && self.waves.lost.contains(&round);
+        if due && self.reconcilers[0].status == super::reconcile::Status::Running {
+            self.drop_loop(0);
+        }
+    }
+
+    pub(super) fn control_record(&mut self, r: usize) {
+        let zone = self.reconcilers[r].zone;
+        let Some(zone_loop) = self.reconcilers[r].zone_loop.as_ref() else {
+            return;
+        };
+        let (Some(outcome), Some(gate)) = (zone_loop.deployed(), zone_loop.gate()) else {
+            return;
+        };
+        let record = self.waves.records.entry(zone.0).or_default();
+        let later = |row: &crate::failover::rollout::Action| {
+            let admitted = outcome.admitted.iter();
+            row.release().is_some()
+                && admitted
+                    .into_iter()
+                    .any(|action| action.shard.0 == row.shard.0)
+        };
+        record.log.retain(|row| !later(row));
+        record.log.extend(&outcome.admitted);
+        if let Some(handed) = zone_loop.handover() {
+            record.handed = Some(handed);
+        }
+        let started = self.waves.controllers.get(&zone.0).and_then(|c| c.started);
+        let finished = started == Some(COLORS.len() - 1) && outcome.state == State::Done;
+        let unreleased: Vec<crate::failover::report::ExitOperation> =
+            gate.unreleased().map(|action| action.id).collect();
+        record.log.retain(|action| match action.release() {
+            Some(_) => !finished,
+            None => unreleased.contains(&action.id),
+        });
     }
 
     /// The controller's turn before reconciler `r`'s actuation: it queues the
@@ -772,9 +848,15 @@ impl<'c> Fleet<'c> {
         let done = zone_loop
             .deployed()
             .is_some_and(|outcome| outcome.state == State::Done);
+        let opens = (self.waves.records.get(&zone.0)).map_or(0, |record| record.opens);
+        let until_us = u64::MAX - u64::from(u32::MAX) + u64::from(opens);
+        let granted = (zone_loop.gate().and_then(|gate| gate.installed()))
+            .is_some_and(|(_, held)| held.until_us == until_us);
+        controller.renew &= !granted;
         let next = match controller.started {
             None if booted && shown => Some(0),
             Some(at) if done && ready && at + 1 < COLORS.len() => Some(at + 1),
+            Some(at) if controller.renew => Some(at),
             _ => None,
         };
         let Some(next) = next else {
@@ -786,17 +868,46 @@ impl<'c> Fleet<'c> {
                 color: COLORS[next],
             },
             target: DIGEST,
-            until_us: u64::MAX,
+            until_us,
         };
+        controller.sent += 1;
         let started = zone_loop.command(Command::Start {
-            release: release(),
+            release: self.sealing.map_or_else(release, release_sealing),
             authorization,
+            order: Order::of(STARTED_S + opens, controller.sent),
         });
         started.expect("the deploy phase queues the start");
+        if controller.started == Some(next) {
+            return;
+        }
         controller.started = Some(next);
         controller.attempts = attempts;
         let round = self.round - self.host_start;
         (self.waves.log.borrow_mut().colors).push((round, zone.0, COLORS[next].0));
+    }
+
+    pub(super) fn sealed_for(
+        &mut self,
+        host: Host,
+        mut bytes: Vec<u8>,
+        read: Option<&crate::failover::report::HostReport>,
+    ) -> Vec<u8> {
+        let Some(schema) = self.sealing else {
+            return bytes;
+        };
+        let restarted = |log: &WaveLog| log.restarted.iter().any(|&(_, on, ..)| on == host.get());
+        let Some(report) = read.filter(|_| restarted(&self.waves.log.borrow())) else {
+            return bytes;
+        };
+        self.waves.log.borrow_mut().resealed += 1;
+        if schema == crate::failover::report::READS.1 {
+            let writer = (host, &super::hosts::host_key(host), report.writer.boot);
+            let slot = (report.sequence, report.sealed_at_us);
+            use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
+            return sealed_as::<ENTRY_10>(10, writer, &report.host, &report.entries, slot);
+        }
+        bytes[4..6].copy_from_slice(&schema.to_be_bytes());
+        bytes
     }
 
     /// `behind_due` returns true only for [`Scenario::HandoffWave`], and only when a released transfer in reconciler
@@ -814,7 +925,6 @@ impl<'c> Fleet<'c> {
     /// workload and every zone has left its warm-up, it queues a `Handoff` of
     /// [`HANDED`](super::hosts::HANDED) at its record's tenure on each tick until the gate's outcome admits it.
     fn control_handoff(&mut self, r: usize) {
-        use crate::failover::rollout::{Decision, Reason};
         let scenario = self.config.scenario;
         let fault = scenario.handoff_fault();
         let zone = self.reconcilers[r].zone;
@@ -1010,7 +1120,8 @@ impl<'c> Fleet<'c> {
             let state = (actor.zone_loop.as_ref())
                 .and_then(|l| l.deployed())
                 .map(|outcome| outcome.state);
-            (last && state == Some(State::Done)) || halted(actor, state)
+            let refused = started.is_some_and(|c| c.refused);
+            (last && state == Some(State::Done)) || halted(actor, state) || refused
         })
     }
 
@@ -1153,6 +1264,13 @@ impl<'c> Fleet<'c> {
         let mut armed = Vec::new();
         let wave_log = self.waves.log.clone();
         let mut log = wave_log.borrow_mut();
+        for (decision, detail) in outcome.decisions.iter().zip(&outcome.details) {
+            if let Decision::Refused(reason) = decision {
+                log.refusals.push((round, zone.0, *reason, *detail));
+                let wave = self.config.scenario.wave().is_some();
+                self.waves.controllers.entry(zone.0).or_default().refused |= wave;
+            }
+        }
         if let Ok(view) = &survey.observation().zone {
             for index in 0..log.transfers.len() {
                 let transfer = log.transfers[index];
@@ -1214,6 +1332,16 @@ impl<'c> Fleet<'c> {
         for host in &exiting {
             if !log.exiting.contains(host) {
                 log.exiting.push(*host);
+            }
+        }
+        for decision in &outcome.decisions {
+            if let Decision::Refused(reason) = decision {
+                self.waves.refused.borrow_mut().push(RefusedCommand {
+                    round,
+                    zone: zone.0,
+                    reason: *reason,
+                    outcome: (outcome.state, outcome.reason),
+                });
             }
         }
         for action in &outcome.admitted {
@@ -1682,7 +1810,12 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
                 ))
             && park.commands.is_empty()
             && (park.left.as_ref()).is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                matches!(
+                    exit,
+                    Some(crate::host::Exit::Rerun(
+                        crate::host::Rerun::RoleChanged | crate::host::Rerun::RoleUnsettled
+                    ))
+                )
             })
     });
     let fresh = super::reconcile::Repair::Need(Need::Fresh);

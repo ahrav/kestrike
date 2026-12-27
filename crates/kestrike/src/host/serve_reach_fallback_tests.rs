@@ -252,7 +252,7 @@ fn risen<R>(
 fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record_carried() {
     use crate::failover::fresh::tests as fresh_tests;
     use crate::failover::records::VolumeRecord;
-    use crate::failover::single_reach::tests::{created, instance, single};
+    use crate::failover::single_reach::tests::{created, first_generation, instance, single};
     use crate::storage::store::Key;
     let layout_of = |world: &World| {
         let record = shard_now(&world.store).1;
@@ -283,7 +283,7 @@ fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record
             layout: spanning,
             ..fresh_tests::volume_record()
         };
-        let record = single(fresh_tests::shard_record(0), instance());
+        let record = first_generation(single(fresh_tests::shard_record(0), instance()));
         let store = created(record, |shared| fresh_tests::store(shared, volume));
         let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
         (World::over(store), media, "a fresh activation")
@@ -516,7 +516,7 @@ fn a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_
             held,
             Err((
                 Exit::Held { recovery: target },
-                MetadataOutcome::OtherDevice,
+                MetadataOutcome::FormatMismatch,
                 0
             )),
             "{stale:?}: a committed label of the lower root's ID"
@@ -672,12 +672,10 @@ fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replaceme
 
 #[test]
 fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_cold() {
-    let rows = [
-        (false, "LoadRefusal::StaleWrite cause=Limit"),
-        (true, "LoadRefusal::Unrestorable cause=Limit"),
-    ];
-    for (several_extents, reason) in rows {
-        let (store, media) = crate::host::fallback::tests::limit_volume(several_extents);
+    let rows = crate::host::fallback::tests::LIMIT_ROWS;
+    for (at, (volume, reason)) in rows.into_iter().enumerate() {
+        let reason = &format!("row {at}: {reason}")[..];
+        let (store, media) = volume();
         let world = World::over(store);
         assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
         let gate = HostGate::qualified();
@@ -685,7 +683,8 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         labeled(&world, committed(id));
         let before = shard_now(&world.store).1;
         let fallen = incarnation((&world, &media), |owner, exit, _, _, given| {
-            assert_eq!(owner.open_reason().to_string(), reason);
+            let opened = owner.open_reason().to_string();
+            assert_eq!(format!("row {at}: {opened}"), reason);
             let at = commits(&world.store);
             let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store), given);
             assert_eq!(commits(&world.store), at + 1, "{reason}");
@@ -1615,12 +1614,20 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
         (None, before.attempts + 2)
     );
 
-    for (format, finding) in [
-        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
-        (id, MetadataOutcome::FormatMismatch),
+    let held = Fallback::Held(fallback::Held::Outcome);
+    for (format, finding, end) in [
+        (
+            FormatId([0x5c; 16]),
+            MetadataOutcome::OtherDevice,
+            Fallback::Kept,
+        ),
+        (id, MetadataOutcome::FormatMismatch, held),
     ] {
         let (world, media, _) = labeled_volume(true);
         let root = crate::storage::volume_fixture::root_of_unit(16_384, format, 3, Slot::B);
+        if finding == MetadataOutcome::OtherDevice {
+            media.borrow_mut()[..16_384].fill(0);
+        }
         media.borrow_mut()[16_384..32_768].copy_from_slice(&root);
         let before = shard_now(&world.store).1;
         let kept = under(budget, || {
@@ -1629,7 +1636,7 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
                 decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
             })
         });
-        assert_eq!(kept, Fallback::Held(fallback::Held::Outcome), "{finding:?}");
+        assert_eq!(kept, end, "{finding:?}");
         let kept = ShardRecord {
             attempts: before.attempts + 1,
             ..before

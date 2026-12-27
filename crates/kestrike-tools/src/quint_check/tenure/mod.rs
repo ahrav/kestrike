@@ -9,6 +9,7 @@ mod reclaim;
 mod reclaim_cases;
 mod reclaim_tables;
 pub(crate) mod replay;
+mod resume;
 mod runs;
 
 #[cfg(test)]
@@ -24,6 +25,8 @@ mod reclaim_tables_tests;
 #[cfg(test)]
 mod reclaim_tests;
 #[cfg(test)]
+mod resume_tests;
+#[cfg(test)]
 mod runs_tests;
 #[cfg(test)]
 mod tenure_tests;
@@ -35,6 +38,7 @@ pub use reclaim::*;
 pub use reclaim_cases::*;
 pub use reclaim_tables::*;
 pub use replay::replay_declaration;
+pub use resume::*;
 pub use runs::*;
 
 pub(super) use family::FAMILY;

@@ -58,10 +58,10 @@
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
-use crate::failover::reconcile::{attach_fits, bound};
+use crate::failover::reconcile::{designable, shed_of};
 use crate::failover::records::{
-    ATTEMPTS_MAX, CodecError, ERA, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader,
-    Record, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
+    ATTEMPTS_MAX, CodecError, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader, Record,
+    ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
 };
 use crate::failover::report::{Gauge, HostReport, RecordedRole, VolumeEntry};
 use crate::failover::retire::Target;
@@ -612,21 +612,23 @@ impl Closed {
 pub(crate) fn mark_reserved(
     volume: &VolumeRecord,
     record: &ShardRecord,
-    (host, instance): (Host, Option<InstanceId>),
+    candidate: (Host, Option<InstanceId>),
 ) -> bool {
-    let attached = || {
-        let mut next = volume.clone();
-        if volume.events.len() >= MAX_EVENTS {
-            let shed = volume.preferred_shed(Some(host), volume.removable_gone(host))?;
-            next.events.remove(shed);
-        }
-        next.push(EventKind::Attach, host, ERA)?;
-        next.events.last_mut()?.instance = instance;
-        Some(next)
-    };
-    let fits = |next: VolumeRecord| attach_fits(&next, record, host, |gone| !bound(&next, gone));
-    let new = host != record.owner && volume.live(host).is_none();
-    new && volume.live(record.owner).is_none() && attached().is_some_and(|next| !fits(next))
+    let (host, _) = candidate;
+    if host != record.owner && volume.live(host).is_some() {
+        return !designable(volume, record, host);
+    }
+    volume.live(record.owner).is_none() && attach_crowds(volume, record, candidate)
+}
+
+pub(crate) fn attach_crowds(
+    volume: &VolumeRecord,
+    record: &ShardRecord,
+    candidate: (Host, Option<InstanceId>),
+) -> bool {
+    let new = candidate.0 != record.owner && volume.live(candidate.0).is_none();
+    let shed = || shed_of(volume, candidate, (record, false, &[]), Some(&[]), &[]);
+    new && shed().is_ok_and(|shed| !shed.roomy)
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live

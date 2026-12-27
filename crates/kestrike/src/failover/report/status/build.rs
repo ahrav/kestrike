@@ -4,7 +4,8 @@
 //! - ONE-CLASSIFICATION: a shard's serving class derives from the survey's `ShardState` and the owner's accepted
 //!   entry at the shard record's tenure; the builder adds no second state table. The survey's state decides first,
 //!   through the one state the survey's ONE-STATE order gives the shard: an unread shard is `Silent`; a record at
-//!   `E = 0` is `Fresh`; a retirement request, an impaired volume or an unconfirmed loss is `Blocked`; a replacement
+//!   `E = 0` is `Fresh`; a retirement request, an impaired volume, an unconfirmed loss or a replacement in progress
+//!   with `Blocker::NoEligibleHost` is `Blocked`; any other replacement
 //!   in progress, held or exhausted is `Cold`. Then a lost owner reads `Fresh`; then, while the owner's report is fresh,
 //!   a held restart's diagnostic entry in that report (`observe::held_entry`) is `Blocked`, whatever verdict short of
 //!   lost the owner has, and otherwise its entry decides: held or parked, a held tenure, or an unloadable metadata
@@ -17,7 +18,8 @@
 //! - STALE-SERVING: an entry of a fresh report, one whose last advance lies within the fresh window, that reads
 //!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
-//!   takeover or a restart ages out before it counts.
+//!   takeover or a restart ages out before it counts. The time observed ends at the last tick whose fresh report of
+//!   the host showed the claim.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
 //! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost. While the
@@ -37,6 +39,8 @@
 //!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but
 //!   those of a shard the tick could not read. An exception row's age, the stale age and the age of an enrollment
 //!   count from those times. The builder of the next tick is their one reader.
+//! - The [`Memory`] also keeps, per stale host and shard, the loop time of the last tick whose fresh report showed
+//!   its claim. The stale age ends at that time.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,12 +48,13 @@ use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
     ALARMS, Alarmed, Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX,
-    LSN_END_MAX, RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at,
-    health_at, need_at, verdict_at,
+    HoldAlarm, LSN_END_MAX, RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart,
+    closed_at, health_at, need_at, verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
 use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
@@ -62,14 +67,25 @@ use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
-use crate::failover::zone_loop::plan::need_of;
-use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
+use crate::failover::zone_loop::plan::{attempt_serves, need_of};
+use crate::failover::zone_loop::status::{
+    Blocker, EnrollPhase, ShardState, ShardStatus, ZoneStatus,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
 
 /// A tenure `(g, 2E)`.
 type Tenure = (ShardGeneration, ActivatedEpoch);
+
+/// One stale claim: the lower tenure a host's fresh report claims serving at, the loop time the claim was first
+/// observed stale, and the loop time of the last tick whose fresh report of the host showed it.
+#[derive(Debug, Clone, Copy)]
+struct Claim {
+    held: Tenure,
+    since: u64,
+    seen: u64,
+}
 
 /// What the loop keeps across ticks for its zone part.
 #[derive(Debug, Clone, Default)]
@@ -82,9 +98,7 @@ pub struct Memory {
     since: BTreeMap<Shard, (Class, u64)>,
     /// Per shard the last tick could not read, the class and first-observed time it held when last read.
     held: BTreeMap<Shard, (Class, u64)>,
-    /// Per stale host and shard, the lower tenure its fresh report claims serving at and the loop time the claim was
-    /// first observed stale.
-    stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
+    stale: BTreeMap<(Shard, Host), Claim>,
     /// Per shard the last tick read `enrolling` with its exposure clock open, or could not read while it held such a
     /// run, the loop time the builder first read it so in that unbroken run (ENROLLING-PAST): ascending by shard,
     /// one entry a shard.
@@ -204,9 +218,10 @@ pub struct Builder<'a> {
     serving: BTreeMap<Shard, Vec<(Host, Tenure)>>,
     since: BTreeMap<Shard, (Class, u64)>,
     held: BTreeMap<Shard, (Class, u64)>,
-    stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
-    /// [`Builder::carry_stale`] retains stale claims in the memory and leaves the part's stale count unchanged.
-    unread_stale: BTreeMap<(Shard, Host), (Tenure, u64)>,
+    stale: BTreeMap<(Shard, Host), Claim>,
+    /// The stale claims [`Builder::carry_stale`] keeps for the shards the tick could not read. [`Builder::finish`]
+    /// includes them in the same dwell calculation as the stale claims of the shards the tick read.
+    unread_stale: BTreeMap<(Shard, Host), Claim>,
     /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began: ascending by shard, one entry a
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
@@ -303,14 +318,7 @@ fn standby(
 /// UNFENCED-LOST counts the active volume as a replacement when its record names the shard and a created receipt
 /// for the shard record's generation names the active volume.
 fn replaced(records: &ShardRecords) -> bool {
-    let record = &records.record;
-    let active = &records.active;
-    let named = active.volume == record.active && active.shard == Some(record.shard);
-    let created = records.receipt.as_ref().is_some_and(|receipt| {
-        receipt.request.generation == record.generation
-            && receipt.phase.volume() == Some(record.active)
-    });
-    named && created
+    reconcile::replaced(&records.record, &records.active, records.receipt.as_ref())
 }
 
 impl<'a> Builder<'a> {
@@ -363,8 +371,12 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
-        part.gate_state = zone_status.gate.map(|(state, _)| state);
-        part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
+        if let Some(gate) = &zone_status.gate {
+            (part.gate_state, part.gate_reason) = (Some(gate.state), gate.reason);
+            if gate.hold_alarm {
+                part.gate_hold_alarm = HoldAlarm::Raised;
+            }
+        }
         let mut enrolling = std::mem::take(&mut memory.spare);
         enrolling.clear();
         let mut builder = Self {
@@ -482,6 +494,9 @@ impl<'a> Builder<'a> {
             let at = (self.part.tick, self.clock.now_us);
             (self.memory).alarmed((Alarmed::Unserved, status.shard), at, unserved.judged);
         }
+        if status.moved.is_some() {
+            count_one(&mut self.part.moved_unserved);
+        }
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
         self.enrollment(status.shard, exposed, unread);
@@ -503,6 +518,7 @@ impl<'a> Builder<'a> {
                 && (!self.part.flags.volumes || self.errored.contains(&volume))
             {
                 self.lost.insert(status.shard, volume);
+                count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
             }
             return class;
         };
@@ -511,7 +527,7 @@ impl<'a> Builder<'a> {
         let unfenced = matches!(class, Class::Fresh | Class::Blocked)
             && lost(record.owner)
             && self.unfenced(status.shard, record);
-        if let Some(need) = need_of(records, lost) {
+        if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {
             count_one(&mut self.part.needs[need_at(need)]);
         }
         if unfenced {
@@ -630,23 +646,32 @@ impl<'a> Builder<'a> {
     }
 
     /// For an unread shard, the builder preserves a stale claim's original `since` when its host view is missing or
-    /// a serving claim matches its host and tenure.
+    /// a serving claim matches its host and tenure. A matching claim moves the claim's `seen` to this tick, and a
+    /// missing host view preserves `seen`.
     fn carry_stale(&mut self, shard: Shard) {
         let (Some(first), Some(last)) = (Host::new(1), Host::new(u64::MAX)) else {
             return;
         };
         let claims = self.serving.get(&shard).map_or(&[][..], Vec::as_slice);
-        for (key, (held, since)) in self.memory.stale.range((shard, first)..=(shard, last)) {
-            if !self.hosts.contains_key(&key.1) || claims.contains(&(key.1, *held)) {
-                self.unread_stale.insert(*key, (*held, *since));
+        let seen = self.clock.now_us;
+        for (key, claim) in self.memory.stale.range((shard, first)..=(shard, last)) {
+            if claims.contains(&(key.1, claim.held)) {
+                self.unread_stale.insert(*key, Claim { seen, ..*claim });
+            } else if !self.hosts.contains_key(&key.1) {
+                self.unread_stale.insert(*key, *claim);
             }
         }
     }
 
-    /// The shard's class (ONE-CLASSIFICATION): the survey's fixed classes first; then a lost owner reads `Fresh`;
-    /// then, while the owner's report is fresh, a held restart's diagnostic entry in it ([`held_entry`]) reads
-    /// `Blocked` and otherwise the owner's entry at the record's tenure decides; every other shard reads `Silent`.
+    /// Under ONE-CLASSIFICATION, a fixed survey class takes precedence. For a lost owner, the shard's class is
+    /// `Blocked` where the row is `StandbyUnknown` with `LossUnconfirmed`, and `Fresh` otherwise. Then, while the owner's report is fresh, a held restart's diagnostic entry in it
+    /// ([`held_entry`]) reads `Blocked` and otherwise the owner's entry at the record's tenure decides; every other
+    /// shard reads `Silent`.
     fn class(&self, status: &ShardStatus, records: Option<&ShardRecords>) -> Class {
+        let replacing = matches!(status.state, ShardState::Replacing { .. });
+        if replacing && status.blocker == Some(Blocker::NoEligibleHost) {
+            return Class::Blocked;
+        }
         if let Some(class) = status.state.class() {
             return class;
         }
@@ -656,7 +681,12 @@ impl<'a> Builder<'a> {
         let owner = records.record.owner;
         let seen = self.hosts.get(&owner);
         if seen.is_some_and(|seen| seen.verdict == HostEvidence::Lost) {
-            return Class::Fresh;
+            let stranded = (status.state, status.blocker)
+                == (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+            return match stranded {
+                true => Class::Blocked,
+                false => Class::Fresh,
+            };
         }
         let Some(report) = seen.and_then(|seen| seen.fresh) else {
             return Class::Silent;
@@ -709,10 +739,11 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let key = (record.shard, host);
-            let kept = (self.memory.stale.get(&key)).filter(|(claimed, _)| *claimed == held);
-            let since = kept.map_or(self.clock.now_us, |(_, since)| *since);
-            if self.stale.get(&key).is_none_or(|(_, other)| since < *other) {
-                self.stale.insert(key, (held, since));
+            let kept = (self.memory.stale.get(&key)).filter(|claim| claim.held == held);
+            let seen = self.clock.now_us;
+            let since = kept.map_or(seen, |claim| claim.since);
+            if self.stale.get(&key).is_none_or(|other| since < other.since) {
+                self.stale.insert(key, Claim { held, since, seen });
             }
         }
     }
@@ -722,7 +753,6 @@ impl<'a> Builder<'a> {
     /// tick's first-observed times, those of the shards the tick could not read, and drops the rest.
     pub fn finish(mut self) -> ZonePart {
         let mut part = self.part;
-        let now_us = self.clock.now_us;
         for standing in &mut self.memory.standing {
             standing.retain(|_, stood| stood.stands(part.tick));
         }
@@ -732,11 +762,12 @@ impl<'a> Builder<'a> {
         part.omitted = self.rows.len().saturating_sub(MAX_ROWS) as u32;
         self.rows.truncate(MAX_ROWS);
         part.rows = self.rows;
+        self.stale.extend(self.unread_stale);
         let dwelled = (self.stale.values())
-            .map(|(_, since)| now_us.saturating_sub(*since))
-            .filter(|&age| age > self.clock.fresh_us);
-        let (count, oldest) = dwelled.fold((0u32, None), |(count, oldest), age| {
-            (count.saturating_add(1), oldest.max(Some(age)))
+            .map(|claim| claim.seen.saturating_sub(claim.since))
+            .filter(|&dwell| dwell > self.clock.fresh_us);
+        let (count, oldest) = dwelled.fold((0u32, None), |(count, oldest), dwell| {
+            (count.saturating_add(1), oldest.max(Some(dwell)))
         });
         part.stale_serving = count;
         part.stale_oldest_us = oldest;
@@ -767,7 +798,6 @@ impl<'a> Builder<'a> {
                 },
             };
         }
-        self.stale.extend(self.unread_stale);
         self.memory.since = self.since;
         self.memory.held = self.held;
         self.memory.stale = self.stale;

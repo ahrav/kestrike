@@ -46,6 +46,7 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
         "check-record",
         "evidence",
         "evidence",
+        "exact-names",
         "fuzz-seconds",
         "isa",
         "killed",
@@ -130,6 +131,8 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
         &["measured-rows"],
         &["measured-rows", "rows.txt"],
         &["measured-rows", "rows.txt", "digest", "more"],
+        &["exact-names"],
+        &["exact-names", ".", "more"],
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let refused = answer(&args, OsStr::new("absent.json"));

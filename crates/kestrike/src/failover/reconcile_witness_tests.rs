@@ -48,12 +48,24 @@ fn world() -> Shared {
         .unwrap();
     let mut reconciler = reconciler(&store);
     reconciler
-        .provision(sid(), record().active, layout())
+        .provision(
+            sid(),
+            record().active,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     reconciler
         .record_attach(record().active, host(OWNER), ERA)
         .unwrap();
-    reconciler.provision(sid(), displaced(), layout()).unwrap();
+    reconciler
+        .provision(
+            sid(),
+            displaced(),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     store
 }
 

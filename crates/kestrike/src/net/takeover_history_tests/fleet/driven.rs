@@ -113,7 +113,7 @@ impl Driven<'_, '_> {
         assert_eq!(serving.client.state(), SessionState::Active);
     }
 
-    fn judged(mut self) -> Report {
+    pub(super) fn judged(mut self) -> Report {
         for (cell, serving) in self.fleet.cells.iter_mut().zip(&self.live) {
             if let Some(serving) = serving {
                 cell.close(serving, true);
@@ -310,7 +310,7 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         held[at] = false;
         held
     };
-    let faults: [(&str, Fault, [bool; 5]); 7] = [
+    let faults: [(&str, Fault, [bool; 5]); 8] = [
         (
             "an expired Report window",
             |fleet| {
@@ -353,6 +353,17 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         (
             "a route bound to a later tenure",
             |fleet| fleet.raise_route(2, FrameKind::Ready),
+            every,
+        ),
+        (
+            "a record with no standby",
+            |fleet| {
+                let record = ShardRecord {
+                    standby: None,
+                    ..fleet.fleet.cells[2].record_read()
+                };
+                super::tests::commit_shard(&fleet.fleet, &record);
+            },
             every,
         ),
     ];

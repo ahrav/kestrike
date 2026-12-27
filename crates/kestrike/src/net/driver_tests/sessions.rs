@@ -656,6 +656,160 @@ fn a_due_deadline_opens_behind_a_batch_of_dropped_datagrams_with_the_owners_data
     a_short_wait_ends_under_a_long_put(SIZES.batch as usize);
 }
 
+const LATE_READ: Sizes = Sizes {
+    policy: SessionPolicy {
+        silence_floor_us: crate::native::hosted::SILENCE_FLOOR_US,
+        ..POLICY
+    },
+    boxes: 8 * super::WIDE.owner.caps.window,
+    ..super::WIDE
+};
+
+fn pending_reads(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
+    (scene.control.held().into_iter())
+        .filter(|command| {
+            !command.posted && matches!(command.operation, crate::storage::Operation::Read)
+        })
+        .map(|command| command.token)
+        .collect()
+}
+
+struct Cleared {
+    behind_admission_us: u64,
+    parked_answers: u64,
+}
+
+fn a_get_given_up_ahead_of_reads_held(held_us: u64) -> Cleared {
+    const GIVEN_UP_US: u64 = 20_000;
+    let objects: Vec<Vec<u8>> = (1..=8).map(|name| payload(1_000, name)).collect();
+    let published: Vec<([u8; 32], usize, &[u8])> = (objects.iter().zip(1..))
+        .map(|(bytes, name)| (key(name), 0, &bytes[..]))
+        .collect();
+    let mut shown = None;
+    scene_sized(0x1A7E, slot_zero, &published, LATE_READ, |mut scene| {
+        scene.open(1);
+        let (before, delivered) = (fetched(&scene), arrivals(&scene).0);
+        let admitted_us = scene.now();
+        let short = scene.submit(key(8), Request::Get, &[], GIVEN_UP_US);
+        let waiting: Vec<_> = (1..8)
+            .map(|name| scene.submit(key(name), Request::Get, &[], 1_000_000))
+            .collect();
+        let step = |scene: &mut Scene<'_, '_>| {
+            scene.round();
+            let held = scene.now() < admitted_us + held_us;
+            for token in pending_reads(scene) {
+                match held {
+                    true => drop(scene.control.try_hold(token)),
+                    false => scene.control.release(token),
+                }
+            }
+        };
+        let mut gave_up = None;
+        while gave_up.is_none() && scene.now() <= admitted_us + GIVEN_UP_US + 4 * ROUND_US {
+            step(&mut scene);
+            gave_up = match scene.take(short) {
+                Taken::Done(terminal) => Some(terminal),
+                _ => None,
+            };
+        }
+        let gave_up = gave_up.expect("the short get ends by its deadline");
+        let set = scene.driver.record().standing;
+        let (ended, sent) = (fetched(&scene).1 - before.1, fetched(&scene).2 - before.2);
+        assert_eq!(
+            (
+                (gave_up.outcome, gave_up.admitted_us),
+                (ended, sent),
+                arrivals(&scene).0 - delivered,
+                pending_reads(&scene).is_empty(),
+            ),
+            ((Outcome::Expired, Some(admitted_us)), (1, 8), 0, false),
+            "premise: the engine's wait ended the short get with the eight gets sent, reads out at the device and no datagram of the owner since the admission"
+        );
+        let mut ends = vec![None; waiting.len()];
+        let mut cleared = None;
+        while ends.contains(&None) && scene.now() <= admitted_us + held_us + 1_000_000 {
+            step(&mut scene);
+            if cleared.is_none() && scene.driver.record().standing == FIRST_UP.0 {
+                cleared = Some(Cleared {
+                    behind_admission_us: scene.now() - ROUND_US - admitted_us,
+                    parked_answers: fetched(&scene).0 - before.0,
+                });
+            }
+            for (end, (id, object)) in ends.iter_mut().zip(waiting.iter().zip(&objects)) {
+                if let Taken::Done(terminal) = scene.take(*id) {
+                    *end = Some((
+                        terminal.outcome,
+                        terminal.status,
+                        terminal.bytes() == object,
+                    ));
+                }
+            }
+        }
+        assert_eq!(
+            (ends, scene.driver.session_generation(0), scene.hellos.len()),
+            (vec![Some((Outcome::Complete, None, true)); 7], 1, 1),
+            "the seven gets whose wait covers their read complete with their bytes under the driver's one session, which sent one HELLO"
+        );
+        let deadline_us = admitted_us + LATE_READ.policy.silence_floor_us;
+        assert_eq!(
+            set,
+            Standing::Up {
+                silence_us: Some(deadline_us)
+            },
+            "the short get's end set the silence deadline one floor past its admission"
+        );
+        scene.drain();
+        shown = cleared;
+    });
+    shown.expect("a datagram of the owner cleared the deadline")
+}
+
+#[test]
+fn the_hosted_program_s_silence_floor_stands_above_the_owner_s_answer_spacing_and_one_capped_resend()
+ {
+    let spacing_us = crate::net::serve::READ_ANSWER_US;
+    let resend_us = FetchConfig::DEFAULT_RETRY_US << RETRY_DOUBLINGS;
+    assert_eq!(
+        (spacing_us, resend_us, spacing_us + resend_us),
+        (100_000, 24_000, 124_000),
+        "the owner's spacing and the capped resend wait give the 124 ms that the hosted client's guide states"
+    );
+    let floor_us = crate::native::hosted::SILENCE_FLOOR_US;
+    assert!(
+        floor_us > spacing_us + resend_us,
+        "a floor of {floor_us} microseconds stands above the two"
+    );
+}
+
+/// Reads held 100 ms: their return clears the deadline inside the floor, and the driver keeps its one session.
+#[test]
+fn a_get_given_up_at_20_ms_ahead_of_reads_held_100_ms_opens_no_session_beside_seven_gets_in_flight()
+{
+    let cleared_us = a_get_given_up_ahead_of_reads_held(100_000).behind_admission_us;
+    let floor_us = LATE_READ.policy.silence_floor_us;
+    assert!(
+        (100_000..floor_us).contains(&cleared_us),
+        "the reads' return cleared the deadline {cleared_us} microseconds behind the admission, inside the floor of {floor_us}"
+    );
+}
+
+/// Reads held 300 ms: the owner's PARKED answer clears the deadline, at most one capped resend wait and one link round trip behind the spacing.
+#[test]
+fn the_owner_s_answer_for_reads_held_300_ms_clears_the_deadline_of_a_get_given_up_at_20_ms_inside_the_floor()
+ {
+    let cleared = a_get_given_up_ahead_of_reads_held(300_000);
+    let (cleared_us, answers) = (cleared.behind_admission_us, cleared.parked_answers);
+    let spacing_us = crate::net::serve::READ_ANSWER_US;
+    let resend_us = client_config(0).fetch.retry_us << RETRY_DOUBLINGS;
+    let floor_us = LATE_READ.policy.silence_floor_us;
+    assert!(
+        answers > 0
+            && (spacing_us..=spacing_us + resend_us + 2 * ROUND_US).contains(&cleared_us)
+            && cleared_us < floor_us,
+        "{answers} answers cleared the deadline {cleared_us} microseconds behind the admission, inside the floor of {floor_us}"
+    );
+}
+
 /// The time at which each HELLO train among `hellos` began: the first HELLO, and each one more than a bootstrap retry interval behind the HELLO before it.
 fn trains(hellos: &[u64]) -> Vec<u64> {
     let retry_us = client_config(0).bootstrap_retry_us;
@@ -1598,16 +1752,22 @@ fn an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens
     });
 }
 
-/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation.
+/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting, with no get and no put in flight, so that turn returns its own time plus the interval of the engine's client, which lies inside the invalidate's deadline. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation. The client's count of invalidate request fields stands one below its last value throughout, so that later invalidate takes the last field: neither refused offer took one, or the engine would refuse it for its spent request numbers.
 #[test]
 fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() {
     scene_built(0x5E9, slot_zero, &[], 0, |mut scene| {
         scene.open(1);
         let owner = crate::net::datagram::PeerId(0);
         (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+        (scene.driver.client_mut()).seed_invalidate_request(u64::MAX - 1);
         let asked = Request::Invalidate { low: 0, high: 1 };
         let spent = scene.submit(key(1), asked, &[], 40_000);
-        scene.round();
+        let now = scene.now();
+        assert_eq!(
+            scene.round(),
+            Some(now + 3_000),
+            "the turn that spends the send sequence returns its time plus the interval"
+        );
         let up = Standing::Up { silence_us: None };
         assert_eq!(scene.driver.record().standing, up, "no refusal yet");
         let ended = scene.end(spent, 1);

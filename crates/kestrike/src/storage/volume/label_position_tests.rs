@@ -185,6 +185,11 @@ fn every_block(unit: u32) -> Vec<u64> {
         .collect()
 }
 
+fn both_slots_twice(unit: u32) -> Vec<u64> {
+    let again = [0, u64::from(unit)];
+    every_block(unit).into_iter().chain(again).collect()
+}
+
 #[test]
 fn a_root_of_a_shorter_or_a_longer_unit_ends_other_device_at_each_unit_the_disk_presents() {
     let cases = [
@@ -238,12 +243,33 @@ fn under_a_committed_label_another_position_s_root_ends_other_device_and_a_blank
             "unit {unit}: a blank root area"
         );
     }
+    for unit in [4096, 8192] {
+        let store = planted(16_384, &atomic_root(16_384, OTHER, Slot::B));
+        assert_eq!(
+            unchanged(&store, || open(&store, unit, label, None)),
+            refused(MetadataOutcome::OtherDevice, &every_block(unit)),
+            "unit {unit}: two blank slots"
+        );
+        for slot in [Slot::A, Slot::B] {
+            let last = (slot.block() as usize + 1) * unit as usize - 1;
+            store.borrow_mut()[last] = 1;
+            assert_eq!(
+                unchanged(&store, || open(&store, unit, label, None)),
+                refused(MetadataOutcome::SlotUnreadable { slot }, &every_block(unit)),
+                "unit {unit}: slot {slot:?} damaged in its last byte"
+            );
+            store.borrow_mut()[last] = 0;
+        }
+    }
     for sealed in [true, false] {
         let store = ruling(sealed, OTHER);
         assert_eq!(
             unchanged(&store, || open(&store, 8192, label, None)),
-            refused(MetadataOutcome::OtherDevice, &[0, 8192]),
-            "sealed {sealed}"
+            refused(
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                &[0, 8192]
+            ),
+            "sealed {sealed}: both nominal slots damaged"
         );
     }
 }
@@ -335,9 +361,13 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
         Labeled::Pending(FORMAT),
         Labeled::Committed(FORMAT),
     ] {
+        let whole = match label {
+            Labeled::Committed(_) => MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            _ => MetadataOutcome::OtherDevice,
+        };
         assert_eq!(
             unchanged(&store, || open(&store, 12_288, label, None)),
-            refused(MetadataOutcome::OtherDevice, &reads),
+            refused(whole, &reads),
             "{label:?}: premise: the root verifies once its last piece is read"
         );
         let cut = Some((24_576, Fault::Short { units: 1 }));
@@ -501,7 +531,7 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
             let store = planted(4096, &block);
             assert_eq!(
                 unchanged(&store, || open(&store, 8192, label, None)),
-                refused(MetadataOutcome::Unformatted, &every_block(8192)),
+                refused(MetadataOutcome::Unformatted, &both_slots_twice(8192)),
                 "{label:?}"
             );
         }
@@ -563,7 +593,7 @@ fn the_device_s_own_roots_under_an_unchanged_layout_reset_and_a_blank_device_for
                 formatted(&media(MEDIA), unit, label),
                 Opened {
                     outcome: MetadataOutcome::Open,
-                    reads: every_block(unit),
+                    reads: both_slots_twice(unit),
                     writes: vec![0, block],
                 },
                 "unit {unit}, {label:?}: a blank device formats"
@@ -600,11 +630,12 @@ fn under_the_shared_label_the_open_issues_the_two_nominal_reads_and_formats_over
 
 #[test]
 fn the_own_roots_beside_another_position_s_root_are_refused_ahead_of_their_reset() {
-    for (format, ended) in [
-        (OTHER, MetadataOutcome::OtherDevice),
-        (FORMAT, MetadataOutcome::FormatMismatch),
-    ] {
-        for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+    let mismatch = MetadataOutcome::FormatMismatch;
+    for (format, pending) in [(OTHER, MetadataOutcome::OtherDevice), (FORMAT, mismatch)] {
+        for (label, ended) in [
+            (Labeled::Pending(FORMAT), pending),
+            (Labeled::Committed(FORMAT), mismatch),
+        ] {
             let store = own_roots(4096);
             let root = atomic_root(16_384, format, Slot::B);
             store.borrow_mut()[16_384..32_768].copy_from_slice(&root);
@@ -636,7 +667,7 @@ fn outranked_roots(unit: u32, stale: Slot) -> Media {
     store
 }
 
-/// With `Committed(FORMAT)`, a cold open scans all candidate positions before writing RESET to both slots, lower-generation `OTHER` slot first. With `Pending(FORMAT)`, the open reads only the two nominal slots, returns `FormatMismatch`, and preserves the medium. At unit 4096 with `Committed(FORMAT)`, a verified root at byte 16,384 takes precedence over RESET: the open preserves the medium and returns `OtherDevice` for `OTHER` or `FormatMismatch` for `FORMAT`.
+/// With `Committed(FORMAT)`, a cold open scans all candidate positions before writing RESET to both slots, lower-generation `OTHER` slot first. With `Pending(FORMAT)`, the open reads only the two nominal slots, returns `FormatMismatch`, and preserves the medium. At unit 4096 with `Committed(FORMAT)`, a verified root at byte 16,384 takes precedence over RESET: the open preserves the medium and returns `FormatMismatch` for `OTHER` and for `FORMAT`.
 #[test]
 fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_first_behind_the_other_positions()
  {
@@ -670,10 +701,7 @@ fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_fi
             );
         }
     }
-    for (format, ended) in [
-        (OTHER, MetadataOutcome::OtherDevice),
-        (FORMAT, MetadataOutcome::FormatMismatch),
-    ] {
+    for format in [OTHER, FORMAT] {
         let store = outranked_roots(4096, Slot::A);
         let root = atomic_root(16_384, format, Slot::B);
         store.borrow_mut()[16_384..32_768].copy_from_slice(&root);
@@ -684,7 +712,7 @@ fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_fi
                 Labeled::Committed(FORMAT),
                 None
             )),
-            refused(ended, &every_block(4096)),
+            refused(MetadataOutcome::FormatMismatch, &every_block(4096)),
             "a root of {format:?} at byte 16,384"
         );
     }
@@ -733,15 +761,27 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
             "{label:?}: the own roots reset"
         );
     }
-    for (label, ended) in [
-        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
-        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
-        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+    for (label, ended, reads) in [
+        (
+            Labeled::Unlabeled,
+            MetadataOutcome::Unformatted,
+            both_slots_twice(4096),
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            MetadataOutcome::Unformatted,
+            both_slots_twice(4096),
+        ),
+        (
+            Labeled::Committed(FORMAT),
+            MetadataOutcome::BlankDevice,
+            every_block(4096),
+        ),
     ] {
         let store = planted(16_384, &block);
         assert_eq!(
             unchanged(&store, || open(&store, 4096, label, None)),
-            refused(ended, &every_block(4096)),
+            refused(ended, &reads),
             "{label:?}: a blank nominal pair"
         );
     }
