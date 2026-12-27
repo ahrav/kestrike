@@ -1508,6 +1508,22 @@ mod install {
             "{}",
             out(&again)
         );
+        // The former file of a second run is the first run's new one. A line that named its copy as the first
+        // run's line names the copy of the earlier content, by `stands as` and a digest, would hand a repair's
+        // `--prior` the content that the repair is to undo.
+        let copy = format!("{}.kept.{}", site.configured.display(), &digest[..8]);
+        let did = format!(
+            "{named}installed as directory file {}, SHA-256 of its bytes {digest}; the former file held the same \
+             bytes, and a copy of it stands as {copy}\n",
+            site.configured.display()
+        );
+        assert!(out(&again).ends_with(&did), "{}", out(&again));
+        assert_eq!(sha256sum(Path::new(&copy)), digest);
+        assert_eq!(
+            fs::read(&kept).unwrap(),
+            former,
+            "the first run's copy stays"
+        );
     }
 
     #[test]

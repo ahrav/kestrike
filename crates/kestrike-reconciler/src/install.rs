@@ -120,8 +120,15 @@ pub struct Installed {
     pub kept: Option<Kept>,
 }
 
-fn former(kept: Option<&Kept>) -> String {
+/// What an `installed` line and a line of exit 10 say of the file that stood at the name. `new` is the SHA-256 of
+/// the bytes this run put in place: a copy with that digest holds what the run installed and no earlier content,
+/// as the copy of a second run over one candidate does, and the line says so in the place of the copy's digest.
+fn former(kept: Option<&Kept>, new: &str) -> String {
     match kept {
+        Some(Kept { path, digest }) if digest == new => format!(
+            "the former file held the same bytes, and a copy of it stands as {}",
+            path.display()
+        ),
         Some(Kept { path, digest }) => format!(
             "the former file stands as {}, SHA-256 of its bytes {digest}",
             path.display()
@@ -133,7 +140,7 @@ fn former(kept: Option<&Kept>) -> String {
 impl fmt::Display for Installed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (configured, digest) = (self.configured.display(), &self.checked.digest);
-        let former = former(self.kept.as_ref());
+        let former = former(self.kept.as_ref(), digest);
         write!(
             f,
             "installed as directory file {configured}, SHA-256 of its bytes {digest}; {former}"
@@ -164,6 +171,8 @@ pub enum Stopped {
     Unconfirmed {
         configured: PathBuf,
         cause: String,
+        /// The SHA-256 of the bytes the run put at the name.
+        digest: String,
         kept: Option<Kept>,
     },
 }
@@ -237,12 +246,13 @@ impl fmt::Display for Stopped {
             Self::Unconfirmed {
                 configured,
                 cause,
+                digest,
                 kept,
             } => write!(
                 f,
                 "a file of its bytes was put at {} and {cause}; {}",
                 configured.display(),
-                former(kept.as_ref())
+                former(kept.as_ref(), digest)
             ),
         }
     }
@@ -436,6 +446,7 @@ pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installe
     let unconfirmed = |cause: String, kept| Stopped::Unconfirmed {
         configured: configured.clone(),
         cause,
+        digest: digest.clone(),
         kept,
     };
     if !names(&place, &new, &place.name) {

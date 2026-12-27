@@ -390,7 +390,12 @@ version word is answered ahead of the parse.
   caller to remove. A second run with the same candidate, behind a stop
   or a kill, judges it again: behind the rename it reads
   `it repeats version N`, writes the file anew and syncs the directory,
-  and each run keeps a copy under the next free name. A run that a kill
+  and each run keeps a copy under the next free name. Where the former
+  file holds the candidate's bytes, as behind a run that placed them, the
+  copy holds what the run installed and no earlier content, and the line
+  says so in the place of a digest:
+  `...; the former file held the same bytes, and a copy of it stands as <path>`.
+  Such a copy is no content for `--prior`. A run that a kill
   ends between its two last steps can leave its
   `<directory>.install.<process number>`, mode 0600 and whole, which a
   person removes; the copies a person no longer needs are removed the
@@ -1276,7 +1281,7 @@ owners' rate costs starts, the planned restarts among them.
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
 | 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
 | 9 | `install` failed up to the placing of the new file: the read of the former file for its copy, the copy, the write or the sync of the new file, the sync of the directory, or the placing, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held. A second run writes both files anew and keeps its copy under the next free name. The copy takes the first free of 64 names, `<directory>.kept.<digits>` and that name with `.1` to `.63` behind it, and where all 64 stand it fails with `<directory>.kept.<digits> and its 64 numbered names are taken`, until a person removes a kept copy that no repair needs. |
-| 10 | `install` put the new file in place and could not confirm it: the sync of the directory failed, another file than the one it wrote stands at the name, or the configured path's directory is another one than at the start. The line names the cause and the kept copy with its digest. Behind a failed sync the configured name holds the new file and a crash can still leave what stood there; a second run with the same candidate writes the file anew and syncs the directory, and its exit 0 shows that later sync's return and nothing of the failed one. |
+| 10 | `install` put the new file in place and could not confirm it: the sync of the directory failed, another file than the one it wrote stands at the name, or the configured path's directory is another one than at the start. The line names the cause and the kept copy, with its digest where the copy holds other bytes than the new file. Behind a failed sync the configured name holds the new file and a crash can still leave what stood there; a second run with the same candidate writes the file anew and syncs the directory, and its exit 0 shows that later sync's return and nothing of the failed one. |
 
 One more status ends a start of any command ahead of the command's own
 first instruction. The executable holds the cache crate's native layer,

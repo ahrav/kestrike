@@ -1394,7 +1394,10 @@ a host gives parts 4 and 5 `--retire <host>`. A start applies one check more tha
 `population_cap` in `{config}` it refuses a file that lists no shard.
 
 `install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
-`installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. Exit 2, 6, 7 or 9 of
+`installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. A second run of part 5
+over the same candidate finds the first run's file at the name: its line, and its line of an exit 10, reads `the
+former file held the same bytes, and a copy of it stands as` and names a copy of the new file with no digest. That copy
+is none for `$kept`, which stays the copy that the first run's line names, and it goes with `$new`. Exit 2, 6, 7 or 9 of
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
 `$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
 line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
