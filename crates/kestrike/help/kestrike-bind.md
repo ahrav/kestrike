@@ -599,7 +599,11 @@ whose `brd`, or whose prefix's last address, is the other address, and
 assigns it again with the `brd` and the prefix length it is meant to
 have; under RB-bind-volume the line goes to step 3's item on
 `Eni(Unverifiable("<what>"))` with any other word, which sets no address
-and escalates. A route of the
+and escalates. The removal of an address can remove the other addresses of
+its prefix and the routes through it, and an address that stood under a
+broadcast entry has no route of its prefix, so the owner compares the
+interface's addresses and routes with those it is meant to have ahead of
+the bind. A route of the
 ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
