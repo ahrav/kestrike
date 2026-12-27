@@ -612,7 +612,11 @@ impl Host {
     ///   a mount of the mount table [covers](Self::procfs_covered) the
     ///   release, which then prints the mount's text, or the mount table is
     ///   unreadable, or the configuration file is unreadable or its digest
-    ///   differs.
+    ///   differs. The release is read through a file kept ahead of the
+    ///   mount table ([`evidence`](Self::evidence)), so it is unreadable as
+    ///   well where its name passes a link, where the kept file stands on
+    ///   another mount than the one the rule accepts, and where the host's
+    ///   kernel or system call policy refuses `openat2`.
     /// - `Interface` with the symbol: the configuration assigns
     ///   `CONFIG_IOMMUFD` or `CONFIG_VFIO_DEVICE_CDEV`.
     /// - `Interface("iommu")`: the IOMMU class that selects the mode is

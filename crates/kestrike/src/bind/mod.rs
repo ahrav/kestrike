@@ -219,13 +219,20 @@
 //!   `/proc`. A bind and a release resolve every other path they read under
 //!   `proc` and `sys` through `Host::shown` and refuse a covered one as
 //!   unreadable; their writes under `sys` name their paths directly. Four
-//!   reads are evidence a bind or a start rests on, the instance ID, the
-//!   boot ID, the kernel's release and the default IPv6 switch, and go
-//!   through `Host::evidence` in the place of `Host::shown`: each opens its
-//!   file ahead of the read of the mount table, is judged by the same rule
-//!   under that table, and is read through the file it opened, so a mount
-//!   placed behind the verdict changes nothing of what is read. That open
-//!   goes through `openat2`, Linux 5.6 or later. The
+//!   reads are evidence, the instance ID, the boot ID, the kernel's release
+//!   and the default IPv6 switch, and do not go through `Host::shown`: a
+//!   bind reads them, the IPv6 switch in its capture of an ENI, and a
+//!   release operation and a start read the pair of IDs.
+//!   Each takes its file as a path ahead of the read of the mount table
+//!   (`Host::keep`), is judged by the same rule under that table and held
+//!   to the mount the rule accepted (`Host::kept_shown`), and is opened
+//!   for data only then, through that path and not by its name, so a mount
+//!   placed behind the verdict changes nothing of what is read and no file
+//!   is opened for data ahead of its verdict. `Host::evidence` runs the
+//!   steps under a table of its own; the in-use check runs them for the
+//!   kernel's release under its try's table. The lookups go through
+//!   `openat2`, Linux 5.6 or later, and the open for data through
+//!   `/proc/thread-self/fd`. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes

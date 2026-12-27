@@ -883,13 +883,22 @@ impl Host {
     /// The instance ID and boot ID a bind or a release stamps and compares
     /// its record by, and a start compares the record with: each is the
     /// kernel's text only where no mount covers it, by the calling thread's
-    /// mount table. `None` where either file cannot be read, exceeds
-    /// `ID_BYTES` bytes or stands under a mount, and where the mount table
-    /// cannot be read. Each ID is read through a file
-    /// [kept](Self::evidence) ahead of the table's read, so a mount placed
-    /// behind its verdict changes nothing of what is read. Both reads need
-    /// `openat2`: on a host whose kernel or system call policy refuses the
-    /// call there is no pair.
+    /// mount table. Each ID's file is taken as a path ahead of the table's
+    /// read, judged under the table and opened for data through that path
+    /// alone (`Host::evidence`), so a mount placed behind the verdict
+    /// changes nothing of what is read and neither file is opened for data
+    /// ahead of its verdict.
+    ///
+    /// `None` where either file cannot be read or exceeds `ID_BYTES` bytes;
+    /// where a mount covers it by the cover rule (`Host::shown`), under
+    /// which the read-only bind of `proc/sys` on itself covers nothing
+    /// below it, or the mount table cannot be read; where a name on the
+    /// way to the file below `proc` or `sys` is a link; where the file
+    /// does not stand on the mount the cover rule accepts for it, or its
+    /// mount cannot be read; on a host whose kernel or system call policy
+    /// refuses `openat2`, which both lookups need; and where
+    /// `/proc/thread-self/fd` of the caller's own namespace does not give
+    /// the looked-up file back for its open.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| {
             let file = self.evidence(entry).ok()?;
