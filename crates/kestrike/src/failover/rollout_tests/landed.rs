@@ -152,7 +152,8 @@ the evaluator has read each status sealed in it or that status is discarded on r
 const GRADE_ROAD: &str = "\
 ahead of the first Start of a release whose target keeps the later wave grade, the zone's reconciler runs that \
 target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps the earlier grade \
-refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
+refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release; \
+no landed build that keeps wave grade 1 has the generation wait's row, so this step's road serves no wave";
 
 const BREAKS: [Break; 32] = [
     Break {

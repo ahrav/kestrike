@@ -122,7 +122,8 @@ pub(crate) const WAIT_VERSION: u32 = 1;
 
 /// For each version, the longest serving window in microseconds that a build declaring it starts a single-reach
 /// sequence with. A row keeps its value in every later build, since an owner of an earlier build can still serve
-/// up to it.
+/// up to that ceiling. The build's assertions accept a row whose value changes in place, and the literal row in
+/// `rollout_tests/rule_rows.rs` holds each row to its declared value.
 pub(crate) const WAIT_CEILINGS: [(u32, u64); 1] = [(1, 10_000_000)];
 
 pub(crate) const WAIT_COVERS: (u32, u32) = (1, 1);

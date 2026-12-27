@@ -42,8 +42,8 @@ fn the_window_ceiling_and_the_generation_wait_stand_beside_their_version() {
         let row = CEILINGS.iter().find(|row| row.0 == version);
         let (_, ceiling) = row.expect("each covered version has its literal ceiling");
         assert!(
-            20_000_000_u64 * fastest > ceiling * slowest,
-            "version {version}: a wait of 20 s on the fastest clock outlasts {ceiling} us on the slowest"
+            GENERATION_WAIT_US * fastest > ceiling * slowest,
+            "version {version}: `GENERATION_WAIT_US` on the fastest clock outlasts {ceiling} us on the slowest"
         );
     }
     let (_, own) = CEILINGS[0];
