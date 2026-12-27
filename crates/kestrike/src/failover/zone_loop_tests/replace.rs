@@ -8760,6 +8760,67 @@ fn a_correlated_loss_beside_a_refused_directory_layout_holds_its_receipt_and_cre
     assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
 }
 
+#[test]
+fn a_receipt_released_under_a_layout_that_the_provider_refuses_keeps_it_through_a_restated_directory()
+ {
+    use crate::failover::loss::Provider as _;
+    let mut cell = Cell::new(4, 2);
+    let stated = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(stated.slots), u64::from(stated.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let recorded = Layout { units, ..stated };
+    assert!(recorded.check_created().is_err());
+    restate(&mut cell, 1, recorded);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = stated;
+    cell.fixture.world.provider.volume_units = Some(stated.units + 1);
+    cell.fixture.world.volume(volume(2), warning());
+    cell.fixture.world.volume(volume(1), error());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    let latched = receipt(&cell, 1).expect("the hold latches a receipt");
+    assert_eq!((latched.held, latched.layout), (true, stated));
+    let restated = Layout {
+        units: stated.units - 2,
+        ..stated
+    };
+    assert_eq!(restated.check_created(), Ok(()));
+    let provider = &cell.fixture.world.provider;
+    assert_eq!(provider.admits(&restated), Ok(()));
+    let refusal = provider.admits(&stated).unwrap_err();
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = restated;
+    cell.fixture.world.volume(volume(2), in_use());
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+    assert!(released.unwrap().value().released);
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(refusal)));
+    for tick in 0..10 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm), "tick {tick}");
+    }
+    let kept = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (kept.layout, kept.phase, kept.released),
+        (stated, Phase::Open, true),
+        "the released receipt keeps the layout it was held under, whatever the directory states then"
+    );
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.provider.volume_units = None;
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(
+        flipped(&cell, &lost),
+        "the provider's admission of the receipt's layout ends the stop"
+    );
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
+}
+
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
     let key = Key::Replacement(shard(1));
     let mut armed = false;

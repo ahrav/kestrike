@@ -116,6 +116,7 @@ pub struct ZoneLoop<S, L> {
     early: actuate::Early,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
+    last_bars: replace::LastBars,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     swept: Option<BTreeMap<Shard, crate::failover::records::VolumeId>>,
@@ -212,6 +213,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             early: actuate::Early::default(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
+            last_bars: replace::LastBars::new(),
             displaced: replace::Displaced::new(),
             swept: None,
             omitted: BTreeMap::new(),

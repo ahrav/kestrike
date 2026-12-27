@@ -163,6 +163,7 @@ pub(crate) struct Fencing {
     restarted: bool,
     pending: bool,
     earlier: Vec<InstanceId>,
+    left: Vec<Host>,
 }
 
 impl Fencing {
@@ -180,6 +181,7 @@ impl Fencing {
             restarted: false,
             pending: true,
             earlier: Vec::new(),
+            left: Vec::new(),
         }
     }
 
@@ -196,19 +198,23 @@ impl Fencing {
     fn renewed(&self, witness: &Displacement, made_us: u64, inherited: bool) -> Self {
         let attempt = |held: &Displacement| (held.request(), held.attempt(), held.volume());
         match attempt(&self.witness) == attempt(witness) {
-            true => Self {
-                witness: witness.clone(),
-                kept: None,
-                earlier: self.shed_by(witness),
-                ..self.clone()
-            },
+            true => {
+                let (earlier, left) = self.shed_by(witness);
+                Self {
+                    witness: witness.clone(),
+                    kept: None,
+                    earlier,
+                    left,
+                    ..self.clone()
+                }
+            }
             false => Self::of(witness, made_us, inherited),
         }
     }
 
-    fn shed_by(&self, witness: &Displacement) -> Vec<InstanceId> {
+    fn shed_by(&self, witness: &Displacement) -> (Vec<InstanceId>, Vec<Host>) {
         if self.witness.shard_version() != witness.shard_version() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let known = (self.earlier.iter().copied()).chain(self.witness.instances());
         let mut shed: Vec<InstanceId> = known
@@ -216,7 +222,17 @@ impl Fencing {
             .collect();
         shed.sort_unstable();
         shed.dedup();
-        shed
+        let hosts = (self.left.iter()).chain(self.witness.hosts()).copied();
+        let mut left: Vec<Host> = hosts.filter(|&host| !witness.attached(host)).collect();
+        left.sort_unstable();
+        left.dedup();
+        (shed, left)
+    }
+
+    fn outlived(&self, tick: &Tick<'_>) -> Vec<InstanceId> {
+        let mut kept = self.earlier.clone();
+        kept.extend(stated_by(tick, |host| self.left.contains(&host)));
+        kept
     }
 
     /// Whether `fence_us` (`ZoneBounds::fence_us`) has elapsed at `at` since the fence's start, which is no earlier
@@ -380,10 +396,10 @@ fn sighted_by(witness: &Displacement, stated: &[InstanceId], id: &str) -> bool {
     accounted(witness, id) || witness.stated(id) || stated.iter().any(|held| held.as_str() == id)
 }
 
-fn stated_by(tick: &Tick<'_>, witness: &Displacement) -> Vec<InstanceId> {
+fn stated_by(tick: &Tick<'_>, displaced: impl Fn(Host) -> bool) -> Vec<InstanceId> {
     let stated = |view: &HostView| {
         let instance = view.stated.or(view.last_stated)?;
-        witness.attached(view.entry.host).then_some(instance)
+        displaced(view.entry.host).then_some(instance)
     };
     tick.view.hosts.iter().filter_map(stated).collect()
 }
@@ -442,7 +458,7 @@ pub(super) fn sighted<'a>(tick: &'a Tick<'_>, volume: VolumeId) -> impl Iterator
 /// `sights` treats an unreadable entry as a sighting because the entry could represent the displaced owner's
 /// relisting.
 pub(super) fn sights(tick: &Tick<'_>, witness: &Displacement) -> bool {
-    let stated = stated_by(tick, witness);
+    let stated = stated_by(tick, |host| witness.attached(host));
     let invalidates = |id: &str| InstanceId::new(id).is_none() || sighted_by(witness, &stated, id);
     sighted(tick, witness.volume()).any(invalidates)
 }
@@ -1634,8 +1650,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let overdue = fencing.overdue(floor, fence_us, at);
         let reached = at.max(floor);
-        let mut stated = stated_by(tick, witness);
-        stated.extend(fencing.earlier.iter().copied());
+        let mut stated = stated_by(tick, |host| witness.attached(host));
+        stated.extend(fencing.outlived(tick));
         let stopped = |fencing: &mut Fencing, reason| {
             fencing.reach(reached);
             match overdue {
@@ -1847,8 +1863,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     pub(super) fn fence_sights(&self, tick: &Tick<'_>, witness: &Displacement) -> bool {
         let fencing = self.fences.get(&witness.shard());
-        let earlier = fencing.map_or(&[][..], |fencing| &fencing.earlier);
-        let shed = |id: &str| earlier.iter().any(|held| held.as_str() == id);
+        let version = witness.shard_version();
+        let fencing = fencing.filter(|fencing| fencing.witness.shard_version() == version);
+        let kept = fencing.map_or_else(Vec::new, |fencing| fencing.outlived(tick));
+        let shed = |id: &str| kept.iter().any(|held| held.as_str() == id);
         sights(tick, witness) || sighted(tick, witness.volume()).any(shed)
     }
 

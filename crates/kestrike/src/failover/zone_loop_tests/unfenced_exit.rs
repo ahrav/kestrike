@@ -1,5 +1,5 @@
 use crate::failover::loss::tests::{Plant, with_plant};
-use crate::failover::loss::{Cause, Health, Phase, Receipt, WriterHeld};
+use crate::failover::loss::{Cause, Decision, Health, Phase, Receipt, WriterHeld};
 use crate::failover::reconcile::{
     OperatorRelease, PageZero, ReconcileError, Reconciler, StandbyGate,
 };
@@ -26,7 +26,8 @@ use super::actuate::{Cell, fence, owner, plant_record, reconciler_client, shard,
 use super::config::{bounds, config_of};
 use super::directory::instance;
 use super::observe::{S, condition, error, in_use, reconciler, volume};
-use super::replace::{FLIP_TICKS, receipt, record_of};
+use super::rejection::spent_writes;
+use super::replace::{FLIP_TICKS, receipt, record_of, warning};
 use super::spend::foreign_instance;
 use super::unfenced::{create_unstarted, round, row_of};
 use super::world::Event;
@@ -1158,12 +1159,77 @@ fn an_exit_held_beside_another_lost_owner_starts_held_under_a_directory_layout_t
 
 #[test]
 fn an_exit_at_a_layout_stop_leaves_the_zone_s_replacement_unit_to_the_next_exit() {
+    use crate::failover::records::{Layout, LayoutRefusal, prefix_floor};
+    for floor_only in [false, true] {
+        let _open = open();
+        let mut cell = Cell::with(4, 5, true, released());
+        cell.run_until(200, Cell::designated);
+        let named = [replace(&mut cell, 1), replace(&mut cell, 5)];
+        assert_eq!(named[0].owner, named[1].owner);
+        let held = record_of(&cell, named[0].active).layout;
+        let units = prefix_floor(u64::from(held.slots), u64::from(held.entries)).unwrap();
+        let floor = Layout { units, ..held };
+        let refusal = match floor_only {
+            true => floor.check_created().unwrap_err(),
+            false => LayoutRefusal::Tag { listed: Some(held) },
+        };
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        if floor_only {
+            listing.shards[0].layout = floor;
+            plant_record(&cell, named[0].active, |record| record.layout = floor);
+        } else {
+            listing.shards[0].layout.units = 2 * held.units;
+        }
+        cell.lose(named[0].owner.get());
+        let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(refusal)));
+        let mut verdicts = Vec::new();
+        for _ in 0..2 * FLIP_TICKS {
+            let (tick, outcomes) = round(&mut cell);
+            if let Some(step) = replace_of(&outcomes, 1) {
+                verdicts.push(step.verdict);
+                assert!(
+                    step.verdict != alarm || cell.zone.free(zone_of(&tick), shard(1)),
+                    "floor only {floor_only}: the step of a kept stop takes its turn on a tick whose budgets \
+                     are spent"
+                );
+            } else if !verdicts.is_empty() {
+                verdicts.push(Verdict::Wait(Reason::Unreported));
+            }
+            if cell.shard(5).generation > named[1].generation {
+                break;
+            }
+        }
+        assert!(
+            cell.shard(5).generation > named[1].generation,
+            "floor only {floor_only}: shard 1's exit stands at its layout stop, and shard 5's exit of the same \
+             lost owner flips: {verdicts:?}"
+        );
+        assert!(!verdicts.is_empty(), "shard 1's exit reached its stop");
+        let unraised: Vec<&Verdict> = verdicts.iter().filter(|read| **read != alarm).collect();
+        assert_eq!(
+            unraised,
+            [] as [&Verdict; 0],
+            "floor only {floor_only}: each tick from the first stop to shard 5's flip raises shard 1's refusal"
+        );
+        assert!(pending(&cell, 1).is_none(), "the stop writes no receipt");
+        assert_eq!(cell.shard(1), named[0]);
+        assert_eq!(receipt(&cell, 5).unwrap().cause, exit_of(&named[1], 1));
+    }
+}
+
+#[test]
+fn an_exit_whose_layout_is_put_right_behind_its_first_refusal_starts_no_receipt_beside_the_exit_that_holds_the_unit()
+ {
     use crate::failover::records::LayoutRefusal;
     let _open = open();
     let mut cell = Cell::with(4, 5, true, released());
     cell.run_until(200, Cell::designated);
     let named = [replace(&mut cell, 1), replace(&mut cell, 5)];
     assert_eq!(named[0].owner, named[1].owner);
+    let config = cell.bounds.config();
+    assert_eq!(config.replacements_inflight_max, 1);
+    assert!(config.writes_per_tick >= 2, "two writes left on each tick");
     let held = record_of(&cell, named[0].active).layout;
     let listing = cell.fixture.listing.as_mut().unwrap();
     listing.version += 1;
@@ -1171,55 +1237,63 @@ fn an_exit_at_a_layout_stop_leaves_the_zone_s_replacement_unit_to_the_next_exit(
     cell.lose(named[0].owner.get());
     let differs = LayoutRefusal::Tag { listed: Some(held) };
     let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(differs)));
-    let stopped = |outcomes: &[Outcome]| {
-        let first = |outcome: &&Outcome| matches!(outcome.step, Step::Replace { shard: at, .. } if at == shard(1));
-        outcomes.iter().find(first).map(|outcome| outcome.verdict)
+    let refused = |cell: &mut Cell| {
+        let (_, outcomes) = round(cell);
+        replace_of(&outcomes, 1).map(|step| step.verdict) == Some(alarm)
     };
-    let mut verdicts = Vec::new();
-    for _ in 0..2 * FLIP_TICKS {
-        let (tick, outcomes) = round(&mut cell);
-        if let Some(verdict) = stopped(&outcomes) {
-            verdicts.push(verdict);
-            assert!(
-                verdict != alarm || cell.zone.free(zone_of(&tick), shard(1)),
-                "the step of a kept stop takes its turn on a tick whose budgets are spent"
-            );
-        } else if !verdicts.is_empty() {
-            verdicts.push(Verdict::Wait(Reason::Unreported));
-        }
-        if cell.shard(5).generation > named[1].generation {
-            break;
-        }
-    }
-    assert!(
-        cell.shard(5).generation > named[1].generation,
-        "shard 1's exit stands at the directory's other layout, and shard 5's exit of the same lost owner \
-         flips: {verdicts:?}"
-    );
-    assert!(!verdicts.is_empty(), "shard 1's exit reached its stop");
-    let unraised: Vec<&Verdict> = verdicts.iter().filter(|read| **read != alarm).collect();
+    assert!((0..2 * FLIP_TICKS).any(|_| refused(&mut cell)));
+    assert_eq!((pending(&cell, 1), pending(&cell, 5)), (None, None));
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = held;
+    let (_, outcomes) = round(&mut cell);
+    let started: Vec<u32> = [1, 5]
+        .into_iter()
+        .filter(|&number| pending(&cell, number).is_some_and(|kept| !kept.held))
+        .collect();
     assert_eq!(
-        unraised,
-        [] as [&Verdict; 0],
-        "each tick from the first stop to shard 5's flip raises shard 1's refusal"
+        started,
+        [5],
+        "the tick that ends shard 1's stop starts shard 5's receipt, which holds the zone's one unit: {:?}",
+        replace_of(&outcomes, 1)
     );
-    assert!(pending(&cell, 1).is_none(), "the stop writes no receipt");
-    assert_eq!(cell.shard(1), named[0]);
-    assert_eq!(receipt(&cell, 5).unwrap().cause, exit_of(&named[1], 1));
+    let flipped = |cell: &Cell| {
+        cell.shard(1).generation > named[0].generation
+            && cell.shard(5).generation > named[1].generation
+    };
+    cell.run_until(4 * FLIP_TICKS, flipped);
+    assert!(flipped(&cell), "both exits flip behind the stop's end");
 }
 
-#[test]
-fn an_open_exit_whose_owner_served_and_then_lost_the_shard_to_a_takeover_gives_way_to_a_confirmed_loss()
- {
-    let _open = open();
-    let (mut cell, named) = unfenced_zone(released());
+fn outlived_exit(bounds: ZoneBounds) -> (Cell, ShardRecord, Receipt, usize) {
+    outlived_exit_at(bounds, None)
+}
+
+fn outlived_exit_at(
+    bounds: ZoneBounds,
+    issued: Option<bool>,
+) -> (Cell, ShardRecord, Receipt, usize) {
+    let (mut cell, named) = unfenced_zone(bounds);
     cell.run_until(60, |cell| pending(cell, 1).is_some());
+    if let Some(made) = issued {
+        let provider = &mut cell.fixture.world.provider;
+        match made {
+            true => provider.lose = 1,
+            false => provider.unsent = 1,
+        }
+        let issued = |kept: Receipt| kept.phase == Phase::Issued;
+        cell.run_until(60, |cell| pending(cell, 1).is_some_and(issued));
+    }
     let made = creates(&cell);
     let exit = pending(&cell, 1).unwrap();
+    let phase = match issued {
+        Some(_) => Phase::Issued,
+        None => Phase::Open,
+    };
     assert_eq!(
         (exit.phase, exit.held, exit.cause),
-        (Phase::Open, false, exit_of(&named, 1)),
-        "the exit's receipt stands open, with no create sent"
+        (phase, false, exit_of(&named, 1)),
+        "the exit's receipt stands open, with no create sent, or issued behind a create with no reply"
     );
     returns(&mut cell, named.owner.get());
     first_acquisition(&cell, 1);
@@ -1256,20 +1330,23 @@ fn an_open_exit_whose_owner_served_and_then_lost_the_shard_to_a_takeover_gives_w
     );
     assert_ne!(successor, named.owner);
     assert_eq!(
-        pending(&cell, 1),
-        Some(exit),
+        pending(&cell, 1).as_ref(),
+        Some(&exit),
         "the exit's receipt outlives the owner that its cause names"
     );
-    cell.fixture.world.volume(named.active, error());
+    (cell, named, exit, made)
+}
+
+fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
+    let replace = |outcome: &&Outcome| matches!(outcome.step, Step::Replace { shard: at, .. } if at == shard(number));
+    outcomes.iter().find(replace).copied()
+}
+
+fn flips_by_one_create(cell: &mut Cell, named: &ShardRecord, (made, attempt): (usize, u32)) {
     let mut last = None;
     for _ in 0..2 * FLIP_TICKS {
-        let (_, outcomes) = round(&mut cell);
-        let replace = |outcome: &&Outcome| matches!(outcome.step, Step::Replace { shard: at, .. } if at == shard(1));
-        last = outcomes
-            .iter()
-            .find(replace)
-            .map(|outcome| outcome.verdict)
-            .or(last);
+        let (_, outcomes) = round(cell);
+        last = replace_of(&outcomes, 1).map(|step| step.verdict).or(last);
         if cell.shard(1).generation > named.generation {
             break;
         }
@@ -1280,14 +1357,144 @@ fn an_open_exit_whose_owner_served_and_then_lost_the_shard_to_a_takeover_gives_w
         named.generation.get() + 1,
         "the volume reads lost behind the takeover and the loss replaces it; the last Replace verdict: {last:?}"
     );
-    let kept = receipt(&cell, 1).unwrap();
+    let kept = receipt(cell, 1).unwrap();
     assert_eq!(
-        (kept.cause, kept.phase),
-        (Cause::Loss, Phase::Created(after.active))
+        (kept.cause, kept.phase, kept.attempt),
+        (Cause::Loss, Phase::Created(after.active), attempt)
     );
     assert_eq!(
-        creates(&cell),
+        creates(cell),
         made + 1,
         "one create, under the loss's receipt"
     );
+}
+
+#[test]
+fn an_open_exit_whose_owner_served_and_then_lost_the_shard_to_a_takeover_gives_way_to_a_confirmed_loss()
+ {
+    let _open = open();
+    let (mut cell, named, exit, made) = outlived_exit(released());
+    cell.fixture.world.volume(named.active, error());
+    flips_by_one_create(&mut cell, &named, (made, exit.attempt));
+}
+
+#[test]
+fn an_exit_open_at_the_last_allowed_attempt_keeps_that_attempt_as_a_confirmed_loss() {
+    let _open = open();
+    let mut config = config_of(8);
+    config.unfenced_exit = Some(OperatorRelease::diagnosed());
+    config.create_attempts_max = 1;
+    let (mut cell, named, exit, made) = outlived_exit(config.validate().unwrap());
+    assert_eq!(exit.attempt, 1);
+    cell.fixture.world.volume(named.active, error());
+    let lost = |cell: &Cell| pending(cell, 1).is_some_and(|kept| kept.cause == Cause::Loss);
+    for _ in 0..FLIP_TICKS {
+        if lost(&cell) {
+            break;
+        }
+        round(&mut cell);
+    }
+    let loss = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (loss.cause, loss.attempt, loss.phase, loss.held),
+        (Cause::Loss, exit.attempt, Phase::Open, false),
+        "no create went out for the exit's attempt, and the change of cause keeps it"
+    );
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let (issued, wrote) = other.create_planned(&gate, &exit, 0, &mut cell.fixture.world);
+    assert_eq!(
+        (issued.map(|_| ()), wrote),
+        (Err(ReconcileError::Stale), false),
+        "a create planned for the exit's receipt issues nothing under the loss's"
+    );
+    assert_eq!((pending(&cell, 1), creates(&cell)), (Some(loss), made));
+    flips_by_one_create(&mut cell, &named, (made, exit.attempt));
+}
+
+#[test]
+fn an_issued_exit_that_outlived_its_cause_settles_by_a_read_of_its_token_and_gives_way_to_a_confirmed_loss()
+ {
+    for made in [false, true] {
+        let _open = open();
+        let (mut cell, named, exit, before) = outlived_exit_at(released(), Some(made));
+        let calls = cell.fixture.world.provider.calls;
+        cell.fixture.world.volume(named.active, error());
+        flips_by_one_create(&mut cell, &named, (before, exit.attempt + 1));
+        let provider = &cell.fixture.world.provider;
+        let token = exit.token();
+        assert!(
+            provider.settles.iter().any(|(read, _)| *read == token),
+            "made {made}: the loop reads the volumes under the exit's token"
+        );
+        assert_eq!(
+            provider.calls,
+            calls + 1,
+            "made {made}: the one create behind the takeover is the loss's"
+        );
+        let under = |(sent, volume): &(String, VolumeId)| (*sent == token).then_some(*volume);
+        let settled: Vec<VolumeId> = provider.created.iter().filter_map(under).collect();
+        assert_eq!(settled.len(), usize::from(made), "made {made}");
+        for volume in settled {
+            assert_eq!(
+                record_of(&cell, volume).state,
+                VolumeState::Retired,
+                "made {made}: the volume that the exit's create made is recorded and retired"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_outlived_exit_that_a_loss_beside_an_impaired_peer_ends_is_held_in_the_write_that_ends_it() {
+    for spent in [false, true] {
+        let _open = open();
+        let (mut cell, named, exit, made) = outlived_exit(released());
+        let whole = cell.bounds.clone();
+        cell.fixture.world.volume(named.active, error());
+        cell.fixture.world.volume(volume(2), warning());
+        if spent {
+            spent_writes(&mut cell, 0);
+        }
+        let mut ended = None;
+        for _ in 0..40 {
+            let (_, outcomes) = round(&mut cell);
+            if pending(&cell, 1).is_some_and(|kept| kept.cause == Cause::Loss) {
+                ended = replace_of(&outcomes, 1);
+                break;
+            }
+        }
+        let step = ended.map(|step| (step.verdict, step.replaced));
+        let hold = Replaced::Decided(Decision::Hold(Some(exit.request)));
+        assert_eq!(
+            step,
+            Some((Verdict::Wait(Reason::Held), Some(hold))),
+            "spent {spent}: the loss beside an impaired peer ends the exit's receipt"
+        );
+        (cell.bounds, cell.zone.bounds) = (whole.clone(), whole);
+        let held = pending(&cell, 1).unwrap();
+        assert_eq!(
+            (held.phase, held.held, held.released),
+            (Phase::Open, true, false),
+            "spent {spent}: the write that changes the cause stores the hold"
+        );
+        cell.fixture.world.volume(volume(2), in_use());
+        for _ in 0..40 {
+            round(&mut cell);
+        }
+        assert_eq!(
+            pending(&cell, 1).as_ref(),
+            Some(&held),
+            "spent {spent}: the peer recovered, and the one held receipt stands"
+        );
+        assert_eq!(
+            creates(&cell),
+            made,
+            "spent {spent}: no create ahead of the release"
+        );
+        let mut operator = Reconciler::new(reconciler_client(cell.store()));
+        let released = operator.release_hold(&OperatorRelease::diagnosed(), held.request);
+        assert!(released.unwrap().value().released);
+        flips_by_one_create(&mut cell, &named, (made, held.attempt));
+    }
 }

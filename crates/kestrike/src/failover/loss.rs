@@ -864,10 +864,10 @@ impl Record for Receipt {
                 judged.owner != stored.owner || judged.attempts < stored.attempts
             })
         });
-        let ended = self.attempt > prior.attempt
-            && (prior.cause != Cause::Loss && self.cause == Cause::Loss)
+        let ended = (prior.cause != Cause::Loss && self.cause == Cause::Loss)
             && self.phase == Phase::Open
-            && !(prior.held || self.held || self.released);
+            && !(prior.held || self.released)
+            && (self.attempt == prior.attempt || !self.held);
         let kept =
             self.cause == prior.cause && (self.released || !prior.released) && unheld == releases;
         if lowered || regressed || unmarked || unjudged || !(kept || ended) {
