@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -967,10 +967,26 @@
       the unit stopped and escalate to `{escalation_owner}`. A
       `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
       is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
-      service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field.
-      A file of another format has none either: `format N, expected 2`, or a parse error that names a missing
-      `format`. Such a file was written for another build, and a changed `format` leads to errors that each
-      name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
+      service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, and
+      a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
+      with the line. A file of another format takes no change of a field and has a repair of its own. Its
+      line reads `format N, expected M`, where M is the one format that the installed executable reads
+      (`kestrike-reconciler --version`, run from the installed file, prints it on the line
+      `family=configuration`), and behind `format 1, expected 2` the line goes on
+      `` , which states no `replacement` ``. The line says that `{config}` holds the file of another build
+      than the installed one: an install or a return of the executable left the other build's file in place,
+      or the file was changed under the unit that ran. A changed `format` alone leads to errors that each
+      name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
+      an upgrade and of a way back in [the reconciler guide](../../agents/reconciler.md#deployment), which
+      keeps a copy of each build's file. Where a kept copy whose `format` reads M is at hand, that copy
+      goes back: a copy of it beside `{config}` under a name of its own, the installed executable's
+      `verdict --config` on that name, run as step 2 runs `verdict`, and a rename over `{config}` where
+      that run does not exit 2. Where none is at hand and the installed executable is the new one of an
+      upgrade, the file at `{config}` is the former build's, and the upgrade's order is taken from its start:
+      it keeps that file, writes the new build's file beside it and renames it over `{config}` behind the
+      same `verdict`. The start behind either rename takes this branch's wait. Where neither file is at
+      hand, a kept copy whose `format` reads M or a file of the former build from which that order writes
+      one, keep the unit stopped and escalate to `{escalation_owner}` with
       the line. A `configuration file: ...` line whose text is the parser's is held apart: a line that names
       a line and a column, as a value of the wrong type, an unknown field, a missing or repeated field and a
       syntax error do. From this build on such a line quotes no value of the file that `--config` of the unit
@@ -989,7 +1005,8 @@
       on `{reconciler_host}` can read it (`systemd-journal`, or `adm` where the host grants it): no record,
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
-      `not a regular file`, `larger than 65536 bytes`, `format N, expected 2`, the lines on the file's owner
+      `not a regular file`, `larger than 65536 bytes`, `format N, expected 2` with the words on `replacement`
+      behind it, the lines on the file's owner
       and write permission, the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A

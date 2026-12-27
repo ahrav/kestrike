@@ -202,7 +202,9 @@ version word is answered ahead of the parse.
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
   `configuration file: format N, expected 2` behind the configuration's
-  path, and `format N, expected 2 or 3` for a directory file, behind
+  path, with the words on `replacement` behind it for format 1
+  ([Configuration file](#configuration-file)), and
+  `format N, expected 2 or 3` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
@@ -1297,9 +1299,22 @@ such a run's end. A stop that outlasts `TimeoutStopSec` leaves
 ## Configuration file
 
 One JSON object, `"format": 2`. An unknown field is refused by name, and
-so is a `null` in place of any field's value. A file of format 1, which
-states `replacement`, is refused by its format, and a file of format 2 that
-still states `replacement` is refused as an unknown field, by that name.
+so is a `null` in place of any field's value. Two fields separate a file
+of format 1 from a file of format 2: `format`, and `replacement`, the one
+layout that a build of format 1 gave every replacement of the zone. A file
+of format 2 states no `replacement`, since a replacement of a lost volume
+takes the `layout` of its shard in the directory file
+([Directory file](#directory-file)). A file of format 1 is refused by its
+format, with
+`` configuration file: format 1, expected 2, which states no `replacement` ``
+behind the file's path, whether it states the field or not, and a file of
+format 2 that still states `replacement` is refused as an unknown field, by
+that name. A file of any other format reads
+`configuration file: format N, expected 2` and no more. A build that reads
+format 1 refuses a file of format 2 by its format as well, with
+`configuration file: format 2, expected 1`, so neither build starts
+on the other's file, and the file changes with the executable, in the order
+that [Deployment](#deployment) states for an upgrade and for a way back.
 
 | Field | Meaning |
 | --- | --- |
@@ -3630,7 +3645,13 @@ it that has a second name at a name the service writes there, and a link
 in it where the path that the configuration writes passes a link on its
 way to that directory. Run the new executable's `verdict` as well, from
 the path it is staged at, which no unit starts, as the paragraph on the
-unit's restarts below states: its exit 2 holds the install too. Place the
+unit's restarts below states: its exit 2 holds the install too. `verdict`
+reads the file that `--config` names by its absolute path, so it reads a
+file that no unit names as it reads the installed one. Where the two builds
+read one format of the configuration file, that run takes the installed
+file and the order goes on here. Where they read different formats, the
+file changes with the executable, and the next paragraph states the order
+from this run to the start. Place the
 new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
@@ -3651,11 +3672,105 @@ at that time, prints the digest of its running-file record, which covers
 it under the status reader entry. It goes back by the same acts, also
 where the unit is stopped: `install -m 0755` from the kept path, the kept
 unit file, the reload, the restart and the running-file record of the
-run behind it. On a stopped unit that restart is a start of that step,
+run behind it. Where the two builds read different formats of the
+configuration file, the kept copy of that file goes back with the kept
+executable, in the order of the next paragraph: the kept executable alone
+ends its start at exit 2 on the new build's file. On a stopped unit that
+restart is a start of that step,
 behind its read of the hold of step R1 of
 `docs/runbooks/failover/RB-store-degraded.md`. An `inside` line of the
 read does not hold the return of a file that started with that input
 where it stands.
+
+The configuration file changes with the executable where the two builds
+read different formats of it. `--version` prints the format a build reads
+on its line `family=configuration` and reads no file, so run it from the
+kept copy of the file that runs and from the new file where it is staged:
+
+```sh
+<the kept copy> --version | grep '^family=configuration '
+<the new file> --version | grep '^family=configuration '
+```
+
+The line reads `family=configuration reads=1-1` from a build that reads
+format 1 and `family=configuration reads=2-2` from a build that reads
+format 2. Where the two lines are equal, the file stays as it is and the
+order above is whole. Where they differ, neither build starts on the
+other's file: the start ends at exit 2 with
+`configuration file: format N, expected M`, and the unit does not start
+again behind exit 2. The order is then the one below, in which each
+build's file is kept and the unit is stopped while the two files change
+places:
+
+1. Keep a copy of the configuration file as the running build reads it,
+   beside the kept executable, in a directory that is no parent directory
+   of the file's path.
+2. Write the new build's file beside the old one, under a name of its own
+   that no unit names, with the owner and the mode of the old one. From
+   format 1 to format 2 it is the old file with `"format": 2` and with no
+   `replacement`, the two fields that
+   [Configuration file](#configuration-file) names. Ahead of it, read each
+   shard's `layout` in the directory file against the `replacement` of the
+   old file: the new build replaces a lost volume in the `layout` of its
+   shard, so a shard whose `layout` differs from that `replacement` takes
+   a replacement of another layout than the former build gave it.
+3. Run the staged executable's `verdict` on the new file at that name, as
+   the service's user. Its exit 2 holds the install.
+4. Leave the file at the unit's path as the running build reads it until
+   the unit is stopped. The unit starts the former executable again 75 s
+   behind each exit other than 2, 3, 4 and 126, and such a start over the
+   new file ends at exit 2, behind which the unit starts no more.
+5. Take the unit's lock and read its holds, by the rule of
+   [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
+   Under that lock, stop the unit, rename the new file over the unit's
+   path, install the executable, bring the unit file and reload the
+   service manager as above, and start the unit. Where a hold stands or
+   the lock is not taken, stop nothing and rename nothing.
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+cp -p -- "$config" <the kept copy of the configuration file>
+cp -p -- "$config" "$config.new"
+jq 'del(.replacement) | .format = 2' -- "$config" > "$config.new"
+sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"
+systemctl stop kestrike-reconciler
+mv -T -- "$config.new" "$config"
+install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler
+systemctl daemon-reload
+until [ "$(date -u +%s)" -ge "$(( $(stat -c '%Z' -- "$config") + 2 ))" ]; do sleep 1; done
+systemctl start kestrike-reconciler
+```
+
+The `until` line keeps the rename two whole seconds below the new run's
+start, which the comparison of
+[step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+asks of a change that it counts as ahead of the start. Behind the start
+the order above goes on, from the read of the new run.
+
+The way back puts both files back, with the unit stopped under the same
+lock: the kept copy of the configuration file by a copy beside the unit's
+path and a rename over it, then the kept executable, the kept unit file,
+the reload, the same wait and the start:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+systemctl stop kestrike-reconciler
+cp -p -- <the kept copy of the configuration file> "$config.kept"
+mv -T -- "$config.kept" "$config"
+install -m 0755 <the kept copy> /usr/local/bin/kestrike-reconciler
+systemctl daemon-reload
+until [ "$(date -u +%s)" -ge "$(( $(stat -c '%Z' -- "$config") + 2 ))" ]; do sleep 1; done
+systemctl start kestrike-reconciler
+```
+
+The directory file takes another order, since a running loop rereads it
+at each tick: the build that reads a new format of it runs on every loop
+of the zone ahead of the first edit that writes that format, and on a way
+back the file goes back first
+([The zone's local disks](#the-zones-local-disks)). `--version` prints its
+formats on the line `family=directory`: where the range of each of the two
+builds holds the `format` of the directory file as it stands, that file
+stays through the upgrade and the way back.
 
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
@@ -3680,8 +3795,10 @@ withdrawn store client to diagnose, or an executable built for another CPU
 than the host's, which needs another host or another build. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
 ([Status output](#status-output)). Ahead of the first restart of the unit
-on a new executable, run that executable's `verdict` over the installed
-configuration as the service's user, its standard error captured as
+on a new executable, run that executable's `verdict` over the
+configuration file that its start reads, the installed one or, in an
+upgrade that changes the file, the new one at its own name, as the
+service's user, its standard error captured as
 [Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
 unit at that restart, so correct the value first; exit 126 with the CPU
