@@ -225,6 +225,7 @@ impl Process {
 pub(super) struct Noted {
     pub(super) lines: Vec<u8>,
     pub(super) unsignalled: bool,
+    pub(super) signalled: bool,
     pub(super) other: bool,
     pub(super) collected: bool,
 }
@@ -306,24 +307,54 @@ impl<U: Mained> ByRecord<'_, U> {
             "signal": "SIGKILL",
             "wait_status": status,
         });
-        match status {
-            Some(status) if by_kill(status) => Ok(line.to_string()),
-            Some(status) => Err(Unkilled::Other(
-                line.to_string(),
-                format!(
-                    "the process {} ended with the wait status {status}, by another cause than this \
-                     kill's signal",
-                    process.pid
-                ),
-            )),
-            None => Err(Unkilled::Collected(
-                line.to_string(),
-                format!(
-                    "the process {} ended and its wait status was collected ahead of the read: no \
-                     status shows that this kill's signal ended it",
-                    process.pid
-                ),
-            )),
+        counted(process.pid, status, line.to_string())
+    }
+}
+
+pub(super) fn counted(pid: u32, status: Option<i32>, line: String) -> Result<String, Unkilled> {
+    match status {
+        Some(status) if by_kill(status) => Ok(line),
+        Some(status) => Err(Unkilled::Other(
+            line,
+            format!(
+                "the process {pid} ended with the wait status {status}, by another cause than this \
+                 kill's signal"
+            ),
+        )),
+        None => Err(Unkilled::Collected(
+            line,
+            format!(
+                "the process {pid} ended and its wait status was collected ahead of the read: no \
+                 status shows that this kill's signal ended it"
+            ),
+        )),
+    }
+}
+
+impl Noted {
+    pub(super) fn took(&mut self, killed: Result<String, Unkilled>) -> Result<(), String> {
+        let mut lined = |line: &str| {
+            tagged(&mut self.lines, "PROCESS", line)
+                .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))
+        };
+        self.signalled |= !matches!(killed, Err(Unkilled::Unsignalled(_)));
+        match killed {
+            Ok(line) => lined(&line),
+            Err(Unkilled::Unsignalled(why)) => {
+                self.unsignalled = true;
+                Err(why)
+            }
+            Err(Unkilled::Unended(why)) => Err(why),
+            Err(Unkilled::Other(line, why)) => {
+                self.other = true;
+                lined(&line)?;
+                Err(why)
+            }
+            Err(Unkilled::Collected(line, why)) => {
+                self.collected = true;
+                lined(&line)?;
+                Err(why)
+            }
         }
     }
 }
@@ -331,41 +362,27 @@ impl<U: Mained> ByRecord<'_, U> {
 impl<U: Units + Mained> Signals for ByRecord<'_, U> {
     fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
         let killed = self.killed(unit, limit_us);
-        let mut noted = self.noted.borrow_mut();
-        match killed {
-            Ok(line) => tagged(&mut noted.lines, "PROCESS", &line)
-                .map_err(|error| format!("the PROCESS line: {:?}", error.kind())),
-            Err(Unkilled::Unsignalled(why)) => {
-                noted.unsignalled = true;
-                Err(why)
-            }
-            Err(Unkilled::Unended(why)) => Err(why),
-            Err(Unkilled::Other(line, why)) => {
-                noted.other = true;
-                tagged(&mut noted.lines, "PROCESS", &line)
-                    .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))?;
-                Err(why)
-            }
-            Err(Unkilled::Collected(line, why)) => {
-                noted.collected = true;
-                tagged(&mut noted.lines, "PROCESS", &line)
-                    .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))?;
-                Err(why)
-            }
-        }
+        self.noted.borrow_mut().took(killed)
     }
 }
 
 pub(super) struct Lined<'n, W>(pub(super) &'n RefCell<Noted>, pub(super) W);
 
+impl<W: Write> Lined<'_, W> {
+    fn noted(&mut self) -> io::Result<()> {
+        let noted = std::mem::take(&mut self.0.borrow_mut().lines);
+        self.1.write_all(&noted)
+    }
+}
+
 impl<W: Write> Write for Lined<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let noted = std::mem::take(&mut self.0.borrow_mut().lines);
-        self.1.write_all(&noted)?;
+        self.noted()?;
         self.1.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.noted()?;
         self.1.flush()
     }
 }
@@ -493,7 +510,11 @@ pub(super) fn kill_command(var: Var<'_>) -> i32 {
 }
 
 pub(super) fn exit_of(noted: &Noted, exit: i32) -> i32 {
-    match (noted.unsignalled, noted.other, noted.collected) {
+    match (
+        noted.unsignalled && !noted.signalled,
+        noted.other,
+        noted.collected,
+    ) {
         (true, _, _) => 2,
         (false, true, _) => OTHER_CAUSE,
         (false, false, true) => UNREAD_STATUS,
