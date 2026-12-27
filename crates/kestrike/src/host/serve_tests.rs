@@ -11,13 +11,15 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::Suffix;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
+use crate::host::cause::Cause;
 use crate::host::fallback::{Held, Verdict};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Role, Tenure};
 use crate::host::recover_tests::{fresh_own, own_holds, recovered, tenure};
-use crate::host::{Exit, HostGate};
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
+use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, packet_arena};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, composed_owner, entries, packet_arena};
 use crate::net::{Keys, Owner, OwnerConfig, PacketPool};
 use crate::storage::device::sim::{Captured, Media, SimControl, sim_attached};
 use crate::storage::gate_fixture::Ticking;
@@ -218,7 +220,7 @@ pub(crate) fn endpoint_on<'w, 'm>(
     owner_end: LinkEnd<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
     Endpoint {
-        config: OWNER,
+        config: composed_owner(),
         keys: Keys {
             principals: &PRINCIPALS[..1],
             entries: &wire.entries[..1],
@@ -316,7 +318,7 @@ fn a_restart_recovers_at_the_next_attempt_and_loads_warm_to_live_with_no_device_
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -376,7 +378,7 @@ fn a_fresh_acquisition_recovers_at_attempt_one_and_reaches_live_with_an_empty_in
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -758,7 +760,7 @@ pub(crate) fn restart_short_of_live(
     let (exit, _, outcome) = unbrought_reading(
         acquired,
         &volume_storage,
-        (OWNER, DEPTH),
+        (composed_owner(), DEPTH),
         (&control, turns(&control)),
     );
     (exit, outcome)
@@ -784,7 +786,7 @@ fn unbrought_reading(
     };
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             attachment,
             endpoint,
@@ -885,7 +887,7 @@ fn driven(
     let (end, owner) = inline(|| match drive {
         Drive::Whole => {
             let brought = bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -1108,7 +1110,7 @@ fn restart_observed(
     let (exit, _, outcome) = unbrought_reading(
         acquired,
         &volume_storage,
-        (OWNER, DEPTH),
+        (composed_owner(), DEPTH),
         (&control, turns(&control)),
     );
     (exit, target, outcome, control)
@@ -1963,7 +1965,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         let mut budget = EngineBudget::new(1 << 26);
         let owner = inline(|| {
             bring_up(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 acquired,
                 attachment(&volume_storage),
                 endpoint(&wire, &receive),
@@ -2048,7 +2050,7 @@ fn ebs_open_requests(restart: bool, handle: bool) -> Vec<(bool, crate::storage::
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             acquired,
             attachment(&volume_storage),
             endpoint(&wire, &receive),
@@ -2230,7 +2232,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         self_suspect: 3,
     };
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
         keys(a_host(), &[c_host(), host(21), host(22)]),
@@ -2322,7 +2324,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     arm(true);
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             acquired,
             attachment(&volume_storage),
             endpoint(&wire, &receive),
@@ -2784,7 +2786,7 @@ fn a_bring_up_held_with_no_refused_load_hands_over_no_final_status() {
     let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             acquired,
             attachment(&volume_storage),
             endpoint(&wire, &receive),
@@ -2996,4 +2998,101 @@ fn a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state
         assert!(!unpublished, "{change:?}: the cell took the status");
         assert_eq!(at, 100 * turns as u64, "{change:?}: one reading a turn");
     }
+}
+
+struct Brought {
+    ended: Option<(Exit, Option<Cause>)>,
+    driver: bool,
+    commands: Vec<&'static str>,
+    issued: bool,
+    readings: u64,
+    published: bool,
+}
+
+fn brought_under(time: Source<'static>) -> Brought {
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let (disk, control) = crate::host::fencer_tests::host(&registry, fresh_own(), 1);
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, []);
+    let tenure = tenure(recovered(Role::Fresh, &store, disk, &arena, &clock));
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let link = crate::host::link::Link::default();
+    let readings = Cell::new(0_u64);
+    let mut turn = turns(&control);
+    let brought = inline(|| {
+        bring_up(
+            (&HostGate::qualified(), &time),
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+            || {
+                readings.set(readings.get() + 1);
+                turn()
+            },
+            unread(&link),
+        )
+    });
+    let (ended, driver) = match &brought {
+        Ok(owner) => {
+            assert_eq!(live(owner), (Readiness::Live, MetadataOutcome::Open));
+            (None, false)
+        }
+        Err(unbrought) => (
+            Some((unbrought.exit.clone(), unbrought.cause.clone())),
+            matches!(unbrought.custody, Custody::Driver { .. }) && unbrought.unpublished.is_none(),
+        ),
+    };
+    Brought {
+        ended,
+        driver,
+        commands: commands(&registry),
+        issued: storage.is_issued(),
+        readings: readings.get(),
+        published: link.status.take().is_some(),
+    }
+}
+
+const FRESH_COMMANDS: [&str; 3] = ["register", "acquire", "report"];
+
+#[test]
+fn an_owner_in_the_initial_time_namespace_brings_its_tenure_to_live() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let brought = brought_under(time);
+        assert_eq!(brought.ended, None);
+        assert!(brought.issued && brought.readings > 0);
+    }
+}
+
+#[test]
+fn an_owner_in_another_time_namespace_ends_ahead_of_its_attach_with_its_driver() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let brought = brought_under(Source::reading(other));
+    let cause = Cause::TimeNamespace(Refused::Other { inode: other });
+    let ended = (Exit::Rerun(Rerun::TimeNamespace), Some(cause));
+    assert_eq!(brought.ended, Some(ended));
+    assert!(brought.driver && !brought.issued && !brought.published);
+    assert_eq!(
+        (brought.readings, brought.commands),
+        (0, FRESH_COMMANDS.to_vec())
+    );
+}
+
+#[test]
+fn an_owner_whose_time_namespace_is_unread_ends_the_same_way() {
+    let kind = std::io::ErrorKind::InvalidData;
+    let brought = brought_under(Source::unreadable(kind));
+    let cause = Cause::TimeNamespace(Refused::Unverified { kind });
+    let ended = (Exit::Rerun(Rerun::TimeNamespace), Some(cause));
+    assert_eq!(brought.ended, Some(ended));
+    assert!(brought.driver && !brought.issued && !brought.published);
+    assert_eq!(
+        (brought.readings, brought.commands),
+        (0, FRESH_COMMANDS.to_vec())
+    );
 }

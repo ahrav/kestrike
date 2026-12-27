@@ -3138,6 +3138,7 @@ impl Cell {
         }
         let mut volume = VolumeRecord {
             layout: layout(),
+            shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
         };
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry

@@ -693,6 +693,8 @@ pub struct Host {
     /// namespace's sysfs `dev`.
     #[cfg(test)]
     pub(crate) file_nodes: bool,
+    #[cfg(test)]
+    pub(crate) unwatched: bool,
 }
 
 impl Host {
@@ -707,6 +709,8 @@ impl Host {
             controller: ControllerIdentity::EBS,
             #[cfg(test)]
             file_nodes: false,
+            #[cfg(test)]
+            unwatched: false,
         }
     }
 
@@ -873,7 +877,8 @@ impl Host {
     /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
     /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
+        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES).ok_or(()))
+            .ok()
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
@@ -883,19 +888,26 @@ impl Host {
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
     /// cannot be read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| self.shown_text(entry, ID_BYTES))
+        self.read_instance_and_boot().ok()
+    }
+
+    pub(crate) fn read_instance_and_boot(&self) -> Result<(String, String), String> {
+        self.instance_and_boot_by(|entry| {
+            (self.shown_text(entry, ID_BYTES))
+                .map_err(|error| format!("{}: {error}", entry.display()))
+        })
     }
 
     pub fn shown_instance(&self) -> Option<String> {
         let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
-        Self::read_within(self.kernel(&entry).ok()?, ID_BYTES)
+        self.shown_text(&entry, ID_BYTES).ok()
     }
 
-    fn instance_and_boot_by(
+    fn instance_and_boot_by<E>(
         &self,
-        read: impl Fn(&Path) -> Option<String>,
-    ) -> Option<(String, String)> {
-        Some((
+        read: impl Fn(&Path) -> Result<String, E>,
+    ) -> Result<(String, String), E> {
+        Ok((
             read(&self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
             read(&self.proc.join("sys/kernel/random/boot_id"))?,
         ))

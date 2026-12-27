@@ -6,7 +6,7 @@
   "hardware_profiles_sha256": "99b61a5b1373e073716ec28cb31412178fd2e63cd0c20db14b1550fad0dc2920",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "f6de229257312d7a0f82fb78d45014f31bfa390a9249bf56f24eedf58eceab67",
-  "runbooks_sha256": "899b50ba77f91fd7a61887ae9cf3c1db5f223c55e595e2929ec3a06e880495c2",
+  "runbooks_sha256": "55fb0e6f3b218439024300ef74b7a23120758d3e73b3d5d46b21d7016bb676dc",
   "alarms_sha256": null
  },
  "kinds": [
@@ -515,7 +515,7 @@
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner (O-6)"},
   {"id": "clock-prerequisite", "domain": "dependencies", "class": null, "requirement": "R3",
-   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
+   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them, on an AArch64 host, check 12.12 and, on an x86-64 host, check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["revision", "runbook", "policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner of the bounded-clock reader"},
   {"id": "route-monotonic", "domain": "overload-and-client-behavior", "class": null, "requirement": "R1",

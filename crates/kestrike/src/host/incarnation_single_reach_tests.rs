@@ -30,6 +30,7 @@ use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{admitted, compared, mapped_at};
 use crate::host::recover_tests::{inputs, role_pair};
 use crate::host::serve::tests::{content, endpoint_on, warm_volume, warm_volume_holding};
+use crate::host::time_namespace::Source;
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
@@ -262,6 +263,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
             single,
         },
         clock,
+        time: &Source::INITIAL,
         recovery: &mut status,
         attachment: attachment(&volume),
         endpoint: endpoint_on(&wire, &receive, owner_end),
@@ -951,7 +953,11 @@ fn standby_alone<C: Connect<SimDisk>>(
         single,
     };
     let stood = standby(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         (&link, run(2)),
         (&fixed, &unbound),
         (&mut client, &local),

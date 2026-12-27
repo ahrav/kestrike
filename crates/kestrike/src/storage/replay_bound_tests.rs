@@ -1,7 +1,8 @@
 //! Peak replay memory includes the retained suffix reads and the replay's own allocations. These cases hold that
 //! peak within [`delta_replay::bytes`](crate::storage::recovery::delta_replay::bytes) of the suffix's blocks for
 //! each densest block content, a wrapped suffix, a read that fails while others are outstanding, and the second
-//! issue of every read behind a tail. Each measurement ends before the first slot window lands.
+//! issue of every read behind a tail and of every read of a suffix that holds a withheld entry. Each measurement
+//! ends before the first slot window lands.
 
 use super::*;
 use crate::storage::geometry::EXTENT_LIMIT;
@@ -21,7 +22,8 @@ enum Kind {
     Sevens,
     /// INSERTs of `EXTENT_LIMIT` extents, the most a record takes.
     Widest,
-    /// [`Kind::Widest`] whose second INSERT claims the first unit of the first.
+    /// [`Kind::Widest`] whose second INSERT claims the first unit of the first. The replay withholds both entries,
+    /// so the load issues each read of the suffix once more.
     Shared,
     /// REPLACEs of a checkpoint entry by an entry of `EXTENT_LIMIT` extents, the widest record body.
     Replaces,
@@ -190,7 +192,7 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
                 raw += range.byte_len() as usize;
                 reader.completed(range, image(range))
             };
-            assert!(job.is_none(), "a suffix read");
+            assert!(job.job().is_none(), "a suffix read");
         }
     }
     let job = reader.decode().work().expect("the replay job");
@@ -202,12 +204,12 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
             continue;
         }
         rereads += 1;
-        assert!(reader.completed(range, image(range)).is_none());
+        assert!(reader.completed(range, image(range)).job().is_none());
     }
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     while !slots.is_empty() {
         for range in slots.drain(..) {
-            if let Some(job) = reader.completed(range, image(range)) {
+            if let Some(job) = reader.completed(range, image(range)).job() {
                 reader.decode().landed(run(job));
             }
         }
@@ -254,7 +256,15 @@ fn a_dense_suffix_replays_within_its_charge_in_order_and_wrapped() {
         ] {
             let (read, held) = replayed(kind, shards, shape);
             let what = format!("{kind:?} {shape:?}, {shards} shards: {read:?}");
-            assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{what}");
+            let rereads = match kind {
+                Kind::Shared => read.reads,
+                _ => 0,
+            };
+            assert_eq!(
+                (read.load, read.rereads),
+                ((held, 0, true), rereads),
+                "{what}"
+            );
             assert!(read.raw < read.peak && within(&read, charge()), "{what}");
         }
     }

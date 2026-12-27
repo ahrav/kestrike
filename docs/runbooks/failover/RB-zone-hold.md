@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -198,7 +198,8 @@ entry, and a row that leaves `Recorded` shows no clear.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
   `check` on the new file ahead of its `install`, and the run goes on to `install` only where `check` exits 0
-  and its first line names the `version` raised by one and `zone_hold` alone. Where the Precondition asks for
+  and its first line names `{directory_file}` as the file last admitted, with the `version` raised by one and
+  `zone_hold` alone behind it. Where the Precondition asks for
   the controller's proof, hand over the two lines that part 5's `install` printed behind its rename; the line
   that part 4's `check` printed ahead of the rename is no proof.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
@@ -210,9 +211,10 @@ entry, and a row that leaves `Recorded` shows no clear.
   the unit running, since a restart admits the file on disk with no comparison, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
   That rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter.
-  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
-  version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
-  kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.
+  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line names the kept copy as
+  the file last admitted and reads from the kept version to the restore's, with `zone_hold false -> true` beside it
+  where the restore keeps the hold set over a kept copy that reads `false`, and it holds only under the
+  `InvocationID` read at the edit.
 - **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value

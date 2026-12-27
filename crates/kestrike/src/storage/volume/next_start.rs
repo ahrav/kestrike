@@ -25,10 +25,11 @@
 //!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
 //! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
 //!   `warm::destinations` returns for the start's index.
-//! - WARM-HELD: with a warm source, `admit_start` returns [`StartRefusal::Load`] of `Unloadable(Memory)` when
-//!   `next.budget` holds the attach's cold plan and not its warm plan: that start attaches over the cold plan and
-//!   refuses its load ahead of the first slot read. The charges behind the attach, the owner's start share and the
-//!   capture policy's side list, are outside this check.
+//! - WARM-HELD: `admit_start` charges `next.owner_bytes` and `next.side_list_bytes` to its copy of `next.budget` in
+//!   both plans. With a warm source, it returns [`StartRefusal::Load`] of `Unloadable(Memory)` when that budget
+//!   holds the attach's cold plan and is short of its warm plan: that start attaches over the cold plan and
+//!   refuses its load ahead of the first slot read. When the budget is short of both plans, it returns
+//!   [`StartRefusal::Attach`] of `Envelope`.
 //! - UNWIND-REFUSES: `admit_start` returns [`StartRefusal::Unwound`] when the driver's or the clock's code
 //!   unwinds inside a check.
 
@@ -65,8 +66,10 @@ pub struct NextStart<'c> {
     pub serving_clock: &'c dyn ServingClock,
     pub arena_budget: EngineBudget,
     pub budget: EngineBudget,
-    /// When `shaped` is true, restart admission returns `StartRefusal::Shape` if
-    /// [`AttachShape::admit_granted_held`] fails.
+    /// The bytes that the start's owner charges to `budget` (`Owner::charges`).
+    pub owner_bytes: usize,
+    /// The bytes that the start's capture policy charges to `budget` for its side list.
+    pub side_list_bytes: usize,
     pub shaped: bool,
     /// [`Disk::reservation_limits`] reports `reservation`.
     pub reservation: Option<ReservationLimits>,
@@ -395,11 +398,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let driven = contain(|| Driven::planned(disk, next.queue_depth, next.reservation))
             .map_err(|_| StartRefusal::Unwound)?;
         if next.shaped {
+            AttachShape::admit_kind(driven.facts).map_err(StartRefusal::Shape)?;
             let held = composed.shape_held(&pooled);
             let kind = driven.facts.map(|facts| facts.kind);
             AttachShape::admit_granted_held(&held, driven.geometry, kind, next.depth)
                 .map_err(StartRefusal::Shape)?;
         }
+        let mut budget = next.budget;
+        let shares = next.owner_bytes.saturating_add(next.side_list_bytes);
+        let shares = budget.charge(shares);
         let planned = contain(|| {
             Self::plan(
                 &composed,
@@ -409,8 +416,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 &lent,
                 next.depth,
                 next.tick,
-                (&next.budget, 0),
+                (&budget, 0),
             )
+            .and_then(|plan| shares.map(|()| plan).map_err(AttachError::Envelope))
         });
         match planned {
             Ok(Ok(plan)) if plan.unfit() => {

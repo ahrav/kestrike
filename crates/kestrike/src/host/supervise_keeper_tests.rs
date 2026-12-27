@@ -6,6 +6,7 @@ use super::{Core, Event, Output, State, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Status;
+use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
 
 /// The final status of incarnation `of`, held, with a payload no rebuilt status carries: counts above zero and
@@ -33,7 +34,7 @@ fn publish(of: u64) -> Option<Output> {
 /// incarnation, and then hands the status out for that incarnation and for no other.
 #[test]
 fn a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_none() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(keeper.status(inc(7)), None);
     assert_eq!(core.step(tick(7)), start(7, None));
@@ -57,7 +58,7 @@ fn a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_n
 /// and not the `ended` its status carries, so the restart behind the hand-over carries the fault.
 #[test]
 fn a_new_end_replaces_the_kept_status() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(7)), start(7, None));
     let label = Some(Ended::Held);
@@ -88,7 +89,7 @@ fn a_new_end_replaces_the_kept_status() {
 /// none, the status of an earlier end included. The restart behind it carries that end's label.
 #[test]
 fn an_end_with_no_status_leaves_none() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(7)), start(7, None));
     let held_end = Some(Ended::Held);
@@ -114,7 +115,7 @@ fn an_end_with_no_status_leaves_none() {
 /// behind the close leaves both as they were as well.
 #[test]
 fn an_end_out_of_place_during_a_hand_over_leaves_the_kept_status_and_the_hand_over() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
     let label = Some(Ended::Held);
@@ -154,7 +155,7 @@ fn an_end_out_of_place_during_a_hand_over_leaves_the_kept_status_and_the_hand_ov
 /// end hands over its own status.
 #[test]
 fn an_end_of_another_incarnation_while_a_child_runs_leaves_the_child_and_the_kept_status() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
     let label = Some(Ended::Held);
@@ -193,7 +194,7 @@ fn an_end_of_another_incarnation_while_a_child_runs_leaves_the_child_and_the_kep
 /// the keeper gives up the earlier child's status and hands none out for the ended child.
 #[test]
 fn the_running_child_s_end_with_another_incarnation_s_status_backs_off_and_hands_nothing_over() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
     let label = Some(Ended::Held);
@@ -224,7 +225,7 @@ fn the_running_child_s_end_with_another_incarnation_s_status_backs_off_and_hands
 /// keeper with that child's status in place of the earlier one.
 #[test]
 fn behind_a_forwarded_stop_request_only_the_stopping_child_s_end_replaces_the_kept_status() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
     let label = Some(Ended::Held);
