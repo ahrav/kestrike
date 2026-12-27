@@ -1003,7 +1003,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let pending = created(&record, receipt.as_ref()).filter(|id| !named(id));
         let replacement = pending.map(|id| self.volume(id)).transpose()?;
         let page_zero = match exit_read(&self.bounds, (&record, &active), receipt.as_ref(), lost) {
-            true => match present(self.reconciler.read::<CoveragePage>(Key::Page(shard, 0))) {
+            true => match present(self.read::<CoveragePage>(Key::Page(shard, 0))) {
                 Ok(page) => page.map(|page| Ok(PageZero::read(page.fence, &record))),
                 Err(Source::Store(
                     error @ (StoreError::Unavailable | StoreError::Unknown | StoreError::Codec(_)),

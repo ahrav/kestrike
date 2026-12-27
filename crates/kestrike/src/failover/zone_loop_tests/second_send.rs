@@ -217,6 +217,16 @@ fn a_tick_makes_sixteen_second_sends_where_the_store_loses_every_read() {
     assert_eq!(observation.unobserved(), Some(UNAVAILABLE));
     assert_eq!(sends(&script), [Key::Standbys(ZONE); 2]);
     assert_eq!(zone.resent(), 1);
+    script.borrow_mut().every = Some((behind_the_census, Fault::Transport));
+    let behind = observed(&mut zone, &mut fixture, START + 30 * S);
+    assert!(unread(&behind));
+    let sent = sends(&script);
+    assert_eq!(sent.len(), 1 + SHARDS as usize + 16, "{sent:?}");
+    assert_eq!(
+        zone.resent(),
+        16,
+        "the tick before it left fifteen second sends unspent"
+    );
 }
 
 #[test]
