@@ -5,19 +5,19 @@
       "ks-bound-record-passes-its-checks"
     ],
     "defect": "",
-    "detail": "no violation under the row's rule: no violation suspect of upload carries the rule \"a bound slot's record fails its header or chunk checks\" (obligation 1); valid: upload 2539031 pass of 64 required, 74 replays; 157442 control runs, 152651 caught",
+    "detail": "no violation under the row's rule: no violation suspect of upload carries the rule \"a bound slot's record fails its header or chunk checks\" (obligation 1); valid: upload 2378600 pass of 64 required, 75 replays; 147751 control runs, 143285 caught",
     "evidence": {
       "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
-      "history.jsonl": "c26b2987217b199ff373d2fdf441ae7902918fcf709c281ba4268809d0bb468d",
-      "run.json": "ce0665c722bb03e2e08ad0daffbde406276ee9db92a6f9ec487c91c439359f66",
+      "history.jsonl": "10fc864690d6705df00ed83e1c68fea291f02c3cb1e39af94b149afd5e871adf",
+      "run.json": "5ed1c02cfbfd2e53fb10073ecf4a6b52ebb66bef61392813e9b88edeae6a3322",
       "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "sweep-status.json": "c37b38ffbccdda9ad2bd10bde2d7d7f9f3dfcc505e7ffd094c40583d0749d860"
+      "sweep-status.json": "f2f1a2528f969cc925862fa81c6bfad6a3bb084e8752a790d372aba5ea76d5e4"
     },
     "harness": {
-      "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+      "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
     },
     "judge": {
-      "chaos-judge-invariant": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+      "chaos-judge-invariant": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
     },
     "mode": "live",
     "outcome": "held",
@@ -27,12 +27,12 @@
       "ks-upload-no-fault": "de4fe634d9f46228050cbfa427055297a40fde1905078945f5ceaa0b048b081c"
     },
     "scenario": "ks-upload-no-fault",
-    "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b"
+    "system_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c"
   },
   "run": {
     "interpreter": "chaos-judge-invariant 0.1.0",
-    "judged": "2026-12-27T11:22:10Z",
+    "judged": "2026-12-27T12:38:37Z",
     "run_id": "upload-live-1227",
-    "started": "2026-12-27T11:20:05Z"
+    "started": "2026-12-27T12:36:32Z"
   }
 }

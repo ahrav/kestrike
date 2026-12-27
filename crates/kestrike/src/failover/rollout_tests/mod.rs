@@ -54,6 +54,7 @@ mod rules;
 mod send;
 mod stood;
 mod succession;
+mod sweep;
 mod unhealthy;
 mod unknown_build;
 mod wait;
@@ -95,6 +96,8 @@ pub(crate) enum Plant {
     ListingUnread,
     DisplacedUnread,
     OwnBuildUnread,
+    /// The gate skips this family's row when comparing its own build.
+    OwnRowOut(Family),
     SavedUnread,
     EndsUncompared,
     NamesByCheck,
@@ -229,6 +232,8 @@ pub(crate) struct World {
     /// Shards whose standby's entry reads this value for `named`, where the standby's wait publishes `Some(true)`.
     pub(crate) unnamed: Vec<(Shard, Option<bool>)>,
     pub(crate) detached: Vec<Shard>,
+    /// Shards whose standby's entry reads the phase `Parked`, where the standby's wait publishes `Standby`.
+    pub(crate) parked: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
     pub(crate) capped: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
@@ -310,13 +315,14 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
     }
 }
 
-/// The entry a waiting standby publishes for `record`: the standby role on the record's active volume, named by
-/// the record.
+/// The entry a waiting standby publishes for `record`: phase `Standby` and the standby role on the record's active
+/// volume, named by the record.
 pub(crate) fn standby_entry(record: &ShardRecord) -> VolumeEntry {
     VolumeEntry {
         volume: record.active,
         shard: record.shard,
         named: Some(true),
+        phase: Some(Phase::Standby),
         ..bare("vol-0a", RecordedRole::Standby)
     }
 }
@@ -334,7 +340,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
-                    schema: crate::failover::report::SCHEMA,
+                    schema: crate::failover::report::READS.0,
                 };
                 (host(number), hosted)
             })
@@ -356,6 +362,7 @@ impl World {
             misplaced: Vec::new(),
             unnamed: Vec::new(),
             detached: Vec::new(),
+            parked: Vec::new(),
             unread: Vec::new(),
             capped: Vec::new(),
             departed: Vec::new(),
@@ -405,6 +412,9 @@ impl World {
                 }
                 if let Some((_, named)) = self.unnamed.iter().find(|(of, _)| *of == record.shard) {
                     entry.named = *named;
+                }
+                if self.parked.contains(&record.shard) {
+                    entry.phase = Some(Phase::Parked);
                 }
                 if self.detached.contains(&record.shard) {
                     entry.readiness = Some(crate::storage::Readiness::Detached);
@@ -645,10 +655,12 @@ pub(crate) fn damaged() -> Option<Retention> {
         first_damage: Some(crate::failover::report::Damage::Chunk),
         installed: Some(1),
         omitted: Some(0),
-        expired: None,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,

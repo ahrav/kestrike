@@ -34,7 +34,7 @@ use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::fencer::{Admitted, Connect};
 use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
-use crate::host::recover_reach_tests::{compared, mapped_at};
+use crate::host::recover_reach_tests::{admission_on, compared, mapped_at, past_the_wait};
 use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
@@ -95,7 +95,9 @@ impl ServingClock for FencerClock {
     }
 }
 
-pub(super) struct OwnerLocal(pub(super) Stored);
+pub(super) type Hold = Rc<Slot<bool>>;
+
+pub(super) struct OwnerLocal(pub(super) Stored, pub(super) Hold);
 
 impl LocalSource for OwnerLocal {
     fn local(&self) -> Result<LocalRecord, Local> {
@@ -120,13 +122,12 @@ impl LocalRecords for OwnerLocal {
 
 impl HoldSource for OwnerLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
-        Ok(false)
+        Ok(self.1.get())
     }
 
     fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        unreachable!(
-            "no hold stands in an owner's local record, and a restart releases a standing hold alone"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
@@ -303,7 +304,9 @@ where
     K: ControlPlane,
 {
     let (disk, control) = device(cell, pair);
-    let gone = super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
+    let lost = cell.reach != Reach::Shared && cell.device != super::volumes::Device::Up;
+    let gone =
+        lost || super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
     let connect = move || match gone {
         true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
         false => Ok((disk, pair)),
@@ -317,11 +320,11 @@ where
         ..mapped_at(cell.reach)
     };
     let _supplied = crate::storage::device::assume_supplies(mapped.kind);
+    let entry = mapped.clone();
+    let record = cell.local.0.clone().expect("the owner's local record");
     let single = Single {
         mapped,
-        admit: Box::new(|_| {
-            unreachable!("an owner of single reach restarts, and only a fresh sequence admits")
-        }),
+        admit: Box::new(move |_| Ok(admission_on(record.clone(), entry.clone()))),
     };
     let connect = Admitted(move |_| connect().map(|(disk, pair)| (disk, pair, compared())));
     let device = (connect, Some(single), control);
@@ -354,6 +357,12 @@ where
         strategy: cell.world.strategy,
         now: Rc::clone(&now),
     };
+    let clock: Box<dyn ServingClock> = Box::new(clock);
+    let unlabeled = cell.reach != Reach::Shared && cell.record_read().label.is_none();
+    let clock = match unlabeled {
+        true => past_the_wait(clock, control.clone()),
+        false => clock,
+    };
     let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
@@ -362,6 +371,7 @@ where
         link: &wire.link,
         run,
         ended,
+        unsettled: wire.unsettled(),
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
@@ -434,7 +444,7 @@ where
             (&inputs, &fleet_instance, execution, vet),
             sources,
             device,
-            Box::new(clock),
+            clock,
             (&mut recovery, now_us),
             waiting,
         )
@@ -588,7 +598,10 @@ pub(super) enum Stood<'w> {
 /// before its first period, and the period skips the assertion for that exit.
 pub(super) fn stand_by<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    ((round, run, settling), store): (
+        (u64, Run, &mut host::Settling),
+        &crate::storage::store::sim::Shared,
+    ),
     grounds: &'w Grounds,
     (client, plane, local): (&mut Client<S, L>, &mut TakeoverPlane, &Stored),
     (witness, early, acked): (
@@ -696,8 +709,8 @@ where
         keeping(cell, || {
             host::incarnation::standby(
                 (&gate, &standby, &Source::INITIAL),
-                (&link, run),
-                (&inputs, &fleet_instance),
+                (&link, run, settling),
+                (&inputs, &fleet_instance, &mut |_, _, _, _| Ok(())),
                 (client, plane, local),
                 device,
                 Box::new(clock),
@@ -858,7 +871,13 @@ impl Fleet<'_> {
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
         let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
             true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
-            false => crate::storage::portable::scripted::ScriptedClock::trusted(),
+            false => {
+                use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+                let (clock, readings) = ScriptedClock::with_script();
+                let earliest = TEST_EARLIEST + self.clock_ahead_ns;
+                readings.trusted(earliest, earliest + 2_000_000);
+                clock
+            }
         };
         let attachment = host::Attachment {
             storage: &grounds.storage,
@@ -1054,9 +1073,7 @@ impl Fleet<'_> {
                 cell.marked_tenure(tenure, &record),
             );
             let here = live[at].as_ref().filter(|serving| serving.tenure == tenure);
-            let rising = here.is_some_and(|serving| {
-                serving.rising.is_some() || serving.owner.readiness().initializing()
-            });
+            let rising = here.is_some_and(rises_on);
             let risen = here
                 .is_some_and(|serving| matches!(serving.risen, Some(host::serve::Rising::Live)));
             let fenced = ended && (marked || late || !rising);
@@ -1074,7 +1091,7 @@ impl Fleet<'_> {
                 continue;
             };
             if !opened {
-                if serving.rising.is_some() || serving.owner.readiness().initializing() {
+                if rises_on(serving) {
                     if late {
                         return Err(self.stalled(Some(at), "the bootstrap"));
                     }
@@ -1136,7 +1153,8 @@ impl Fleet<'_> {
         // fresh activation's tenure, or, where a crash dropped that tenure before it served, the restart's or the
         // takeover's that followed. The replacement's record names no checkpoint until a tenure of it publishes
         // one, so that first tenure carries no warm source and attached cold.
-        if std::mem::take(&mut self.cells[at].cold_start_due) {
+        let cold = std::mem::take(&mut self.cells[at].cold_start_due);
+        if cold {
             self.volumes.cold.push(self.cells[at].placement.shard.get());
         }
         // The member of a returning host's restart and the attempts its restart read, for the return's accounting.
@@ -1203,6 +1221,9 @@ impl Fleet<'_> {
                 None
             }
         };
+        if cold && self.cells[at].reach != Reach::Shared {
+            self.refill(live, at)?;
+        }
         // A tenure that serves over a volume that is up closes the cell's stall window, whichever of a restart, a
         // takeover or a first activation brought it up: the host loop runs a queued takeover ahead of the restart a
         // cleared stall queued, and that restart then finds its owner serving and runs nothing.
@@ -1214,6 +1235,11 @@ impl Fleet<'_> {
         }
         Ok(())
     }
+}
+
+fn rises_on(serving: &super::Serving<'_>) -> bool {
+    let short = matches!(serving.risen, Some(host::serve::Rising::Short(_)));
+    serving.rising.is_some() || (serving.owner.readiness().initializing() && !short)
 }
 
 /// One extended Report issued as `pair` through a fencer over the host's device double on `cell`, on the arena and
@@ -1570,7 +1596,7 @@ impl Wait {
         use crate::host::Rerun;
         let read = matches!(
             exit,
-            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::Records)
+            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled | Rerun::Records)
         );
         read || match self {
             Self::Idle => matches!(exit, Exit::Fault(_)),
@@ -1658,6 +1684,14 @@ impl Drop for AheadRun {
     fn drop(&mut self) {
         AHEAD.with(|run| *run.borrow_mut() = None);
     }
+}
+
+pub(super) fn refuse_armed(entry: &str) {
+    let armed = AHEAD.with(|run| run.borrow().is_some());
+    assert!(
+        !armed,
+        "a wait-ahead run is armed, and {entry} stands for a run under no case"
+    );
 }
 
 fn unattached(cell: &Cell, host: Host) -> bool {
@@ -1817,14 +1851,16 @@ impl Fleet<'_> {
             };
             let mut plane = self.takeover_plane(at, member);
             let exit = WAITS.with(|grounds| {
+                let (round, run, mut settling) = self.period(member, at);
                 let stood = stand_by(
                     (cell, of, pair),
-                    ((self.round, self.run_or_start(member, at)), &self.store),
+                    ((round, run, &mut settling), &self.store),
                     grounds,
                     (&mut client, &mut plane, &local),
                     (None, early, None),
                     refused,
                 );
+                self.keep_settling(member, at, run, settling);
                 let Stood::Ended(exit, _) = stood else {
                     panic!("a view period with no witness acquired a tenure");
                 };
@@ -1853,12 +1889,12 @@ impl Fleet<'_> {
                 // child's end under that label where the host next runs the process, the wait's next
                 // period or its rerun, which takes a start of its own from the core.
                 self.note_waited(member, at, &exit);
-                let rerun = matches!(
-                    exit,
-                    Exit::Rerun(crate::host::Rerun::RoleChanged | crate::host::Rerun::Records)
-                );
+                use crate::host::Rerun;
+                let changed =
+                    matches!(exit, Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled));
+                let rerun = changed || exit == Exit::Rerun(Rerun::Records);
                 if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
-                    if exit == Exit::Rerun(crate::host::Rerun::RoleChanged) {
+                    if changed {
                         self.log.role_changes.push((round, shard, of.host.get()));
                     }
                     self.queue_rerun(at, member, &exit, false);
@@ -2014,14 +2050,16 @@ impl Fleet<'_> {
             let persist = |key| Ok(persisted.insert(self.local_record(at, member, key)).clone());
             let mut plane = self.takeover_plane(at, member);
             let exit = WAITS.with(|grounds| {
+                let (round, run, mut settling) = self.period(member, at);
                 let stood = stand_by(
                     (&self.cells[at], of, pair),
-                    ((self.round, self.run_or_start(member, at)), &self.store),
+                    ((round, run, &mut settling), &self.store),
                     grounds,
                     (&mut client, &mut plane, &local),
                     (None, early, None),
                     persist,
                 );
+                self.keep_settling(member, at, run, settling);
                 let Stood::Ended(exit, _) = stood else {
                     panic!("an unnamed host's view period with no witness acquired a tenure");
                 };

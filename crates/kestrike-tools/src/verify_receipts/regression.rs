@@ -19,23 +19,10 @@ use crate::json::{Text, Value};
 use crate::python;
 use crate::text::{text, words};
 
-/// The shape of a test id: names joined by `::`, each an ASCII letter or `_` and then word
-/// characters. The pattern leaves a name's length open, so its program stays small, and
-/// [`is_test_id`] holds each name to [`NAME_LIMIT`].
 static TEST_ID: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A[A-Za-z_]{WORD}*(?:::[A-Za-z_]{WORD}*)*\z")));
 
-/// The most characters a name of a test id holds.
-const NAME_LIMIT: usize = 200;
-
-/// Whether `id` is a test id: the shape of [`TEST_ID`] with at most [`NAME_LIMIT`] characters
-/// in each name. No name of that shape holds a `:`, so each `::` of `id` separates two names.
-pub(super) fn is_test_id(id: &str) -> bool {
-    TEST_ID.is_match(id)
-        && id
-            .split("::")
-            .all(|name| name.chars().count() <= NAME_LIMIT)
-}
+const NAME_CHARS: usize = 200;
 
 const UNWEIGHED: &str = "stands under conditions that cannot be weighed: ";
 
@@ -70,8 +57,10 @@ impl Regressions {
     /// the walk follows, and a `ValueError` fault for a target file outside the checkout.
     pub fn regression_gap(&mut self, target: &Target, test: &Value) -> Result<Option<Text>, Fault> {
         let shown = python::repr_3_9(test);
+        let short = |name: &str| name.chars().count() <= NAME_CHARS;
+        let named = |id: &&str| TEST_ID.is_match(id) && id.split("::").all(short);
         let id = match test {
-            Value::String(id) => id.to_str().filter(|id| is_test_id(id)),
+            Value::String(id) => id.to_str().filter(named),
             _ => None,
         };
         let Some(id) = id else {

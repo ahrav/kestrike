@@ -1,6 +1,6 @@
 {
   "archive": "archive",
-  "archive_build_after": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b",
+  "archive_build_after": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c",
   "batch_s": 30,
   "campaign": "closed-owner-open-fill-1227",
   "campaign_binary": {
@@ -83,6 +83,7 @@
     "LANG",
     "LOGNAME",
     "PATH",
+    "TMPDIR",
     "USER",
     "XDG_RUNTIME_DIR"
   ],
@@ -90,7 +91,7 @@
   "findings_exit": 0,
   "for_s": 120,
   "harness": {
-    "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+    "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
   },
   "interpreter": "chaos-run-scenario 0.1.0",
   "listing": {
@@ -117,28 +118,28 @@
     "left_a_process": 0
   },
   "root": "roots/closed-owner-open-fill-1227",
-  "root_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b",
+  "root_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c",
   "run_id": "closed-owner-open-fill-1227",
   "runs": {
     "k5-closed-admits-nothing": {
       "first": 0,
-      "next": 2095796
+      "next": 1941359
     },
     "k5-open-fill-judged-closed": {
       "first": 0,
-      "next": 2070117
+      "next": 1911241
     }
   },
   "scenario": "ks-closed-owner-admits-no-fill",
   "scenario_row": "6373fea1c573fc873f97cca7f358b85cd2146320a52103259a28d3ef29b8751c",
   "schema": 1,
-  "seconds": 124.966,
+  "seconds": 125.135,
   "signal": null,
-  "started": "2026-12-27T12:17:41Z",
+  "started": "2026-12-27T13:22:23Z",
   "status_exit": 0,
   "status_refusal": null,
-  "sweep_elapsed_s": 120.851,
+  "sweep_elapsed_s": 120.853,
   "sweep_exit": 0,
-  "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b",
+  "system_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c",
   "workers": 28
 }

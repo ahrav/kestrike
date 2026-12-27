@@ -1600,7 +1600,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Conflict`] when the shard record fails STANDBY-TENURE, when the
     /// volume record fails the `serving` check, which requires a provisioned, unmodified fresh or active volume whose
     /// record names no other shard, with the owner's pair recorded and coverage page 0 fenced in the shard record's
-    /// generation, when `host`'s live entry
+    /// generation at an attempt at or below the record's `E`, when `host`'s live entry
     /// differs in era or instance or binds none, when a retry's record fails `bindings_hold` or its live entry does
     /// not read [`Attach::Live`], or when a
     /// new attach does not read [`Attach::Open`], at the first check `Closed::of` names: `host` holds an ended entry
@@ -2164,7 +2164,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// `leftover` propagates store errors other than `StoreError::Absent`. It returns [`ReconcileError::Conflict`]
     /// if `held.state < VolumeState::Active`, `held.shard` is `None`, or the shared shard lists `volume` as active or
-    /// spare. It returns [`ReconcileError::SingleReach`] for `Instance` or `Attached` reach.
+    /// spare.
     pub fn leftover(
         &mut self,
         _gate: &StandbyGate,
@@ -2184,6 +2184,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(StoreError::Absent) => return Ok(Leftovers::Witnessed(Vec::new())),
             read => *read?.value(),
         };
+        if record.reach != Reach::Shared {
+            return Ok(Leftovers::Witnessed(Vec::new()));
+        }
         shared(&record)?;
         let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
         if record.active == volume || spare {
@@ -3853,13 +3856,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         _gate: &StandbyGate,
         shard: Shard,
+        volume: VolumeId,
     ) -> Result<Flipped, ReconcileError> {
         let (record, receipt) = self.marked(shard)?;
         let current = receipt.value();
         if current.held {
             return Err(ReconcileError::Held);
         }
-        let volume = current.phase.volume().ok_or(ReconcileError::Stale)?;
+        if current.phase != Phase::Created(volume) {
+            return Err(ReconcileError::Stale);
+        }
         let read = self.created_volume(record.value().reach, current, volume)?;
         let held = read.value();
         let attach = (held.events.first())
@@ -4689,7 +4695,7 @@ fn drives(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError>
     }
 }
 
-fn marks(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
+pub(crate) fn marks(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
     single(tenure)?;
     let judged = receipt.judged == Some(JudgedTenure::of(tenure));
     (judged && next_generation(tenure, receipt.request))
@@ -4918,13 +4924,15 @@ pub(crate) fn shed_of(
 }
 
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.
+/// The copy is sound when [`bindings_hold`] passes for it and [`of_another`] reads no given instance as another
+/// host's.
 ///
 /// `bind_listed` returns [`ReconcileError::RowUnlisted`] when:
-/// - [`bindings_hold`] passes for the copy, `held` has an unbound live attach, and `listing`
+/// - the copy is sound, `held` has an unbound live attach, and `listing`
 ///   contains either an invalid ID or a valid ID that neither the copy binds nor [`looked_up`] accepts;
-/// - `bindings_hold` fails for the copy and `listing` holds a row that no attach or ended entry of `held` binds.
+/// - the copy is not sound and `listing` holds a row that no attach or ended entry of `held` binds.
 ///
-/// `bind_listed` returns [`ReconcileError::Conflict`] when `bindings_hold` fails under any other `listing`.
+/// `bind_listed` returns [`ReconcileError::Conflict`] when the copy is not sound under any other `listing`.
 /// Two wrong rows pass when every ID in `listing` is one that those rows or the copy's other bindings name.
 pub(crate) fn bind_listed(
     held: &VolumeRecord,
@@ -4965,7 +4973,7 @@ pub(crate) fn bind_listed(
 /// [`ReconcileError::RowUnlisted`]:
 /// - `listing` holds an invalid ID, or a valid ID that no attach or ended entry of `held` binds and that
 ///   [`looked_up`] rejects;
-/// - [`row_of`] gives `host` the instance it gives the host of another unbound live attach.
+/// - [`row_of`] gives `host` an instance that [`of_another`] reads as another host's.
 pub(crate) fn end_refused(
     held: &VolumeRecord,
     rows: &[Peer],
@@ -5356,7 +5364,10 @@ fn page_fence<S: Store, L: WatermarkLog>(
 }
 
 fn fences(fence: u64, tenure: &ShardRecord) -> bool {
-    fence >> 32 == tenure.generation.get() && Session::is_activated(fence)
+    let attempt = (fence as u32) / 2;
+    fence >> 32 == tenure.generation.get()
+        && Session::is_activated(fence)
+        && attempt <= tenure.attempts
 }
 
 /// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and

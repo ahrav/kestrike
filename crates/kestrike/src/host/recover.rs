@@ -55,6 +55,7 @@ use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
 use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
+use super::incarnation::UNVETTED;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
 use super::time_namespace;
@@ -865,6 +866,28 @@ where
     }
 }
 
+pub type Vet<'v, S, L> =
+    &'v mut dyn FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>;
+
+pub type Selected<'s, S, L> = (
+    &'s Inputs,
+    &'s dyn Fn(Host) -> Option<InstanceId>,
+    Vet<'s, S, L>,
+);
+
+fn vetted<S: Store, L: WatermarkLog>(
+    vet: Vet<'_, S, L>,
+    client: &mut Client<S, L>,
+    role: Role,
+    (volume, shard): (&VolumeRecord, &ShardRecord),
+) -> Result<(), Exit> {
+    match contain(|| vet(client, role, volume, shard)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(reason)) => Err(Exit::Fault(format!("{UNVETTED}: {reason}"))),
+        Err(_) => Err(Exit::Rerun(Rerun::Unwound)),
+    }
+}
+
 /// What a waiting host is told: the stop flag, the view period, the nominations its host agent sends and the time
 /// they expire on, and the status cell it publishes to. The three closures are the caller's values, and
 /// [`stand_by`] drops them in its frame outside every unwind boundary, as it returns or as an unwind of the
@@ -905,6 +928,7 @@ pub struct Signals<'w, W, N, T> {
     /// STATUS-FOLLOWS-SEQUENCE defines when the attempt ends.
     /// A view period without a takeover preserves the existing recovery attempts.
     pub recovery: &'w mut RecoveryStatus,
+    pub settling: &'w mut Settling,
 }
 
 /// The standby arm and the unnamed arm of the recovery: holds a host the records name standby, or name in no role,
@@ -958,8 +982,9 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// STANDBY-PUBLISHES: each view period whose role read returns a waiting role (`Standby`, `Unnamed` or `Retired`)
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
-/// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
-/// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
+/// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with
+/// no serving state, whose tenure is the one that the volume's last takeover attempt aimed to displace and absent
+/// before the first attempt, and whose role is `Standby` while the volume read lists this host's enrolled pair for a live
 /// attach that binds this host's instance or none, on an active volume the shard record names active, whose volume
 /// record names that shard or leaves its shard unset, and `Unrecorded` otherwise, with `named` and `volume_state` from the same records, the recovery part of the volume's last attempt
 /// while its kind is `Takeover`, and every other field absent or unavailable. The
@@ -1007,7 +1032,7 @@ pub struct Signals<'w, W, N, T> {
 )]
 pub fn stand_by<'a, P, D, C, S, L, R, K, W, N, T>(
     (host, standby, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
-    (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
+    (inputs, instance, vet): Selected<'_, S, L>,
     (client, plane): (&mut Client<S, L>, &mut K),
     local: &R,
     (mut persist, attached): (
@@ -1049,6 +1074,7 @@ where
         run,
         window_us,
         recovery,
+        settling,
     } = signals;
     let holder = *inputs.holder();
     let now = RefCell::new(now);
@@ -1059,6 +1085,7 @@ where
     let publisher = Publisher {
         cell: status,
         last: Cell::new(None),
+        announced: Cell::new(false),
     };
     let unenrolled = |volume: &VolumeRecord, shard: &ShardRecord| {
         volume.live(holder.host).is_some()
@@ -1086,6 +1113,9 @@ where
     };
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
+        if let Ok((_, _, shard)) = &read {
+            settling.read(shard);
+        }
         let arrived = match &read {
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_some() => {
                 witness()
@@ -1133,6 +1163,11 @@ where
             // the next view period's role read determines whether `stand_by` retries `enroll_standby`, writes
             // the shard record back, keeps waiting, or exits.
             if seen {
+                if let Ok((role, volume, shard)) = &read
+                    && let Err(exit) = vetted(&mut *vet, client, *role, (volume, shard))
+                {
+                    return Some(Err(exit));
+                }
                 let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
@@ -1152,11 +1187,11 @@ where
                 publisher.again(now());
                 None
             }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(settling.changed()))),
             Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
-            Ok((Role::Standby { .. }, volume, shard)) => {
+            Ok((role @ Role::Standby { .. }, volume, shard)) => {
                 let target = Target::of(&shard);
                 let kept = recovery.takeover(now()).filter(|(part, at)| {
                     part.outcome == Some(RecoveryOutcome::Refused) && *at == target
@@ -1194,12 +1229,25 @@ where
                         Some((mark, inputs::at_mark(inputs, peers, &mark, attachments)?))
                     };
                     let (witness, takeover) = nominated.or_else(at_mark)?;
-                    recovery.start_takeover(witness.target, accepted_us);
-                    Some(takeover)
+                    if !publisher.accepted() {
+                        pending.set(fresh);
+                        return None;
+                    }
+                    Some((witness.target, accepted_us, takeover))
                 });
+                if let Some((target, accepted_us, _)) = &started {
+                    if let Err(exit) = vetted(&mut *vet, client, role, (&volume, &shard)) {
+                        return Some(Err(exit));
+                    }
+                    recovery.start_takeover(*target, *accepted_us);
+                }
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
-                let ran = started.map(|takeover| {
-                    let ran = contain(|| takeover.run(client, local, &mut fencer));
+                let ran = started.map(|(_, _, takeover)| {
+                    let ran = contain(|| {
+                        takeover.run_vetted(client, local, &mut fencer, |client, volume, shard| {
+                            vet(client, role, volume, shard)
+                        })
+                    });
                     (takeover, ran)
                 });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
@@ -1219,11 +1267,12 @@ where
                         }
                         Next::Restart(_) => {
                             let class = RecoveryRefusal::from(&refused);
+                            let rerun = match refused.recovery {
+                                Some(_) => Rerun::Takeover,
+                                None => settling.changed(),
+                            };
                             let cause = Cause::Takeover(refused.check.clone());
-                            Some(Ok(Err((
-                                Exit::Rerun(Rerun::Takeover),
-                                Some((class, cause)),
-                            ))))
+                            Some(Ok(Err((Exit::Rerun(rerun), Some((class, cause))))))
                         }
                     },
                     Some((_, Err(_))) => Some(Err(Exit::Rerun(Rerun::Unwound))),
@@ -1686,6 +1735,35 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
     Err(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settling {
+    unsettled: bool,
+    last: Option<ShardRecord>,
+}
+
+impl Settling {
+    pub const fn new(unsettled: bool) -> Self {
+        Self {
+            unsettled,
+            last: None,
+        }
+    }
+
+    pub(super) fn read(&mut self, record: &ShardRecord) {
+        let written = (self.last.as_ref())
+            .is_some_and(|last| Target::of(last) == Target::of(record) && last != record);
+        self.unsettled &= !written;
+        self.last = Some(*record);
+    }
+
+    pub(super) fn changed(&self) -> Rerun {
+        match self.unsettled {
+            true => Rerun::RoleUnsettled,
+            false => Rerun::RoleChanged,
+        }
+    }
+}
+
 /// The waiting host's publications to its status cell: the status of the last role read that succeeded, the time of
 /// that read, and the time of that status's last accepted publication, `None` until the cell accepted it once. A
 /// refusal keeps the time of the last accepted publication, which is then [`STATUS_US`] old or more, so the next call
@@ -1693,9 +1771,14 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
 pub(super) struct Publisher<'w> {
     pub(super) cell: &'w StatusCell,
     pub(super) last: Cell<Option<(Status, u64, Option<u64>)>>,
+    pub(super) announced: Cell<bool>,
 }
 
 impl Publisher<'_> {
+    pub(super) fn accepted(&self) -> bool {
+        self.announced.get()
+    }
+
     /// Publishes the status of a role read made at `now`.
     pub(super) fn publish(&self, status: Status, now: u64) {
         #[cfg(test)]
@@ -1712,6 +1795,8 @@ impl Publisher<'_> {
             ..status
         };
         let published = self.cell.publish(status).then_some(now);
+        self.announced
+            .set(self.announced.get() || published.is_some());
         self.last.set(Some((status, now, published)));
     }
 
@@ -1728,7 +1813,9 @@ impl Publisher<'_> {
         };
         let due = published.is_none_or(|at| now.saturating_sub(at) >= STATUS_US);
         if due && now.saturating_sub(read_at) < STALE_US {
-            let published = self.cell.publish(status).then_some(now).or(published);
+            let taken = self.cell.publish(status);
+            self.announced.set(self.announced.get() || taken);
+            let published = taken.then_some(now).or(published);
             self.last.set(Some((status, read_at, published)));
         }
     }

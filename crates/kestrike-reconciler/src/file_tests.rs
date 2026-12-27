@@ -345,6 +345,40 @@ fn an_input_of_root_or_the_process_user_is_trusted_and_one_of_a_third_user_is_no
     assert!(!trusted(1001, 1000));
 }
 
+thread_local! {
+    pub(super) static AS_USER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn a_read_refuses_an_input_that_a_third_user_owns() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("third-user");
+    let path = scratch.write("input", "abcd");
+    let owner = fs::metadata(&path).unwrap().uid();
+    if owner == 0 {
+        let reason = "root owns the case's file, and every user trusts a file of root's";
+        return crate::state::tests::not_run(reason);
+    }
+    let accesses = [Access::Readable, Access::Private];
+    for access in accesses {
+        assert_eq!(
+            read(&path, 4, access).unwrap(),
+            b"abcd",
+            "premise: the file's owner reads it under {access:?}"
+        );
+    }
+    let third = owner.checked_add(1).unwrap_or(1);
+    AS_USER.set(Some(third));
+    let refused = accesses.map(|access| read(&path, 4, access));
+    AS_USER.set(None);
+    for (access, refused) in accesses.into_iter().zip(refused) {
+        assert!(
+            matches!(refused, Err(FileError::Owner)),
+            "{access:?}, read as user {third} of a file that user {owner} owns: {refused:?}"
+        );
+    }
+}
+
 #[test]
 fn a_key_is_64_lowercase_hexadecimal_digits() {
     let digits = "0f".repeat(32);

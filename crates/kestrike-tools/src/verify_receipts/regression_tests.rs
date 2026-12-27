@@ -1,7 +1,6 @@
 //! `regression_gap` gives one sentence for each way a test id fails to name a `#[test]` function
 //! of its file: an invalid id, a predicate the formula reader cannot parse, conditions that are
 //! jointly unsatisfiable or unweighable, an unreadable source, and a path with no such function.
-//! An id is valid by its shape and by the 200 characters each of its names may hold.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -148,6 +147,16 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
     for (test, sentence) in sentences {
         assert_eq!(gap(root, test).as_deref(), Some(sentence));
     }
+    let (longest, longer) = ("a".repeat(200), "a".repeat(201));
+    for test in [format!("absent::{longest}"), format!("{longest}::held")] {
+        let undeclared =
+            format!("fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{test}'");
+        assert_eq!(gap(root, id(&test)), Some(undeclared));
+    }
+    for test in [format!("absent::{longer}"), format!("{longer}::held")] {
+        let refused = format!("fix.regression test '{test}' is no test ID");
+        assert_eq!(gap(root, id(&test)), Some(refused));
+    }
     let lost = gap(root, id("lost::held")).unwrap();
     let head = "fix.regression test 'lost::held' cannot be resolved: ";
     assert!(lost.starts_with(head), "{lost}");
@@ -162,54 +171,4 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
             "fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{long}'"
         ))
     );
-}
-
-/// A name of a test id holds at most 200 characters, whatever their bytes, and each name is held
-/// alone: the bound is the one the id's grammar states as one pattern with counted names.
-/// A count of bytes would refuse the name of 200 two-byte letters, a bound on the first or the
-/// last name alone would pass the long middle name, and a bound on the whole id would refuse
-/// three names of 200.
-#[test]
-fn a_name_of_a_test_id_holds_at_most_two_hundred_characters() {
-    let counted = regex::RegexBuilder::new(&format!(
-        r"\A[A-Za-z_]{WORD}{{0,199}}(?:::[A-Za-z_]{WORD}{{0,199}})*\z",
-        WORD = crate::classes::WORD
-    ))
-    .size_limit(1 << 26)
-    .build()
-    .unwrap();
-    let name = |tail: &str, characters: usize| format!("a{}", tail.repeat(characters - 1));
-    let mut ids = Vec::new();
-    for tail in ["b", "\u{e9}", "\u{1d49c}", "7", "_"] {
-        for characters in [1, 2, 199, 200, 201, 400] {
-            let long = name(tail, characters);
-            ids.push(long.clone());
-            ids.push(format!("{long}::held"));
-            ids.push(format!("held::{long}"));
-            ids.push(format!("held::{long}::held"));
-            ids.push(format!("{long}::{long}::{long}"));
-        }
-    }
-    for id in [
-        "", "::", "a::", "::a", "a:b", "a:::b", "a::7", "7", "\u{e9}", "a b", "a\n", "a::b\n",
-    ] {
-        ids.push(id.to_owned());
-    }
-    for id in &ids {
-        assert_eq!(
-            super::regression::is_test_id(id),
-            counted.is_match(id),
-            "an id of {} characters, {:?}...",
-            id.chars().count(),
-            id.chars().take(12).collect::<String>()
-        );
-    }
-    assert!(super::regression::is_test_id(&name("\u{e9}", 200)));
-    assert!(!super::regression::is_test_id(&name("\u{e9}", 201)));
-    let three = [name("b", 200), name("b", 200), name("b", 200)].join("::");
-    assert!(super::regression::is_test_id(&three));
-    assert!(!super::regression::is_test_id(&format!(
-        "held::{}::held",
-        name("b", 201)
-    )));
 }

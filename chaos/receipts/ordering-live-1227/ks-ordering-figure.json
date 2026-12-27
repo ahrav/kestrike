@@ -5,19 +5,19 @@
       "ks-ordering-figure"
     ],
     "defect": "",
-    "detail": "valid: cluster-order-1 781461 runs of 1 required, 166 replays, 17837156 link faults; cluster-order-2 779305 runs of 1 required, 166 replays, 17788191 link faults; cluster-order-3 779110 runs of 1 required, 167 replays, 17789900 link faults",
+    "detail": "valid: cluster-order-1 768260 runs of 1 required, 166 replays, 17542642 link faults; cluster-order-2 766025 runs of 1 required, 166 replays, 17478553 link faults; cluster-order-3 766428 runs of 1 required, 167 replays, 17498714 link faults",
     "evidence": {
       "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
-      "history.jsonl": "27aa086c458db4f1b8d1d80263733c8ec2923206eb9ca95c240058c9d4aea472",
-      "run.json": "092933e5098512c417d1c970476620053ee9a3f92db453be535651ad4997cf80",
+      "history.jsonl": "77d112b79612ece395eafdb52dc58e797ebd9c9adcfec831aa41122275bfca1b",
+      "run.json": "50a1cf9294ff21812a4f72e64e2030367d86e950ac7dbb6d70709580ed63a797",
       "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "sweep-status.json": "5e8481ab455debebe141f7ac0f3c6d596adf3f3a9114128628bdb6a4a6333252"
+      "sweep-status.json": "bad69423f20fab090b1c1d2b2d317efbeaabcb7b68b8388ad0b136854d279910"
     },
     "harness": {
-      "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+      "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
     },
     "judge": {
-      "chaos-judge-ordering-validity": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+      "chaos-judge-ordering-validity": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
     },
     "mode": "live",
     "outcome": "held",
@@ -26,12 +26,12 @@
       "ks-ordering-figure": "67388c71e7a19c7980fa5376d0f45d27323e25f84a0fae573d56bd1eb395e8ac"
     },
     "scenario": "ks-ordering-figure",
-    "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b"
+    "system_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c"
   },
   "run": {
     "interpreter": "chaos-judge-ordering-validity 0.1.0",
-    "judged": "2026-12-27T11:57:48Z",
+    "judged": "2026-12-27T13:08:03Z",
     "run_id": "ordering-live-1227",
-    "started": "2026-12-27T11:47:43Z"
+    "started": "2026-12-27T12:57:57Z"
   }
 }

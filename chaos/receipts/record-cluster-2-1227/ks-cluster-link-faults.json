@@ -5,19 +5,19 @@
       "ks-cluster-link-faults"
     ],
     "defect": "",
-    "detail": "valid: cluster-broad 367595 covered of 64 required, 74 replays; reached faults, hits, invalidated; 36636 control runs, 6229 caught",
+    "detail": "valid: cluster-broad 362257 covered of 64 required, 75 replays; reached faults, hits, invalidated; 35731 control runs, 6175 caught",
     "evidence": {
       "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
-      "history.jsonl": "3f2b61c066329425d8cceea388611df1892143743c011c18e6921029f0fdec67",
-      "run.json": "8a35e102434f6eecaf5a4cb7fc65b60f9f6d9a921d9a40d96da8fa5a2b373ebe",
+      "history.jsonl": "8f22e3f160c0ddc28b8f956f1c456c808ea526881aafc5d9199c20e38aaf2590",
+      "run.json": "12af3db9fff88293b877dc999b17f63269bef4954b0fd47d2f5aef6239f4bd50",
       "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "sweep-status.json": "18a3b81419ae45a1c941fba9453d7681e244de074f5b1bad1ebb8915a3ec2972"
+      "sweep-status.json": "0fc620b09da98eb4ce63ada9db0cafce4e770589c6f0bb055ba440292b2d3bdb"
     },
     "harness": {
-      "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+      "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
     },
     "judge": {
-      "chaos-judge-validity": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+      "chaos-judge-validity": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
     },
     "mode": "live",
     "outcome": "held",
@@ -26,12 +26,12 @@
       "ks-cluster-link-faults": "d9111e356750f14b3e93def1b735e8a8361c3729fecff5ad7222eed78dd59b5f"
     },
     "scenario": "ks-cluster-link-faults",
-    "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b"
+    "system_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c"
   },
   "run": {
     "interpreter": "chaos-judge-validity 0.1.0",
-    "judged": "2026-12-27T11:37:50Z",
+    "judged": "2026-12-27T12:53:30Z",
     "run_id": "record-cluster-2-1227",
-    "started": "2026-12-27T11:35:45Z"
+    "started": "2026-12-27T12:51:24Z"
   }
 }

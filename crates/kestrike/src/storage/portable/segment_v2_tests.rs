@@ -944,6 +944,12 @@ fn construction_refuses_zero_attempts_and_a_zero_bracket_limit() {
     };
     assert_eq!(refused(0, LIMIT), Some(SegmentV2Error::ZeroReadAttempts));
     assert_eq!(refused(1, 0), Some(SegmentV2Error::ZeroBracketLimit));
+    assert_eq!(refused(16, LIMIT), None, "sixteen attempts a reading");
+    for above in [17, 1_000, u32::MAX] {
+        assert!(refused(above, LIMIT).is_some(), "{above} attempts");
+        let named = Some(SegmentV2Error::ReadAttemptsAboveMax);
+        assert_eq!(refused(above, LIMIT), named, "{above} attempts");
+    }
 }
 
 /// The pure decoders read every field at its protocol offset: the generation from bytes 14..16 and the body's instants, bound, marker, drift, status and support flag.
@@ -3211,7 +3217,7 @@ const START_WIDTH: u64 = 10 * MS;
 
 fn awaiting(host: Fake) -> Awaited<Fake> {
     let reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
-    Awaited::new(reader, START_WAIT, START_WIDTH)
+    Awaited::new(reader, START_WAIT, &soak_contract(START_WIDTH))
 }
 
 type Opens = Box<dyn FnMut() -> Option<Awaited<Fake>>>;
@@ -3355,6 +3361,65 @@ fn a_reader_opened_for_a_start_waits_while_a_daemon_started_ten_seconds_ago_sync
 }
 
 #[test]
+fn a_kept_reader_whose_reading_turns_inside_its_wait_is_replaced_at_once_and_waits_one_bound() {
+    let now = Rc::new(Cell::new(MONO));
+    let hosts = |now: &Rc<Cell<u64>>, open: u32| {
+        let opened = now.get();
+        let mut host = Fake {
+            recorded: None,
+            ..ticking(update(4, opened - NANOS_PER_SECOND), now)
+        };
+        let synced = match open {
+            1 => 100,
+            _ => 0,
+        };
+        for step in 0..3_200_u16 {
+            let fields = Fields {
+                status: i32::from(step < synced),
+                ..update(6 + 2 * step, opened + u64::from(step) * 10 * MS)
+            };
+            host.then(std::iter::repeat_n(Some(image(fields)), 3));
+        }
+        host
+    };
+    let (mut start, opens) = opening(&now, hosts);
+    let mut trusted = 0;
+    let turned = loop {
+        let read = start.read();
+        if read.reading.trust != Trust::Trusted {
+            break read;
+        }
+        assert!(!read.waits, "{read:?}");
+        trusted += 1;
+        now.set(now.get() + 10 * MS);
+    };
+    assert!((1..=100).contains(&trusted), "{trusted} trusted readings");
+    assert_eq!(opens.get(), 2, "the reading that turned is a new reader's");
+    assert!(turned.waits, "{turned:?}");
+    let (waited, last) = read_out(&mut start, &now, 6_000);
+    assert_eq!(waited, 3_000, "the start's 30 s, once");
+    assert_eq!(cause(last.reading), Some(Untrusted::Unknown));
+    assert!(!last.waits && start.held_mut().is_none());
+    assert_eq!(opens.get(), 2);
+}
+
+#[test]
+fn two_handles_read_one_file_only_where_both_identities_were_read_and_are_equal() {
+    use super::clock_writer::FileId;
+    use super::segment_v2::replaced;
+    let id = |ino| Some(FileId { dev: 7, ino });
+    assert!(!replaced(None, None), "no handle and no file at the path");
+    assert!(!replaced(Some(id(1)), Some(id(1))));
+    assert!(replaced(Some(id(1)), Some(id(2))), "another file");
+    assert!(replaced(Some(id(1)), None), "the path opens no longer");
+    assert!(replaced(None, Some(id(1))), "a file where none was held");
+    assert!(replaced(Some(None), None), "the held identity is unread");
+    assert!(replaced(Some(None), Some(None)), "both are unread");
+    assert!(replaced(Some(id(1)), Some(None)), "the named one is unread");
+    assert!(replaced(Some(None), Some(id(1))));
+}
+
+#[test]
 fn a_kept_reader_whose_reading_turns_behind_its_wait_is_replaced_by_one_opened_in_the_same_reading()
 {
     let now = Rc::new(Cell::new(MONO));
@@ -3383,6 +3448,42 @@ fn a_kept_reader_whose_reading_turns_behind_its_wait_is_replaced_by_one_opened_i
 }
 
 #[test]
+fn a_start_s_reader_takes_a_reading_as_wide_as_its_contract_admits_and_waits_on_a_wider_one() {
+    let read = |bound: i64| {
+        let now = Rc::new(Cell::new(MONO));
+        let stepping = move |now: &Rc<Cell<u64>>| {
+            let mut host = Fake {
+                recorded: None,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            for step in 0..3_100_u16 {
+                let fields = Fields {
+                    bound,
+                    drift_ppb: 0,
+                    ..update(6 + 2 * step, MONO + u64::from(step) * 10 * MS)
+                };
+                host.then(std::iter::repeat_n(Some(image(fields)), 3));
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, move |now, _| stepping(now));
+        let (waited, last) = read_out(&mut start, &now, 3_100);
+        let width = last.reading.latest - last.reading.earliest;
+        assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 1, "a bound of {bound} ns");
+        (waited, width, start.held_mut().is_some())
+    };
+    let admitted = soak_contract(START_WIDTH).max_uncertainty_ns;
+    assert_eq!(admitted, 10_000_000);
+    let (waited, width, kept) = read(5_000_000);
+    assert!(waited <= 2, "{waited} readings waited");
+    assert_eq!((width, kept), (10_000_000, true));
+    let (waited, width, kept) = read(5_000_001);
+    assert_eq!(waited, 3_000, "the start's 30 s");
+    assert_eq!((width, kept), (10_000_002, false));
+}
+
+#[test]
 fn a_start_s_reader_that_cannot_be_opened_reads_missing_and_waits_for_nothing() {
     let none: Opens = Box::new(|| None);
     let read = Reopened::new(none).read();
@@ -3399,23 +3500,29 @@ fn the_production_start_reader_over_absent_files_reads_missing_and_waits_for_not
     use super::segment_v2::StartClock;
 
     let dir = scratch_dir("segment-v2-start-absent");
+    let contract = super::contract::ClockContract {
+        scale: ClockScale::UtcStepped,
+        ..soak_contract(START_WIDTH)
+    };
     let open = |attempts: u32| {
         StartClock::new(
             &dir.join("shm0"),
             &dir.join("vmclock0"),
-            ClockScale::UtcStepped,
+            &contract,
             attempts,
             100_000_000,
             START_WAIT,
-            START_WIDTH,
         )
     };
     let refused = open(0).err();
+    let above = (open(17).err(), open(16).err());
     let mut start = open(3).expect("a reader's settings on an admitted target");
     let provider = start.provider();
     let reads = [start.read(), start.read()];
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(refused, Some(SegmentV2Error::ZeroReadAttempts));
+    assert!(above.0.is_some() && above.1.is_none(), "{above:?}");
+    assert_eq!(above.0, Some(SegmentV2Error::ReadAttemptsAboveMax));
     assert_eq!(provider.scale, ClockScale::UtcStepped);
     assert_eq!(provider.bytes, size_of::<super::segment_v2::SegmentV2>());
     for read in reads {

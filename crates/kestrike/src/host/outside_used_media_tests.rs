@@ -105,17 +105,24 @@ struct Served {
     replaced: usize,
 }
 
-fn history(clear: impl FnOnce(&Plan, &Volume)) -> Served {
+fn history(clear: impl FnOnce(&Plan, &Volume), zeroes: bool) -> Served {
     let second: Vec<u8> = (31..=40).rev().collect();
-    history_of((40, 0), &second, clear, false)
+    history_of((40, 0), &second, clear, (false, zeroes))
 }
 
-/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends in `Held` and preserves the metadata prefix; its restart performs the writes.
+fn ended_short(plan: &Plan, bytes: u64, (role, volume): (Role, &Volume)) -> String {
+    let idle = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
+    let start = AssertUnwindSafe(|| tenure(plan, bytes, (role, volume), (1, true), idle));
+    let ended = catch_unwind(start).expect_err("the start serves");
+    ended.downcast_ref::<String>().cloned().unwrap_or_default()
+}
+
+/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends at its look and preserves the metadata prefix; its restart performs the writes.
 fn history_of(
     (first, warm): (u8, u8),
     second: &[u8],
     clear: impl FnOnce(&Plan, &Volume),
-    refused: bool,
+    (refused, zeroes): (bool, bool),
 ) -> Served {
     let config = lab();
     let plan = planned(&config).expect("the lab configuration plans");
@@ -142,24 +149,57 @@ fn history_of(
         media: Rc::clone(&written.media),
         ..Volume::fresh(&plan, bytes)
     };
-    let role = if refused {
-        let prefix =
-            usize::try_from(plan.layout().units).expect("the prefix fits memory") * IO_UNIT;
+    let prefix = usize::try_from(plan.layout().units).expect("the prefix fits memory") * IO_UNIT;
+    let mut role = Role::Fresh;
+    if refused {
         let before = again.media.borrow()[..prefix].to_vec();
-        let idle = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
-        let start =
-            AssertUnwindSafe(|| tenure(&plan, bytes, (Role::Fresh, &again), (1, true), idle));
-        let held = catch_unwind(start).expect_err("the first start over standing roots serves");
-        let held = held.downcast_ref::<String>().cloned().unwrap_or_default();
-        assert!(held.starts_with("the bring-up ended Held"), "{held}");
+        let held = ended_short(&plan, bytes, (role, &again));
+        assert!(
+            held.starts_with("the sequence ended Rerun(Unactivated)"),
+            "{held}"
+        );
         assert!(
             again.media.borrow()[..prefix] == before[..],
             "the held start wrote the prefix"
         );
-        Role::Restart
-    } else {
-        Role::Fresh
-    };
+        role = Role::Restart;
+    }
+    if zeroes {
+        let before = again.media.borrow()[..prefix].to_vec();
+        let ended = ended_short(&plan, bytes, (role, &again));
+        assert!(
+            ended.starts_with("the bring-up ended Rerun(Cleared)"),
+            "{ended}"
+        );
+        let after = again.media.borrow()[..prefix].to_vec();
+        let units = before
+            .as_chunks::<IO_UNIT>()
+            .0
+            .iter()
+            .zip(after.as_chunks::<IO_UNIT>().0);
+        let changed: Vec<usize> = (0..)
+            .zip(units)
+            .filter_map(|(unit, (before, after))| (before != after).then_some(unit))
+            .collect();
+        let region = prefix / IO_UNIT - delta_blocks(&plan.layout()) as usize;
+        let zero = |unit: &usize| {
+            after[unit * IO_UNIT..][..IO_UNIT]
+                .iter()
+                .all(|&byte| byte == 0)
+        };
+        let roots = usize::try_from(ROOT_UNITS).expect("the root area fits memory");
+        assert!(
+            changed.iter().all(|unit| *unit >= roots),
+            "the start that ended for a rerun wrote the root area: units {changed:?}"
+        );
+        let journal: Vec<usize> = changed.into_iter().filter(|unit| *unit >= region).collect();
+        assert!(
+            !journal.is_empty() && journal.iter().all(zero),
+            "the start that ended for a rerun changed units {journal:?} of the delta region: each \
+             reads zero"
+        );
+        role = Role::Restart;
+    }
     let cut = filled(
         &plan,
         bytes,
@@ -170,8 +210,9 @@ fn history_of(
     if let Some(earlier) = warm_tenure {
         let own = last_suffix(&cut).expect("the second record names its suffix");
         assert!(
-            own.session == earlier.session && own.start < earlier.start && earlier.start < own.end,
-            "the second record's suffix {own:?} runs over the first record's blocks of {earlier:?}"
+            own.session > earlier.session && own.start < earlier.start && earlier.start < own.end,
+            "the second record's suffix {own:?} runs under a later session over the units of the \
+             first record's blocks of {earlier:?}"
         );
     }
     let served = read_back(&plan, bytes, &cut, &first);
@@ -203,26 +244,26 @@ const OWN_ALONE: Served = Served {
 
 #[test]
 fn a_second_record_over_media_zeroed_through_the_prefix_serves_its_own_objects_alone() {
-    let served = history(|plan, volume| zero(volume, 0..plan.layout().units));
+    let served = history(|plan, volume| zero(volume, 0..plan.layout().units), false);
     assert_eq!(served, OWN_ALONE);
 }
 
 #[test]
 fn a_second_record_over_media_whose_roots_and_delta_region_were_zeroed_serves_its_own_objects_alone()
  {
-    let served = history(|plan, volume| {
+    let zeroed = |plan: &Plan, volume: &Volume| {
         let layout = plan.layout();
         let units = layout.units;
         zero(volume, 0..ROOT_UNITS);
         zero(volume, units - delta_blocks(&layout)..units);
-    });
-    assert_eq!(served, OWN_ALONE);
+    };
+    assert_eq!(history(zeroed, false), OWN_ALONE);
 }
 
-/// The first format zeros the delta region before its RESET, so replay serves only the ten keys the second record published at [`LATER`].
+/// After the roots are cleared, replay serves only keys `31..=40`, which the second record published at [`LATER`].
 #[test]
 fn a_second_record_over_media_whose_roots_alone_were_zeroed_serves_no_object_of_the_first_record() {
-    let served = history(|_, volume| zero(volume, 0..ROOT_UNITS));
+    let served = history(|_, volume| zero(volume, 0..ROOT_UNITS), true);
     assert_eq!(
         served, OWN_ALONE,
         "the restart served the first record's objects under keys the second record never stored, or in \
@@ -230,42 +271,42 @@ fn a_second_record_over_media_whose_roots_alone_were_zeroed_serves_no_object_of_
     );
 }
 
-/// The test clears units `0..256` between records. The first format zeros the delta region before its RESET, so replay serves only keys `11..=60` at [`LATER`].
 #[test]
 fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_objects_alone() {
-    let second: Vec<u8> = (11..=60).rev().collect();
+    let second: Vec<u8> = (51..=200).rev().collect();
     let megabyte = |plan: &Plan, volume: &Volume| {
         let layout = plan.layout();
         let cleared = 256 - (layout.units - delta_blocks(&layout));
         assert_eq!(
-            cleared, 43,
-            "the megabyte ends inside the first record's sixty blocks"
+            cleared, 135,
+            "the megabyte ends inside the first record's two hundred blocks"
         );
         zero(volume, 0..256);
     };
-    let served = history_of((60, 0), &second, megabyte, false);
+    let served = history_of((200, 0), &second, megabyte, (false, true));
     let own = Served {
-        own: 50,
+        own: 150,
         earlier: 0,
         replaced: 0,
     };
     assert_eq!(served, own);
 }
 
-/// On untouched media, the second record's first start ends in `Held` and preserves the metadata prefix. Its restart publishes ten keys, and replay serves only those keys. The first record has one tenure, so its delta blocks carry the session its roots record.
 #[test]
 fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_then_serves_its_own_objects_alone()
  {
     let second: Vec<u8> = (31..=40).rev().collect();
-    let served = history_of((40, 0), &second, |_, _| {}, true);
+    let served = history_of((40, 0), &second, |_, _| {}, (true, false));
     assert_eq!(served, OWN_ALONE);
 }
 
-/// After `Held`, the second record's restart reuses the first record's warm-tenure session. Clearing the delta region before RESET prevents replay from treating a first-record block with a matching shard, session, and LSN as the second record's own.
 #[test]
 fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
  {
     let second: Vec<u8> = (11..=74).rev().collect();
-    let served = history_of((10, 10), &second, |_, _| {}, true);
+    let served = history_of((10, 10), &second, |_, _| {}, (true, true));
     assert_eq!(served, OWN_ALONE);
 }
+
+#[path = "outside_first_format_guard_tests.rs"]
+mod first_format_guard;

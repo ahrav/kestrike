@@ -1,79 +1,79 @@
 {
  "campaign": "upload-corrupted-1227",
  "controls": {
-  "caught": 1404178,
+  "caught": 1321072,
   "missed": 0,
-  "no_effect": 4421,
-  "other": 414,
+  "no_effect": 4094,
+  "other": 396,
   "profiles": 9,
-  "runs": 1409013
+  "runs": 1325562
  },
  "counts": {},
- "faults_delivered": 650318,
+ "faults_delivered": 638584,
  "histories": {
-  "caught": 160120,
+  "caught": 146163,
   "missed": 0,
-  "pass": 93052,
+  "pass": 86349,
   "profiles": 585,
   "ran": 7,
-  "runs": 253172,
+  "runs": 232512,
   "suspects": 0,
   "uncredited": 0
  },
  "new_suspects": 0,
- "operations": 51947925,
- "pass": 1358999,
+ "operations": 48936634,
+ "pass": 1278482,
  "profiles": {
   "acked": {
-   "active_us": 2336400,
+   "active_us": 2564400,
    "begun": 1,
-   "caught": 3480,
+   "caught": 3878,
    "caught_rules": {
-    "an upload collected as published without its result": 3480
+    "an upload collected as published without its result": 3878
    },
    "control": true,
    "covered": 0,
-   "decisions": 3284567,
-   "faults_delivered": 146955,
+   "decisions": 3285560,
+   "faults_delivered": 157132,
    "history": false,
    "missed": 0,
-   "next": 3894,
-   "operations": 199421,
+   "next": 4274,
+   "operations": 217261,
    "pass": 0,
    "reached": {},
    "replays": 0,
-   "runs": 3894,
-   "skipped_s": 1123,
-   "skipped_us": 487100,
+   "runs": 4274,
+   "skipped_s": 1083,
+   "skipped_us": 909000,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 2684840,
+   "turns": 2642011,
    "uncredited": {
-    "inconclusive: limit no_progress": 414
+    "inconclusive: limit no_progress": 396
    },
    "uncredited_runs": {
     "inconclusive: limit no_progress": [
-     2,
-     5,
-     15,
-     18,
-     21,
-     27,
-     37,
-     38
+     31,
+     38,
+     43,
+     45,
+     49,
+     56,
+     72,
+     76
     ]
    },
    "windows": {},
    "windows_folded": {},
    "windows_unplanned": [],
-   "witnesses": 47624
+   "witnesses": 52174
   },
   "asserting": {
    "active_us": 0,
    "begun": 1,
-   "caught": 22160,
+   "caught": 20670,
    "caught_rules": {
-    "panic: a planted debug assertion once the upload published": 22160
+    "panic: a planted debug assertion once the upload published": 20670
    },
    "control": true,
    "covered": 0,
@@ -81,12 +81,12 @@
    "faults_delivered": 0,
    "history": false,
    "missed": 0,
-   "next": 22160,
+   "next": 20670,
    "operations": 0,
    "pass": 0,
    "reached": {},
    "replays": 0,
-   "runs": 22160,
+   "runs": 20670,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
@@ -781,35 +781,35 @@
    "witnesses": 0
   },
   "corrupted": {
-   "active_us": 766478400,
+   "active_us": 721559400,
    "begun": 1,
-   "caught": 1277464,
+   "caught": 1202599,
    "caught_rules": {
-    "a bound slot's record fails its header or chunk checks": 1277464
+    "a bound slot's record fails its header or chunk checks": 1202599
    },
    "control": true,
    "covered": 0,
-   "decisions": 73596816,
+   "decisions": 69280677,
    "faults_delivered": 0,
    "history": false,
    "missed": 0,
-   "next": 1277464,
-   "operations": 25177121,
+   "next": 1202599,
+   "operations": 23698641,
    "pass": 0,
    "reached": {},
    "replays": 37,
-   "runs": 1277464,
+   "runs": 1202599,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 68486960,
+   "turns": 64470281,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
    "windows_folded": {},
    "windows_unplanned": [],
-   "witnesses": 12415974
+   "witnesses": 11687845
   },
   "cr1-get-cancelled-on-a-held-read": {
    "active_us": 0,
@@ -2613,27 +2613,27 @@
    "witnesses": 0
   },
   "h1-get": {
-   "active_us": 23083800,
+   "active_us": 21093600,
    "begun": 1,
    "caught": 0,
    "caught_rules": {},
    "control": false,
    "covered": 0,
-   "decisions": 1869793,
+   "decisions": 1708220,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 38473,
+   "next": 35156,
    "operations": 0,
-   "pass": 38473,
+   "pass": 35156,
    "reached": {},
    "replays": 1,
-   "runs": 38473,
+   "runs": 35156,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 1715901,
+   "turns": 1567596,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -2642,27 +2642,27 @@
    "witnesses": 0
   },
   "h1-get-held-across-maintenance": {
-   "active_us": 19714200,
+   "active_us": 18127200,
    "begun": 1,
    "caught": 0,
    "caught_rules": {},
    "control": false,
    "covered": 0,
-   "decisions": 2378816,
+   "decisions": 2187365,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 32857,
+   "next": 30212,
    "operations": 0,
-   "pass": 32857,
+   "pass": 30212,
    "reached": {},
    "replays": 0,
-   "runs": 32857,
-   "skipped_s": 657,
-   "skipped_us": 140000,
+   "runs": 30212,
+   "skipped_s": 604,
+   "skipped_us": 240000,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 2247388,
+   "turns": 2066517,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -2701,27 +2701,27 @@
    "witnesses": 0
   },
   "h1-get-held-across-other-fills": {
-   "active_us": 13033200,
+   "active_us": 12588600,
    "begun": 1,
    "caught": 0,
    "caught_rules": {},
    "control": false,
    "covered": 0,
-   "decisions": 3115736,
+   "decisions": 2998851,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 21722,
+   "next": 20981,
    "operations": 0,
-   "pass": 21722,
+   "pass": 20981,
    "reached": {},
    "replays": 0,
-   "runs": 21722,
-   "skipped_s": 434,
-   "skipped_us": 440000,
+   "runs": 20981,
+   "skipped_s": 419,
+   "skipped_us": 620000,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 3028848,
+   "turns": 2914927,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -2878,30 +2878,30 @@
    "witnesses": 0
   },
   "h1-get-one-request": {
-   "active_us": 23463600,
+   "active_us": 21568200,
    "begun": 1,
-   "caught": 39106,
+   "caught": 35947,
    "caught_rules": {
-    "fresh GET missed": 39106
+    "fresh GET missed": 35947
    },
    "control": false,
    "covered": 0,
-   "decisions": 1797869,
+   "decisions": 1653016,
    "failing_history": true,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 39106,
+   "next": 35947,
    "operations": 0,
    "pass": 0,
    "reached": {},
    "replays": 1,
-   "runs": 39106,
+   "runs": 35947,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 1641445,
+   "turns": 1509228,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -2940,30 +2940,30 @@
    "witnesses": 0
   },
   "h1-get-reused": {
-   "active_us": 25396800,
+   "active_us": 23417400,
    "begun": 1,
-   "caught": 42328,
+   "caught": 39029,
    "caught_rules": {
-    "the old right returned bytes other than its own version": 42328
+    "the old right returned bytes other than its own version": 39029
    },
    "control": false,
    "covered": 0,
-   "decisions": 1406881,
+   "decisions": 1297725,
    "failing_history": true,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 42328,
+   "next": 39029,
    "operations": 0,
    "pass": 0,
    "reached": {},
    "replays": 1,
-   "runs": 42328,
+   "runs": 39029,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 1237569,
+   "turns": 1141609,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -3002,30 +3002,30 @@
    "witnesses": 0
   },
   "h1-get-stale": {
-   "active_us": 23533800,
+   "active_us": 21385800,
    "begun": 1,
-   "caught": 39223,
+   "caught": 35643,
    "caught_rules": {
-    "a qualified GET missed the visible version's exact bytes": 39223
+    "a qualified GET missed the visible version's exact bytes": 35643
    },
    "control": false,
    "covered": 0,
-   "decisions": 1860353,
+   "decisions": 1690758,
    "failing_history": true,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 39223,
+   "next": 35643,
    "operations": 0,
    "pass": 0,
    "reached": {},
    "replays": 1,
-   "runs": 39223,
+   "runs": 35643,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 1703461,
+   "turns": 1548186,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -3034,30 +3034,30 @@
    "witnesses": 0
   },
   "h1-get-unheld": {
-   "active_us": 23677800,
+   "active_us": 21326400,
    "begun": 1,
-   "caught": 39463,
+   "caught": 35544,
    "caught_rules": {
-    "old read held": 39463
+    "old read held": 35544
    },
    "control": false,
    "covered": 0,
-   "decisions": 1912930,
+   "decisions": 1722770,
    "failing_history": true,
    "faults_delivered": 0,
    "history": true,
    "missed": 0,
-   "next": 39463,
+   "next": 35544,
    "operations": 0,
    "pass": 0,
    "reached": {},
    "replays": 1,
-   "runs": 39463,
+   "runs": 35544,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 1755078,
+   "turns": 1580594,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
@@ -13189,35 +13189,35 @@
    "witnesses": 0
   },
   "misread": {
-   "active_us": 15889800,
+   "active_us": 14984400,
    "begun": 1,
-   "caught": 26483,
+   "caught": 24974,
    "caught_rules": {
-    "a complete read returned bytes other than the label's content": 26483
+    "a complete read returned bytes other than the label's content": 24974
    },
    "control": true,
    "covered": 0,
-   "decisions": 1525254,
+   "decisions": 1439343,
    "faults_delivered": 0,
    "history": false,
    "missed": 0,
-   "next": 26483,
-   "operations": 521727,
+   "next": 24974,
+   "operations": 493146,
    "pass": 0,
    "reached": {},
    "replays": 0,
-   "runs": 26483,
+   "runs": 24974,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 1419322,
+   "turns": 1339447,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
    "windows_folded": {},
    "windows_unplanned": [],
-   "witnesses": 257425
+   "witnesses": 242701
   },
   "ng1-no-frame-counted": {
    "active_us": 0,
@@ -13428,9 +13428,9 @@
   "panicking": {
    "active_us": 0,
    "begun": 1,
-   "caught": 22242,
+   "caught": 20825,
    "caught_rules": {
-    "panic: a planted panic once the upload published": 22242
+    "panic: a planted panic once the upload published": 20825
    },
    "control": true,
    "covered": 0,
@@ -13438,12 +13438,12 @@
    "faults_delivered": 0,
    "history": false,
    "missed": 0,
-   "next": 22242,
+   "next": 20825,
    "operations": 0,
    "pass": 0,
    "reached": {},
    "replays": 0,
-   "runs": 22242,
+   "runs": 20825,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
@@ -13928,35 +13928,35 @@
    "witnesses": 0
   },
   "planted": {
-   "active_us": 11863200,
+   "active_us": 11240400,
    "begun": 1,
-   "caught": 19772,
+   "caught": 18734,
    "caught_rules": {
-    "a bound slot's record fails its header or chunk checks": 19772
+    "a bound slot's record fails its header or chunk checks": 18734
    },
    "control": true,
    "covered": 0,
-   "decisions": 4420499,
-   "faults_delivered": 503363,
+   "decisions": 4221894,
+   "faults_delivered": 481452,
    "history": false,
    "missed": 0,
-   "next": 19772,
-   "operations": 756237,
+   "next": 18734,
+   "operations": 721710,
    "pass": 0,
    "reached": {},
    "replays": 0,
-   "runs": 19772,
-   "skipped_s": 319,
-   "skipped_us": 719900,
+   "runs": 18734,
+   "skipped_s": 306,
+   "skipped_us": 708700,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 2308184,
+   "turns": 2204482,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
    "windows_folded": {},
    "windows_unplanned": [],
-   "witnesses": 199267
+   "witnesses": 189587
   },
   "q1-client-left-without-a-session": {
    "active_us": 0,
@@ -16653,48 +16653,48 @@
    "witnesses": 0
   },
   "staged-hit": {
-   "active_us": 22198800,
+   "active_us": 20091600,
    "begun": 1,
-   "caught": 32577,
+   "caught": 29392,
    "caught_rules": {
-    "a hit of a version no linearized fill published": 32577
+    "a hit of a version no linearized fill published": 29392
    },
    "control": true,
    "covered": 0,
-   "decisions": 883156,
+   "decisions": 802789,
    "faults_delivered": 0,
    "history": false,
    "missed": 0,
-   "next": 36998,
-   "operations": 344450,
+   "next": 33486,
+   "operations": 312564,
    "pass": 0,
    "reached": {},
    "replays": 0,
-   "runs": 36998,
+   "runs": 33486,
    "skipped_s": 4,
-   "skipped_us": 382000,
+   "skipped_us": 59000,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 735164,
+   "turns": 668845,
    "uncredited": {
-    "unsuccessful: the control's plant took no effect": 4421
+    "unsuccessful: the control's plant took no effect": 4094
    },
    "uncredited_runs": {
     "unsuccessful: the control's plant took no effect": [
-     2,
-     3,
+     0,
      6,
-     28,
-     37,
-     43,
+     7,
+     9,
+     22,
      45,
-     47
+     70,
+     73
     ]
    },
    "windows": {},
    "windows_folded": {},
    "windows_unplanned": [],
-   "witnesses": 159113
+   "witnesses": 144448
   },
   "su1-get-beside-a-stalled-upload": {
    "active_us": 0,
@@ -16960,33 +16960,33 @@
    "witnesses": 0
   },
   "upload": {
-   "active_us": 759568200,
+   "active_us": 715279800,
    "begun": 0,
    "caught": 0,
    "caught_rules": {},
    "control": false,
    "covered": 0,
-   "decisions": 72934306,
+   "decisions": 68675350,
    "faults_delivered": 0,
    "history": false,
    "missed": 0,
-   "next": 1265947,
-   "operations": 24948969,
-   "pass": 1265947,
+   "next": 1192133,
+   "operations": 23493312,
+   "pass": 1192133,
    "reached": {},
    "replays": 37,
-   "runs": 1265947,
+   "runs": 1192133,
    "skipped_s": 0,
    "skipped_us": 0,
    "suspect_keys": {},
    "suspects": 0,
-   "turns": 67870518,
+   "turns": 63906818,
    "uncredited": {},
    "uncredited_runs": {},
    "windows": {},
    "windows_folded": {},
    "windows_unplanned": [],
-   "witnesses": 12303677
+   "witnesses": 11585887
   },
   "wg1-put-grant-counted": {
    "active_us": 0,
@@ -17639,7 +17639,7 @@
  },
  "reach": {
   "upload": {
-   "refused_actions": 0.5068462748901568
+   "refused_actions": 0.5068431815829118
   }
  },
  "replays": 79,
@@ -17650,61 +17650,61 @@
      "corrupted",
      "planted"
     ],
-    "runs": 1297236
+    "runs": 1221333
    },
    "a complete read returned bytes other than the label's content": {
     "controls": [
      "misread"
     ],
-    "runs": 26483
+    "runs": 24974
    },
    "a hit of a version no linearized fill published": {
     "controls": [
      "staged-hit"
     ],
-    "runs": 32577
+    "runs": 29392
    },
    "a qualified GET missed the visible version's exact bytes": {
     "controls": [
      "h1-get-stale"
     ],
-    "runs": 39223
+    "runs": 35643
    },
    "an upload collected as published without its result": {
     "controls": [
      "acked"
     ],
-    "runs": 3480
+    "runs": 3878
    },
    "fresh GET missed": {
     "controls": [
      "h1-get-one-request"
     ],
-    "runs": 39106
+    "runs": 35947
    },
    "old read held": {
     "controls": [
      "h1-get-unheld"
     ],
-    "runs": 39463
+    "runs": 35544
    },
    "panic: a planted debug assertion once the upload published": {
     "controls": [
      "asserting"
     ],
-    "runs": 22160
+    "runs": 20670
    },
    "panic: a planted panic once the upload published": {
     "controls": [
      "panicking"
     ],
-    "runs": 22242
+    "runs": 20825
    },
    "the old right returned bytes other than its own version": {
     "controls": [
      "h1-get-reused"
     ],
-    "runs": 42328
+    "runs": 39029
    }
   },
   "scopes": {
@@ -18061,9 +18061,9 @@
    }
   }
  },
- "runs": 2928132,
- "skipped_virtual_years": 8.051652080162353e-05,
+ "runs": 2750207,
+ "skipped_virtual_years": 7.669129566210046e-05,
  "suspects": 0,
- "turns": 156834678,
- "uncredited": 4835
+ "turns": 147560541,
+ "uncredited": 4490
 }

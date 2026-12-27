@@ -1688,7 +1688,8 @@ const ZERO: Word = 0;
 ///
 /// # Errors
 ///
-/// The kernel's error.
+/// The kernel's error, or an error of kind `Other` for a returned 0 unless [`zero_names`] reads
+/// descriptor 0 as a process descriptor of `pid`.
 pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
@@ -1709,13 +1710,40 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let opened = RawFd::try_from(opened).expect("a descriptor fits an int");
-    if opened == 0 {
+    if opened == 0 && !zero_names(pid) {
         // A returned 0 may refer to an existing descriptor, so `pidfd` leaves it open.
-        let text = "pidfd_open returned the descriptor 0";
+        let text = format!("pidfd_open returned 0, and descriptor 0 names no process {pid}");
         return Err(io::Error::other(text));
     }
     // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and the result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+}
+
+const RECORD_BYTES: u64 = 4096;
+
+/// `zero_names` checks `/proc/self/fdinfo/0` for exactly one line starting with `Pid:\t` and
+/// verifies that its value equals `pid` in decimal. The kernel writes a `Pid:` line for a process
+/// descriptor, with the process's id in the PID namespace of that procfs. A failed read and a
+/// record of [`RECORD_BYTES`] or more give false.
+fn zero_names(pid: u32) -> bool {
+    let read = || -> io::Result<Vec<u8>> {
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open("/proc/self/fdinfo/0")?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut record = Vec::new();
+        file.take(RECORD_BYTES).read_to_end(&mut record)?;
+        Ok(record)
+    };
+    let Ok(record) = read() else { return false };
+    let whole = u64::try_from(record.len()).is_ok_and(|length| length < RECORD_BYTES);
+    let mut ids = record
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Pid:\t"));
+    whole && ids.next() == Some(pid.to_string().as_bytes()) && ids.next().is_none()
 }
 
 /// The identity of the leader of one stop: a process descriptor that [`Identity::of`] opens on the

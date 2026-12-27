@@ -1,6 +1,6 @@
 {
   "archive": "archive-order-control",
-  "archive_build_after": "b92ebe1b08f19f40fa88ba594cc4eb4c15658d3fb538a9e0cc1ddd42115e5666",
+  "archive_build_after": "fd9d278235eb72eb0f2ae29e4c4465c04387a3f71d7b21bb07baa85a3886f3d6",
   "batch_s": 30,
   "campaign": "ordering-premise-unmet-1227",
   "campaign_binary": {
@@ -83,6 +83,7 @@
     "LANG",
     "LOGNAME",
     "PATH",
+    "TMPDIR",
     "USER",
     "XDG_RUNTIME_DIR"
   ],
@@ -90,7 +91,7 @@
   "findings_exit": 0,
   "for_s": 600,
   "harness": {
-    "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+    "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
   },
   "interpreter": "chaos-run-scenario 0.1.0",
   "listing": {
@@ -123,32 +124,32 @@
     "left_a_process": 0
   },
   "root": "roots/ordering-premise-unmet-1227",
-  "root_build": "b92ebe1b08f19f40fa88ba594cc4eb4c15658d3fb538a9e0cc1ddd42115e5666",
+  "root_build": "fd9d278235eb72eb0f2ae29e4c4465c04387a3f71d7b21bb07baa85a3886f3d6",
   "run_id": "ordering-premise-unmet-1227",
   "runs": {
     "cluster-order-1": {
       "first": 0,
-      "next": 780593
+      "next": 770901
     },
     "cluster-order-2": {
       "first": 0,
-      "next": 778405
+      "next": 768863
     },
     "cluster-order-3": {
       "first": 0,
-      "next": 778119
+      "next": 768319
     }
   },
   "scenario": "ks-ordering-figure",
   "scenario_row": "67388c71e7a19c7980fa5376d0f45d27323e25f84a0fae573d56bd1eb395e8ac",
   "schema": 1,
-  "seconds": 604.872,
+  "seconds": 605.155,
   "signal": null,
-  "started": "2026-12-27T11:58:01Z",
+  "started": "2026-12-27T13:08:04Z",
   "status_exit": 0,
   "status_refusal": null,
-  "sweep_elapsed_s": 600.846,
+  "sweep_elapsed_s": 600.849,
   "sweep_exit": 0,
-  "system_build": "b92ebe1b08f19f40fa88ba594cc4eb4c15658d3fb538a9e0cc1ddd42115e5666",
+  "system_build": "fd9d278235eb72eb0f2ae29e4c4465c04387a3f71d7b21bb07baa85a3886f3d6",
   "workers": 28
 }
