@@ -1842,6 +1842,33 @@ fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_
     }
 }
 
+/// DRAINED where the one lost line is standard error's. Standard output's handoff is whole, and standard
+/// error's refuses a line of 4,097 bytes, one past its bound, as it refuses such a line of a port's reset
+/// log. A stop then ends with the unwritten status, 8, a store cycle's end keeps 9, and each run's standard
+/// error names the refusal in standard error's tally. A status rule that reads standard output's tally
+/// alone fails it, and so does a condition of the tally line that does. The written count of standard
+/// error's tally is not held: the drain thread may or may not have written the run's last line when the
+/// tally is read.
+#[test]
+fn a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_named() {
+    for (end, status) in [(End::Stopped, 8), (End::Cycle, 9)] {
+        let err = Kept::default();
+        let lines = patient(io::sink(), err.clone()).expect("the handoffs");
+        let long = format!("{}\n", "x".repeat(4096));
+        let refused = (&lines.err).write(long.as_bytes());
+        assert!(refused.is_err(), "the handoff refuses the line");
+        assert_eq!(
+            finished(end, "the run's last line", lines),
+            status,
+            "{end:?}"
+        );
+        let said = err.text();
+        let named = "a line was not written whole: standard output Tally { taken: 0, refused: 0, \
+                     written: 0, failed: 0 }, standard error Tally { taken: 1, refused: 1, ";
+        assert!(said.contains(named), "{end:?}: {said}");
+    }
+}
+
 /// The report of a child whose handoffs stand and whose standard output's handoff refused a line.
 const ARMED: &str = "armed";
 /// The case whose child's standard output is a pipe nobody reads.
