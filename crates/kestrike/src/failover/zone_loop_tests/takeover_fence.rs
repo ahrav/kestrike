@@ -22,7 +22,7 @@ use super::world::{DetachFault, Event};
 
 pub(super) const TICKS: usize = 400;
 
-fn enrolled(cell: &Cell) -> bool {
+pub(super) fn enrolled(cell: &Cell) -> bool {
     let named = cell.shard(1).standby;
     named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
 }
@@ -613,6 +613,41 @@ fn an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live()
     }
 }
 
+/// An `End` whose nomination's budget has passed waits `Moved` ahead of its reading of the listing. So a stray
+/// attachment raises the foreign alarm at the budget's last microsecond and raises none one microsecond later.
+#[test]
+fn an_end_past_the_nomination_s_budget_waits_moved_ahead_of_the_foreign_alarm() {
+    let silent_us = super::config::bounds().silent_us();
+    for (late_us, expected) in [
+        (0, Verdict::Alarm(Reason::Foreign)),
+        (1, Verdict::Wait(Reason::Moved)),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let seq = cell.volume(1).live(owner).unwrap();
+        attachments(&mut cell).push(instance(9).as_str().to_owned());
+        let age_us = silent_us - cell.bounds.config().tick_us / 2;
+        let entry = nomination(&cell, Some(age_us));
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert!(plans_end(&survey, owner), "{late_us}: the planned End");
+        let budget_us = silent_us - held_of(&survey, standby) - age_us;
+        cell.now_us += budget_us + late_us;
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let end =
+            |outcome: &&Outcome| matches!(outcome.step, Step::End { host, .. } if host == owner);
+        let verdicts: Vec<Verdict> = (outcomes.iter().filter(end))
+            .map(|outcome| outcome.verdict)
+            .collect();
+        assert_eq!(verdicts, [expected], "{late_us}: {outcomes:?}");
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{late_us}: an End");
+        assert_eq!(detach_calls(&cell, owner), 0, "{late_us}");
+    }
+}
+
 #[test]
 fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_keeps_the_owner_live()
 {
@@ -653,6 +688,117 @@ fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_ke
             assert_eq!(detach_calls(&cell, owner), 0, "{past_us}");
         }
     }
+}
+
+#[test]
+fn an_end_whose_nomination_expires_inside_the_tick_leaves_the_tick_s_write_to_the_next_step() {
+    for at_entry in [false, true] {
+        expired_end_leaves_the_write(at_entry);
+    }
+}
+
+fn expired_end_leaves_the_write(at_entry: bool) {
+    let (mut cell, owner, standby) = beside_a_failing_issue(1);
+    let bounds = cell.bounds.clone();
+    let (silent_us, tick_us) = (bounds.silent_us(), bounds.config().tick_us);
+    let age_us = silent_us - tick_us / 2;
+    let entry = nomination(&cell, Some(age_us));
+    let survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert!(plans_end(&survey, owner));
+    let budget_us = silent_us - held_of(&survey, standby) - age_us;
+    assert!(budget_us + 1 < tick_us, "{budget_us}");
+    match at_entry {
+        true => cell.lag_us = budget_us + 1,
+        false => cell.stall_us = Some(budget_us + 1),
+    }
+    let outcomes = cell.actuate(&survey);
+    let moved = |outcome: &Outcome| {
+        matches!(outcome.step, Step::End { host, .. } if host == owner)
+            && outcome.verdict == Verdict::Wait(Reason::Moved)
+    };
+    assert!(outcomes.iter().any(moved), "{at_entry}: {outcomes:?}");
+    assert_eq!(second(&outcomes), UNKNOWN, "{at_entry}: {outcomes:?}");
+}
+
+const UNKNOWN: Option<Verdict> = Some(Verdict::Wait(Reason::Unknown));
+
+fn second(outcomes: &[Outcome]) -> Option<Verdict> {
+    super::turns::replace_of(outcomes, 2).map(|step| step.verdict)
+}
+
+fn beside_a_failing_issue(writes: u32) -> (Cell, Host, Host) {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = writes;
+    let bounds = config.validate().unwrap();
+    let mut cell = Cell::with(6, 2, true, bounds);
+    cell.fixture.waiting = true;
+    cell.run_until(160, |cell| enrolled(cell) && cell.designated());
+    let owner = cell.shard(1).owner;
+    let standby = cell.shard(1).standby.unwrap();
+    let other = cell.shard(2);
+    let layout = crate::failover::sim::layout();
+    super::replace::open_with(&mut cell, &other, layout, true);
+    (cell.fixture.world).volume(other.active, super::observe::error());
+    let receipt = Key::Replacement(super::actuate::shard(2));
+    cell.faults.borrow_mut().unwritten.push(receipt);
+    let failing = (0..20).any(|_| second(&cell.tick().1) == UNKNOWN);
+    assert!(failing, "shard 2's issue write fails");
+    (cell, owner, standby)
+}
+
+#[test]
+fn an_end_whose_newest_listing_omits_an_earlier_sighting_leaves_the_tick_s_write_to_the_next_step()
+{
+    let (mut cell, owner, standby) = beside_a_failing_issue(2);
+    let volume = cell.shard(1).active;
+    let other = cell.shard(2);
+    let taken: Vec<Host> = [Some(other.owner), other.standby]
+        .into_iter()
+        .flatten()
+        .collect();
+    let third = free_host(&cell, &taken);
+    plant_volume(&cell, 1, |held| {
+        let era = crate::failover::records::ERA;
+        let seq = held.push(EventKind::Attach, third, era).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        let entry = entry.unwrap();
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(third.get())));
+    });
+    cell.fixture.world.attach(volume, instance(third.get()));
+    let entry = nomination(&cell, FRESH_US);
+    let mut survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+    let detach = |step: &Step| matches!(step, Step::Detach { host, .. } if *host == third);
+    let steps = &mut survey.edit().plan.steps;
+    let ended = steps.iter().position(end).expect("the owner's End");
+    let detached = steps
+        .iter()
+        .position(detach)
+        .expect("the third host's Detach");
+    if ended < detached {
+        steps.swap(ended, detached);
+    }
+    let own = instance(owner.get());
+    let surveyed = cell.listed(1);
+    assert!(surveyed.iter().any(|id| id == own.as_str()), "{surveyed:?}");
+    let later: Vec<String> = (surveyed.into_iter())
+        .filter(|id| id != own.as_str())
+        .collect();
+    let answers = &mut cell.fixture.world.faults.answers;
+    answers.insert(volume, [Ok(later)].into());
+    let outcomes = cell.actuate(&survey);
+    let unread = &cell.fixture.world.faults.answers[&volume];
+    assert!(unread.is_empty(), "one step read the volume");
+    let moved =
+        |outcome: &Outcome| end(&outcome.step) && outcome.verdict == Verdict::Wait(Reason::Moved);
+    assert!(outcomes.iter().any(moved), "{outcomes:?}");
+    assert_eq!(second(&outcomes), UNKNOWN, "{outcomes:?}");
 }
 
 fn held_of(survey: &Survey, host: Host) -> u64 {

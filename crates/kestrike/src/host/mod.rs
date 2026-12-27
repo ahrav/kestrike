@@ -159,7 +159,7 @@ pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over,
+    Acquired, Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, hand_over,
     held_load_status, held_status, recover, role, stand_by, survey,
 };
 pub use renewal::Renewal;
@@ -173,6 +173,8 @@ mod agent_composed_tests;
 #[cfg(test)]
 mod agent_hosts_tests;
 #[cfg(test)]
+mod agent_restart_tests;
+#[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
@@ -183,7 +185,7 @@ mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
-mod recover_reach_tests;
+pub(crate) mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

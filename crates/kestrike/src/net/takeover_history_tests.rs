@@ -162,6 +162,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod purge_above;
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -2778,6 +2779,7 @@ struct Serving<'w> {
     /// of the device ([`Serving::rebased`]).
     fell: bool,
     readings: Option<crate::storage::portable::scripted::ClockScript>,
+    renewal: Option<crate::host::Renewal<'static>>,
 }
 
 impl<'w> Serving<'w> {
@@ -2846,9 +2848,10 @@ impl<'w> Serving<'w> {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
+                let records = self.renewal.as_mut();
+                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
                 if risen != crate::host::serve::Rising::Initializing {
-                    (self.rising, self.risen) = (None, Some(risen));
+                    (self.rising, self.risen, self.renewal) = (None, Some(risen), None);
                 }
             }
             None => self.owner.poll(self.time()),
@@ -3937,6 +3940,7 @@ impl<'w> Serving<'w> {
             accepted,
             fell: false,
             readings: None,
+            renewal: None,
         }
     }
 }

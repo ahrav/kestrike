@@ -6,7 +6,7 @@
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
-//! kestrike-inspect format-compare --present <file> --target <file>
+//! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
 //! kestrike-inspect --version
 //! ```
 //!
@@ -175,10 +175,8 @@ mod clock_probe {
     }
 
     /// The decimal count `value` holds for the word `name`.
-    fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
-        value
-            .to_str()
-            .and_then(|text| text.parse().ok())
+    fn count<T: FromStr + ToString>(name: &str, value: &OsStr) -> Result<T, String> {
+        kestrike::bind::canonical_number(value.as_encoded_bytes())
             .ok_or_else(|| format!("{name} needs a decimal count"))
     }
 
@@ -943,9 +941,10 @@ mod format_words {
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
 
-    const COMPARE: &str = "give format-compare --present <file> --target <file>
+    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
@@ -1000,12 +999,18 @@ mod format_words {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
         }
-        let [present, target] = match options(["--present", "--target"], args) {
+        let [present, target, command] = match options(["--present", "--target", "--command"], args)
+        {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {COMPARE}")),
         };
         let (Some(present), Some(target)) = (present, target) else {
             return refused(format!("--present and --target are required; {COMPARE}"));
+        };
+        let rollback = match command.as_ref().map(|word| word.to_str()) {
+            None | Some(Some("start")) => false,
+            Some(Some("rollback")) => true,
+            Some(_) => return refused(format!("--command takes start or rollback; {COMPARE}")),
         };
         let sets = read("--present", &present)
             .and_then(|present| Ok((present, read("--target", &target)?)));
@@ -1013,7 +1018,7 @@ mod format_words {
             Ok(sets) => sets,
             Err(sentence) => return refused(sentence),
         };
-        match compatible(&present.set, &target.set) {
+        match compatible(&present.set, &target.set, rollback) {
             Ok(()) => put("format-compare", "compatible\n", 0),
             Err(refusal) => put(
                 "format-compare",
@@ -1112,7 +1117,10 @@ fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
         Some(value) => Some(
             bind_words::text("--range", &value)?
                 .split_once(':')
-                .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                .and_then(|(start, end)| {
+                    let offset = |text: &str| kestrike::bind::canonical_number(text.as_bytes());
+                    Some((offset(start)?, offset(end)?))
+                })
                 .ok_or("--range needs <start>:<end> byte offsets")?,
         ),
     };
@@ -2355,6 +2363,54 @@ mod clock_probe_tests {
             (&["--no-wait-bound", "0"][..], "unknown argument 0"),
         ] {
             assert_eq!(parsed(more).err().as_deref(), Some(sentence), "{more:?}");
+        }
+    }
+
+    #[test]
+    fn each_count_takes_the_one_decimal_spelling_of_its_number() {
+        let parsed = |name: &str, value: &str| {
+            let mut settings = [
+                ("--scale", "utc-smeared"),
+                ("--read-attempts", "4"),
+                ("--bracket-limit-ns", "5"),
+                ("--max-uncertainty-ns", "6"),
+                ("--wait-ms", "7"),
+            ];
+            let given = settings.iter_mut().find(|(word, _)| *word == name);
+            given.expect("a word of the settings").1 = value;
+            let args = settings.iter().flat_map(|(word, value)| [*word, *value]);
+            words(args.map(OsString::from)).map(|words| match name {
+                "--read-attempts" => u64::from(words.read_attempts),
+                "--bracket-limit-ns" => words.bracket_limit_ns,
+                "--max-uncertainty-ns" => words.max_uncertainty_ns,
+                _ => words.wait_ms.expect("a bound"),
+            })
+        };
+        const U32: (&str, &str) = ("4294967295", "4294967296");
+        const U64: (&str, &str) = ("18446744073709551615", "18446744073709551616");
+        for (name, (greatest, above)) in [
+            ("--read-attempts", U32),
+            ("--bracket-limit-ns", U64),
+            ("--max-uncertainty-ns", U64),
+            ("--wait-ms", U64),
+        ] {
+            let refusal = format!("{name} needs a decimal count");
+            for value in ["+3", "003", "00", above] {
+                assert_eq!(parsed(name, value), Err(refusal.clone()), "{name} {value}");
+            }
+            assert_eq!(
+                parsed(name, greatest),
+                Ok(greatest.parse().unwrap()),
+                "{name}"
+            );
+            // `count` accepts "0"; `--max-uncertainty-ns` requires a positive width.
+            let zero = match name {
+                "--max-uncertainty-ns" => {
+                    Err("--max-uncertainty-ns needs a width above zero".to_owned())
+                }
+                _ => Ok(0),
+            };
+            assert_eq!(parsed(name, "0"), zero, "{name} 0");
         }
     }
 

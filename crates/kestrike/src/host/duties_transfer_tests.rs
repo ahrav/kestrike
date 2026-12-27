@@ -87,6 +87,14 @@ thread_local! {
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
     /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
     static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
+    /// When `LARGE_FILL` holds `(due, body)`, each harness tenure starts a FILL of [`LARGE`] with `body` body bytes
+    /// on the first turn where `due(duties)` returns true.
+    static LARGE_FILL: Cell<Option<(Due, usize)>> = const { Cell::new(None) };
+    static LARGE_FILLED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// In each harness tenure, the first `GATE_SEALED` turns satisfying `duties.roll_sealed()` consume the gate
+    /// budget. The harness holds the pool gate only on those turns where `busy_turn` is false.
+    static GATE_SEALED: Cell<u32> = const { Cell::new(0) };
+    static GATED_TURNS: Cell<u32> = const { Cell::new(0) };
     /// The reclaim's end write of the target's attach, issued and not yet committed ([`Parking`]).
     static PARKED_END: std::cell::RefCell<Option<(crate::storage::store::Key, crate::storage::store::Write)>> =
         const { std::cell::RefCell::new(None) };
@@ -309,7 +317,7 @@ fn a_requested_transfer_hands_the_shard_to_its_standby_which_serves_every_acknow
 
 /// How the store answers the transfer write, the first write that names the standby owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     /// The store commits and acknowledges it.
     Commit,
     /// The reply is lost; the write commits when `commit`.
@@ -321,6 +329,7 @@ enum Answer {
     /// The standby's own takeover compare-and-swap committed first, naming it owner at `E + 1`, so the transfer
     /// fails its condition.
     TakenOver,
+    TakenOverUnknown,
     /// The class documents that the principal may not make the write, which does not commit.
     Denied,
     /// The write commits and its reply names a version past the next one, which the client reads as a regression
@@ -433,6 +442,13 @@ impl crate::storage::store::Store for Answering {
                         crate::failover::takeover::tests::taken(&record, record.standby.unwrap())
                     })
                 }
+                Answer::TakenOverUnknown => {
+                    crate::failover::takeover::tests::rewrite(&self.inner, |record| {
+                        crate::failover::takeover::tests::taken(&record, record.standby.unwrap())
+                    });
+                    let lost = crate::storage::store::sim::Arm::Timeout { commit: false };
+                    self.inner.schedule(lost);
+                }
             }
         }
         self.inner.write(key, write)
@@ -502,7 +518,7 @@ struct Requested {
 }
 
 /// The request a tenure receives once its open settles, sealed for the tenure the record then names.
-type Request = fn(&ShardRecord) -> Vec<u8>;
+pub(crate) type Request = fn(&ShardRecord) -> Vec<u8>;
 
 /// Whether the request goes out on a turn, from whether a roll runs then.
 type Deliver = fn(bool) -> bool;
@@ -520,7 +536,7 @@ fn at_open(_: bool) -> bool {
     true
 }
 
-fn transfer_request(record: &ShardRecord) -> Vec<u8> {
+pub(crate) fn transfer_request(record: &ShardRecord) -> Vec<u8> {
     let target = record
         .standby
         .unwrap_or(crate::failover::takeover::tests::c_host());
@@ -653,6 +669,9 @@ fn requested_with(
             let sessions = Cell::new((None::<u64>, None::<u64>));
             let filled = Cell::new(None::<bool>);
             let mut filling: super::tests::Filling<'_> = None;
+            let mut filling_large: super::tests::Filling<'_> = None;
+            LARGE_FILLED.set(None);
+            GATED_TURNS.set(0);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
             let (served, _) = stage.serve_until(
@@ -725,6 +744,22 @@ fn requested_with(
                     );
                     each(&mut slot);
                     let duties = slot.as_mut().expect("the harness keeps its duties");
+                    if let Some((due, body)) = LARGE_FILL.get()
+                        && LARGE_FILLED.get().is_none()
+                        && (filling_large.is_some() || due(duties))
+                    {
+                        let key = crate::storage::warm_sim::object_key(LARGE);
+                        let payload = [&key[..4], &vec![0x5a; body][..]].concat();
+                        let large = (LARGE, &payload[..]);
+                        let published = super::tests::fill_bytes_until(
+                            owner,
+                            storage,
+                            &mut filling_large,
+                            large,
+                            u64::MAX,
+                        );
+                        LARGE_FILLED.set(published.map(|published| published.is_ok()));
+                    }
                     let freeze = FREEZE_AT.with(Cell::get);
                     if freeze.is_some()
                         && duties.planned_state() == freeze
@@ -780,11 +815,16 @@ fn requested_with(
                         (busy.borrow().as_ref())
                             .is_some_and(|busy| busy.holds(duties.roll_sealed()))
                     });
-                    let exit = match busy_turn {
-                        true => storage
+                    let gated = duties.roll_sealed() && GATED_TURNS.get() < GATE_SEALED.get();
+                    if gated {
+                        GATED_TURNS.set(GATED_TURNS.get() + 1);
+                    }
+                    let exit = match (busy_turn, gated) {
+                        (true, _) => storage
                             .with_suffix(|_| duties.turn(owner, now))
                             .expect("the capture mutex"),
-                        false => duties.turn(owner, now),
+                        (false, true) => storage.with_pool_gate_held(|| duties.turn(owner, now)),
+                        (false, false) => duties.turn(owner, now),
                     };
                     let asked = duties.roll_seal_asked();
                     BUSY_SEAL.with(|busy| {
@@ -912,6 +952,10 @@ fn requested_with(
 
 /// The object the harness fills after a resume, which no warm object and no cycle key names.
 const FRESH: u8 = 77;
+
+const LARGE: u8 = 78;
+
+type Due = fn(&TestDuties<'_>) -> bool;
 
 /// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
 /// the first object or step that failed.
@@ -1137,7 +1181,10 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
 /// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
 /// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
 /// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
-fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::VolumeEntry> {
+pub(crate) fn published(
+    request: Request,
+    answer: Answer,
+) -> Vec<crate::failover::report::VolumeEntry> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
     let statuses = std::cell::RefCell::new(Vec::new());
@@ -1208,8 +1255,19 @@ fn the_planned_exit_outcomes_give_the_restarting_labels_and_a_committed_transfer
         let last = *entries.last().expect("a published status");
         let status = last.exit.map(|exit| exit.status);
         assert_eq!(status, Some(ExitStatus::Restarting(restart)), "{label}");
-        assert_eq!(signal_on_entry("exit-restarting", last), *label, "{label}");
-        assert_eq!(fired_on_entries("exit-restarting", &entries), 1, "{label}");
+        let sealed = crate::host::agent::tests::sealed_behind(last);
+        let history = [entries, sealed[1..].to_vec()].concat();
+        assert_eq!(
+            signal_on_entry("exit-restarting", sealed[1]),
+            *label,
+            "{label}"
+        );
+        let tickets = usize::from(restart != Restart::Planned);
+        assert_eq!(
+            fired_on_entries("exit-restarting", &history),
+            tickets,
+            "{label}"
+        );
     }
     let exited = published(transfer_request, Answer::Unknown { commit: true });
     let status = exited
@@ -1221,10 +1279,13 @@ fn the_planned_exit_outcomes_give_the_restarting_labels_and_a_committed_transfer
         Some(controls::exit_restarting().clean),
         "exit-restarting"
     );
+    let last = *exited.last().expect("a published status");
+    let sealed = crate::host::agent::tests::sealed_behind(last);
+    let history = [exited, sealed[1..].to_vec()].concat();
     assert_eq!(
-        fired_on_entries("exit-restarting", &exited),
+        fired_on_entries("exit-restarting", &history),
         0,
-        "{exited:?}"
+        "{history:?}"
     );
 }
 
@@ -1829,10 +1890,10 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
 
 const PINNED: [&str; 3] = [
     "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 18; checks 48; identity 22afafdaa1147ba3",
+     restarts 1; fills 17; removals 17; checks 48; identity ba0828197cb13728",
     "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
      restarts 1; fills 17; removals 16; checks 48; identity 18d6abeadd88cb80",
-    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 34; checks 96",
+    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 33; checks 96",
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
@@ -1884,7 +1945,7 @@ fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_tra
     .expect_err("a mutation after the seal moved the durable end past the certified one");
     assert_eq!(
         failure,
-        "seed 1 cycle 0: the roll withdrew at durable end 35 over a record certifying 29"
+        "seed 1 cycle 0: the roll withdrew at durable end 34 over a record certifying 29"
     );
 }
 
@@ -2004,6 +2065,76 @@ fn a_takeover_that_races_the_transfer_leaves_one_successor() {
         (Some(0), Some(0), Some(0))
     );
     standby_serves(&left).unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[test]
+fn a_later_tenure_reads_overtaken_behind_a_refused_transfer_and_exited_behind_a_lost_reply() {
+    use crate::failover::report::{ExitStatus, Restart};
+    let rows = [
+        (Answer::Commit, ExitStatus::Exited, Exit::Stopped),
+        (
+            Answer::Unknown { commit: true },
+            ExitStatus::Exited,
+            Exit::Deposed,
+        ),
+        (Answer::TakenOver, ExitStatus::Overtaken, Exit::Deposed),
+        (Answer::TakenOverUnknown, ExitStatus::Exited, Exit::Deposed),
+        (
+            Answer::Moved,
+            ExitStatus::Restarting(Restart::TransferRefused),
+            Exit::Rerun(crate::host::Rerun::Planned),
+        ),
+    ];
+    let c = crate::failover::takeover::tests::c_host();
+    for (answer, status, exit) in rows {
+        let left = requested(
+            (warm(), transfer_request, at_open),
+            answer,
+            super::roll_tests::deadline(),
+            |_| {},
+        );
+        assert_eq!(
+            (left.status, &left.exit),
+            (Some(status), &exit),
+            "{answer:?}"
+        );
+        let moved = exit != Exit::Rerun(crate::host::Rerun::Planned);
+        assert_eq!(left.record.owner == c, moved, "{answer:?}");
+    }
+}
+
+#[test]
+fn a_later_tenure_in_a_view_sent_ahead_of_the_transfer_reads_overtaken_with_no_answer_adopted() {
+    use crate::failover::report::ExitStatus;
+    use crate::failover::takeover::tests::{c_host, rewrite, taken};
+    let volume = warm();
+    let (store, before) = (volume.0.clone(), record_of(&volume.0));
+    let taken_at = Cell::new(None);
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if duties.roll_certifying() && taken_at.get().is_none() {
+                rewrite(&store, |record| taken(&record, record.standby.unwrap()));
+                taken_at.set(Some(duties.views));
+                duties.view_at = 0;
+            }
+        },
+    );
+    assert!(taken_at.get().is_some(), "the certify ran");
+    assert!(left.transfer_entry.is_some(), "the transfer was submitted");
+    assert_eq!(
+        (left.status, &left.exit),
+        (Some(ExitStatus::Overtaken), &Exit::Deposed)
+    );
+    assert_eq!(
+        (left.record.owner, left.record.standby, left.record.attempts),
+        (c_host(), None, before.attempts + 2)
+    );
 }
 
 /// Ends C's latest attach entry in `store`'s volume record by one exact-version write, keeping its pair recorded.
@@ -2150,6 +2281,7 @@ fn await_flip(store: &crate::storage::store::sim::Shared) {
         released: false,
         fence: None,
         judged: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let write = Write::Create(crate::failover::records::Record::encode(&receipt));
     let written = Store::write(&mut store.clone(), &Key::Replacement(record.shard), &write);

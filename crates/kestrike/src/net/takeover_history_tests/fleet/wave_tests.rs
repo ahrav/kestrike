@@ -1231,8 +1231,7 @@ fn a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predece
 }
 
 #[test]
-fn a_handoff_whose_exit_ended_while_no_loop_ran_halts_at_its_progress_bound_on_a_build_that_seals_no_ended_exit()
- {
+fn a_handoff_whose_exit_ended_while_no_loop_ran_releases_by_the_ended_exit_its_successor_reads() {
     for root in 1..=3 {
         for lost in (44..=50).step_by(2) {
             let report = lost_at(&Config::planned_handoff(root), &[lost]);
@@ -1242,19 +1241,16 @@ fn a_handoff_whose_exit_ended_while_no_loop_ran_halts_at_its_progress_bound_on_a
                 .filter(|(_, state, _)| *state == State::Halted);
             assert_eq!(
                 (halts.count(), states.last(), report.recon.restarts),
-                (
-                    1,
-                    Some(&(632, State::Halted, Some("ProgressUnverified"))),
-                    1
-                ),
+                (0, Some(&(lost + 46, State::Idle, Some("NoWave"))), 1),
                 "root {root}, the loop lost at round {lost}: the owner is draining when the loop is lost, and \
-                 the report with its exit's last status is sealed while no loop runs. A report of this \
-                 build's schema holds no ended exit, so no gate reads the exit and the handoff halts at its \
-                 progress bound: {states:?}"
+                 the report with its exit's last status is sealed while no loop runs. The owner's agent \
+                 seals that exit as the ended exit in the entry of the process behind it, so the successor \
+                 reads it and releases the handoff where the row's window of 40 rounds from the rebuild \
+                 ends. A gate that reads the present exit alone halts at the progress bound: {states:?}"
             );
             assert_eq!(
                 report.credit(),
-                Verdict::Unrun("witness planned-handoff-verified missing"),
+                Verdict::Pass,
                 "root {root}, lost at {lost}"
             );
         }
@@ -1275,14 +1271,14 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
     let whole = lost_at(&Config::wave(1), &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted.len(), 5, "{restarted:?}");
-    let losses = [12, 30, 80, 234, 252, 310, 364, 380];
+    let losses = [12, 30, 80, 234, 252, 320, 376, 392];
     for (lost, logged) in losses.into_iter().zip([0, 1, 1, 3, 4, 5, 5, 0]) {
         let report = lost_at(&Config::wave(1), &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the log that the controller gives the successor's rebuild holds each \
-             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 374, \
+             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 386, \
              and none behind it; a log of the unreleased actions alone holds one row or none at each loss"
         );
         let states = gate_of_zone_1(&report);
@@ -1316,14 +1312,14 @@ fn a_restart_leaves_the_controller_s_log_at_the_admission_of_its_retry() {
     let whole = lost_at(&config, &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted[..2], [(1001, 1), (1001, 1)], "{restarted:?}");
-    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 150]);
+    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 154]);
     for (lost, logged) in [(60, 1), (100, 1), (180, 2)] {
         let report = lost_at(&config, &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the canary's restart is admitted at round 20, its retry at round \
-             70 and the next restart at round 150, and the restart leaves the log at the admission of its \
+             70 and the next restart at round 154, and the restart leaves the log at the admission of its \
              retry; a log that keeps it beside the retry holds 2 rows at round 100 and 3 at round 180"
         );
         assert_eq!(

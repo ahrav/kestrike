@@ -28,8 +28,8 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Reason, Release,
-    State, Versions, Wave,
+    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Order, Reason,
+    Release, State, Versions, Wave,
 };
 use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
@@ -236,6 +236,7 @@ pub(crate) struct Transfer {
 struct Controller {
     opened: bool,
     renew: bool,
+    sent: u32,
     started: Option<usize>,
     /// The index in [`COLORS`] of the last color whose restarts [`Fleet::log_wave`] read at a `Done` outcome.
     checked: Option<usize>,
@@ -869,9 +870,11 @@ impl<'c> Fleet<'c> {
             target: DIGEST,
             until_us,
         };
+        controller.sent += 1;
         let started = zone_loop.command(Command::Start {
             release: self.sealing.map_or_else(release, release_sealing),
             authorization,
+            order: Order::of(STARTED_S + opens, controller.sent),
         });
         started.expect("the deploy phase queues the start");
         if controller.started == Some(next) {
@@ -900,12 +903,8 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            return crate::failover::report::form_tests::sealed_10(
-                writer,
-                &report.host,
-                &report.entries,
-                slot,
-            );
+            use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
+            return sealed_as::<ENTRY_10>(10, writer, &report.host, &report.entries, slot);
         }
         bytes[4..6].copy_from_slice(&schema.to_be_bytes());
         bytes
@@ -1811,7 +1810,12 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
                 ))
             && park.commands.is_empty()
             && (park.left.as_ref()).is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                matches!(
+                    exit,
+                    Some(crate::host::Exit::Rerun(
+                        crate::host::Rerun::RoleChanged | crate::host::Rerun::RoleUnsettled
+                    ))
+                )
             })
     });
     let fresh = super::reconcile::Repair::Need(Need::Fresh);

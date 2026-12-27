@@ -2613,7 +2613,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
     for (pool, taken) in rows {
         let storage = sourced();
         let buffers = arena_maintaining(pool, 4096);
-        let _taken: Vec<_> = (0..taken)
+        let held: Vec<_> = (0..taken)
             .map(|_| buffers.acquire(PoolKind::Maintenance).expect("premise"))
             .collect();
         let maintenance = pool - taken;
@@ -2676,7 +2676,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             "premise: the limits hold four window charges of 4,096 input and 98,304 output bytes"
         );
         let command = size_of::<Option<super::super::metadata::Command<'static>>>();
-        let cells = (maintenance as usize).min(READ_DEPTH) - 1;
+        let cells = (pool as usize).min(READ_DEPTH) - 1;
         let expected = charge(true);
         let beyond = expected - charge(false) - cells * command;
         assert!(
@@ -2688,6 +2688,13 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             (4 * 4096..=4 * (4096 + 98_304)).contains(&once),
             "the four windows are charged once: {once} bytes of the envelope stand in the limits' sum, at least the \
              windows' buffers and at most their charges, over {maintenance} free buffers of {pool}"
+        );
+        drop(held);
+        assert_eq!(buffers.report(PoolKind::Maintenance).free, pool);
+        assert_eq!(
+            charge(true),
+            expected,
+            "the charge over {pool} buffers is one with {taken} of them taken and with none"
         );
         let spare = sourced();
         let attach = |storage, limit: usize| {
@@ -2744,7 +2751,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         assert_eq!(
             volume.metadata.commands.len(),
             super::super::metadata::READS + 1 + cells,
-            "command cells over {maintenance} free buffers of {pool}"
+            "command cells over a pool of {pool} buffers"
         );
         assert_eq!(budget.used(), expected);
         assert_eq!(charge(true), expected, "the estimate after attach");
@@ -6751,10 +6758,32 @@ mod grids {
                     *store.borrow() == before,
                     "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium is unchanged"
                 );
-                if (label, ended) != (Labeled::Committed(own), MetadataOutcome::OtherDevice) {
+                if label != Labeled::Committed(own)
+                    || !matches!(
+                        ended,
+                        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+                    )
+                {
                     continue;
                 }
                 let paired = store.borrow().clone();
+                for unit in [8192, 12_288, 16_384] {
+                    let far = root(own, 3, layout.units, Slot::B, unit);
+                    let damaged = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+                    for (flipped, ends) in [(unit - 1, damaged), (0, ended)] {
+                        store.borrow_mut()[unit..2 * unit].copy_from_slice(&far);
+                        store.borrow_mut()[unit + flipped] ^= 1;
+                        assert_eq!(
+                            labeled_attach(&store, label, (named, layout), None).0,
+                            ends,
+                            "{write:?}: {held_a:?} in slot A, {held_b:?} in slot B, byte {flipped} of the root at {unit}"
+                        );
+                        store.borrow_mut().copy_from_slice(&paired);
+                    }
+                }
+                if ended == MetadataOutcome::BlankDevice {
+                    continue;
+                }
                 for (at_far, far) in &fars {
                     assert_eq!(
                         labeled_attach(&store, label, (named, layout), Some((*at_far, 0))).0,

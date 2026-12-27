@@ -983,6 +983,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     let mut client = super::actuate::reconciler_client(cell.store());
@@ -1557,31 +1558,41 @@ fn issued_beside_a_lost_shared_shard(reach: Reach) -> (Cell, crate::failover::lo
 fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_its_replacement() {
     use crate::failover::loss::{JudgedTenure, WriterHeld};
     let key = Key::Replacement(id(1));
-    for (reach, judged) in [
-        (Reach::Instance, false),
-        (Reach::Instance, true),
-        (Reach::Attached, false),
-        (Reach::Attached, true),
+    for (reach, committed) in [
+        (Reach::Instance, None),
+        (Reach::Instance, Some(true)),
+        (Reach::Instance, Some(false)),
+        (Reach::Attached, None),
+        (Reach::Attached, Some(true)),
+        (Reach::Attached, Some(false)),
     ] {
-        let context = format!("{reach:?} judged {judged}");
+        let context = format!("{reach:?} judged with the label committed {committed:?}");
         let (mut cell, issued) = issued_beside_a_lost_shared_shard(reach);
         let record = cell.shard(1);
-        let tenure = JudgedTenure {
-            owner: record.owner,
-            attempts: record.attempts,
-            committed: true,
-        };
+        assert_eq!(
+            record.label, None,
+            "premise: a tenure with committed false matches the shard's label: {context}"
+        );
         let seeded = Receipt {
-            judged: judged.then_some(tenure),
+            judged: committed.map(|committed| JudgedTenure {
+                owner: record.owner,
+                attempts: record.attempts,
+                committed,
+            }),
             ..issued
         };
         rewrite::<Receipt>(cell.store(), key, |_| seeded.clone());
         let writer_held = WriterHeld::judged();
         let (surveys, _) = run(&mut cell);
         drop(writer_held);
-        assert!(replaces(&surveys, 2), "{context}");
+        let seen = states(&surveys, 2);
+        let open = ShardState::Replacing { phase: Phase::Open };
+        assert!(seen.contains(&open), "{context}: {seen:?}");
+        assert!(cell.fixture.world.provider.calls > 0, "{context}");
         for (tick, survey) in surveys.iter().enumerate() {
             assert_no_plan(survey, &format!("{context} tick {tick}"));
+            let read = records(survey, 1).receipt.as_ref();
+            assert_eq!(read, Some(&seeded), "{context} tick {tick}");
         }
         let held = cell.store().0.borrow().current(&key).cloned();
         let stored = Receipt::decode(&held.unwrap().value).unwrap();
@@ -1698,7 +1709,10 @@ fn a_created_receipt_with_no_volume_record_beside_a_single_reach_shard_leaves_ev
         for (tick, survey) in surveys.iter().enumerate() {
             assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
         }
-        assert!(replaces(&surveys, 2), "{reach:?}");
+        let seen = states(&surveys, 2);
+        let open = ShardState::Replacing { phase: Phase::Open };
+        assert!(seen.contains(&open), "{reach:?}: {seen:?}");
+        assert!(cell.fixture.world.provider.calls > 0, "{reach:?}");
         assert!(surveys.last().unwrap().observation().complete.store);
     }
 }

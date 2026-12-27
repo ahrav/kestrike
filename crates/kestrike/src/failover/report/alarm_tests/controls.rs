@@ -16,10 +16,10 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus,
-    Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
-    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
-    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Captures, ClockClass, Damage, Ended, EndedExit, Enumeration, Envelope, Exit, ExitOperation,
+    ExitStatus, Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole,
+    Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey,
+    Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -658,6 +658,10 @@ pub(crate) fn owner_attach_ended() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn moved_unserved() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// A tick whose instance listing failed while its other sources read, and one that read all four.
 pub(crate) fn instances_unread() -> Twin<bool> {
     Twin {
@@ -751,6 +755,13 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
+    }
+}
+
+pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::Unformatted),
+        clean: Some(Metadata::Open),
     }
 }
 
@@ -858,7 +869,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 85] = [
+    let rows: [(&'static str, Build); 87] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -939,7 +950,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("exit_restarting", |row, f| {
             let operation = ExitOperation::new([7; 16]).unwrap();
             let status = exit_restarting().pick(f);
-            entries(span(row), |_, e| e.exit = Some(Exit { operation, status }))
+            entries(span(row), |_, e| {
+                e.ended_exit = e.tenure.map(|tenure| EndedExit {
+                    exit: Exit { operation, status },
+                    tenure,
+                    withdrawal: Some(Withdrawal::Planned),
+                })
+            })
         }),
         ("exit_stuck", |row, f| {
             let operation = ExitOperation::new([8; 16]).unwrap();
@@ -1279,6 +1296,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let ended = owner_attach_ended().pick(f);
             zones(span(row), |_, z| z.owners_ended = ended)
         }),
+        ("moved_unserved", |row, f| {
+            let moved = moved_unserved().pick(f);
+            zones(span(row), |_, z| z.moved_unserved = moved)
+        }),
         ("instances_unread", |row, f| {
             let read = instances_unread().pick(f);
             zones(span(row), |_, z| {
@@ -1376,6 +1397,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = absent_pair().pick(f);
             entries(span(row), |at, e| {
                 e.absent_pairs = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("first_format_held", |row, f| {
+            entries(span(row), |_, e| {
+                e.metadata = first_format_held().pick(f);
+                (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
             })
         }),
     ];
