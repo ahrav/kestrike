@@ -568,6 +568,119 @@ fn a_heartbeat_dates_a_status_from_the_turn_before_the_one_that_received_it() {
     assert!(beat_to(&stale, 11).1.is_empty());
 }
 
+#[test]
+fn an_unhealthy_heartbeat_lists_a_tenure_until_its_last_report_is_one_restart_grace_old() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let listed = |first: Phase, later: Option<Phase>, now: u64| {
+        let served = status(2, Phase::Serving);
+        let mut agent = synced(&records, &[status(1, first), served]);
+        if let Some(phase) = later {
+            let next = Status::idle(served.shard, served.volume, run(12), phase);
+            let out = agent.turn(
+                H,
+                Inputs {
+                    statuses: &[next],
+                    clock: clock(H),
+                    ..Inputs::NONE
+                },
+            );
+            assert!(out.refused.is_empty(), "{:?}", out.refused);
+        }
+        let (header, entries) = beat_to(&at(&mut agent, now, &[]), 11);
+        assert_eq!(header.healthy, first == Phase::Serving);
+        let of = |e: &beat::Entry| (e.shard.get(), e.epoch.get(), e.report_age_us);
+        entries.iter().map(of).collect::<Vec<_>>()
+    };
+    let grace = RESTART_GRACE_US;
+    assert_eq!(
+        listed(Phase::Held, None, grace - 7),
+        [(2, 4, grace)],
+        "a status far past the staleness bound whose Report, 7 old at time 0, is one grace old"
+    );
+    assert_eq!(listed(Phase::Held, None, grace - 6), []);
+    assert_eq!(
+        listed(Phase::Held, Some(Phase::Starting), 2 * H),
+        [(2, 4, 7 + 2 * H)],
+        "the next incarnation names no tenure, and the entry keeps the served one at its Report's age"
+    );
+    assert_eq!(listed(Phase::Held, Some(Phase::Held), 2 * H), []);
+    assert_eq!(listed(Phase::Held, Some(Phase::Parked), 2 * H), []);
+    assert_eq!(
+        listed(Phase::Serving, Some(Phase::Starting), 2 * H),
+        [(1, 4, 7 + 2 * H)],
+        "a healthy heartbeat lists the fresh statuses' own tenures"
+    );
+}
+
+#[test]
+fn a_process_that_holds_or_parks_ends_its_volume_s_last_report_for_the_statuses_behind_it() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let served = status(2, Phase::Serving);
+    let next = |n: u32, phase: Phase, ended: Option<Ended>| Status {
+        ended,
+        ..Status::idle(served.shard, served.volume, run(n), phase)
+    };
+    let listed = |later: &[Status]| {
+        let mut agent = synced(&records, &[status(1, Phase::Held), served]);
+        let mut now = 0;
+        for status in later {
+            now += H;
+            let out = agent.turn(
+                now - 1,
+                Inputs {
+                    statuses: &[*status],
+                    clock: clock(now - 1),
+                    ..Inputs::NONE
+                },
+            );
+            assert!(out.refused.is_empty(), "{:?}", out.refused);
+            at(&mut agent, now, &[]);
+        }
+        let (header, entries) = beat_to(&at(&mut agent, now + H, &[]), 11);
+        assert!(!header.healthy);
+        let of = |e: &beat::Entry| (e.shard.get(), e.epoch.get());
+        entries.iter().map(of).collect::<Vec<_>>()
+    };
+    let starting = next(12, Phase::Starting, None);
+    assert_eq!(
+        listed(&[starting]),
+        [(2, 4)],
+        "premise: a start behind the served tenure keeps it listed"
+    );
+    let held = held_final(&records[1], run(12));
+    assert_eq!(
+        listed(&[starting, held]),
+        [],
+        "a restart that holds behind its own starting status changes no row and ends the Report"
+    );
+    let back = [
+        next(12, Phase::Held, None),
+        next(13, Phase::Starting, Some(Ended::Held)),
+        next(14, Phase::Starting, Some(Ended::Rerun)),
+    ];
+    assert_eq!(
+        listed(&back),
+        [],
+        "a start behind a rerun, two starts behind a hold, names no tenure"
+    );
+    let parked = [
+        next(12, Phase::Parked, None),
+        next(13, Phase::Starting, Some(Ended::Rerun)),
+    ];
+    assert_eq!(listed(&parked), [], "a start behind a park names no tenure");
+    let other = Status::idle(
+        Shard::new(3).unwrap(),
+        served.volume,
+        run(12),
+        Phase::Starting,
+    );
+    assert_eq!(
+        listed(&[other]),
+        [],
+        "a status of another shard on the volume takes no Report of the first"
+    );
+}
+
 fn health(records: &[ShardRecord], statuses: &[Status], silent_for: u64) -> bool {
     let mut agent = synced(records, statuses);
     let out = at(&mut agent, silent_for.max(H), &[]);
@@ -2817,45 +2930,6 @@ fn an_alive_reply_in_the_judging_window_still_vetoes_the_cycle() {
 }
 
 #[test]
-fn an_unhealthy_prober_answers_unknown() {
-    let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
-    let held = [status(2, Phase::Held)];
-    let mut prober = probing_agent_over(50, &probing_placement(), &records, &held);
-    for t in [10, 20, 30] {
-        let out = at(&mut prober, t, &[]);
-        assert!(
-            out.repair.is_none(),
-            "two suspects stay below the threshold"
-        );
-    }
-    assert!(matches!(
-        prober.watch().liveness(host(11)),
-        Some(Liveness::Dead(_))
-    ));
-    assert!(!prober.healthy(30));
-    let (_, out) = probing();
-    let asked: Vec<_> = (out.probes.iter())
-        .filter(|(to, _)| *to == host(50))
-        .map(|(_, bytes)| bytes.to_vec())
-        .collect();
-    let answered = at(&mut prober, 31, &asked);
-    let [(_, reply)] = answered.probes[..] else {
-        panic!("one reply: {:?}", answered.probes);
-    };
-    let decoded = probe::decode(&reply, host(OWN), |h| Some(probe_key(h))).unwrap();
-    assert!(
-        matches!(
-            decoded.2,
-            Message::Reply {
-                reading: Reading::Unknown,
-                ..
-            }
-        ),
-        "{decoded:?}"
-    );
-}
-
-#[test]
 fn each_liveness_reading_answers_its_reply_reading() {
     use crate::failover::detect::{Failure, ObservationGeneration, Suspicion};
     let suspicion = |failure| Suspicion {
@@ -2870,6 +2944,91 @@ fn each_liveness_reading_answers_its_reply_reading() {
             super::reading(Liveness::Dead(suspicion(failure))),
             Reading::Dead(failure)
         );
+    }
+}
+
+fn reply_under(prober: &mut Agent, now: u64, asked: &[Vec<u8>], clock: Clock) -> Reading {
+    let answered = prober.turn(
+        now,
+        Inputs {
+            probes: &slices(asked),
+            clock,
+            ..Inputs::NONE
+        },
+    );
+    let [(_, reply)] = answered.probes[..] else {
+        panic!("one reply: {:?}", answered.probes);
+    };
+    match probe::decode(&reply, host(OWN), |h| Some(probe_key(h))).unwrap() {
+        (_, _, Message::Reply { reading, .. }) => reading,
+        decoded => panic!("a reply: {decoded:?}"),
+    }
+}
+
+fn prober_beside(held: &[Status], declares: bool) -> (Agent, Vec<Vec<u8>>) {
+    let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
+    let mut prober = probing_agent_over(50, &probing_placement(), &records, held);
+    for t in 1..=30 {
+        if declares && t % H == 8 {
+            let beat = Header {
+                healthy: false,
+                ..header(11, 1, t / H + 1)
+            };
+            let out = prober.turn(
+                t,
+                Inputs {
+                    heartbeats: &[&sealed(&beat, &[], 50)],
+                    clock: clock(t),
+                    ..Inputs::NONE
+                },
+            );
+            assert!(out.refused.is_empty(), "{:?}", out.refused);
+        }
+        if t % H == 0 {
+            at(&mut prober, t, &[]);
+        }
+    }
+    let (_, out) = probing();
+    let asked = (out.probes.iter())
+        .filter(|(to, _)| *to == host(50))
+        .map(|(_, bytes)| bytes.to_vec())
+        .collect();
+    (prober, asked)
+}
+
+#[test]
+fn an_unhealthy_prober_answers_dead_for_a_declared_and_for_a_silent_suspect() {
+    use crate::failover::detect::Failure;
+    let held = [status(2, Phase::Held)];
+    for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+        let (mut prober, asked) = prober_beside(&held, declares);
+        assert!(!prober.healthy(30));
+        assert_eq!(
+            reply_under(&mut prober, 31, &asked, clock(31)),
+            Reading::Dead(failure)
+        );
+    }
+}
+
+#[test]
+fn a_prober_whose_clock_is_untrusted_answers_unknown_for_a_dead_reading() {
+    use crate::failover::detect::Failure;
+    for phase in [Phase::Serving, Phase::Held] {
+        let owned = [status(2, phase)];
+        for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+            let (mut prober, asked) = prober_beside(&owned, declares);
+            assert_eq!(prober.healthy(30), phase == Phase::Serving);
+            assert_eq!(
+                reply_under(&mut prober, 31, &asked, clock(31)),
+                Reading::Dead(failure)
+            );
+            let (mut prober, asked) = prober_beside(&owned, declares);
+            assert_eq!(
+                reply_under(&mut prober, 31, &asked, Clock::Untrusted),
+                Reading::Unknown,
+                "{phase:?} {failure:?}"
+            );
+        }
     }
 }
 
@@ -7023,14 +7182,14 @@ fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
             lapsed,
             none,
             unhealthy,
-            None,
+            stood,
         ),
         (
             "one vote, an unhealthy observer",
             one,
             none,
             unhealthy,
-            None,
+            stood,
         ),
         ("one gray vote", gray, none, sound, None),
         (
@@ -9161,7 +9320,7 @@ fn declared_owner_s_listing_and_nominations(
 #[test]
 fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_standbys_nomination() {
     let superseded = ShardRecord {
-        attempts: 3,
+        attempts: 4,
         ..record(4, 11, Some(OWN))
     };
     let records = [
@@ -9214,3 +9373,7 @@ fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_th
     assert_eq!(listed, [4], "the withdrawn tenure's label alone declares");
     assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
 }
+#[path = "agent_pair_tests.rs"]
+mod pair;
+#[path = "agent_wire_tests.rs"]
+mod wire;

@@ -182,6 +182,8 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod kept_shard_tests;
+#[cfg(test)]
 mod lost_owner_tests;
 #[cfg(test)]
 mod own_build_tests;
@@ -4407,6 +4409,8 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
+    /// Each running host rereads its zone's shard records at this interval, measured in host rounds.
+    reread: Option<u64>,
     /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
     waves: waves::Waves,
     alarms: alarms::AlarmLog,
@@ -4635,6 +4639,7 @@ impl<'c> Fleet<'c> {
             unparked: Vec::new(),
             waves: waves::Waves::start(),
             grace_us: None,
+            reread: None,
             cycles: cycles::CycleLog::default(),
             zone_requests: Vec::new(),
             down_detached: false,

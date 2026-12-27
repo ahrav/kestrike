@@ -843,8 +843,10 @@ on a refusal with no age. The reading (`Watch::stands` in
 `crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
 with one difference: where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
-host reads itself healthy, its clock is trusted, neither the agent's own
-suspicion of the owner nor a vote that still counts needs a second observer
+host does not suspect itself, its
+clock is trusted, each vote that still counts confirms the agent's own
+suspicion of the owner (a vote that reads declared confirms no silent
+suspicion), neither that suspicion nor such a vote needs a second observer
 class, and the owner is not heard (`Watch::heard_within_return`). The owner is
 heard while its newest heartbeat reads healthy and fewer than two empty
 detector windows stand behind it, or as many as a heartbeat's delivery bound
