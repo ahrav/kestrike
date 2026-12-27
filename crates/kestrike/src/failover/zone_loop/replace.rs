@@ -2005,7 +2005,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn unkept_bar(&mut self, gate: &StandbyGate, tick: &Tick<'_>, shard: Shard) {
         let mut shards = tick.view.shards.iter();
         let unread = shards.any(|held| held.shard == shard && held.records.is_err());
-        if !unread {
+        if tick.view.census.is_err() || !unread {
             return;
         }
         let peers = tick.view.directory.peers();

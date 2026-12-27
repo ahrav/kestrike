@@ -735,7 +735,7 @@
   {"case": "the_committed_guide_states_the_barrier_of_a_loop_with_no_witness_of_a_shed_instance_and_of_a_moved_record",
    "document": "docs/agents/reconciler.md",
    "region": [{"flat": true}],
-   "in": ["A loop that keeps no witness reads the shard record, the receipt and the displaced record there, with no read of the spare's record, and writes the shard record back where the tick sights that witness (`Reconciler::pending_witness`).",
+   "in": ["A loop that keeps no witness and whose survey read the census reads the shard record, the receipt and the displaced record there, with no read of the spare's record, and writes the shard record back where the tick sights that witness (`Reconciler::pending_witness`).",
           "The fence also keeps the instances that an earlier witness of the same shard version bound, so a relisting by an instance whose gone entry a flip's mark shed from a full record still writes the barrier while that flip's commit can land (`ZoneLoop::fence_sights`).",
           "The write-back behind a refused barrier writes nothing where the shard record names another active volume than the displaced one (`Reconciler::hold_barrier`).",
           "The statement is the host's fresh one or, behind the fresh window, its last one, so a host that went silent with its volume still gives the sighting, and a host that left a detach marker alone gives none.",
