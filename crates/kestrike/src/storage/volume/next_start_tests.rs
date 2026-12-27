@@ -65,9 +65,8 @@ pub(crate) struct Composition {
     pub(crate) budget: EngineBudget,
     pub(crate) owner_bytes: usize,
     pub(crate) side_list_bytes: usize,
-    /// With `Some(limits)`, the driver reports `limits` and the gate fixture derives the authority's bounds from
-    /// the same value. With `None`, the gate fixture derives the bounds from its own limits.
     pub(crate) limits: Option<ReservationLimits>,
+    pub(crate) inputs: Option<ReservationLimits>,
     pub(crate) queue_depth: u32,
     pub(crate) intervals: usize,
     pub(crate) reading: StartReading,
@@ -141,6 +140,7 @@ impl Composition {
             owner_bytes: 0,
             side_list_bytes: 0,
             limits: None,
+            inputs: None,
             queue_depth: u32::from(DEPTH),
             intervals: 4,
             reading: READY,
@@ -177,6 +177,10 @@ impl Composition {
         }
     }
 
+    fn inputs(&self) -> ReservationLimits {
+        (self.inputs.or(self.limits)).unwrap_or(gate_fixture::limits())
+    }
+
     pub(crate) fn start(&self) -> NextStart<'_> {
         NextStart {
             storage: self.storage,
@@ -193,8 +197,9 @@ impl Composition {
             owner_bytes: self.owner_bytes,
             side_list_bytes: self.side_list_bytes,
             reservation: self.limits,
+            limits: self.inputs(),
             queue_depth: self.queue_depth,
-            bounds: gate_fixture::bounds_of(self.limits.unwrap_or(gate_fixture::limits())),
+            bounds: gate_fixture::bounds_of(self.inputs()),
             intervals: self.intervals,
             reading: self.reading,
             counted: None,
@@ -415,8 +420,8 @@ fn started_on(
     let mut arena_budget = next.arena_budget;
     let arena = BufferArena::initialize(&buffers, TestPlatform::heap(4096), &mut arena_budget)
         .map_err(|failure| StartRefusal::Init(failure.error))?;
-    let mut authority =
-        authority(written, layout(), composition.limits).expect("the record names a checkpoint");
+    let mut authority = authority(written, layout(), Some(composition.inputs()))
+        .expect("the record names a checkpoint");
     authority.clock = (composition.serving.0)();
     let parts = (&storage, &arena);
     match composition.limits {
@@ -1759,6 +1764,37 @@ fn a_registrant_bound_is_judged_by_the_next_driver_s_report_against_the_next_res
     let short = reserving_composition(100, 4096);
     assert_eq!(started(&short, &written), Err(RESERVE));
     assert_eq!(volume.admit_start(&short.start(), source), Err(RESERVE));
+}
+
+#[test]
+fn a_reserving_start_is_admitted_where_the_next_driver_reports_the_next_fencer_s_limits_alone() {
+    let written = written();
+    let (storage, arena) = (storage(1), arena_over(&reserve_pools(4096)));
+    let volume = serving_under(&storage, &arena, &written, reserved(62));
+    let bytes = Some(fenced(&[]).heap_bytes());
+    let same = reserving_composition(62, 4096);
+    assert_eq!(volume.admit_reserving(&same.start()), Ok(()));
+
+    let slower = ReservationLimits::new(62, 2, 100, 200).expect("valid reservation limits");
+    let unequal = reserving_composition(62, 4096).changed(|c| c.inputs = Some(slower));
+    assert_eq!(started(&unequal, &written), Ok(()), "the attach admits it");
+    let restart = volume.admit_restart(&unequal.start(), &written.record, bytes);
+    assert_eq!(restart, Ok(()), "the record's reach is the host's to read");
+    let refused = StartRefusal::Unreserved {
+        driver: Some(reserved(62)),
+        fencer: slower,
+    };
+    assert_eq!(volume.admit_reserving(&unequal.start()), Err(refused));
+    assert_eq!(refused.stage(), "ready");
+
+    let unreserving = reserving_composition(62, 4096).changed(|c| {
+        (c.inputs, c.limits) = (c.limits, None);
+    });
+    let refused = StartRefusal::Unreserved {
+        driver: None,
+        fencer: reserved(62),
+    };
+    assert_eq!(volume.admit_reserving(&unreserving.start()), Err(refused));
 }
 
 #[test]

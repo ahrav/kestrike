@@ -74,6 +74,7 @@ pub struct NextStart<'c> {
     pub shaped: bool,
     /// [`Disk::reservation_limits`] reports `reservation`.
     pub reservation: Option<ReservationLimits>,
+    pub limits: ReservationLimits,
     /// [`Disk::geometry`] reports `queue_depth`.
     pub queue_depth: u32,
     /// The start's authority serves under `bounds`.
@@ -335,6 +336,12 @@ pub enum StartRefusal {
     Named,
     /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
     PageCap,
+    /// `Unreserved` reports that `ReservationLimits::reported_by` rejected `driver`, the limits the start's driver
+    /// reports, under `fencer`.
+    Unreserved {
+        driver: Option<ReservationLimits>,
+        fencer: ReservationLimits,
+    },
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
     Register(RegisterError),
@@ -358,12 +365,23 @@ impl StartRefusal {
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
             Self::Named | Self::PageCap => "shard-record",
+            Self::Unreserved { .. } => "ready",
             Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    pub(crate) fn admit_reserving(&self, next: &NextStart<'_>) -> Result<(), StartRefusal> {
+        if !next.limits.reported_by(next.reservation) {
+            return Err(StartRefusal::Unreserved {
+                driver: next.reservation,
+                fencer: next.limits,
+            });
+        }
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
