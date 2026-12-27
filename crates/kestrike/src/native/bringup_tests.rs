@@ -2533,7 +2533,7 @@ fn refused_by_its_value(
     assert_eq!(refused.stage(), None);
     assert_eq!(
         (ended.body, ups(&log)),
-        (Err(refused), vec![]),
+        (Err(refused.clone()), vec![]),
         "the value is refused ahead of every stage"
     );
     assert_eq!(ended.release, Ok(ReleaseReport::default()));
@@ -2550,6 +2550,28 @@ fn refused_by_its_value(
     body.expect("the corrected value starts in the same process");
     assert_eq!(ups(&log), UP, "every stage ran");
     released(corrected.release);
+    assert!(
+        process.latched(),
+        "premise: the corrected start spent the process's one start"
+    );
+    let (again, log) = start_under(process, &bad);
+    assert_eq!(
+        (again.body, log),
+        (Err(refused), vec![]),
+        "the value is refused ahead of the reservation, which a spent start refuses"
+    );
+}
+
+#[test]
+fn a_reserve_one_below_the_receive_count_one_descriptor_and_a_batch_of_one_pass_the_value_check() {
+    let inside = DataplaneConfig {
+        receive: 32,
+        reserve: 31,
+        descriptors: 1,
+        batch: 1,
+        ..config()
+    };
+    assert_eq!(inside.check_values(), Ok(()));
 }
 
 #[cfg_attr(

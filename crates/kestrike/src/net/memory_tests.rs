@@ -298,6 +298,22 @@ fn a_reserve_below_the_stated_ring_plus_the_batch_is_refused_with_its_three_figu
         batch: 8,
     };
     assert_eq!(judged_under_a_ring(8, 16), Err(refused));
+    let short = EndpointConfigError::Ring {
+        reserve: 23,
+        ring: 16,
+        batch: 8,
+    };
+    assert_eq!(judged_under_a_ring(23, 16), Err(short), "16 + 8 = 24 > 23");
+    let widest = EndpointConfigError::Ring {
+        reserve: 8,
+        ring: u32::MAX,
+        batch: 8,
+    };
+    assert_eq!(
+        judged_under_a_ring(8, u32::MAX),
+        Err(widest),
+        "4294967295 + 8 > 8, where a sum in `u32` wraps to 7"
+    );
 }
 
 /// `ring = 16` over 32 receive buffers: 16 + 8 = 24 <= 24 < 32.

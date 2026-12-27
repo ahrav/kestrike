@@ -679,6 +679,12 @@ fn each_refusal_carries_the_validator_s_own_error() {
         refusal(RESERVE.change),
         ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve))
     );
+    let ring = EndpointConfigError::Ring {
+        reserve: 8,
+        ring: 16,
+        batch: 8,
+    };
+    assert_eq!(ConfigError::Endpoint(ring).field(), "dataplane.reserve");
     assert_eq!(refusal(|config| config.entries = 1), ConfigError::Entries);
     assert_eq!(
         refusal(|config| {
