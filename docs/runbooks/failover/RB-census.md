@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -344,7 +344,9 @@
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
   differ, rename nothing, remove the proposed file and stop. Take the lock the same way ahead of each later
   start of this step and keep it through that start. The lock excludes its holders alone: the service
-  manager's automatic restart takes none. Where the lock is not taken, rename nothing over `{config}`,
+  manager's automatic restart takes none. The holder of a lock that is not taken is found by the listing of
+  [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), which goes into
+  the record of the stop. Where the lock is not taken, rename nothing over `{config}`,
   restart nothing and start nothing, and ahead of the rename remove the proposed file. Where a hold stands
   by that rule, restore the previous file under the lock where one is owed, restart nothing and start
   nothing, and escalate a unit whose file cannot be read to `{escalation_owner}`.

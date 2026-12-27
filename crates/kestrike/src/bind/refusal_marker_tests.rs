@@ -1131,6 +1131,11 @@ fn moving(store: &Shared) -> Plant {
     Box::new(move || raw(&store, |record| record.encode()))
 }
 
+fn timing_out(store: &Shared, commit: bool) -> Plant {
+    let store = store.clone();
+    Box::new(move || store.schedule(Arm::Timeout { commit }))
+}
+
 fn landed(store: &Shared) -> Outcome {
     let mut released = store.release();
     assert_eq!(released.len(), 1, "one parked Confirm");
@@ -1310,6 +1315,39 @@ fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps
                 created + commits + 1,
                 "{name}: the restart's bump is the one commit behind the first start's"
             );
+        }
+    }
+}
+
+#[test]
+fn a_confirm_whose_write_behind_the_reread_ends_unknown_requests_nothing_and_the_restart_completes_at_e_2()
+ {
+    for (kind, shard_of) in ORIGINS {
+        for commit in [false, true] {
+            let name = format!("{kind}, the second write unknown, landed: {commit}");
+            let mut world = World::over(shard_of());
+            let (created, bumped) = (world.commits(), bumped_target(&world.store));
+            let start =
+                Start::confirming(Answer::Moved).planting(3, timing_out(&world.store, commit));
+            let first = refused_confirm(&mut world, start, StoreError::Unknown, &name);
+            assert_eq!(
+                (
+                    locals(&first.trace),
+                    first.trace.last().map(String::as_str),
+                    shard_writes(&first.trace)
+                ),
+                (vec!["local record"], Some("store shard"), 3),
+                "{name}: the run ends at the unknown write with no retention"
+            );
+            let commits = created + 2 + usize::from(commit);
+            assert_eq!(
+                (world.commits(), own_target(&world.store)),
+                (commits, bumped),
+                "{name}: the commits the store holds behind the run, under the bumped tenure"
+            );
+            let second = world.start(Start::default());
+            restarted(&world, &second, &name);
+            assert_eq!(world.commits(), commits + 1, "{name}");
         }
     }
 }

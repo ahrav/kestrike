@@ -319,6 +319,7 @@ impl Scene {
                 hosts,
                 terminated: Vec::new(),
                 volumes: Ok(self.volumes.clone()),
+                late: false,
                 sighted: Vec::new(),
                 census: Ok(self.census.clone()),
                 shards,

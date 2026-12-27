@@ -67,7 +67,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
+| Revision | The runbook's revision, raised on every change. From the first rehearsal of a runbook on, a change of a step that it delegates to in another runbook raises its revision as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -356,6 +356,10 @@ names the member at fault as a path from the index's top.
   changes `crates/kestrike/src/failover/report/alarms.json` recomputes it
   the same way. A change to a runbook's text alone moves no pin:
   `runbooks_sha256` covers `index.json`, not the runbooks' bytes.
+- A change that moves a line of RB-activation sets the line numbers of the table of blocked reads ahead of its
+  step 1 in the same change; the case
+  `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
+  `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -1180,7 +1184,13 @@ file names on each reconciler host for the unit `kestrike-reconciler` of
 that host, which is the lock and the record of the unit's holds as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 states them), tools (`{report_viewer}`) and
-the waits, wave values and controller commands each runbook names. A read step
+the waits, wave values and controller commands each runbook names.
+[RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+and
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+list the processes that have a lock's file open with `lsof`, a program that
+no command of this tree installs: the operator brings it to each reconciler
+host. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step. For each role slot of RB-activation's step
 13, the operator file that
@@ -1474,8 +1484,10 @@ a host gives parts 4 and 5 `--retire <host>`. A start applies one check more tha
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
 `$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
 line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
-ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as
-`{reconciler_user}`, against the digest of part 4, recorded outside the shell, ahead of any removal or second run.
+ends with no line, as behind a lost session, or with exit 1, take the lock again where it was lost and hold
+`sha256sum` of `{directory_file}`, read as `{reconciler_user}`, against the digest of part 4, recorded outside the
+shell, ahead of any removal or second run. An exit 1 of part 5 can stand behind an install that was done, as
+[the lines of a refusal](#the-lines-of-a-refusal) state.
 
 ### The end of an edit
 
@@ -1541,7 +1553,14 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   misspelled or out of its order, or a digest that is not 64 lowercase hexadecimal digits. Record and remove as above.
   Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
   does not take: escalate.
-- All three 0: leave `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
+- `standard output` 1, by a fourth count that an exit 1 of part 5 asks for,
+  `grep -c '^kestrike-reconciler: standard output: ' -- "$refusal"`: `install` put the file in place, and standard
+  output refused its report. The line copies no text of a key: read it. It names the installed file, the kept copy
+  and both digests, and stands for the `installed` line and exit 0. Record that copy as `$kept` with its digest,
+  remove `$refusal` and take the edit to its end. In a repair, record it apart and leave `$kept`, as behind the
+  `installed` line.
+- All three 0 behind another exit than 0, apart from an exit 1 of part 5 whose fourth count reads 1: leave
+  `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
   `unknown variant`. Where the word written for `{config}` names another file, that text can be key material. Record
   the exit status and the fixed label `diagnostic withheld`, and send the file whole to `{escalation_security}` alone,

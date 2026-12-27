@@ -988,6 +988,92 @@ fn a_report_that_drops_the_owner_s_entry_behind_a_drain_keeps_the_shard_held_unt
     );
 }
 
+/// The final entry of an incarnation that ended held shows an owner that is held and serves nothing, so it ends no
+/// transfer's hold. The scene is the one of the case above: an unreleased transfer whose record names another
+/// standby than its target, behind a report that showed the exit draining. Each row's next report holds one entry
+/// of the shard, which `held_shape` reads as the row's shape and which stands on the active volume at the admitted
+/// tenure and names no exit. The rows are the entries the host's builders give a restart held on a bump whose
+/// reply is unknown, on a bump that was not sent, in its lineage arm at a full registrant table and at a failed
+/// first Report, and a bring-up held on a load that ended unloadable, collided or metadata-failed. Under each the
+/// shard stays held, as it does under a report with no entry of the shard, and the serving owner's entry with no
+/// exit then ends the hold.
+#[test]
+fn the_final_entry_of_a_held_incarnation_at_the_admitted_tenure_keeps_the_transfer_s_shard_held() {
+    use super::held::{held, held_unsent};
+    use crate::failover::report::{HeldShape, Metadata};
+    use crate::failover::restart::{Check, Failed, Lineage};
+    use crate::host::agent::tests::{held_load_final, refused_final, unrefused_load_final};
+    use std::collections::BTreeSet;
+    let run = crate::host::link::tests::run(7);
+    let refused = |record: &ShardRecord, check| {
+        let entry = refused_final(record, run, check).entry;
+        entry.expect("the refusal's final entry")
+    };
+    let full = |record: &ShardRecord| refused(record, Check::Lineage(Lineage::Full));
+    let unreported = |record: &ShardRecord| refused(record, Check::FirstReport(Failed(None)));
+    let unloadable = |record: &ShardRecord| {
+        let entry = held_load_final(record, run).entry;
+        entry.expect("the held load's final entry")
+    };
+    let unrefused = |record: &ShardRecord, ending| {
+        let entry = unrefused_load_final(record, run, ending).entry;
+        entry.expect("the held load's final entry")
+    };
+    let collided = |record: &ShardRecord| unrefused(record, Metadata::Collided);
+    let failed = |record: &ShardRecord| unrefused(record, Metadata::MetadataFailed);
+    type Build<'a> = &'a dyn Fn(&ShardRecord) -> VolumeEntry;
+    let rows: [(&str, HeldShape, Build<'_>); 7] = [
+        ("an unknown bump", HeldShape::BumpUnknown, &held),
+        ("an unsent bump", HeldShape::BumpUnsent, &held_unsent),
+        ("the lineage arm", HeldShape::Lineage, &full),
+        ("a failed first Report", HeldShape::Refusal, &unreported),
+        ("an unloadable load", HeldShape::Load, &unloadable),
+        ("a collided load", HeldShape::Load, &collided),
+        ("a metadata-failed load", HeldShape::Load, &failed),
+    ];
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let mut read = Vec::new();
+    let mut expected = Vec::new();
+    for (name, shape, build) in rows {
+        let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+        zone.exit = Some(id);
+        zone.exit_status = ExitStatus::Draining;
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{name}");
+        let own = zone.owner_entry();
+        let entry = build(&zone.record());
+        assert_eq!(entry.held_shape(), Some(shape), "{name}");
+        assert_eq!(
+            (entry.shard, entry.volume, entry.tenure, entry.exit),
+            (shard, own.volume, own.tenure, None),
+            "{name}: on the active volume at the admitted tenure, with no exit"
+        );
+        let survey = step_reporting(&mut zone, &[entry]);
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+        let owner = owner.unwrap();
+        let report = owner.report.as_deref().unwrap();
+        assert_eq!(
+            (owner.verdict, owner.answered, report.entries.len()),
+            (live, true, 1),
+            "{name}: the owner reads live under a fresh report that holds the one entry"
+        );
+        read.push((name, held_on(&zone, &survey)));
+        expected.push((name, BTreeSet::from([shard])));
+        zone.exit = None;
+        let survey = zone.step();
+        assert_eq!(
+            held_on(&zone, &survey),
+            BTreeSet::new(),
+            "{name}: the owner's own entry with no exit ends the hold"
+        );
+    }
+    assert_eq!(
+        read, expected,
+        "no final entry of a held incarnation shows anything of the exit the owner reported"
+    );
+}
+
 #[test]
 fn a_failed_read_of_the_owner_s_report_keeps_the_shard_held_over_an_earlier_report_that_shows_no_exit()
  {
@@ -1777,11 +1863,27 @@ fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_
 fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the_view_s_version() {
     use crate::failover::rollout::Kept;
     let mut zone = Zone::new();
-    assert!(zone.fixture.zone.handover().is_none());
+    let read = |zone: &Zone| {
+        let handed = zone.fixture.zone.handover().is_some();
+        (handed, zone.fixture.zone.rebuilt())
+    };
+    assert_eq!(
+        read(&zone),
+        (false, None),
+        "a closed phase hands on no record and reads no rebuild"
+    );
     zone.open(100);
-    assert!(zone.fixture.zone.handover().is_none());
+    assert_eq!(
+        read(&zone),
+        (false, Some(false)),
+        "an open phase hands on no record ahead of its gate's first rebuild, and reads the rebuild wait"
+    );
     zone.rebuild(Vec::new());
-    assert!(zone.fixture.zone.handover().is_some());
+    assert_eq!(
+        read(&zone),
+        (true, Some(true)),
+        "a gate whose first rebuild succeeded hands on its record"
+    );
     zone.step();
     let record = zone.record();
     let listing = zone.fixture.listing.as_mut().unwrap();
@@ -1803,7 +1905,11 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     zone.open(200);
     zone.step();
     assert_eq!(owners(&zone), []);
-    assert!(zone.fixture.zone.handover().is_none());
+    assert_eq!(
+        read(&zone),
+        (false, Some(false)),
+        "the gate of a reopen over a gate with no halt hands on no record ahead of its first rebuild"
+    );
     let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     assert_eq!(owners(&zone), [baseline]);
@@ -4620,9 +4726,19 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         matches!(handed.decisions[..], [Decision::Admitted(_)]),
         "{handed:?}"
     );
+    let admitted: Vec<_> = (started.admitted.iter())
+        .chain(&handed.admitted)
+        .copied()
+        .collect();
+    assert_eq!(admitted.len(), 2);
+    assert_eq!(
+        cell.zone.unreleased().unwrap(),
+        admitted,
+        "the readback holds both rows in admission order, each as its tick admitted it"
+    );
     let unreleased = |cell: &Actuated| -> Vec<u64> {
-        let gate = cell.zone.deploy.as_ref().unwrap().gate();
-        gate.unreleased().map(|action| action.host.get()).collect()
+        let rows = cell.zone.unreleased().unwrap();
+        rows.iter().map(|action| action.host.get()).collect()
     };
     let step = |cell: &Actuated, number: u32, named: u64| Step::Designate {
         shard: crate::net::ownership::Shard::new(number).unwrap(),
@@ -9016,7 +9132,12 @@ fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens
     assert_eq!(deployed_state(&cell), waiting);
     let unseeded = cell.zone.gate().unwrap();
     assert_eq!(unseeded.halt(), Some(Reason::Halted));
-    assert!(cell.zone.handover().is_none());
+    assert_eq!(
+        (cell.zone.handover().is_some(), cell.zone.rebuilt()),
+        (false, Some(false)),
+        "the presumed gate hands on no record ahead of its first rebuild, and the rebuild wait tells its \
+         open phase from a closed one"
+    );
     for (predecessor, halt) in [
         (Predecessor::Read, None),
         (Predecessor::Unread, Some(Reason::Halted)),

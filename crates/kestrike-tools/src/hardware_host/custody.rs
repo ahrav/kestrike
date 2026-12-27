@@ -74,8 +74,8 @@ fn is_identity(text: &Text) -> bool {
 /// holds; a marker of another boot is removed; a `pgid` of null holds, as does a `pgid` that is no
 /// positive integer and `members` that are no map from a pid's digits to a positive start time; a group
 /// that still holds memory holds; every other marker is removed. A removal that fails is passed over.
-/// A `directory` that is no directory or whose status cannot be read, and one whose listing is refused
-/// for permission, give none.
+/// `held_custody` returns an empty result for a missing `directory` and for a path that names another
+/// kind of entry.
 ///
 /// The line of a marker with a null `pgid` names its nonempty text `release` as the marker's removal
 /// condition, and `its case is contained` where it records none.
@@ -105,14 +105,6 @@ fn is_identity(text: &Text) -> bool {
 /// check that `directory` is a directory takes its spelling as given.
 ///
 /// [`reserve_host`]: super::reserve_host
-///
-/// # Errors
-///
-/// `held_custody` returns [`CustodyError::Processes`] for an empty `proc` before it reads the boot
-/// identity or lists `directory`. `held_custody` returns an empty result for permission denial and
-/// [`CustodyError::Listing`] for other directory listing errors. It returns [`CustodyError::Number`]
-/// for a member key of more digits than an integer holds, and the errors of reading the process
-/// table.
 pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Text>, CustodyError> {
     held(proc, boot, || markers(directory))
 }
@@ -295,11 +287,8 @@ fn markers(directory: &Path) -> Result<Vec<PathBuf>, CustodyError> {
     if !directory.is_dir() {
         return Ok(Vec::new());
     }
-    match listed(&pure(directory)) {
-        Ok(names) => Ok(ordered(directory, names)),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-        Err(error) => Err(CustodyError::Listing(error)),
-    }
+    let names = listed(&pure(directory)).map_err(CustodyError::Listing)?;
+    Ok(ordered(directory, names))
 }
 
 /// The recorded members of a marker, each a pid and its start time, or none when `members` is no object
