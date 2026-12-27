@@ -37,6 +37,7 @@ use kestrike::failover::rollout::GateReading;
 #[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
+use kestrike::failover::zone_loop::directory::MAX_HOSTS;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Source, ZoneView};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
@@ -49,7 +50,7 @@ use crate::directory::DirectoryError;
 use crate::file::{self, Access, FileError};
 use crate::part;
 
-pub const FORMAT: u32 = 11;
+pub const FORMAT: u32 = 12;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
@@ -212,6 +213,8 @@ fn gate(reading: &GateReading) -> Value {
         "halt": reading.halt.map(|reason| format!("{reason:?}")),
         "abandoned": abandoned.collect::<Vec<_>>(),
         "abandoned_omitted": reading.abandoned_omitted,
+        "abandoned_rows": reading.abandoned_rows,
+        "rows_max": MAX_HOSTS,
         "release": release,
     })
 }

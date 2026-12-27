@@ -1119,44 +1119,57 @@ fn the_takeover_s_words_read_as_stated_and_a_word_out_of_its_rule_is_refused_by_
     let stated = STATED.map(|(short, value)| (format!("KESTRIKE_CELL_{short}"), value.to_owned()));
     assert_eq!(passed, stated);
     assert_eq!(Words::names(), stated.map(|(name, _)| name));
+    let number = Some("a whole number of digits alone, at most 18446744073709551615");
     let rows = [
-        ("FORMER_INSTANCE", "vol-0123456789abcdef0"),
-        ("FORMER_SESSION", "4294967297"),
-        ("FORMER_SESSION", "2"),
-        ("FORMER_SESSION", "+4294967298"),
-        ("DETACHED_US", "1.7e15"),
-        ("LISTING_FIRST", "1700000300000000"),
+        ("FORMER_INSTANCE", "vol-0123456789abcdef0", None),
+        ("FORMER_SESSION", "4294967297", None),
+        ("FORMER_SESSION", "2", None),
+        ("FORMER_SESSION", "+4294967298", number),
+        ("DETACHED_US", "1.7e15", number),
+        ("LISTING_FIRST", "1700000300000000", None),
         (
             "LISTING_FIRST",
             ":vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0",
+            None,
         ),
-        ("LISTING_FIRST", "1700000300000000:i-0bbbbbbbbbbbbbbb0"),
+        (
+            "LISTING_FIRST",
+            "1700000300000000:i-0bbbbbbbbbbbbbbb0",
+            None,
+        ),
         (
             "LISTING_FIRST",
             "1700000300000000:volume:i-0bbbbbbbbbbbbbbb0",
+            None,
         ),
         (
             "LISTING_SECOND",
             "1700000600000000:vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0,",
+            None,
         ),
         (
             "LISTING_SECOND",
             "1700000600000000:vol-0123456789abcdef0:i-0bbb bbbb",
+            None,
         ),
-        ("LISTING_SECOND", "-1:vol-0123456789abcdef0:"),
+        ("LISTING_SECOND", "-1:vol-0123456789abcdef0:", None),
     ];
-    for (short, value) in rows {
+    for (short, value, rule) in rows {
         let mut words = STATED;
         let at = words.iter().position(|(word, _)| *word == short).unwrap();
         words[at].1 = value;
         let name = format!("KESTRIKE_CELL_{short}");
-        assert_eq!(worded(&words), Err(name), "{short}={value}");
+        let refused = match rule {
+            Some(rule) => format!("{name}: {value}: {rule}"),
+            None => name,
+        };
+        assert_eq!(worded(&words), Err(refused), "{short}={value}");
     }
     for (at, (short, _)) in STATED.iter().enumerate() {
         let mut words = STATED.to_vec();
         words.remove(at);
-        let name = format!("KESTRIKE_CELL_{short}");
-        assert_eq!(worded(&words), Err(name), "{short} unset");
+        let unset = format!("KESTRIKE_CELL_{short} is not set");
+        assert_eq!(worded(&words), Err(unset), "{short} unset");
     }
 }
 

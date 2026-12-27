@@ -996,14 +996,26 @@ fn assert_timed_out(dirty: bool) {
             "{report:?}"
         );
     }
-    let batch = fixture.lane.read("evidence/kani-2.txt");
-    let timer =
-        Regex::new(r"deadline: cargo passed (\d+); stopping it").expect("the pattern compiles");
-    let given: u32 = timer
-        .captures(&batch)
-        .unwrap_or_else(|| panic!("the timeout names its limit: {batch:?}"))[1]
+    // The lane states the limit it gave the second batch in the line it prints behind the batch.
+    // The tool gives the write of its limit line one second and goes on to its stop, so the
+    // batch's file holds that line, with the same limit, or no line of the tool's. `kani-2.exit`
+    // holds the stop either way.
+    let took = Regex::new(r"(?m)^kani-2 took \d+ s of its (\d+)s deadline$")
+        .expect("the pattern compiles");
+    let given: u32 = took
+        .captures(&step.stdout)
+        .unwrap_or_else(|| panic!("the lane states the second batch's limit: {step:?}"))[1]
         .parse()
         .expect("the given limit fits");
+    let batch = fixture.lane.read("evidence/kani-2.txt");
+    let said: Vec<&str> = batch
+        .lines()
+        .filter(|line| line.starts_with("deadline: "))
+        .collect();
+    assert!(
+        said.is_empty() || said == [format!("deadline: cargo passed {given}; stopping it")],
+        "the timeout names another limit than the lane's {given}: {batch:?}"
+    );
     let run = fixture.record(RECORD);
     let ran = items(member(&run, "runs"));
     let (start, end) = (second(&ran[0], "start"), second(&ran[0], "end"));

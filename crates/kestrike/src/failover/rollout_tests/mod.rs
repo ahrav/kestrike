@@ -37,9 +37,12 @@ mod handover;
 mod histories;
 mod host_move;
 mod landed;
+mod left;
 mod moved;
 mod moves;
+mod names;
 mod operator_hold;
+mod order;
 mod own_build;
 mod parked;
 mod presumed;
@@ -51,6 +54,7 @@ mod rules;
 mod send;
 mod stood;
 mod succession;
+mod sweep;
 mod unhealthy;
 mod unknown_build;
 mod wait;
@@ -94,11 +98,60 @@ pub(crate) enum Plant {
     OwnBuildUnread,
     SavedUnread,
     EndsUncompared,
+    NamesByCheck,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    static ORDERS: Cell<u32> = const { Cell::new(0) };
+    static WALKS: Cell<usize> = const { Cell::new(0) };
+    static LISTINGS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) const RUN_S: u32 = 1_000;
+
+pub(crate) fn mint() -> Order {
+    ORDERS.with(|minted| {
+        minted.set(minted.get() + 1);
+        Order::of(RUN_S, minted.get())
+    })
+}
+
+pub(crate) fn resumption() -> Command {
+    Command::Resume { order: mint() }
+}
+
+pub(crate) fn anew(command: Command) -> Command {
+    at(mint(), command)
+}
+
+pub(crate) const EARLY: Order = Order::of(RUN_S - 1, 1);
+
+pub(crate) fn at(to: Order, mut command: Command) -> Command {
+    if let Command::Start { order, .. }
+    | Command::Rollback { order, .. }
+    | Command::Resume { order } = &mut command
+    {
+        *order = to;
+    }
+    command
+}
+
+pub(super) fn walked() {
+    WALKS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn walks() -> usize {
+    WALKS.with(|cell| cell.replace(0))
+}
+
+pub(super) fn listing_read() {
+    LISTINGS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn listing_reads() -> usize {
+    LISTINGS.with(|cell| cell.replace(0))
 }
 
 pub(super) fn planted(plant: Plant) -> bool {
@@ -282,7 +335,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
-                    schema: crate::failover::report::SCHEMA,
+                    schema: crate::failover::report::READS.0,
                 };
                 (host(number), hosted)
             })
@@ -518,6 +571,7 @@ pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
 
 pub(crate) fn start(color: Color, release: Release) -> Command {
     Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: release.target,
@@ -529,6 +583,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn renewal(color: Color, release: Release, by: u64) -> Command {
     Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: release.target,

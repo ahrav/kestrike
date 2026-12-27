@@ -16,7 +16,8 @@
 //!    reads every object.
 //! 2. The reconciler's fresh-host steps name D standby. C's production serving duties are built as the
 //!    `alarm_histories` tenure's are ([`capturing_duties`]), over a store client that records its requests, with a
-//!    view period longer than the window and a capture policy whose time ceiling falls inside it. C turns until its
+//!    view period longer than the window and a capture policy whose time ceiling falls inside it. Each turn of C
+//!    marks a publication due once the ceiling is due ([`owe_when_due`]). C turns until its
 //!    journal is open; the open's one view followed the designation. The record's version, the named slot's bytes
 //!    and the bytes of C's recorded suffix are noted.
 //! 3. D's takeover runs over a device that runs the window before it forwards the preempt ([`Windowed`]), so the
@@ -407,9 +408,11 @@ impl<'a, 'w> Capturing<'a, 'w> {
         Self { c, duties, sent }
     }
 
-    /// One round of C, then the turn of its duties.
+    /// When C reaches the capture policy's time ceiling, [`owe_when_due`] marks publication due before
+    /// `duties.turn` runs.
     fn turn(&mut self) {
         let now = self.c.step();
+        owe_when_due(&mut self.duties, now);
         let exit = self.duties.turn(&mut self.c.owner, now);
         assert_eq!(exit, None, "C's duties keep the tenure serving");
     }
@@ -674,6 +677,7 @@ struct Ran {
 /// first block where the window holds C's commands, that D's warm load omitted no entry, and that D's device
 /// reads no unit of a checkpoint slot but those of the named checkpoint.
 fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
+    let _owing = Owing::set();
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
     let served = serve_taken(&mut world, c_host(), |world, c, _| {

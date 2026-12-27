@@ -390,6 +390,11 @@ pub(crate) fn ended_exit(entry: &VolumeEntry, action: &Action) -> Option<EndedEx
     })
 }
 
+pub(crate) fn ended_in_progress(entry: &VolumeEntry, action: &Action) -> Option<Exit> {
+    let ended = ended_exit(entry, action).map(|ended| ended.exit);
+    ended.filter(active)
+}
+
 fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool {
     let waits = (entry.exit)
         .is_some_and(|exit| matches!(exit.status, ExitStatus::Withdrawn | ExitStatus::Waiting));

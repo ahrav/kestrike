@@ -86,7 +86,7 @@ fn waits_and_formats(name: &str, store: &Media) {
         region.start as usize * IO_UNIT,
         region.end as usize * IO_UNIT,
     );
-    let mut bytes = store.borrow_mut();
+    let bytes = store.borrow();
     assert!(
         bytes[from..to].iter().all(|&byte| byte == 0),
         "{name}: the format zeroed the delta region"
@@ -95,7 +95,6 @@ fn waits_and_formats(name: &str, store: &Media) {
         bytes[2 * IO_UNIT..from] == before[2 * IO_UNIT..from] && bytes[to..] == before[to..],
         "{name}: the format wrote the delta region and the two root blocks alone"
     );
-    bytes[from..to].copy_from_slice(&before[from..to]);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,6 +121,13 @@ fn reopens_warm(
     refused: Option<(MetadataOutcome, Option<LoadCause>)>,
 ) -> Reopened {
     let a = tenure_a_over(Rc::clone(store), COUNT, content);
+    if name == "arbitrary" {
+        let (from, to) = (
+            block_unit(0) as usize * IO_UNIT,
+            prefix() as usize * IO_UNIT,
+        );
+        store.borrow_mut()[from..to].copy_from_slice(&arbitrary().borrow()[from..to]);
+    }
     let records = shard_store(a.named, false);
     let entry = |n: u8| {
         let held = a.entries.iter().find(|entry| entry.key == object_key(n));
