@@ -456,9 +456,9 @@ Three notes on the grid, each from a cited place.
   unflushed tail states.
 - The model and the code differ on a followed suffix. The suffix model's recovery replays every suffix of the
   chain from the cut, and the code reads a suffix that a later session's suffix follows below its certified end
-  and no further (row `suffix-closed`). The two apply the same records where a tenure's blocks land in LSN order,
-  no block lands behind a recovery, the load that raised the end installed over no damage, and no block that load
-  took for a hole reads whole later. No comparison of traces links the model to the replay, and this record cites
+  and no further (row `suffix-closed`). The two apply the same records only where a tenure's blocks land in LSN
+  order, no block lands behind a recovery, the load that raised the end installed over no damage, and no block that
+  load took for a hole reads whole later. No comparison of traces links the model to the replay, and this record cites
   no property of the model for a history outside those four conditions.
 - A recovered entry is served under the read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index
   of invariants:

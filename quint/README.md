@@ -4454,9 +4454,10 @@ apply the same records only where a tenure's blocks land in LSN order, no
 block lands behind a recovery, the load that raised the end installed over
 no damage, and no block that load took for a hole reads whole later.
 The model raises a suffix's certified end in the recovery's own step, and the
-code stores it in a later write of `open_suffix`: where the tenure ends ahead of
-that write, damage between the two ends refuses the model's next load and is a
-tail to the code's, unless a later block of the suffix passes its checks.
+code stores it in a later write of `open_suffix`. Where the tenure ends ahead of
+that write, a block between the two ends and at or above the cut that then fails
+its identity or crc check refuses the model's next load, and is a tail to the
+code's unless a later block of the suffix passes its checks.
 
 ### Replay against the suffix log and its store steps
 
