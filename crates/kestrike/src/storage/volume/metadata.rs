@@ -667,12 +667,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             session,
         } = self.metadata.phase
         {
-            self.metadata.phase = Phase::Reset {
-                slot: first,
-                first,
-                format,
-                session,
-            };
+            self.metadata.phase = self.reset_from(first, format, session);
         }
     }
 

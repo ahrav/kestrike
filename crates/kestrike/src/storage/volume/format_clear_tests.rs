@@ -8,7 +8,7 @@ use super::super::device::sim::{
 };
 use super::super::device::{BlockWrite, BufferArena, DeviceStatus, Operation};
 use super::super::owner::Storage;
-use super::super::recovery::{FormatId, HeldBack, Labeled, MetadataOutcome, Slot};
+use super::super::recovery::{FormatId, HeldBack, Labeled, MetadataOutcome, Slot, StoreLabel};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
     DEPTH, OneBlock, TestVolume, decoded_roots, facts_for, fixture_format,
@@ -364,6 +364,49 @@ fn a_crash_at_each_write_of_a_cold_reset_leaves_valid_roots_and_the_next_reset_c
         assert_eq!(written(&control), expected, "{landed}");
         holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
         assert!(volume.session() > crashed.max(formatted), "{landed}");
+        assert_eq!(generations(&store), [Some(volume.session()); 2]);
+    }
+}
+
+#[test]
+fn an_adoption_over_valid_roots_of_a_store_with_no_label_record_clears_the_whole_region_ahead_of_both_roots()
+ {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+        let under = |attempts| {
+            ServingAuthority::fixture_under(session_at(1, attempts))
+                .laid_out(SMALL)
+                .store_labeled(StoreLabel::Unrecorded)
+        };
+        let store = used_media(1 << 22);
+        {
+            let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+            let (disk, control) = device(&store, 16_384);
+            let mut volume = attach_with(&storage, &arena, disk, under(2));
+            let outcome = run(&mut volume, &control, 64);
+            assert_eq!(outcome, MetadataOutcome::Unformatted, "{write:?}");
+            volume
+                .format_from(fixture_format)
+                .expect("two invalid roots");
+            assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+        }
+        store.borrow_mut()[SMALL_AT as usize..40 * 4096].fill(USED);
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach_with(&storage, &arena, disk, under(3));
+        let outcome = run(&mut volume, &control, 64);
+        assert_eq!(outcome, MetadataOutcome::Bootstrapping, "{write:?}");
+        assert!(volume.adoption().is_some(), "{write:?}");
+        assert_eq!(written(&control), [], "{write:?}: ahead of the adoption");
+
+        volume.adopt();
+        let outcome = run(&mut volume, &control, 64);
+        assert_eq!(outcome, MetadataOutcome::Open, "{write:?}");
+        let mut expected = runs(SMALL_AT, 7, (16_384, 4_096));
+        expected.extend(ROOTS);
+        assert_eq!(written(&control), expected, "{write:?}");
+        holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
         assert_eq!(generations(&store), [Some(volume.session()); 2]);
     }
 }
