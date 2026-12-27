@@ -426,7 +426,13 @@ fn a_record_without_a_count_is_listed_short_on_a_kernel_that_counts_under_the_lo
 /// plants beside the release: a check that read the release by its name
 /// behind the verdict would admit the namespace. A release that is absent
 /// cannot be kept: the check judges its name as it judges its other process
-/// entries and reads the count alone as under no release.
+/// entries and reads the count alone as under no release. Where a mount
+/// covers the absent release's name, the check has no answer by the label
+/// of a cover and not by the ring's. A release whose name is a link cannot
+/// be kept either: with no cover the check reads the count alone as under
+/// no release, though the file the link leads to holds a release that
+/// counts under the lock, which a check that fell back to a read by name
+/// would admit the namespace by.
 #[test]
 fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
     let empty = ring_info_listing(Slots::Filled, &["<none>", "<none>"]);
@@ -466,6 +472,89 @@ fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("rings-reads")),
         "an absent release: no mount covers its name, and the count alone reads short as under no release"
+    );
+    fixture.mounts(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\ntmpfs /proc/sys/kernel tmpfs rw 0 0\n",
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-covered")),
+        "an absent release under a mount over its directory: the name is judged, and a cover refuses it"
+    );
+    let fixture = Fixture::new(4096);
+    let release = fixture.root.join("proc/sys/kernel/osrelease");
+    fs::remove_file(&release).unwrap();
+    fixture.file("proc/sys/kernel/release", "6.16.1\n");
+    std::os::unix::fs::symlink("release", &release).unwrap();
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n");
+    hold_ring(&fixture, "4242", 5, &empty);
+    assert_eq!(
+        (
+            fixture.host.kernel_text(&release).as_deref(),
+            fixture.host.check_unused("nvme1n1").map(drop),
+        ),
+        (
+            Some("6.16.1"),
+            Err(IdentityError::Unverifiable("rings-reads"))
+        ),
+        "a release whose name is a link to a file beside it: a read by name gives a release that counts \
+         under the lock, and the check, which cannot keep the link, reads the count alone as under no release"
+    );
+}
+
+/// The in-use check holds the kernel's release ahead of its table and reads
+/// it through that file alone. A listener holds the check inside its first
+/// open of the mount table while the case renames a file over the release's
+/// name that holds a release under which a count alone shows a table whole.
+/// The check answers by the release that stood under the name ahead of the
+/// table, an older one: the count alone reads short, and it has no answer
+/// by the ring's label. A check that took the release behind its table, or
+/// a ring pass that read the release again by its name, would admit the
+/// namespace. The answer is the ring pass's own, so the case fails by
+/// another label where the process walk cannot run. A check begun behind
+/// the change admits the namespace, which shows that the name did change.
+#[test]
+fn the_in_use_check_judges_a_count_alone_by_the_release_it_held_ahead_of_its_table() {
+    exact_child::run(
+        "bind::rings_tests::\
+         the_in_use_check_judges_a_count_alone_by_the_release_it_held_ahead_of_its_table",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            fixture.file("proc/sys/kernel/osrelease", &format!("{RELEASE}\n"));
+            fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n");
+            let empty = ring_info_listing(Slots::Filled, &["<none>", "<none>"]);
+            hold_ring(&fixture, "4242", 5, &empty);
+            let release = fixture.root.join("proc/sys/kernel/osrelease");
+            let later = fixture.root.join("later");
+            fs::write(&later, "6.16.1\n").unwrap();
+            let table = fixture.host.proc.join("thread-self/mountinfo");
+            let table = fs::canonicalize(table).unwrap();
+            let mut replaced = false;
+            let checked = held_at_opens(
+                || fixture.host.check_unused("nvme1n1").map(drop),
+                |open| {
+                    if open == table && !replaced {
+                        replaced = true;
+                        fs::rename(&later, &release).unwrap();
+                    }
+                },
+            );
+            assert!(
+                replaced,
+                "premise: the check's first open of the mount table was held"
+            );
+            assert_eq!(
+                checked,
+                Err(IdentityError::Unverifiable("rings-reads")),
+                "the release that stood under the name ahead of the table decides"
+            );
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Ok(()),
+                "control: a check begun behind the change reads the release that took the name"
+            );
+        },
     );
 }
 

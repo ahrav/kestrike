@@ -47,8 +47,10 @@ fn the_running_host_s_ids_read_as_the_plain_read_where_the_mount_table_passes_th
         entry.is_file() && host.kernel(&entry).is_ok()
     });
     if passed {
-        assert_eq!(host.shown_instance_and_boot(), host.instance_and_boot());
+        let plain = host.instance_and_boot();
+        assert!(plain.is_some(), "premise: the plain read gives the pair");
+        assert_eq!(host.shown_instance_and_boot(), plain);
     } else {
-        eprintln!("not run: a mount covers an ID file of this host, or the file is absent");
+        super::fixture::not_run("a mount covers an ID file of this host, or the file is absent");
     }
 }

@@ -9198,6 +9198,24 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
              under {layout}"
         );
     }
+    let rows = format!(
+        "{on} {} 0:24 / {at} rw - proc proc rw\n{} {on} 0:24 /sys {at}/sys ro - proc proc rw\n",
+        on + 2,
+        on + 1
+    );
+    fixture.file("proc/thread-self/mountinfo", &rows);
+    let text = live.mount_table().unwrap();
+    let checked = super::identity::Mounts::of(&text, &live).is_ok();
+    assert!(checked, "premise: the table's check passes {rows:?}");
+    assert_eq!(
+        (
+            live.kernel_text(&boot).as_deref(),
+            live.evidence_text(&boot)
+        ),
+        (Some(BOOT), None),
+        "the admitted bind listed under another ID than the mount the kept file stands on: the rule accepts \
+         the bind and a read by name gives the boot ID, and the kept read is refused by the ID statx reports"
+    );
 }
 
 /// A base that is a link is judged by the directory it resolves to. The rule takes the base's canonical name and
@@ -10336,9 +10354,11 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
 /// where the boot ID's file stands on another mount. The bind is the accepted mount only for an entry whose lookup
 /// passes it: under the same table an entry below `proc` and outside `proc/sys` reads on the whole `proc` and is
 /// refused on the bind. The instance ID below `sys` is held to the whole `sysfs`: it reads where its file stands
-/// on that mount and is refused, with the pair, where it stands on another. An entry of a debug file system
-/// mounted below `sys` reads by its name and is refused through a kept file, which the rule for `sysfs` judges: a
-/// mount below that base covers what lies below it. A read that holds the file to no mount reads each of them.
+/// on that mount and is refused, with the pair, where it stands on another. A read that holds the file to no
+/// mount reads each of these entries and gives the pair. An entry of a debug file system mounted below `sys`
+/// reads by its name and is refused through a kept file, which the rule for `sysfs` judges: a mount below that
+/// base covers what lies below it. That row plants no mount ID: it rejects a kept read that chose the debug
+/// file system's rule for the entry.
 #[test]
 fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_than_the_accepted_one()
  {
@@ -10384,6 +10404,7 @@ fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_th
             fs::remove_file(&planted).unwrap();
         }
     }
+    fixture.table(&admitted);
     let uptime = host.proc.join("uptime");
     let read = host.kernel_text(&uptime);
     assert!(read.is_some(), "premise: the uptime reads by its name");
@@ -10428,59 +10449,98 @@ fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_th
     );
 }
 
-/// An evidence read opens its entry ahead of the read of the mount table it is judged by, and not again behind
-/// it. The kernel's own record of opens, an inotify watch on the entry and on the table, gives the order: for each
-/// of the four evidence entries, the boot ID, the kernel's release, the IPv6 switch and the instance ID, the entry
-/// and then the table. The in-use check drives the two halves of the read itself: its first open of the two is
-/// the release's, and it opens the release once. A read that judged the entry under the table and opened it
-/// behind the verdict, or opened it a second time by its name, leaves the window the kept file closes, and the
-/// order shows it.
+/// An evidence read holds its file ahead of the read of the mount table it is judged by, and reads nothing by
+/// the entry's name behind it. The fixture's listener stops the read inside its open of the table, and there the
+/// case renames another file over the entry's name. For each of the four evidence entries, the boot ID, the
+/// kernel's release, the IPv6 switch and the instance ID, the read gives the text of the file that stood under
+/// the name ahead of the table. A read that took its file behind the table, or that read by the entry's name
+/// behind its verdict, would give the other file's text. The listener lasts for its thread's life, so the case
+/// runs in a child of its own.
 #[test]
-fn an_evidence_read_opens_its_entry_ahead_of_the_table_it_is_judged_by_and_not_again() {
+fn an_evidence_read_holds_its_file_ahead_of_the_table_it_is_judged_by() {
+    exact_child::run(
+        "bind::identity_tests::an_evidence_read_holds_its_file_ahead_of_the_table_it_is_judged_by",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let host = &fixture.host;
+            fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}"));
+            let table = fs::canonicalize(host.proc.join("thread-self/mountinfo")).unwrap();
+            let below_proc = EVIDENCE.map(|(entry, text)| (host.proc.join(entry), text));
+            let entries = below_proc
+                .into_iter()
+                .chain([(host.sys.join(ASSET_TAG), INSTANCE)]);
+            for (entry, text) in entries {
+                fs::write(&entry, format!("{text}\n")).unwrap();
+                let other = entry.with_extension("other");
+                fs::write(&other, "another file\n").unwrap();
+                let read = held_at_opens(
+                    || host.evidence_text(&entry),
+                    |open| {
+                        if open == table && other.exists() {
+                            fs::rename(&other, &entry).unwrap();
+                        }
+                    },
+                );
+                assert_eq!(
+                    (read.as_deref(), fs::read_to_string(&entry).ok().as_deref()),
+                    (Some(text), Some("another file\n")),
+                    "{entry:?}: the text read, and the file that took the name while the table was opened"
+                );
+            }
+        },
+    );
+}
+
+/// A kept read opens for data only what its judgment accepted. A watch on the entry's file tells an open for
+/// data: a plain read raises its event, and a path-only descriptor that the case takes raises none on a kernel that
+/// queues no event for one. A regular file under a mount the table lists over its directory is refused and gets
+/// no open for data. A FIFO under the entry's name is refused by `keep` as no regular file and gets none either.
+/// A read that opened the name for data ahead of its verdict would raise the event in both.
+#[test]
+fn an_evidence_read_opens_for_data_no_file_its_judgment_refuses() {
+    use super::fixture::{data_opened, not_run};
     let fixture = Fixture::new(4096);
     let host = &fixture.host;
-    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}"));
-    let table = host.proc.join("thread-self/mountinfo");
-    let opens = |entry: &Path, read: &dyn Fn()| {
-        // SAFETY: the call takes no pointer.
-        let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(
-            watch >= 0,
-            "{}",
-            inotify_premise(io::Error::last_os_error())
-        );
-        // SAFETY: `watch` is an open descriptor that this call made and nothing else owns.
-        let watch = unsafe { std::os::fd::OwnedFd::from_raw_fd(watch) };
-        let add = |path: &Path| {
-            let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-            // SAFETY: `path` is a NUL-terminated string that outlives the call.
-            let wd =
-                unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), libc::IN_OPEN) };
-            assert!(wd >= 0, "premise: a watch on {path:?}");
-            wd
-        };
-        let (entry, table) = (add(entry), add(&table));
-        read();
-        let opened = queued_watch_events(watch.as_raw_fd()).into_iter();
-        let named = opened.map(|(wd, _)| match wd {
-            wd if wd == entry => "entry",
-            wd if wd == table => "table",
-            _ => "another",
-        });
-        named.collect::<Vec<_>>()
-    };
-    let below_proc = EVIDENCE.map(|(entry, _)| host.proc.join(entry));
-    for entry in below_proc.into_iter().chain([host.sys.join(ASSET_TAG)]) {
-        let order = opens(&entry, &|| drop(host.evidence(&entry)));
-        assert_eq!(order, ["entry", "table"], "{entry:?}");
+    let whole = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}");
+    fixture.table(&whole);
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    assert!(
+        data_opened(&boot, || drop(fs::read(&boot))),
+        "control: a plain read of the boot ID raises the watch's open event"
+    );
+    let pin = || super::held_directory::opened_path(&boot, libc::O_PATH | libc::O_NOFOLLOW, 0);
+    if data_opened(&boot, || {
+        drop(pin().expect("premise: the case pins the boot ID"))
+    }) {
+        not_run("the kernel queues a watch's open event at a path-only descriptor");
+        return;
     }
-    let release = host.proc.join("sys/kernel/osrelease");
-    let order = opens(&release, &|| drop(host.check_unused("nvme1n1")));
-    let releases = order.iter().filter(|&&opened| opened == "entry").count();
+    assert!(
+        data_opened(&boot, || drop(host.evidence_text(&boot))),
+        "control: an accepted read opens the boot ID for data"
+    );
+    fixture.table(&format!(
+        "{whole}24 22 0:40 / /proc/sys/kernel/random rw - tmpfs tmpfs rw\n"
+    ));
+    let mut read = Some(String::new());
+    let opened = data_opened(&boot, || read = host.evidence_text(&boot));
     assert_eq!(
-        (order.first(), releases),
-        (Some(&"entry"), 1),
-        "the in-use check's opens of the release and of the table: {order:?}"
+        (read.clone(), opened),
+        (None, false),
+        "a regular file under a mount over its directory: refused, with no open for data"
+    );
+    fixture.table(&whole);
+    make_fifo(&boot);
+    let mut kept = Ok(());
+    let opened = data_opened(&boot, || {
+        kept = host.keep(&boot).map(drop).map_err(|error| error.kind());
+        read = host.evidence_text(&boot);
+    });
+    assert_eq!(
+        (kept, read, opened),
+        (Err(io::ErrorKind::InvalidInput), None, false),
+        "a FIFO under the boot ID's name: refused as no regular file, with no open for data"
     );
 }
 
@@ -10491,7 +10551,10 @@ fn an_evidence_read_opens_its_entry_ahead_of_the_table_it_is_judged_by_and_not_a
 /// running kernel's `root` link of the test's own process is such a link, the rule shows the boot ID below a host
 /// whose `proc` base is spelled through it, and the read is refused at its open. The boot ID by a path with
 /// neither link reads. A base that is a link along a path reads too, which the cases on a base the table names
-/// under another spelling hold.
+/// under another spelling hold. The two rules hold for the whole descent and are judged on `keep` itself, so that
+/// no verdict of the table stands in for them: a directory of the entry's path that is a link to a directory
+/// beside it, which holds the boot ID, is not followed, and an entry that steps above the base and comes back by
+/// no link is refused, while a plain read gives the boot ID by either spelling.
 #[test]
 fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
     let fixture = Fixture::new(4096);
@@ -10503,6 +10566,19 @@ fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
         host.evidence_text(&boot).as_deref(),
         Some(BOOT),
         "premise: the boot ID by a path with no link below the base"
+    );
+    let kept = |host: &Host, entry: &Path| {
+        let kept = host.keep(entry).map(drop);
+        kept.map_err(|error| error.raw_os_error())
+    };
+    let above = host.proc.join("../proc/sys/kernel/random/boot_id");
+    assert_eq!(
+        (
+            fs::read_to_string(&above).ok().as_deref(),
+            kept(host, &above)
+        ),
+        (Some(format!("{BOOT}\n").as_str()), Err(Some(libc::EXDEV))),
+        "the boot ID by a path that steps above the base and comes back, with no link: a plain read and keep"
     );
     let spelled = Host {
         proc: through(&fs::canonicalize(&host.proc).unwrap()),
@@ -10520,10 +10596,7 @@ fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
     );
     let unfollowed = Err(Some(libc::ELOOP));
     assert_eq!(
-        spelled
-            .keep(&entry)
-            .map(drop)
-            .map_err(|error| error.raw_os_error()),
+        kept(&spelled, &entry),
         unfollowed,
         "that read is refused at its open, by the link it does not follow"
     );
@@ -10540,11 +10613,171 @@ fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
          reads the other file, and the evidence read keeps no file that a link leads to"
     );
     assert_eq!(
-        host.keep(&boot)
-            .map(drop)
-            .map_err(|error| error.raw_os_error()),
+        kept(host, &boot),
         unfollowed,
         "that read is refused at its open as well"
+    );
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+    let kernel = host.proc.join("sys/kernel");
+    fs::rename(kernel.join("random"), kernel.join("held")).unwrap();
+    symlink("held", kernel.join("random")).unwrap();
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    assert_eq!(
+        (
+            host.kernel_text(&boot).as_deref(),
+            host.evidence_text(&boot),
+            kept(host, &boot)
+        ),
+        (Some(BOOT), None, unfollowed),
+        "a directory of the boot ID's path as a link to the directory beside it that holds the file: the \
+         rule shows the entry and a read by name reads it, and keep follows no link on the way"
+    );
+}
+
+/// A kept read is tied to the base directory it opened. The base as spelled is a link along a path, which a
+/// kept read follows. The case keeps the boot ID while the link leads to another directory of the same mount that
+/// holds a file under the entry's names, turns the link to the `proc` directory the table names, and judges: the
+/// judgment answers for the directory the base leads to then, the kept file is the other directory's, and the
+/// read is refused. With the link unchanged the same read gives the boot ID. A judgment that did not hold the
+/// kept base to the base it judged would give the other directory's text.
+#[test]
+fn an_evidence_read_is_refused_where_the_base_s_link_was_turned_behind_the_open() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let held = fixture.root.join("p");
+    fs::rename(&host.proc, &held).unwrap();
+    symlink(&held, &host.proc).unwrap();
+    fs::write(host.proc.join(super::identity::PLANTED_BASE), "22\n").unwrap();
+    fixture.table(&format!(
+        "{OWN_SYS_ROOT}22 20 0:24 / /p rw - proc proc rw\n"
+    ));
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    assert_eq!(
+        host.evidence_text(&boot).as_deref(),
+        Some(BOOT),
+        "control: the base's link unchanged between the open and the judgment"
+    );
+    let other = fixture.root.join("q");
+    fs::create_dir_all(other.join("sys/kernel/random")).unwrap();
+    fs::write(other.join("sys/kernel/random/boot_id"), "another file\n").unwrap();
+    assert_eq!(
+        mount_of(&held),
+        mount_of(&other),
+        "premise: the two directories stand on one mount"
+    );
+    let turn = |to: &Path| {
+        fs::remove_file(&host.proc).unwrap();
+        symlink(to, &host.proc).unwrap();
+    };
+    turn(&other);
+    let kept = host
+        .keep(&boot)
+        .expect("premise: the entry opens below the other directory");
+    turn(&held);
+    let table = host.mount_table().unwrap();
+    let mounts = super::identity::Mounts::of(&table, host);
+    let mounts = mounts.expect("premise: the table's check passes");
+    let accepted = host.kept_shown(&mounts, "mounts", kept).ok();
+    assert_eq!(
+        (
+            host.kernel_text(&boot).as_deref(),
+            accepted.and_then(Host::text)
+        ),
+        (Some(BOOT), None),
+        "the base's link turned behind the open: the rule shows the entry by its name, and the file kept \
+         below the other directory is refused"
+    );
+}
+
+/// The opens of a kept read go through `openat2`, and a system call policy can answer that call in the kernel's
+/// place. Each leg runs on a thread of its own, since a filter lasts for its thread's life, and the case in a
+/// child of its own. An answer of 0 is refused and owned by nobody: `keep` fails with an error that carries no OS
+/// code, and descriptor 0 is the same open file behind it, where an owner of the answer would have closed it. A
+/// refused call gives no kept text and no pair, while a read by name gives both: the read does not fall back. A
+/// call that `EINTR` ends is made again: two interrupted calls and then the kernel's own give the text by four
+/// calls, and a call interrupted without end stops at the bound, one call and eight more, as `Interrupted`.
+#[test]
+fn a_kept_read_refuses_an_openat2_answered_in_the_kernel_s_place_and_retries_an_interrupted_one() {
+    exact_child::run(
+        "bind::identity_tests::\
+         a_kept_read_refuses_an_openat2_answered_in_the_kernel_s_place_and_retries_an_interrupted_one",
+        CHILD_DEADLINE,
+        || {
+            use super::fixture::answered;
+            use super::tool_tests::refuse;
+            let fixture = Fixture::new(4096);
+            let host = &fixture.host;
+            fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+            let boot = host.proc.join("sys/kernel/random/boot_id");
+            let pair = Some((INSTANCE.to_owned(), BOOT.to_owned()));
+            let by_name = |host: &Host| (host.kernel_text(&boot), host.instance_and_boot());
+            let kept = |host: &Host| (host.evidence_text(&boot), host.shown_instance_and_boot());
+            let read = (Some(BOOT.to_owned()), pair);
+            assert_eq!(
+                (by_name(host), kept(host)),
+                (read.clone(), read.clone()),
+                "premise: the boot ID and the pair, by name and through kept files"
+            );
+            let zero = || {
+                use std::os::unix::fs::MetadataExt;
+                let standing = fs::metadata("/proc/thread-self/fd/0").ok()?;
+                Some((standing.dev(), standing.ino()))
+            };
+            let stood = zero();
+            assert!(stood.is_some(), "premise: descriptor 0 is open");
+            let on_a_thread = |leg: &(dyn Fn() + Sync)| {
+                thread::scope(|scope| scope.spawn(leg).join()).expect("the leg's thread");
+            };
+            on_a_thread(&|| {
+                refuse(libc::SYS_openat2, 0);
+                let refused = host.keep(&boot).map(drop);
+                let refused = refused.map_err(|error| (error.kind(), error.raw_os_error()));
+                assert_eq!(
+                    (refused, zero()),
+                    (Err((io::ErrorKind::Other, None)), stood),
+                    "an answer of 0: refused with no OS code, and descriptor 0 the same open file"
+                );
+            });
+            on_a_thread(&|| {
+                refuse(libc::SYS_openat2, libc::ENOSYS);
+                assert_eq!(
+                    (by_name(host), kept(host)),
+                    (read.clone(), (None, None)),
+                    "a refused openat2: a read by name gives the boot ID and the pair, a kept read neither"
+                );
+            });
+            let reported = crate::seccomp_tests::reporting(&[libc::SYS_openat2]);
+            let mut calls = 0;
+            let text = answered(
+                &reported,
+                || host.evidence_text(&boot),
+                |_| {
+                    calls += 1;
+                    (calls <= 2).then_some(Err(libc::EINTR))
+                },
+            );
+            assert_eq!(
+                (text.as_deref(), calls),
+                (Some(BOOT), 4),
+                "two interrupted calls and then the kernel's own: the text, by four calls"
+            );
+            let mut calls = 0;
+            let stopped = answered(
+                &reported,
+                || host.keep(&boot).map(drop).map_err(|error| error.kind()),
+                |_| {
+                    calls += 1;
+                    Some(Err(libc::EINTR))
+                },
+            );
+            assert_eq!(
+                (stopped, calls),
+                (Err(io::ErrorKind::Interrupted), 9),
+                "a call interrupted without end: Interrupted behind one call and eight more"
+            );
+        },
     );
 }
 

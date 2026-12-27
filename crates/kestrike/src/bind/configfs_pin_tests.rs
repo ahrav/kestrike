@@ -954,6 +954,7 @@ fn a_cover_of_a_judged_listing_in_the_second_table_alone_refuses_with_its_label(
         ("/sys/bus/xen-backend", "xen-backends"),
         ("/proc/kallsyms", "layouts"),
         ("/proc/1234", "processes-covered"),
+        ("/proc/sys/kernel/osrelease", "processes-covered"),
     ];
     for (cover, label) in rows {
         let covered = format!("{TABLE}tmpfs {cover} tmpfs rw 0 0\n");
