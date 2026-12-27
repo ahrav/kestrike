@@ -335,7 +335,7 @@ fn duties_of<'w>(
     )
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
-    duties.period_only = true;
+    duties.period_only = !(BY_NEED.get() && !matches!(plan.gets, Gets::Plain));
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -1593,6 +1593,10 @@ fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page()
         ..controls::owner()
     };
     assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
+}
+
+thread_local! {
+    pub(crate) static BY_NEED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[path = "duties_read_span_tests.rs"]

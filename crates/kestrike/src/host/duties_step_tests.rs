@@ -46,6 +46,9 @@ use crate::storage::{
 #[path = "duties_power_cut_tests.rs"]
 pub(crate) mod power_cut_tests;
 
+#[path = "duties_step_need_sample_tests.rs"]
+mod need_sample_tests;
+
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
 

@@ -653,3 +653,6 @@ fn a_capture_start_refused_for_want_of_a_slot_while_the_replacement_is_owed_ends
         );
     }
 }
+
+#[path = "duties_read_span_need_tests.rs"]
+mod need;

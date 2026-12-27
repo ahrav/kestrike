@@ -2203,5 +2203,11 @@ impl SlotReader {
 #[path = "checkpoint_key_pair_tests.rs"]
 mod key_pair_tests;
 #[cfg(test)]
+#[path = "checkpoint_lost_unit_series_tests.rs"]
+mod lost_unit_series_tests;
+#[cfg(test)]
+#[path = "checkpoint_pair_series_tests.rs"]
+mod pair_series_tests;
+#[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;
