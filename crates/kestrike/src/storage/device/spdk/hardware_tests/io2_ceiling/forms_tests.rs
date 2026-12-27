@@ -22,7 +22,12 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 2] = [
+const CURED: [(&str, &str); 3] = [
+    // The node's type and number are read with no open for data, which could wait on the device under both locks.
+    (
+        "libc::O_NOFOLLOW | libc::O_NONBLOCK; let mut options = std::fs::OpenOptions::new(); let opened",
+        "libc::O_PATH | libc::O_NOFOLLOW; let mut options = std::fs::OpenOptions::new(); let opened",
+    ),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (
         r#"shown_attribute(sys, &sys.join("block").join(namespace).join("dev"))"#,

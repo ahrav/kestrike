@@ -30,9 +30,9 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
 /// A node's device number, and whether it is a block device.
 type Node = (u64, bool);
 
-/// The attributes of the node at `path` by one open that follows no link at the name. The open asks for no wait, and it can still wait on the device, which no clock ends. No byte of the node is read, and the descriptor closes ahead of the return. A mount of the device or another process's exclusive open is not looked for here: `fio-run` refuses it.
+/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. A link at the name is read as the link, which is no block device. A mount of the device or another process's exclusive open is not looked for here: `fio-run` refuses it.
 pub(super) fn node_opened(path: &Path) -> Option<Node> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let mut options = std::fs::OpenOptions::new();
     let opened = options.read(true).custom_flags(flags).open(path);
     let meta = opened.ok()?.metadata().ok()?;

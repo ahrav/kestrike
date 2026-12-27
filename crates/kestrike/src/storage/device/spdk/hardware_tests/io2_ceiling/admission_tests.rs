@@ -165,6 +165,20 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     assert_eq!(null, Some((libc::makedev(1, 3), false)));
 }
 
+/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link are each read as the entry that stands at the name, no block device, where an open for data of that file is refused to a caller other than root, and one that follows no link is refused to every caller.
+#[test]
+fn a_node_is_read_with_no_open_for_data() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let (closed, link) = (dir.path().join("closed"), dir.path().join("link"));
+    std::fs::write(&closed, "").unwrap();
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0)).unwrap();
+    std::os::unix::fs::symlink(&closed, &link).unwrap();
+    assert_eq!(node_opened(&closed), Some((0, false)));
+    assert_eq!(node_opened(&link), Some((0, false)));
+    assert_eq!(node_opened(&dir.path().join("absent")), None);
+}
+
 /// The read of an attribute keeps the root it was given open while it opens the attribute, so the root's mount keeps its ID until the two are compared. The path of the case leads through the descriptor that the read opens the root by, and resolves only while that descriptor is open. The case runs in a child of its own, where no other thread takes the descriptor's number.
 #[test]
 fn an_attribute_is_opened_with_its_root_held_open() {
