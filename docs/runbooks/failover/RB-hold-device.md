@@ -277,10 +277,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   and `boot=` to the host's instance and to its `boot now:` line. The second is the controller's driver link
   at the address the record names, the read's `driver:` line. A line `record: of another boot` or
   `record: of another instance` confirms a stale record (`Driver::StaleRecord` in `failover/restart.rs`) and
-  no ready failure of the device: an owner whose restart's attach refuses the record reports `driver`, and a
-  lab build of `kestrike-owner`, which refuses it at the install on its withheld attach
-  (`Pending::install_restart`), or an owner of an earlier build, reports `ready`. A `driver:` line that names
-  another driver than `vfio-pci`, as the line of a controller on `nvme`
+  no ready failure of the device: an owner whose restart's attach refuses the record reports `driver`, and
+  an owner that refuses it at the install on a withheld attach (`Pending::install_restart`, which a lab build
+  of `kestrike-owner` alone calls), or an owner of an earlier build, reports `ready`. A `driver:` line that
+  names another driver than `vfio-pci`, as the line of a controller on `nvme`
   does, or that holds `unread:` and ends in `No such file or directory`, the line of an address with no
   driver link, confirms a kernel binding (`Driver::KernelBinding`) and no live queue. Each cause that the
   read confirms goes to
