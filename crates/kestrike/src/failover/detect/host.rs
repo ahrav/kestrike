@@ -1285,6 +1285,11 @@ impl Watch {
         }
     }
 
+    /// A `true` result means a nomination at `now` accepts `clock`.
+    pub fn trusts(&self, now: u64, clock: Clock) -> bool {
+        clock.trusted(&self.bounds.arbiter, now)
+    }
+
     /// The detector's census through a shared borrow; reading it changes no nomination.
     pub fn census(&self) -> WatchCensus {
         WatchCensus {
@@ -1337,14 +1342,9 @@ impl Watch {
         })
     }
 
-    /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
-    /// owner is silent to this observer.
-    ///
     /// The arbiter refuses for want of a quorum ahead of its gray and clock checks, and a cycle with no counting vote
     /// never reaches it. The second arm therefore reads those checks here: the observer is healthy, its clock is
-    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class. A silent
-    /// suspicion outlives heartbeats that arrive in every other window, so the arm also asks that [`Watch::hears`]
-    /// reads false.
+    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class.
     pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
         let braked = self.braked();
         match self.answer(n, now, clock, healthy) {
@@ -1357,7 +1357,7 @@ impl Watch {
                     && clock.trusted(&self.bounds.arbiter, now)
                     && own.is_some()
                     && (own.into_iter().chain(votes)).all(|s| !s.failure.needs_second_class())
-                    && !self.hears(p.host, now)
+                    && !self.heard_within_return(p)
             }
             Some((_, answer)) => answer == Ok(n.nomination),
             None => false,

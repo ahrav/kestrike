@@ -28,7 +28,11 @@ fn opened(name: &str, volume: &str) -> (PathBuf, Held, SoakClient, Read<ShardRec
 }
 
 /// Bumps `read` through `client` and reads the shard record file of `state` before and behind the bump.
-fn bump_seen(client: &mut SoakClient, read: &Read<ShardRecord>, state: &Path) -> Seen {
+fn bump_seen<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    read: &Read<ShardRecord>,
+    state: &Path,
+) -> Seen {
     let record = state.join(STORE_DIR).join("shard-1");
     let held = fs::read(&record).unwrap();
     let bumped = client.bump(read).map(drop);
@@ -63,6 +67,58 @@ fn a_read_of_one_store_directory_is_refused_through_a_client_of_another_with_not
         through_own,
         (Ok(()), Alarm::Clear, false),
         "the first directory's own client on the same read"
+    );
+}
+
+fn crossed<S: Store, L: WatermarkLog>(
+    (mut own, first): (Client<S, L>, &Path),
+    (mut other, second): (Client<S, L>, &Path),
+) -> [Seen; 2] {
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let read = own.read::<ShardRecord>(key).unwrap();
+    let held = other.read::<ShardRecord>(key).unwrap();
+    assert_eq!(
+        (read.version(), read.value().active == held.value().active),
+        (held.version(), false),
+        "premise: both directories hold the shard key at one version, under records of two volumes"
+    );
+    [
+        bump_seen(&mut other, &read, second),
+        bump_seen(&mut own, &read, first),
+    ]
+}
+
+#[test]
+fn a_read_of_one_store_directory_is_refused_through_a_shared_and_a_gated_client_of_another() {
+    let shared = |lock: &OwnerLock| {
+        let (dir, own) = store_dir(lock).unwrap();
+        let (store, _) = Shared::over(dir, own).map_err(Unopened::text).unwrap();
+        Client::open(store.clone(), store).unwrap()
+    };
+    let mut seen = Vec::new();
+    for gated in [false, true] {
+        let (first, first_lock, own, _) = opened(&format!("instance-own-{gated}"), "vol-0a");
+        let (second, second_lock, other, _) = opened(&format!("instance-other-{gated}"), "vol-0b");
+        drop((own, other));
+        seen.push(match gated {
+            false => crossed(
+                (shared(&first_lock), &first),
+                (shared(&second_lock), &second),
+            ),
+            true => crossed(
+                (gated_client(&first_lock).unwrap().0, &first),
+                (gated_client(&second_lock).unwrap().0, &second),
+            ),
+        });
+        drop((first_lock, second_lock));
+        remove(&first);
+        remove(&second);
+    }
+    assert_eq!(
+        seen,
+        [[REFUSED, (Ok(()), Alarm::Clear, false)]; 2],
+        "the shared constructor and the gated one: the second directory's client on the first directory's read, \
+         then the first directory's own client on the same read"
     );
 }
 
