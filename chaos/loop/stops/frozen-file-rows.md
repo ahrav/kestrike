@@ -19,7 +19,7 @@ of `chaos/`. Each path that names no directory of the repository's top stands un
 | 2 | `hook/guard.rs` | `unhosted`, the one function that redacts that copy, applies each rule the record guard reads a record with: the pattern for an absolute path and a user's number as before, the user keys (`uid`, `euid`, `gid`, `egid`, `user`) in the spelling of a JSON pair, and the account number, for which it writes `<account>`. The guard's `account_number` and `unhosted` share one finder, `account` |
 | 3 | `process.rs` | `pidfd` owns a returned descriptor 0 where the record `/proc/self/fdinfo/0` holds one `Pid:` line with the process's id, and refuses every other returned 0 and leaves it open, as it refused each returned 0 before |
 | 4 | `scripts/tool.sh` | `--fresh-build` refuses a directory whose path holds `{` or `}`, which Cargo reads as a template of its build directory |
-| 5 | `crates/kestrike-tools/Cargo.toml` | The features `perf-dfa` and `perf-onepass` of `regex`; `Cargo.lock` keeps its bytes. With them the header search of `control_text/declarations.rs` (`pieces`, `first_at` and `matches`), a file outside the frozen paths, leaves with its three cases, since the measured figure holds within a tenth without it |
+| 5 | `crates/kestrike-tools/Cargo.toml` | The features `perf-dfa` and `perf-onepass` of `regex`; `Cargo.lock` keeps its bytes. With them the header search of `control_text/declarations.rs` (`pieces`, `first_at` and `matches`), a file outside the frozen paths, leaves with its three cases, since the measured figure holds within a tenth without it. One pattern of `verify_receipts/regression.rs`, also outside the frozen paths, leaves its bound of 200 characters a name to code, since `regex` refused to compile it with `perf-dfa` |
 | 6 | `fixtures/quint.rs` | Behind a refused stop, `stopped` sends SIGKILL to the leader's group only where the read of the leader by its id answers running or ended; behind a failed read it sends none and returns the stop's error |
 | 7 | `chaos/project.yaml` | One item of `trusted_base` on unfenced reach calls the campaign's credential "the credential of the gh configuration that the probes ran under, made for them", where it read "the credential that gh had stored on the worker"; `chaos/READINESS.md` holds the same words |
 | 8 | `chaos/interview.md` | The row of the numbers table on `ks-escape-2075` states 500 passes of the history and 500 of its twin, and 500 caught runs counted while the worker's listing declared the history's violation, as `trusted_base` states them |
@@ -29,7 +29,8 @@ Outside the frozen paths the change holds the cases of rows 1 to 4 and 6
 `crates/kestrike-tools/tests/launcher.rs`), the sentence and the row of
 `docs/agents/tools.md` on the launcher's new refusal, the removal of the header search
 with row 5 (`control_text/declarations.rs`, and the visibility that two test helpers of
-`rust_tokens.rs` and `rust_tokens_tests.rs` had for its cases), and five entries of
+`rust_tokens.rs` and `rust_tokens_tests.rs` had for its cases), the pattern of a test ID
+in `verify_receipts/regression.rs` with its case, and five entries of
 `docs/DECISIONS.md`: one for rows 1 and 2 together, one each for rows 3, 4 and 6, and
 one with the figures of row 5. The case of row 1 stands in
 `chaos_harness/sweep_tests.rs`, a frozen file that the build script leaves out of each
