@@ -284,8 +284,12 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     let owed = |row: &super::ShardReport| {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
-        let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard && ended.owes_a_sweep() && !recorded_drop(report, shard, *tenure)
+        let last = entries.clone().rfind(|(of, ..)| *of == shard);
+        let owed = entries.filter(|entry| {
+            let (of, tenure, _, ended) = entry;
+            let unread = *ended == super::BringUp::Unread && last == Some(entry);
+            let owes = ended.owes_a_sweep() || unread;
+            *of == shard && owes && !recorded_drop(report, shard, *tenure)
         });
         Retention {
             shard,
@@ -436,7 +440,7 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Crashed => evidence.losses.hosts.contains(&(shard.get(), host)),
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
-        BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Refused | BringUp::Unread => !row.blockers.is_empty(),
         BringUp::Served => true,
     }
 }

@@ -121,7 +121,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::*;
-use crate::failover::records::Layout;
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout};
 use crate::oracle::{OpId, Violation};
 use crate::storage::checkpoint::Plant;
 use crate::storage::device::sim::{Attempt, Captured};
@@ -178,6 +178,7 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
+    failed: Vec<u32>,
     /// The device units of the journal blocks that the load read below their suffix's certified end: each at or above
     /// the record's cut and within one region of the suffix's start, outside which no replay reads and an LSN shares
     /// its unit with one a region away, whose unit the tenure's device delivered in a read with success
@@ -253,6 +254,10 @@ fn read_units(named: NamedCheckpoint, layout: Option<Layout>) -> Result<Range<u3
 /// The device ranges of the reads the device delivered with success, by the commands and deliveries of a tenure's
 /// device in `capture`: the device's evidence of what the load read.
 fn read_ranges(capture: &[BoundaryEvent]) -> Vec<Range<u64>> {
+    delivered(capture, true)
+}
+
+fn delivered(capture: &[BoundaryEvent], arrives: bool) -> Vec<Range<u64>> {
     let mut commands: Vec<(u64, bool, Range<u64>)> = Vec::new();
     let mut arrived: Vec<Range<u64>> = Vec::new();
     for event in capture {
@@ -264,10 +269,7 @@ fn read_ranges(capture: &[BoundaryEvent]) -> Vec<Range<u64>> {
                 len,
                 ..
             } => commands.push((*token, *write, *start..*start + u64::from(*len))),
-            BoundaryEvent::Delivered {
-                token,
-                success: true,
-            } => {
+            BoundaryEvent::Delivered { token, success } if *success == arrives => {
                 // A token names its latest command: a write delivered under a token an earlier read held
                 // delivers no read.
                 let command = commands.iter().rev().find(|(of, ..)| of == token);
@@ -323,7 +325,8 @@ impl Load {
         // with its device's count. The tenure's own count of the accepted commands shows the rebase.
         let emptied = submitted != device.accepted || serving.rebased();
         let complete = !device.overflow && !emptied;
-        let read = read_ranges(&crate::net::adapters::boundary(&device));
+        let boundary = crate::net::adapters::boundary(&device);
+        let read = read_ranges(&boundary);
         let unread = slot
             .as_ref()
             .map_or_else(|_| Vec::new(), |units| undelivered(&read, units));
@@ -339,6 +342,17 @@ impl Load {
             })
             .map(block_unit);
         let journal = certified.filter(|&unit| read_whole(&read, unit)).collect();
+        let units = |bytes: Range<u64>| {
+            let unit = IO_UNIT as u64;
+            bytes.start / unit..bytes.end.div_ceil(unit)
+        };
+        let failed: BTreeSet<u64> = delivered(&boundary, false)
+            .into_iter()
+            .flat_map(units)
+            .collect();
+        let failed = (failed.range(FIRST_SLOT_UNIT..))
+            .map(|&unit| unit as u32)
+            .collect();
         let staged = serving.owner.warm_layout().is_none() || serving.owner.warm_decided();
         Self {
             tenure: serving.tenure,
@@ -347,6 +361,7 @@ impl Load {
             lies: lies.to_vec(),
             slot,
             unread,
+            failed,
             journal,
             complete,
             staged,
@@ -355,6 +370,14 @@ impl Load {
             repairs: serving.repairs.clone(),
             seeded,
         }
+    }
+
+    pub(super) fn unread_on(&self, outcome: MetadataOutcome) -> Option<Vec<u32>> {
+        let warm = &self.report.warm;
+        let refused = outcome == MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
+            && warm.installed == 0
+            && (warm.unread_units, warm.suffix_unread) != (0, 0);
+        (refused && self.complete && !self.failed.is_empty()).then(|| self.failed.clone())
     }
 
     /// The device units of the journal blocks for which the load, which ended with `outcome`, gets a refusal row: each
@@ -693,6 +716,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
         lies: Vec::new(),
         slot: Ok(9..12),
         unread: Vec::new(),
+        failed: Vec::new(),
         journal: Vec::new(),
         complete: true,
         staged: true,
