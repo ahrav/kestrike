@@ -2,7 +2,7 @@
 //!
 //! The transaction first checks the runtime page size against the
 //! configuration, reads the clock resolution, validates the placement
-//! against the kernel's topology and lays out every control mapping. It
+//! against the kernel's topology and sizes every control mapping. It
 //! then charges the envelope: `E_used` (the root and volume control extents,
 //! the volume handle, and with an index its mapping, geometry tables, hash
 //! state, bucket runs and shard placement records) and `E_init_peak`
@@ -47,6 +47,16 @@
 //! Under `defer` or `never`, a fault that finds no free huge page takes base
 //! pages at once. Initialization therefore belongs before a process serves
 //! requests.
+//!
+//! On the Linux platform the mapping call advises each range `MADV_DONTDUMP`
+//! before it returns, so a mapping carries the exclusion from a core dump
+//! from the moment that call returns it, ahead of any access to it and of
+//! its population. Where the kernel refuses the advice, that call makes
+//! one release of the mapping, and the acquisition ends in [`InitPhase::Map`]
+//! with the advice's code, as for a failed mapping call, and rolls back what
+//! it mapped before. A range whose release the kernel refuses there stays
+//! mapped and is no retained mapping of the failure. `Storage::initialize`
+//! states the three limits of the advice.
 //!
 //! Every failure after the first acquisition releases each acquired mapping at
 //! its original base and full extent, most recent first, exactly once. A
@@ -509,7 +519,23 @@ impl StorageCharges {
     ///
     /// `ControlLayoutOverflow` for an unrepresentable root or control image.
     pub fn of(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<Self, InitError> {
-        layouts(config, index).map(|layouts| layouts.charges)
+        let page_size = config.page_size();
+        let overflow = |region| InitError::ControlLayoutOverflow { region };
+        let fills = index.map_or(&[][..], ValidatedIndex::fills);
+        fill_records(index).ok_or_else(|| overflow(Region::Root))?;
+        let root = RootImage::extent_of(page_size, config.reader_limit(), fills)
+            .map_err(|_| overflow(Region::Root))?;
+        let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;
+        let control = image
+            .extent
+            .checked_add(std::mem::size_of::<Pool>())
+            .ok_or_else(|| overflow(Region::Control))?;
+        Ok(Self {
+            root,
+            control,
+            index: index.map_or(0, |geometry| geometry.inventory().total),
+            startup: RESIDENCY_CHUNK_PAGES,
+        })
     }
 
     /// `charge` takes the root, control and index charges from `engine` and returns a copy of `engine` that also
@@ -534,7 +560,6 @@ struct Layouts {
     image: PoolImage,
     index_image: Option<IndexImage>,
     fill_records: usize,
-    charges: StorageCharges,
 }
 
 /// `fill_records` returns the total fill count as `Some(total)`. An `index` of `None` contributes zero; a total
@@ -554,26 +579,63 @@ fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<L
     let root_image = RootImage::layout(page_size, config.reader_limit(), fills)
         .map_err(|_| overflow(Region::Root))?;
     let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;
-    let control = image
-        .extent
-        .checked_add(std::mem::size_of::<Pool>())
-        .ok_or_else(|| overflow(Region::Control))?;
     let index_image = index
         .map(|geometry| IndexImage::layout(geometry, config.reader_limit(), page_size))
         .transpose()
         .map_err(|_| overflow(Region::Index))?;
-    let charges = StorageCharges {
-        root: root_image.extent,
-        control,
-        index: index.map_or(0, |geometry| geometry.inventory().total),
-        startup: RESIDENCY_CHUNK_PAGES,
-    };
     Ok(Layouts {
         root_image,
         image,
         index_image,
         fill_records,
-        charges,
+    })
+}
+
+pub(crate) struct Admitted {
+    page_size: usize,
+    clock_resolution: u64,
+    placement: ValidatedPlacement,
+    engine: EngineBudget,
+    peak: EngineBudget,
+}
+
+/// # Errors
+///
+/// `PageSizeUnavailable`, `PageSizeMismatch`, `ClockUnavailable`, `TopologyUnavailable`, `Placement`,
+/// `ControlLayoutOverflow` for the root or control image, then `Envelope`.
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedConfig,
+    index: Option<&ValidatedIndex>,
+    placement: &PlacementConfig,
+    platform: &P,
+) -> Result<Admitted, InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    if page_size != config.page_size() {
+        return Err(InitError::PageSizeMismatch {
+            configured: config.page_size(),
+            actual: page_size,
+        });
+    }
+    let clock_resolution = platform
+        .clock_resolution()
+        .map_err(InitError::ClockUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    let placement = placement
+        .validate(&config.volume().nodes, &topology)
+        .map_err(InitError::Placement)?;
+    let charges = StorageCharges::of(config, index)?;
+    let mut engine = config.engine_budget();
+    let peak = charges.charge(&mut engine)?;
+    Ok(Admitted {
+        page_size,
+        clock_resolution,
+        placement,
+        engine,
+        peak,
     })
 }
 
@@ -593,31 +655,18 @@ pub(crate) fn initialize<P: Platform>(
     placement: &PlacementConfig,
     platform: P,
 ) -> Result<Storage<P>, InitFailure> {
-    let page_size = platform
-        .page_size()
-        .map_err(InitError::PageSizeUnavailable)?;
-    if page_size != config.page_size() {
-        return Err(InitError::PageSizeMismatch {
-            configured: config.page_size(),
-            actual: page_size,
-        }
-        .into());
-    }
-    let clock_resolution = platform
-        .clock_resolution()
-        .map_err(InitError::ClockUnavailable)?;
-    let topology = platform
-        .topology()
-        .map_err(InitError::TopologyUnavailable)?;
-    let placement = placement
-        .validate(&config.volume().nodes, &topology)
-        .map_err(InitError::Placement)?;
+    let Admitted {
+        page_size,
+        clock_resolution,
+        placement,
+        engine,
+        peak,
+    } = admitted(config, index.as_ref(), placement, &platform)?;
     let Layouts {
         root_image,
         image,
         index_image,
         fill_records,
-        charges,
     } = layouts(config, index.as_ref())?;
     if let (Some(geometry), Some(image)) = (&index, &index_image) {
         let inventory = geometry.inventory();
@@ -627,8 +676,6 @@ pub(crate) fn initialize<P: Platform>(
             inventory.run_bytes + inventory.image_bytes
         );
     }
-    let mut engine = config.engine_budget();
-    let peak = charges.charge(&mut engine)?;
     let pool = Pool {
         capture: std::sync::Mutex::new(super::recovery::Capture::default()),
         eligible: std::sync::atomic::AtomicUsize::new(0),
@@ -704,6 +751,7 @@ mod tests {
     use std::ptr::NonNull;
 
     use super::super::EngineBudgetExceeded;
+    use super::super::area_listing::{areas_over, assert_on_every_area};
     use super::super::blocks::{ArenaLists, BIT_WORDS, ROOT_WORDS};
     use super::super::config::{StorageConfig, ValidatedConfig};
     use super::super::extent::{ExtentRoot, RawPartition, RunNode, index_table_nodes, space_words};
@@ -716,6 +764,7 @@ mod tests {
     use super::super::owner::{Pool, Storage};
     use super::super::placement::{MAX_NODES, NodeMask, PlacementConfig, PlacementError};
     use super::super::policy::Domain;
+    use super::super::publish_tests::index_config;
     use super::super::recovery::JournalWords;
     use super::super::slot::Record;
     use super::super::tables::{PoolState, Telemetry};
@@ -1521,30 +1570,46 @@ mod tests {
         let mut storage = Storage::initialize(&validated, &placement, platform).unwrap();
         let (base, len) = log.ranges(Op::Map)[1];
         assert_eq!(len, control);
-        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-        let mut covering = false;
-        let mut flags = None;
-        for line in smaps.lines() {
-            if let Some((range, _)) = line.split_once(' ')
-                && let Some((start, end)) = range.split_once('-')
-                && let (Ok(start), Ok(end)) = (
-                    usize::from_str_radix(start, 16),
-                    usize::from_str_radix(end, 16),
-                )
-            {
-                covering = start <= base && base + len <= end;
-            } else if covering && let Some(rest) = line.strip_prefix("VmFlags:") {
-                flags = Some(
-                    rest.split_whitespace()
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>(),
-                );
-            }
-        }
-        let flags = flags.expect("one VMA covers the control mapping");
+        let areas = areas_over(base, len);
+        let area = areas
+            .iter()
+            .rfind(|area| area.start <= base && base + len <= area.end && !area.flags.is_empty())
+            .unwrap_or_else(|| panic!("one VMA covers the control mapping: {areas:?}"));
         let thp = std::path::Path::new("/sys/kernel/mm/transparent_hugepage/enabled").exists();
-        assert_eq!(flags.iter().any(|flag| flag == "nh"), thp, "{flags:?}");
-        assert!(!flags.iter().any(|flag| flag == "hg"), "{flags:?}");
+        assert_eq!(area.has("nh"), thp, "{area:?}");
+        assert!(!area.has("hg"), "{area:?}");
+        assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+    }
+
+    /// On the real kernel every area over the root, the control and the index mapping carries `VM_DONTDUMP`
+    /// (`dd`) behind initialization, so the kernel writes no byte of the three into a core dump of the process.
+    /// The count of areas is the listing's at the run, at least one for each mapping, and the flag stands on
+    /// each of them.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "opens the sysfs node topology, which Miri's isolation refuses"
+    )]
+    fn native_every_area_of_the_root_the_control_and_the_index_is_excluded_from_a_core_dump() {
+        let node = native_node();
+        let mask = NodeMask::from_nodes(&[node]).unwrap();
+        let validated = Fixture::new(native_page())
+            .config(1 << 24, mask)
+            .validate()
+            .unwrap();
+        let index = index_config(&[SLOTS], (1, 1), 1)
+            .validate(&validated)
+            .unwrap();
+        let placement = PlacementConfig { control_home: node };
+        let platform = TestPlatform::linux();
+        let log = platform.log();
+        let mut storage =
+            Storage::initialize_indexed(&validated, index, &placement, platform).unwrap();
+        let mapped = log.ranges(Op::Map);
+        assert_eq!(mapped.len(), 3, "the root, the control and the index");
+        for (name, range) in ["root", "control", "index"].into_iter().zip(mapped) {
+            assert_on_every_area(name, range, &["dd"]);
+        }
         assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
     }
 

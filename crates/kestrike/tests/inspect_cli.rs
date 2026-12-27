@@ -2479,9 +2479,10 @@ mod format_words {
   the digest is of that file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
-    const COMPARE: &str = "give format-compare --present <file> --target <file>
+    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
@@ -2564,6 +2565,38 @@ mod format_words {
     }
 
     #[test]
+    fn format_compare_passes_a_link_row_read_one_way_for_the_command_whose_agent_reads_it() {
+        const LINK: &str = "family=Link reads=1-1 writes=1-1\n";
+        let dir = scratch("format-link");
+        let (old, new) = (dir.join("old.set"), dir.join("new.set"));
+        fs::write(&old, plain()).unwrap();
+        let ahead = plain().replace(LINK, "family=Link reads=1-2 writes=2-2\n");
+        assert_ne!(ahead, plain());
+        fs::write(&new, ahead).unwrap();
+        let ok = (Some(0), "compatible\n".to_owned());
+        let no = |side: &str| (Some(1), format!("incompatible refusal={side}(Link)\n"));
+        for (present, target, command, expected) in [
+            (&old, &new, None, ok.clone()),
+            (&old, &new, Some("start"), ok.clone()),
+            (&new, &old, Some("rollback"), ok),
+            (&new, &old, None, no("TargetReads")),
+            (&new, &old, Some("start"), no("TargetReads")),
+            (&old, &new, Some("rollback"), no("PresentReads")),
+        ] {
+            let mut args = words(present, target).to_vec();
+            if let Some(command) = command {
+                args.extend(["--command".as_ref(), OsStr::new(command)]);
+            }
+            let output = inspect(&args);
+            assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
+            let ended = status(&output);
+            let said = String::from_utf8(output.stdout).unwrap();
+            assert_eq!((ended, said), expected, "{args:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn format_compare_ends_1_with_the_first_family_in_the_build_s_order_and_the_side_that_cannot_read()
      {
         let dir = scratch("format-refused");
@@ -2579,8 +2612,8 @@ mod format_words {
             .replace(&"ab".repeat(32), &"cd".repeat(32));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=AttachmentEra reads=1-1 writes=1-1");
-        assert_eq!(lines[3], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=WaveGrade reads=1-1 writes=1-1");
+        assert_eq!(lines[5], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
@@ -2696,6 +2729,18 @@ mod format_words {
                 "--target needs a value",
             ),
             (&["format-compare", "a", "b"], "unknown argument a"),
+            (
+                &[
+                    "format-compare",
+                    "--present",
+                    "a",
+                    "--target",
+                    "b",
+                    "--command",
+                    "resume",
+                ],
+                "--command takes start or rollback",
+            ),
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
             let refused = inspect(&args);
@@ -3291,18 +3336,19 @@ mod clock_probe {
         refused(&words, "unknown argument ");
     }
 
-    /// A reader that refuses its construction, for no read attempt or no bracket limit, ends 2 with the reader's
-    /// error under its variant name and no report.
+    /// Reader construction fails when `--read-attempts` is zero or exceeds its maximum, or when `--bracket-limit-ns`
+    /// is zero. The run ends 2 with the reader's error under its variant name and an empty standard output.
     #[test]
     fn a_reader_that_refuses_its_construction_ends_2() {
         let fixture = Fixture::new("refused-reader");
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
-        for (name, error) in [
-            ("--read-attempts", "ZeroReadAttempts"),
-            ("--bracket-limit-ns", "ZeroBracketLimit"),
+        for (name, value, error) in [
+            ("--read-attempts", "0", "ZeroReadAttempts"),
+            ("--read-attempts", "17", "ReadAttemptsAboveMax"),
+            ("--bracket-limit-ns", "0", "ZeroBracketLimit"),
         ] {
-            let output = probe(&fixture, &settings_but(name, "0"));
+            let output = probe(&fixture, &settings_but(name, value));
             assert_eq!(status(&output), Some(2), "{name}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
@@ -4025,7 +4071,7 @@ mod formats {
     const BUILD_B: &str =
         "executable-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// The 21 rows of a whole set, written out: a fixture, which no case takes from the build under test.
+    /// The 23 rows of a whole set, written out: a fixture, which no case takes from the build under test.
     const ROWS: &str = "\
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
@@ -4048,6 +4094,8 @@ family=Request reads=1-1 writes=1-1
 family=Heartbeat reads=3-3 writes=3-3
 family=Probe reads=1-1 writes=1-1
 family=AttachmentEra reads=2-4294967295 writes=2-2
+family=TakeoverFence reads=2-4294967295 writes=2-2
+family=WaveGrade reads=1-4294967295 writes=1-1
 ";
 
     /// One entry as `format-set` prints a set: the form line, the digest line `build` and `rows`.
@@ -4156,7 +4204,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     const STATUS: &str = "family=Status reads=1-1 writes=1-1";
 
     /// `listed` prints each entry of a file of sets as the word `format-set` prints a set, in the file's
-    /// order, and ends 0: a whole set, an entry that names a family beyond the 21, an entry that lacks one of
+    /// order, and ends 0: a whole set, an entry that names a family beyond the 23, an entry that lacks one of
     /// them, and an entry of one row whose last line has no line feed. A file that holds no line holds no
     /// entry: `listed` prints nothing for it and ends 0 as well, and a `listed` that took such a file for a
     /// failure would end 1.
@@ -4200,10 +4248,10 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// `compare` ends 1 with the first family in which the two sets differ, in the read range or in the write
     /// range, at a range's low bound or at its high one, and prints the row of each side: the first of two
-    /// changed families is the one that stands first in the set's order. The comparison holds each of the 21
+    /// changed families is the one that stands first in the set's order. The comparison holds each of the 23
     /// families: with the one row of a family changed in its write range's high bound alone, which the case
     /// writes with the digit 1 ahead of the fixture's digits, the verdict names that family with both rows,
-    /// whichever of the 21 it is. A `compare` that passed over one family, or found a family's row by a part
+    /// whichever of the 23 it is. A `compare` that passed over one family, or found a family's row by a part
     /// of its name, would print `equal` for that family's row.
     #[test]
     fn compare_ends_1_with_the_first_family_whose_ranges_differ() {
@@ -4225,7 +4273,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 "{changed}"
             );
         }
-        assert_eq!(ROWS.lines().count(), 21, "premise: the fixture's 21 rows");
+        assert_eq!(ROWS.lines().count(), 23, "premise: the fixture's 23 rows");
         for row in ROWS.lines() {
             let (name, _) = row["family=".len()..].split_once(' ').unwrap();
             let (head, high) = row.rsplit_once('-').unwrap();
@@ -4292,7 +4340,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         );
     }
 
-    /// A family beyond the 21 that one side alone names is no refused file: `compare` ends 1 and names that
+    /// A family beyond the 23 that one side alone names is no refused file: `compare` ends 1 and names that
     /// family and the side that holds it as the first difference, with that side's row. Where both sides name
     /// the family with other ranges, it is held by both and both rows stand under the verdict, for a read
     /// range that differs and for a write range that alone differs. A name in another case is another family:
@@ -4371,7 +4419,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         }
     }
 
-    /// One of the 21 families that one side lacks is no refused file: `compare` ends 1 and names that family
+    /// One of the 23 families that one side lacks is no refused file: `compare` ends 1 and names that family
     /// and the side that holds it as the first difference. A family of the set that one side lacks stands
     /// ahead of a family beyond the set that the same file names.
     #[test]
@@ -4389,7 +4437,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         );
     }
 
-    /// One of the 21 families that neither side holds is a difference as well: `compare` ends 1 and names
+    /// One of the 23 families that neither side holds is a difference as well: `compare` ends 1 and names
     /// that family with the side `neither` and no row under it, for two entries that lack the same family
     /// and for two entries of no row, which differ in the set's first family. A `compare` that
     /// took two absent rows for equal rows would end 0 with `equal` over a family it compared no range of.
@@ -4451,11 +4499,11 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         assert_ne!(second_form, whole, "premise: the form line is changed");
         for (file, refusal) in [
             (&other, "Line(6)"),
-            (&twice, "Repeated(24)"),
+            (&twice, "Repeated(26)"),
             (&downward, "Range(6)"),
             (&orphan, "Line(1)"),
             (&undigested, "Line(2)"),
-            (&ended, "Line(25)"),
+            (&ended, "Line(27)"),
             (&early, "Line(1)"),
             (&second_form, "Line(1)"),
         ] {
@@ -4517,8 +4565,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         }
     }
 
-    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 926 bytes
-    /// each, 1,077,864 bytes, every one of another digest. `listed` prints the file back and ends 0, and
+    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,024 bytes
+    /// each, 1,191,936 bytes, every one of another digest. `listed` prints the file back and ends 0, and
     /// `compare` ends 0 with `equal` for the file's last build as the one printed build, and with `equal`
     /// for each of the 1,164 builds where the file is the printed one as well. A word that refused a file
     /// above a mebibyte would end 2 with no entry and no verdict.
@@ -4532,8 +4580,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         let many = prints.concat();
         assert_eq!(
             (prints[0].len(), many.len()),
-            (926, 1_077_864),
-            "premise: 1,164 prints of 926 bytes stand above a mebibyte"
+            (1024, 1_191_936),
+            "premise: 1,164 prints of 1,024 bytes stand above a mebibyte"
         );
         let file = files.write("many", &many);
         assert!(
@@ -4555,7 +4603,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// `compare` writes each verdict as it decides it and holds no report: over two files within the bound
     /// whose verdicts together exceed the memory the process may hold, it ends 1 with every verdict
-    /// written. The listed entry names a family beyond the 21 by 262,144 letters, and each of the printed
+    /// written. The listed entry names a family beyond the 23 by 262,144 letters, and each of the printed
     /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed

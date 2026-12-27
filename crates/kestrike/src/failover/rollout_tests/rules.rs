@@ -585,7 +585,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 14] = [
+    let cases: [(&str, Spoil, Reason); 15] = [
         (
             "the listing's row of the active volume reads in use with no attachment",
             |world| {
@@ -637,6 +637,11 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         (
             "standby entry that reads its volume detached",
             |world| world.detached.push(shard(1)),
+            Reason::Enrolling,
+        ),
+        (
+            "standby entry in phase parked",
+            |world| world.parked.push(shard(1)),
             Reason::Enrolling,
         ),
         (
@@ -749,6 +754,23 @@ fn a_transfer_is_admitted_and_delivered_only_over_a_listing_that_reads_and_shows
         let withheld = holding.deliverable(action.id, &world.observation());
         assert_eq!(withheld, Err(reason), "{name}");
     }
+}
+
+#[test]
+fn a_handoff_is_refused_over_a_named_standby_whose_entry_reads_the_phase_parked() {
+    let mut world = World::new();
+    let mut waiting = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = tick(&mut waiting, &mut world, vec![command]);
+    assert!(matches!(admitted.decisions[..], [Decision::Admitted(_)]));
+    assert_eq!(waiting.unreleased().count(), 1);
+    let mut world = World::new();
+    let mut parked = gate();
+    world.parked.push(shard(1));
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut parked, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
+    assert_eq!(parked.unreleased().count(), 0);
 }
 
 #[test]
@@ -1073,7 +1095,7 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
         rows[family as usize] = Versions::one(rows[family as usize].writes.1 + 1);
         let ahead = FormatSet::new(rows).unwrap();
         assert_eq!(
-            compatible(&current, &ahead),
+            compatible(&current, &ahead, false),
             Err(FormatRefusal::PresentReads(family))
         );
     }
@@ -1084,11 +1106,11 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
     };
     let narrow = FormatSet::new(rows).unwrap();
     assert_eq!(
-        compatible(&current, &narrow),
+        compatible(&current, &narrow, false),
         Err(FormatRefusal::TargetReads(Family::VolumeRecord))
     );
     assert_eq!(
-        compatible(&narrow, &current),
+        compatible(&narrow, &current, false),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
     );
 }

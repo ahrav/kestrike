@@ -16,9 +16,9 @@ fn digest() -> [u8; 32] {
     std::array::from_fn(|at| u8::try_from(at).unwrap())
 }
 
-/// One whole entry: the form line, [`DIGEST`] and a row for each of the 21 families, where the family at
-/// place `at` reads `10 + at` to `30 + at` and writes `20 + at` to `25 + at`, and the last reads up to the
-/// largest version.
+/// One whole entry: the form line, [`DIGEST`] and a row for each of the 23 families, where the family at
+/// place `at` reads `10 + at` to `30 + at` and writes `20 + at` to `25 + at`, and `AttachmentEra` reads up to
+/// the largest version.
 const SET: &str = "\
 format-set=1
 executable-sha256=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
@@ -43,6 +43,8 @@ family=Request reads=27-47 writes=37-42
 family=Heartbeat reads=28-48 writes=38-43
 family=Probe reads=29-49 writes=39-44
 family=AttachmentEra reads=30-4294967295 writes=40-45
+family=TakeoverFence reads=31-51 writes=41-46
+family=WaveGrade reads=32-52 writes=42-47
 ";
 
 /// [`SET`] with `line` at the 1-based line `number`.
@@ -88,7 +90,7 @@ fn an_entry_of_the_declared_set_is_the_text_set_text_writes_and_reads_back_throu
 }
 
 /// A form line with its digest line opens an entry and each row belongs to the entry opened last. An entry
-/// may hold no row, lack a family, name one beyond the 21 or in another case, and repeat an earlier entry's
+/// may hold no row, lack a family, name one beyond the 23 or in another case, and repeat an earlier entry's
 /// digest; the last line's line feed may be absent, and an empty text holds no entry.
 #[test]
 fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
@@ -118,7 +120,7 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
     let whole = entries(SET).unwrap();
     assert_eq!(whole.len(), 1);
     assert_eq!(whole[0].digest, digest());
-    assert_eq!(whole[0].rows.len(), 21);
+    assert_eq!(whole[0].rows.len(), 23);
     assert_eq!(
         whole[0].rows[3],
         ("Census".to_owned(), versions([13, 33, 23, 28]))
@@ -229,7 +231,7 @@ fn entries_refuses_a_digest_line_with_no_form_line_directly_ahead_of_it() {
     assert_eq!(entries(&with_line(6, DIGEST)), Err(RowRefusal::Line(6)));
     assert_eq!(
         entries(&format!("{SET}{DIGEST}\n{CENSUS}\n")),
-        Err(RowRefusal::Line(24))
+        Err(RowRefusal::Line(26))
     );
 }
 
@@ -246,7 +248,7 @@ fn entries_refuses_a_line_behind_a_form_line_that_is_no_digest_line() {
     }
     assert_eq!(
         entries(&format!("{SET}{FORM}\n{CENSUS}\n")),
-        Err(RowRefusal::Line(25))
+        Err(RowRefusal::Line(27))
     );
 }
 
@@ -258,10 +260,10 @@ fn entries_refuses_a_form_line_that_ends_the_text_at_the_line_its_digest_line_wo
     assert_eq!(entries(&format!("{FORM}\n")), Err(RowRefusal::Line(2)));
     assert_eq!(
         entries(&format!("{SET}{FORM}\n")),
-        Err(RowRefusal::Line(25))
+        Err(RowRefusal::Line(27))
     );
-    assert_eq!(entries(&format!("{SET}{FORM}")), Err(RowRefusal::Line(25)));
-    assert_eq!(entries(&with_line(23, FORM)), Err(RowRefusal::Line(24)));
+    assert_eq!(entries(&format!("{SET}{FORM}")), Err(RowRefusal::Line(27)));
+    assert_eq!(entries(&with_line(25, FORM)), Err(RowRefusal::Line(26)));
 }
 
 /// A row belongs to an entry: one ahead of the first form line is refused as a line, ahead of the check of
@@ -281,7 +283,7 @@ fn entries_refuses_a_row_ahead_of_every_entry() {
 }
 
 /// A family stands once in an entry, whatever its second row's ranges, and a range runs low to high, in a
-/// family of the 21 and beyond them; the range is judged ahead of the repeat. The same family in a second
+/// family of the 23 and beyond them; the range is judged ahead of the repeat. The same family in a second
 /// entry is no repeat.
 #[test]
 fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {
@@ -306,5 +308,5 @@ fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {
     let twice = entries(&format!("{SET}{SET}")).unwrap();
     assert_eq!(twice.len(), 2);
     assert_eq!(twice[0], twice[1]);
-    assert_eq!(twice[1].rows.len(), 21);
+    assert_eq!(twice[1].rows.len(), 23);
 }

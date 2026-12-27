@@ -10,8 +10,8 @@
 //!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
-//! - INIT-CHARGED: `admit_start` returns [`StartRefusal::Init`] with the error of `StorageCharges::of`, of
-//!   `StorageCharges::charge` over the start's storage budget, or of `arena_charged` over `next.arena_budget`.
+//! - FENCER-READY: the reserving fencer requires `next.limits.reported_by(next.reservation)` to be true at its
+//!   ready step. A false result makes `admit_reserving` return [`StartRefusal::Unreserved`].
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
 //!   the serving volume's, or a record chunk length different from the serving volume's.
@@ -37,12 +37,13 @@ use super::super::capture::MembersUnread;
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::{
     AttachShape, BufferConfig, BufferConfigError, Disk, ReservationLimits, ShapeRefusal,
-    arena_charged,
+    arena_admitted,
 };
-use super::super::init::{InitError, StorageCharges};
+use super::super::init::{self, InitError};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
+use super::super::placement::PlacementConfig;
 use super::super::portable::{ClockContract, ClockReason, ClockScale, ProviderShape, StartReading};
 use super::super::recovery::{LoadLimits, LoadRefusal, MetadataOutcome};
 use super::super::register::RegisterError;
@@ -59,6 +60,7 @@ use crate::index::{GeometryError, IndexConfig, Ratio, ValidatedIndex};
 #[derive(Clone, Copy)]
 pub struct NextStart<'c> {
     pub storage: StorageConfig,
+    pub placement: PlacementConfig,
     pub index: Option<IndexConfig<'c>>,
     pub buffers: BufferConfig<'c>,
     pub depth: u16,
@@ -74,6 +76,7 @@ pub struct NextStart<'c> {
     pub shaped: bool,
     /// [`Disk::reservation_limits`] reports `reservation`.
     pub reservation: Option<ReservationLimits>,
+    pub limits: ReservationLimits,
     /// [`Disk::geometry`] reports `queue_depth`.
     pub queue_depth: u32,
     /// The start's authority serves under `bounds`.
@@ -143,6 +146,8 @@ pub enum PlanMember {
     ShardLimit(u32),
     /// `NextStart::intervals`, with 0 counted as 1.
     Intervals,
+    /// `Bounds::registrant_max`.
+    Registrants,
 }
 
 /// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
@@ -335,6 +340,21 @@ pub enum StartRefusal {
     Named,
     /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
     PageCap,
+    /// `record` and `serving` differ in page count (first tuple element) or page cap in bytes (second tuple element).
+    Pages {
+        serving: (u16, u64),
+        record: (u16, u64),
+    },
+    /// `Unreserved` reports that `ReservationLimits::reported_by` rejected `driver`, the limits the start's driver
+    /// reports, under `fencer`.
+    Unreserved {
+        driver: Option<ReservationLimits>,
+        fencer: ReservationLimits,
+    },
+    Reserved {
+        driver: ReservationLimits,
+    },
+    SequenceArena,
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
     Register(RegisterError),
@@ -357,13 +377,38 @@ impl StartRefusal {
             }
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
-            Self::Named | Self::PageCap => "shard-record",
+            Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
+            Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
+            Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    /// # Errors
+    ///
+    /// `admit_reserving` returns `Unreserved` when `next.limits.reported_by(next.reservation)` is false, then `Plan`
+    /// of `PlanMember::Registrants` when the registrant bound of `next.bounds` is below the serving authority's.
+    pub(crate) fn admit_reserving(&self, next: &NextStart<'_>) -> Result<(), StartRefusal> {
+        if !next.limits.reported_by(next.reservation) {
+            return Err(StartRefusal::Unreserved {
+                driver: next.reservation,
+                fencer: next.limits,
+            });
+        }
+        let bound = |bounds: &Bounds| u64::from(bounds.registrant_max());
+        let (serving, lower) = (bound(&self.authority.bounds), bound(&next.bounds));
+        if lower < serving {
+            return Err(StartRefusal::Plan(PlanShort {
+                member: PlanMember::Registrants,
+                serving,
+                next: lower,
+            }));
+        }
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
@@ -420,15 +465,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|index| index.validate(&config))
             .transpose()
             .map_err(StartRefusal::Index)?;
-        let charges = StorageCharges::of(&config, index.as_ref()).map_err(StartRefusal::Init)?;
-        (charges.charge(&mut config.engine_budget())).map_err(StartRefusal::Init)?;
+        init::admitted(
+            &config,
+            index.as_ref(),
+            &next.placement,
+            &self.storage.platform,
+        )
+        .map_err(StartRefusal::Init)?;
         let overflow = InitError::ControlLayoutOverflow {
             region: Region::Root,
         };
         let composed =
             Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Init(overflow))?;
         let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
-        arena_charged(&buffers, &next.arena_budget).map_err(StartRefusal::Init)?;
+        arena_admitted(&buffers, self.arena.platform(), &next.arena_budget)
+            .map_err(StartRefusal::Init)?;
         let disk = self.table.reached().ok_or(StartRefusal::Stopped)?;
         let authority = &self.authority;
         let lent = Lent {
@@ -570,11 +621,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
 fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRefusal> {
     let reading = read.reading;
-    let Err(withheld) = super::warm::clock_verdict(next, &(read.sample, reading)) else {
-        return Ok(());
+    let reason = match super::warm::clock_verdict(next, &(read.sample, reading)) {
+        Ok(()) if !read.waits => return Ok(()),
+        Ok(()) => None,
+        Err(withheld) => ClockReason::of(withheld, &reading),
     };
     Err(StartRefusal::Clock {
-        reason: ClockReason::of(withheld, &reading),
+        reason,
         width_ns: reading.latest.saturating_sub(reading.earliest),
         bound_ns: next.max_uncertainty_ns,
         waits: read.waits,

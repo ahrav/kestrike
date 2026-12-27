@@ -46,13 +46,23 @@ pub(super) const LOCAL: Station = Station {
     port: 7000,
     ports: 4,
 };
-/// The client's station, the wire's one peer.
+/// The client's station, the wire's first peer.
 pub(super) const PEER: Station = Station {
     mac: [2, 0, 0, 0, 0, 2],
     ip: [10, 0, 0, 2],
     port: 9000,
     ports: 1,
 };
+/// A second station, at which no client stands. A schedule whose owner names it hands the owner its datagrams with
+/// [`Composed::arrive_from`] and reads the owner's answers to it among the tapped chains.
+pub(super) const SECOND: Station = Station {
+    mac: [2, 0, 0, 0, 0, 3],
+    ip: [10, 0, 0, 3],
+    port: 9100,
+    ports: 1,
+};
+/// The client's station and the second one, the peers of an owner that serves two principals.
+pub(super) const PAIR: [Station; 2] = [PEER, SECOND];
 
 /// Buffers of the read-response and packet header pools.
 const COUNT: u32 = 8;
@@ -145,8 +155,9 @@ pub(super) struct Composed<'s> {
     /// While set, the last read seen, the reads still to let pass and the
     /// read held since the arm.
     read_hold: Option<ReadHold>,
-    /// While set, the chains the bridge carried to the client since the arm,
-    /// each whole: its wire headers and, behind them, its datagram.
+    /// While set, the chains the device accepted since the arm, toward the
+    /// client or toward another station, each whole: its wire headers and,
+    /// behind them, its datagram.
     tapped: Option<Vec<Vec<u8>>>,
     /// What building the wire, the burst logic and the owner, in that order,
     /// charged to the one engine budget and allocated on the heap.
@@ -160,6 +171,19 @@ pub(super) fn composed<'s>(
     objects: &[([u8; 32], usize, &[u8])],
     port: impl FnOnce(&mut MockPort),
 ) -> Composed<'s> {
+    composed_among(storage, objects, port, std::slice::from_ref(&PEER))
+}
+
+/// [`composed`] over an owner whose wire and keys name `peers` in their
+/// order, the first of them [`PEER`], the client's station: peer `n` is
+/// principal `n` of the owner fixture's.
+pub(super) fn composed_among<'s>(
+    storage: &'s Storage<TestPlatform>,
+    objects: &[([u8; 32], usize, &[u8])],
+    port: impl FnOnce(&mut MockPort),
+    peers: &'static [Station],
+) -> Composed<'s> {
+    assert_eq!(peers.first(), Some(&PEER), "the client is the first peer");
     let arena = composite_arena();
     let mut device = Device::new(storage, arena);
     for (key, metadata, payload) in objects {
@@ -182,7 +206,7 @@ pub(super) fn composed<'s>(
     port(&mut mock_port);
     let mut budget = EngineBudget::new(1 << 26);
     let (wire, wire_charged, wire_allocated) = charged(&mut budget, |budget| {
-        Wire::new(LOCAL, std::slice::from_ref(&PEER), budget).unwrap()
+        Wire::new(LOCAL, peers, budget).unwrap()
     });
     let translation = Box::leak(Box::new(Forged(iova, || true)));
     let watch = crate::native::mock::watch();
@@ -201,8 +225,8 @@ pub(super) fn composed<'s>(
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let keys = Keys {
-        principals: &PRINCIPALS[..1],
-        entries: &entries()[..1],
+        principals: &PRINCIPALS[..peers.len()],
+        entries: &entries()[..peers.len()],
         epoch: 1,
         put: &PRINCIPALS[..1],
     };
@@ -294,25 +318,30 @@ impl Composed<'_> {
         if self.owner.transport().link() != Link::Up {
             return;
         }
+        for datagram in datagrams {
+            self.arrive_from(&PEER, &datagram);
+        }
+    }
+
+    /// Plants `datagram` in the mock port as a frame arriving from `peer`, a
+    /// station of the owner's wire. A full receive ring drops the frame, as
+    /// it does under an owner that stopped receiving.
+    pub(super) fn arrive_from(&mut self, peer: &Station, datagram: &[u8]) {
         // A ring of `ring` descriptors holds `ring - 1` posted buffers, the
         // count the mock's restart posts.
         let posted = self.port().ring as usize - 1;
-        for datagram in datagrams {
-            // A full receive ring drops the frame, as it does under an owner
-            // that stopped receiving.
-            if self.port().arriving.len() >= posted {
-                continue;
-            }
-            let (frame, meta) = inbound(&LOCAL, &PEER, &datagram);
-            let mbuf = arrive_on(
-                self.receive_ops,
-                self.layout,
-                &frame,
-                meta,
-                sys::RTE_PKTMBUF_HEADROOM as u16,
-            );
-            self.port().arriving.push(mbuf);
+        if self.port().arriving.len() >= posted {
+            return;
         }
+        let (frame, meta) = inbound(&LOCAL, peer, datagram);
+        let mbuf = arrive_on(
+            self.receive_ops,
+            self.layout,
+            &frame,
+            meta,
+            sys::RTE_PKTMBUF_HEADROOM as u16,
+        );
+        self.port().arriving.push(mbuf);
     }
 
     /// Takes the client's datagrams off the link, as a receiver does, and drops them: a stopped device
@@ -360,13 +389,18 @@ impl Composed<'_> {
 
     /// Carries each chain the device accepted since the last turn toward the
     /// client, reading its bytes while the mock still holds it; the mock keeps
-    /// the chain until the device returns it.
+    /// the chain until the device returns it. A chain toward another station
+    /// than the client's reaches no client, and the tap keeps it as it keeps
+    /// the client's.
     pub(super) fn outbound(&mut self) {
         let accepted = self.port().take_accepted();
-        self.carried += accepted.len() as u64;
         for head in accepted {
             let chain = chain_bytes(head);
-            self.net.borrow_mut().inject(0, &chain[FRAME_OVERHEAD..]);
+            // The IPv4 destination stands behind the Ethernet header's 14 bytes and the IPv4 header's first 16.
+            if chain[30..34] == PEER.ip {
+                self.carried += 1;
+                self.net.borrow_mut().inject(0, &chain[FRAME_OVERHEAD..]);
+            }
             if let Some(tapped) = &mut self.tapped {
                 tapped.push(chain);
             }
@@ -469,7 +503,8 @@ impl Composed<'_> {
         }
     }
 
-    /// Starts keeping a copy of each chain the bridge carries to the client.
+    /// Starts keeping a copy of each chain the device accepts, which the bridge
+    /// carries to the client where the chain is the client's.
     pub(super) fn tap(&mut self) {
         self.tapped = Some(Vec::new());
     }

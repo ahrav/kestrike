@@ -1502,12 +1502,14 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(returned),
+        undated: false,
     };
     zone.detached.insert((lost.active, owner), sent);
     let requested = zone.fence_requested(&witness, 0);
     assert!(requested.is_some_and(|at| at >= returned), "{requested:?}");
     let unreturned = Sent {
         returned_us: None,
+        undated: false,
         ..sent
     };
     zone.detached.insert((lost.active, owner), unreturned);
@@ -1531,6 +1533,7 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(cell.now_us + TICK_US),
+        undated: false,
     };
     cell.zone.detached.insert((lost.active, first), sent);
     let mut due = vec![first, second, first];
@@ -1553,7 +1556,12 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
         .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let again = cell.now_us + SETTLE_US;
-    cell.zone.fence_sent(&witness, first, again);
+    let repeat = Sent {
+        at_us: again,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, first, repeat);
     cell.zone.detached.clear();
     let mut due = vec![first, second];
     cell.zone
@@ -1632,7 +1640,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone.keep_clean((lost.active, seq), shard(1), owner);
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
-    cell.zone.fence_sent(&witness, owner, cell.now_us);
+    let request = crate::failover::zone_loop::reclaim::Sent {
+        at_us: cell.now_us,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, owner, request);
     assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
     assert!(
         cell.zone

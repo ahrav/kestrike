@@ -62,6 +62,7 @@ struct Shape {
     crowded: bool,
     logged: usize,
     presumed: bool,
+    late: bool,
 }
 
 struct Draw(u64);
@@ -184,6 +185,14 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
             ]),
         ),
         3 => (0, even(vec![Step::Omit(5), silence(true), handoff(3)])),
+        4 if late(seed) => (
+            0,
+            vec![
+                (handoff(1), 40, None),
+                (complete(0), 1, None),
+                (Step::Resume, 1, None),
+            ],
+        ),
         4 => (
             0,
             even(vec![
@@ -267,6 +276,10 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
     (logged, steps)
 }
 
+fn late(seed: u64) -> bool {
+    seed % 16 == 4
+}
+
 fn history(seed: u64) -> (Shape, Vec<Timed>) {
     let mut draw = Draw(seed);
     let crowded = seed % 16 == 15;
@@ -275,6 +288,7 @@ fn history(seed: u64) -> (Shape, Vec<Timed>) {
         crowded,
         logged,
         presumed: seed % 16 == 8,
+        late: late(seed),
     };
     let steps = if crowded { STEPS / 3 } else { STEPS };
     let spans = [1, 20, 20, 120];
@@ -296,14 +310,20 @@ type Answer = (
     Option<Reason>,
 );
 
-fn answer(gate: &mut Gate, observation: &Observation<'_>, commands: Vec<Command>) -> Answer {
+fn answer(
+    gate: &mut Gate,
+    observation: &Observation<'_>,
+    commands: Vec<Command>,
+    late: bool,
+) -> Answer {
     let outcome = gate.tick(observation, commands);
     let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
     let delivered: Vec<(ExitOperation, Result<(), Reason>)> = (unreleased.into_iter())
         .map(|id| (id, gate.deliverable(id, observation)))
         .collect();
     for (id, answer) in &delivered {
-        if answer.is_ok() {
+        let admitted = outcome.admitted.iter().any(|action| action.id == *id);
+        if answer.is_ok() && !(late && admitted) {
             gate.sent(*id);
         }
     }
@@ -335,6 +355,9 @@ fn succeed(
     }
     kept.rebuild(log.clone(), moves.clone(), None, now_us)?;
     successor.rebuild(log, moves, source.handover(), now_us)?;
+    if unread.is_some() {
+        kept.presume_sent();
+    }
     Ok((kept, successor))
 }
 
@@ -598,12 +621,17 @@ fn run(shape: Shape, steps: &[Timed], seen: &mut Seen) -> Option<String> {
         let commands = run.commands(step, &gate);
         let observation = run.world.observation();
         let earlier = gate.clone();
-        let (outcome, _, halt) = answer(&mut gate, &observation, commands.clone());
+        let (outcome, _, halt) = answer(&mut gate, &observation, commands.clone(), shape.late);
         (seen.latched).extend(halt.filter(|reason| !seen.latched.contains(reason)));
         run.admitted.extend(&outcome.admitted);
         for pair in &mut pairs {
-            let kept = answer(&mut pair.kept, &observation, commands.clone());
-            let successor = answer(&mut pair.successor, &observation, commands.clone());
+            let kept = answer(&mut pair.kept, &observation, commands.clone(), shape.late);
+            let successor = answer(
+                &mut pair.successor,
+                &observation,
+                commands.clone(),
+                shape.late,
+            );
             if kept != successor {
                 let (born, of) = (pair.born, pair.of);
                 return Some(format!(

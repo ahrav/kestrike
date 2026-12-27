@@ -165,8 +165,9 @@
 //!   to an idle lane, where only a drop joins it, so one submitted after the takeover write holds a due view for
 //!   its one store call and that drop's. The bound holds while each Report certifies within its deadline, each
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
-//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries carried by a
-//!   page write whose acknowledged commit the turn adopted.
+//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
+//!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
+//!   every entry held on its page.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -216,7 +217,9 @@ use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
-use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, Version, WatermarkLog};
+use crate::storage::store::{
+    AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
+};
 use crate::storage::{
     CaptureError, Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness,
 };
@@ -510,6 +513,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     page_waiting: Vec<u16>,
     /// `page_until[i]` is the earliest start time of the next write of page `page_waiting[i]`.
     page_until: Vec<u64>,
+    /// `page_quiet` records `owner.held_invalidations()` when a scan from the lowest page yields zero requests
+    /// while a throttled page is waiting. [`Duties::cover`] scans again once a hold ends or the held count
+    /// differs.
+    page_quiet: Option<usize>,
     /// `page_misses` counts adopted page jobs with at least one throttled reply and only throttled or unresolved
     /// replies since the last `Next`, `Rebased`, or `Done` reply.
     page_misses: u32,
@@ -651,6 +658,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_at: 0,
             page_waiting: Vec::new(),
             page_until: Vec::new(),
+            page_quiet: None,
             page_misses: 0,
             acknowledged: Vec::new(),
             capture: None,
@@ -730,8 +738,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.acknowledged.clear();
         self.reclaimed = None;
         let mut paged = false;
+        let mut stepped = false;
         if let Some(done) = self.lane.poll() {
             paged = matches!(done, Done::Page { .. });
+            stepped = matches!(done, Done::Step { .. });
             let exit = self.adopt(owner, done, now);
             let latch = self.spent;
             #[cfg(test)]
@@ -776,11 +786,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.publish(owner, now, true);
             return Some(exit);
         }
-        if self.open == Open::Opened && self.suffix_moved(now) && !self.roll_sealed() {
+        // A step by need goes ahead of the pass, whose Publish holds the lane for its store call. Adopting a step
+        // leaves the set and the lane available to the pass for that turn.
+        if !stepped && self.open == Open::Opened && self.suffix_moved(now) && !self.roll_sealed() {
             self.step(owner, now);
         }
-        // The pass takes the set before the step on a turn both need it, so a step period at or below a lane round
-        // trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
+        // The pass takes the set before the step of the period on a turn both need it, so a step period at or below
+        // a lane round trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
         if self.capture.is_some()
             && let Some(exit) = self.capture(owner, now)
         {
@@ -843,6 +855,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let ended = self.page_until.partition_point(|&until| until <= now);
         self.page_until.drain(..ended);
         self.page_waiting.drain(..ended);
+        let held = Some(owner.held_invalidations());
+        if ended == 0 && requests.is_empty() && self.page_quiet == held {
+            return None;
+        }
+        self.page_quiet = None;
+        let lowest = self.page_after.is_none();
         while requests.len() < most {
             match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
@@ -861,6 +879,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         }
         if requests.is_empty() {
+            if lowest && !self.page_waiting.is_empty() {
+                self.page_quiet = Some(owner.held_invalidations());
+            }
             return None;
         }
         if !owner.cover_open() {
@@ -1672,6 +1693,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && self.lane.storage().suffix_stamp() != self.suffix_seen
     }
 
+    /// Adopting an acknowledged Publish makes a suffix step due on the same turn unless a planned exit is active.
+    pub(super) fn step_behind_publish(&mut self) {
+        #[cfg(test)]
+        if self.period_only {
+            return;
+        }
+        if !self.roll_active() {
+            self.step_at = 0;
+        }
+    }
+
     /// Returns `true` when a suffix step can give the appender room by extending the reserved end or certifying the
     /// durable prefix. When the sample finds no work, `needed` stores the suffix stamp it read before sampling. If
     /// the capture mutex is busy, `needed` returns `false` and preserves `suffix_seen`, so the same stamp remains
@@ -1680,8 +1712,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let storage = self.lane.storage();
         let stamp = storage.suffix_stamp();
         let SuffixBounds { step, margin, .. } = self.bounds;
+        let held = self.due.unwrap_or_default();
         let needed = storage.with_suffix_counted(|log| {
-            log.extension(step, margin).is_some() || log.certification_due(margin)
+            log.extension(step, margin).is_some()
+                || log.certification_due(margin)
+                || (!held.handoff && log.handoff_due(margin))
+                || (!held.publication && log.publication_due(margin))
         });
         if !matches!(needed, Ok(true) | Err(CaptureError::Unavailable)) {
             self.suffix_seen = stamp;
@@ -1695,8 +1731,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
     /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
     /// `WriteRefused::Layout` and `WriteRefused::Tenure` both end job submission for the open.
-    /// A refused step or an early step that preserves the version defers the next early step until `step_at`, unless
-    /// `lost.sample > 0` clears the delay.
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1707,7 +1741,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.returned(possible);
         let (from, early) = self.step_from.take().unzip();
         let wrote = matches!(&stepped, Ok(read) if Some(read.version()) != from);
-        self.need_at = match stepped.is_err() || (early == Some(true) && !wrote) {
+        let outpaced = matches!(
+            &stepped,
+            Err(WriteRefused::Store(StoreError::Refused(Refusal::Condition)))
+        );
+        let before = self.due.unwrap_or_default();
+        let signalled = due.is_some_and(|due| {
+            (due.handoff && !before.handoff) || (due.publication && !before.publication)
+        });
+        let idle = early == Some(true) && !wrote && !signalled;
+        let held = !outpaced && (stepped.is_err() || idle);
+        self.need_at = match held {
             true => self.step_at,
             false => 0,
         };
