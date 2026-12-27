@@ -1731,6 +1731,7 @@ fn failed(reason: impl Display) -> u8 {
 }
 
 /// `complained` waits at most [`SAID`] for a helper to write diagnostics to standard error. Test builds call [`complain`] on the calling thread.
+/// `complained` drops the lines if standard error duplication fails, the helper thread fails to start, or the helper fails to block SIGXFSZ, SIGPIPE and SIGTTOU.
 fn complained(lines: Vec<String>) {
     #[cfg(test)]
     lines.iter().for_each(complain);
