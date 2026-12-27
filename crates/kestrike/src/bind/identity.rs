@@ -2501,29 +2501,50 @@ impl Host {
     /// mount the rules count as hidden can show.
     ///
     /// The answers are a closed table. A descriptor passes. `ENOENT` and
-    /// `ENOTDIR` pass as the kernel's own absence, which the caller's read
-    /// meets again. `ELOOP` refuses: the lookup passes such a link, or
-    /// more links than the kernel follows. Every other error counts as
-    /// covered, since the lookup was not checked: a kernel or a system
-    /// call policy without `openat2` refuses every entry under `proc` so.
+    /// `ENOTDIR` pass as the kernel's own absence only where one plain
+    /// lookup of the same path, which follows a last link as the probe
+    /// does, finds the entry absent as well: a system call policy can give
+    /// either answer for `openat2` with no lookup made, and an entry that
+    /// the plain lookup finds was not checked. `ELOOP` refuses: the lookup
+    /// passes such a link, or more links than the kernel follows. Every
+    /// other answer counts as covered, since the lookup was not checked,
+    /// an answer that is no descriptor and no error of the kernel's among
+    /// them: under a kernel or a system call policy without `openat2`, no
+    /// entry that stands under `proc` passes. The probe and the plain
+    /// lookup are two calls, and an entry that appears behind both is
+    /// outside what they hold.
     ///
     /// # Errors
     ///
-    /// An error of a kind other than `NotFound` for `ELOOP` and for every
-    /// error outside the table.
-    fn unheld(entry: &Path) -> io::Result<()> {
-        let spelled = CString::new(entry.as_os_str().as_bytes())?;
-        let Err(error) = opened(None, &spelled, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS) else {
+    /// An error of a kind other than `NotFound` for `ELOOP`, for `ENOENT`
+    /// and `ENOTDIR` where the plain lookup finds the entry, and for every
+    /// answer outside the table.
+    pub(super) fn unheld(entry: &Path) -> io::Result<()> {
+        let flags = libc::O_PATH | libc::O_CLOEXEC;
+        let Err(error) = opened(None, entry, flags, libc::RESOLVE_NO_MAGICLINKS) else {
             return Ok(());
         };
+        let unchecked = || {
+            io::Error::other(
+                "the entry's lookup could not be checked for a link that leads to a held place",
+            )
+        };
         match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR) => Ok(()),
+            Some(libc::ENOENT | libc::ENOTDIR) => match fs::metadata(entry) {
+                Err(absent)
+                    if matches!(
+                        absent.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(())
+                }
+                _ => Err(unchecked()),
+            },
             Some(libc::ELOOP) => Err(io::Error::other(
                 "the entry's lookup passes a link that leads to a held place",
             )),
-            _ => Err(io::Error::other(
-                "the entry's lookup could not be checked for a link that leads to a held place",
-            )),
+            _ => Err(unchecked()),
         }
     }
 
@@ -2789,9 +2810,12 @@ impl Host {
     /// entry's, so those are [walked](base_lookups) as the entry's are,
     /// from the thread's root directory or, for a `base` that is not
     /// absolute, from the
-    /// working directory. Each of their places at or below the canonical
-    /// name of `base` joins the entry's, so a mount there that holds a
-    /// link on the way to `base` is a candidate for every entry. A place
+    /// working directory. Each of their places joins a judgment where it
+    /// lies under the canonical name of `base` or under that judgment's
+    /// origin, so a mount there that holds a
+    /// link on the way to `base` is a candidate for every entry, under the
+    /// place the table prints for the base's mount as under the canonical
+    /// name. A place
     /// above or beside `base` on that way is no place of an entry's lookup
     /// and refuses nothing: the tie above holds `base` as spelled to the
     /// directory the entry's walk starts at, whatever names led there. An
@@ -2843,7 +2867,7 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Some((mut places, left)) = entry
+        let Some((places, left)) = entry
             .strip_prefix(base)
             .ok()
             .and_then(|below| lookups(root, &real, below))
@@ -2851,12 +2875,10 @@ impl Host {
             return true;
         };
         // The kernel looks up the names of `base` as spelled ahead of the
-        // entry's, and the places of that walk below `base` join the
         // entry's. A base whose names cannot be walked counts as covered.
-        let Some(to_base) = base_lookups(root, &real, base) else {
+        let Some(to_base) = base_lookups(root, base) else {
             return true;
         };
-        places.extend(to_base);
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
@@ -2884,6 +2906,16 @@ impl Host {
                     // starts at when the tie was read.
                     Err(_) if matches!(seen, Seen::Link) && spelled == Some(place.as_path()) => {}
                     Err(_) => refused = true,
+                }
+            }
+            // A place of the base's own walk joins the judgment under one
+            // of the judgment's two names. Under neither it refuses
+            // nothing: the names above and beside a base are no part of it.
+            for (seen, place) in &to_base {
+                let below = place.strip_prefix(&named);
+                if let Ok(below) = below.or_else(|_| place.strip_prefix(origin)) {
+                    refused |= tasks && matches!(seen, Seen::Link) && place_link(below);
+                    lookups.push(below);
                 }
             }
             let covered =
@@ -3718,43 +3750,65 @@ struct OpenHow {
     resolve: u64,
 }
 
-fn beneath(root: &File, at: &Path) -> io::Result<File> {
+/// Opens `at` through `openat2` with `flags`, resolved by the rules of
+/// `resolve`: from the directory `from` holds, or from the working directory
+/// and, for an absolute path, the root where `from` is `None`. An answer of
+/// 0 and an answer below -1 read as a refused open with no error number of
+/// the kernel's. `openat2` needs Linux 5.6 or later.
+fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
-    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
-    opened(Some(root), &path, libc::O_PATH | libc::O_DIRECTORY, resolve)
-}
-
-/// Opens `path` by `openat2` with the open flags `flags` and the
-/// resolution rules `resolve`, from the directory `at` holds or, with
-/// none, as the calling thread resolves a path. The descriptor closes on
-/// an exec. `openat2` needs Linux 5.6 or later.
-fn opened(at: Option<&File>, path: &CStr, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let how = OpenHow {
-        flags: u64::try_from(flags | libc::O_CLOEXEC).map_err(io::Error::other)?,
+        flags: u64::try_from(flags).map_err(io::Error::other)?,
         mode: 0,
         resolve,
     };
-    let at = at.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     let (path, how) = (path.as_ptr(), &raw const how);
     let (path, how) = (
         path.expose_provenance() as Word,
         how.expose_provenance() as Word,
     );
     let size = size_of::<OpenHow>() as Word;
-    // SAFETY: `openat2` takes the descriptor, which the borrow behind `at`
-    // keeps open, or `AT_FDCWD`, and the size by value. It reads the
-    // NUL-terminated string at the path's address and `size` bytes at the
-    // address of `how`, one `open_how` record. Both stay alive and unchanged
-    // across the call, and `openat2` treats both buffers as read-only.
-    let words = [Word::from(at), path, how, size, 0, 0];
+    let from = from.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+    // SAFETY: `openat2` takes the directory by value, `AT_FDCWD` or the
+    // descriptor of `from`, which that borrow keeps open, and the size by
+    // value. It reads the NUL-terminated string at the path's address and
+    // `size` bytes at the address of `how`, one `open_how` record. Both
+    // stay alive and unchanged across the call, and `openat2` treats both
+    // buffers as read-only.
+    let words = [Word::from(from), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
-    if opened < 0 {
-        return Err(io::Error::last_os_error());
+    match opened {
+        -1 => return Err(io::Error::last_os_error()),
+        // The call writes the error number for an answer of -1 alone. A
+        // lower answer is none of the kernel's for this call, and the
+        // number an earlier call left says nothing of it.
+        ..=-2 => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "openat2 answered a number below -1",
+            ));
+        }
+        // A system call filter's error answer can return 0. Owning that
+        // value would close the process's standard input, so it reads as a
+        // refused open and stays as it is, owned by nobody. A descriptor 0
+        // that the kernel did open, where standard input was closed ahead
+        // of the call, stays open and unowned the same way.
+        0 => return Err(io::Error::other("openat2 answered descriptor 0")),
+        _ => {}
     }
     let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
-    // SAFETY: a non-negative result is a descriptor the kernel opened for
-    // this call, which nothing else owns.
+    // SAFETY: the premise is that the kernel gave this positive answer. It
+    // is then a descriptor the kernel opened for this call, which nothing
+    // else owns.
     Ok(unsafe { File::from_raw_fd(opened) })
+}
+
+/// The directory `at` below `root`, opened as a path alone, with no link
+/// followed and no step above `root`.
+fn beneath(root: &File, at: &Path) -> io::Result<File> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    opened(Some(root), at, flags, resolve)
 }
 
 /// The `statx` record of `path`, taken from `at`, where the kernel reports
@@ -3852,31 +3906,39 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
 /// The places where a name is looked up while the kernel resolves `base`
 /// as its host spells it, as [`walk_names`] hands them on from the place
 /// the kernel starts at: the thread's root directory, or the working
-/// directory for a `base` that is not absolute. Of those places it keeps
-/// each one at or below
-/// `real`, the canonical name of `base`, with what the walk saw there and
-/// relative to `root`, as [`lookups`] keeps an entry's. A place above or
-/// beside `real` is left out: the names on the way to a base are no part
-/// of it, and [`Host::covered`] holds a kept place against the names of
-/// the base. The walk reports a step [outside](Seen::Outside) against the
-/// place it starts at, which says nothing of `real`, so that report is
-/// dropped.
+/// directory for a `base` that is not absolute. It keeps each place below
+/// `root` with what the walk saw there, relative to `root`, as [`lookups`]
+/// keeps an entry's. [`Host::covered`] holds each against the names of
+/// the base in a judgment and leaves out a place under none of them: the
+/// names above and beside a base are no part of it. The walk reports a
+/// step [outside](Seen::Outside) against the place it starts at, which
+/// says nothing of the base, so that report is dropped.
 ///
-/// `None` where the walk gives none or does not reach the end of `base`,
-/// and where the working directory cannot be read for a `base` that is
-/// not absolute.
-pub(super) fn base_lookups(root: &Path, real: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
+/// The working directory is the one the calling thread holds, and the walk
+/// starts at the name the kernel prints for it. A mount over that
+/// directory leaves the name on another directory, so the name is taken
+/// only where it names the held directory by mount ID and inode when both
+/// are read. A mount made behind that reading is outside what it holds.
+///
+/// `None` where the walk gives none or does not reach the end of `base`.
+/// For a `base` that is not absolute, also where the working directory
+/// cannot be read, where its printed name is another directory than the
+/// held one, and where the kernel does not report the mount ID and the
+/// inode of both.
+pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
     let start = match base.is_absolute() {
         true => PathBuf::from("/"),
-        false => std::env::current_dir().ok()?,
+        false => {
+            let printed = std::env::current_dir().ok()?;
+            let held = place_of(Path::new("."))?;
+            (place_of(&printed)? == held).then_some(printed)?
+        }
     };
     let mut places = Vec::new();
     let mut note = |seen, place: &Path| match seen {
         Seen::Outside => {}
         Seen::Name | Seen::Link => {
-            if place.starts_with(real)
-                && let Ok(rooted) = place.strip_prefix(root)
-            {
+            if let Ok(rooted) = place.strip_prefix(root) {
                 places.push((seen, rooted.to_path_buf()));
             }
         }
@@ -4249,7 +4311,8 @@ impl<'a> Mounts<'a> {
     fn over_each(&self, top: usize, others: impl IntoIterator<Item = usize>) -> bool {
         let under: Vec<usize> =
             std::iter::successors(self.parent(top), |&lower| self.parent(lower)).collect();
-        (others.into_iter()).all(|index| index == top || under.contains(&index))
+        let below = position(&under);
+        (others.into_iter()).all(|index| index == top || below(index).is_some())
     }
 
     /// Two mounts of `reached` that name one parent ID, other than their

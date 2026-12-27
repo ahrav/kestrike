@@ -237,7 +237,7 @@ fn unrun(case: &str, exit: i32) -> String {
 }
 
 #[test]
-fn the_thirteen_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
+fn the_fourteen_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let lane = lane(&Plan::printing(green.clone()));
@@ -448,7 +448,7 @@ fn a_listed_case_whose_passing_line_or_body_line_stands_twice_fails_the_lane_wit
 }
 
 #[test]
-fn a_run_that_fails_behind_thirteen_passing_cases_fails_the_lane_with_its_exit() {
+fn a_run_that_fails_behind_fourteen_passing_cases_fails_the_lane_with_its_exit() {
     let cases = cases();
     let plan = Plan {
         exit: 101,
@@ -459,7 +459,7 @@ fn a_run_that_fails_behind_thirteen_passing_cases_fails_the_lane_with_its_exit()
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_thirteen_passing_cases() {
+fn a_run_that_changes_a_listing_fails_the_lane_with_fourteen_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let plan = Plan {
@@ -531,19 +531,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_thirteen_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_fourteen_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..12], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[12]);
+    let with = |last: &str| [&cases[..13], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[13]);
     let rows = [
         (
-            cases[..12].to_vec(),
-            "MOUNT_CASE lists 12 cases that mount, not thirteen".to_owned(),
+            cases[..13].to_vec(),
+            "MOUNT_CASE lists 13 cases that mount, not fourteen".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 14 cases that mount, not thirteen".to_owned(),
+            "MOUNT_CASE lists 15 cases that mount, not fourteen".to_owned(),
         ),
         (
             with(&cases[1]),

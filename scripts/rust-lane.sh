@@ -296,7 +296,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own. The remaining twelve tests create tmpfs, ramfs, sysfs, procfs, or bind mounts in user namespaces of
+# procfs in namespaces of its own. The remaining thirteen tests create tmpfs, ramfs, sysfs, procfs, or bind mounts in user namespaces of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -309,6 +309,7 @@ MOUNT_CASE=(
   bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
   bind::identity_real_mounts_tests::a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused
+  bind::identity_real_mounts_tests::a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
   soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes

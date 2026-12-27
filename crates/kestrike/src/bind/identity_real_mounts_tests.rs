@@ -1,7 +1,8 @@
 //! The covering rule on real mounts, for layouts that a table fixture
 //! cannot make: a link of `proc` that leads to a held file, a base held
-//! on the lower of two mounts stacked at one place, and a parent step
-//! that enters a mount on the thread's root directory.
+//! on the lower of two mounts stacked at one place, a parent step that
+//! enters a mount on the thread's root directory, and a base spelled from
+//! a working directory that a mount covers.
 //!
 //! Each layout runs in a forked copy that enters user, process and mount
 //! namespaces of its own and forks the first process of its PID
@@ -18,6 +19,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -45,6 +47,7 @@ const READ_COVER: i32 = 34;
 const READ_OTHER: i32 = 35;
 const CONTROL_UNREAD: i32 = 36;
 const REFUSED_OTHERWISE: i32 = 37;
+const NO_ROUTE: i32 = 38;
 
 /// The refusal of an entry that a mount covers, and of one whose lookup
 /// the kernel shows to pass a link to a held place.
@@ -129,6 +132,11 @@ fn settled(outcome: i32, layout: &str) {
         OWN_PATH_UNREAD => {
             panic!("under {layout}, the boot ID by its own path did not read as the kernel's")
         }
+        NO_ROUTE => panic!(
+            "premise: under {layout}, a plain read below the working directory gives the boot \
+             ID, the kernel prints /work for that directory, and the link of the held \
+             directory and the link at the printed name lead where the layout puts them"
+        ),
         CONTROL_UNREAD => {
             panic!("under {layout}, the control's spelling did not read as the kernel's")
         }
@@ -374,6 +382,87 @@ fn an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused() 
                 outcome,
                 "a tmpfs on the root directory with a second proc inside it",
             );
+        },
+    );
+}
+
+/// The `proc` base spelled below the working directory `/work`.
+const VIEW: &str = "view";
+
+/// The working directory `/work` with a link `view` in it, and the boot
+/// ID below the base `view`, spelled from that directory. With `covered`
+/// unset the link leads straight to `/proc`. With it set, the link of the
+/// held directory leads to `/proc` through a link that a `tmpfs` over
+/// `/proc/fs` supplies, and a `tmpfs` mounted over `/work` behind that
+/// holds a `view` that leads straight to `/proc`. The name the kernel
+/// prints for the working directory then names the upper directory, whose
+/// link passes no mount below `proc`, while a lookup from the working
+/// directory starts at the held one. Both links end at the root of the
+/// one `proc`, so a plain read gives the boot ID under both layouts.
+fn below_a_working_directory(boot: &str, covered: bool) -> i32 {
+    let made = || -> Result<(), i32> {
+        fs::create_dir("/work").map_err(|_| NO_LAYOUT)?;
+        std::env::set_current_dir("/work").map_err(|_| NO_LAYOUT)?;
+        if !covered {
+            return symlink("/proc", "/work/view").map_err(|_| NO_LAYOUT);
+        }
+        mount_code(Path::new("none"), Path::new("/proc/fs"), c"tmpfs", 0)?;
+        symlink("/proc", "/proc/fs/back").map_err(|_| NO_LAYOUT)?;
+        symlink("/proc/fs/back", "/work/view").map_err(|_| NO_LAYOUT)?;
+        mount_code(Path::new("none"), Path::new("/work"), c"tmpfs", 0)?;
+        symlink("/proc", "/work/view").map_err(|_| NO_LAYOUT)
+    };
+    if let Err(code) = made() {
+        return code;
+    }
+    let entry = Path::new(VIEW).join(BELOW);
+    let held = if covered { "/proc/fs/back" } else { "/proc" };
+    let routed = std::env::current_dir().ok().as_deref() == Some(Path::new("/work"))
+        && fs::read_link(VIEW).ok().as_deref() == Some(Path::new(held))
+        && fs::read_link("/work/view").ok().as_deref() == Some(Path::new("/proc"));
+    if !routed || plain(&entry).as_deref() != Some(boot) {
+        return NO_ROUTE;
+    }
+    let host = Host {
+        proc: PathBuf::from(VIEW),
+        ..Host::system()
+    };
+    if covered {
+        refused(&host, &entry, COVERED)
+    } else if host.kernel_text(&entry).as_deref() == Some(boot) {
+        0
+    } else {
+        CONTROL_UNREAD
+    }
+}
+
+/// A base that is not absolute answers for no entry where a mount covers
+/// the working directory. The rule walks such a base from the name the
+/// kernel prints for the working directory, and the kernel looks it up
+/// from the directory the thread holds. Under a mount over that directory
+/// the printed name is another directory: here its link leads straight to
+/// `proc`, while the held directory's link passes a link that a mount
+/// below `proc` supplies. The rule holds the printed name to the held
+/// directory by mount ID and inode and counts the base as covered where
+/// they differ. Both links end at the root of the one `proc`, so the
+/// base's tie to its canonical name passes and does not refuse the entry.
+/// The same base reads where no mount covers the working directory.
+#[test]
+fn a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry() {
+    run_body(
+        "bind::identity_real_mounts_tests::a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry",
+        CHILD_DEADLINE,
+        || {
+            for (covered, layout) in [
+                (false, "a working directory that no mount covers"),
+                (
+                    true,
+                    "a mount over the working directory, whose held link passes a mount below proc",
+                ),
+            ] {
+                let outcome = outcome_of(|boot| below_a_working_directory(boot, covered));
+                settled(outcome, layout);
+            }
         },
     );
 }
