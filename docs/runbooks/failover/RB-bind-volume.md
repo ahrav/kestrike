@@ -829,7 +829,8 @@ What the read does not see:
   Deviation states what each line of the read shows.
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
-  completed, or a release found no mappings record at its read under the state directory's lock and printed
+  completed, or a release with no `--volume` found no mappings record at its read under the state directory's
+  lock and printed
   `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
   shows that the directory recorded no binding at that read, and it shows no device's driver. A release is
   complete by the line that the item or the Rollback that makes it names, `released` or the cleared line, with

@@ -29,9 +29,12 @@
 //! device lock, driver write, network restore and the record's unlink: a
 //! release that is given an expected digest changes no driver, network
 //! state or record unless the record it decoded under the owner lock has
-//! that digest. `release`, `release_kept` and `kestrike-bind` give no
-//! expected digest, and each releases the record its state directory holds
-//! at its locked read.
+//! that digest. `release`, `release_kept`, `release_expecting` and
+//! `kestrike-bind` give no expected digest. `release`, `release_kept` and a
+//! `kestrike-bind` release with no `--volume` release the record their
+//! state directory holds at the locked read, while `release_expecting` and
+//! `kestrike-bind --release --volume` release it only where it names the
+//! volume the call names.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};

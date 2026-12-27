@@ -2535,7 +2535,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["Status `0`: the bind or the release completed, or a release found no mappings record at its read under the state directory's lock and printed `nothing to release: the state directory \"<directory>\" holds no mappings record` on standard output.",
+   "in": ["Status `0`: the bind or the release completed, or a release with no `--volume` found no mappings record at its read under the state directory's lock and printed `nothing to release: the state directory \"<directory>\" holds no mappings record` on standard output.",
           "That line shows that the directory recorded no binding at that read, and it shows no device's driver.",
           "A release is complete by the line that the item or the Rollback that makes it names, `released` or the cleared line, with exit 0: exit 0 with the `nothing to release` line goes where that item sends every other end of its release."]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
