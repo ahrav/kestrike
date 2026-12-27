@@ -1381,7 +1381,9 @@ fn keep_tls(
             return;
         }
         if closed {
-            let _ = stream.read_to_end(&mut Vec::new());
+            while read_request(&mut session, &mut stream) {
+                requests.fetch_add(1, Ordering::SeqCst);
+            }
             return;
         }
     }
@@ -1517,7 +1519,12 @@ fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send
         _ => vec![own("{\"own\":2}")],
     });
     let wire = anchored();
+    let began = Instant::now();
     let sends = [server.try_send(&wire), server.try_send(&wire)];
+    assert!(
+        began.elapsed() < IDLE_AGE,
+        "premise: the second send began inside the idle age"
+    );
     let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
     let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
     assert_eq!(bodies, expected);

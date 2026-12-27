@@ -586,11 +586,13 @@ fn a_renewal_that_no_helper_takes_records_no_start() {
 fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
     static RAN: AtomicUsize = AtomicUsize::new(0);
     static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
     fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
         if RAN.fetch_add(1, Ordering::SeqCst) > 0 {
             return Ok(vec![other()]);
         }
         assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        ANSWERED.store(true, Ordering::SeqCst);
         Ok(vec![local()])
     }
     let lookup = Lookup::new(resolve);
@@ -599,9 +601,11 @@ fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
         send(Duration::from_millis(50)),
         Err(io::ErrorKind::TimedOut)
     );
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 1));
     assert_eq!(send(WAIT), Ok(vec![other()]));
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert!(ANSWERED.load(Ordering::SeqCst));
     assert_eq!(send(WAIT), Ok(vec![other()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
 }
@@ -611,11 +615,13 @@ fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
     static CLOCK: Hand = Hand::new();
     static RAN: AtomicUsize = AtomicUsize::new(0);
     static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
     fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
         match RAN.fetch_add(1, Ordering::SeqCst) {
             0 => Ok(vec![local()]),
             1 => {
                 assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+                ANSWERED.store(true, Ordering::SeqCst);
                 Ok(vec![local()])
             }
             _ => Ok(vec![other()]),
@@ -634,8 +640,24 @@ fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
     assert_eq!(send(), Ok(vec![other()]));
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| !lock(&lookup.kept).renewing));
+    assert!(ANSWERED.load(Ordering::SeqCst));
     assert_eq!(send(), Ok(vec![other()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn of_two_overlapping_lookups_the_one_that_began_later_gives_the_kept_answer() {
+    let start = std::time::Instant::now();
+    let at = |ms: u32| start + ms * MS;
+    let (first, second) = ((local(), at(0)), (other(), at(1)));
+    for returns in [[first, second], [second, first]] {
+        let kept = std::sync::Mutex::default();
+        for ((found, began), returned) in returns.into_iter().zip([at(2), at(3)]) {
+            keep(&kept, "overlapping.invalid:80", &[found], began, returned);
+        }
+        let answer = lock(&kept).answer.take().unwrap();
+        assert_eq!(answer.found, [other()], "{returns:?}");
+    }
 }
 
 #[derive(Debug)]
