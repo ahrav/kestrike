@@ -579,6 +579,33 @@ fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area(
     );
 }
 
+/// A hugepage mapping call whose length is zero or no whole multiple of the hugepage size is refused with
+/// `EINVAL` and maps nothing. The kernel would round such a mapping up to whole hugepages, while the dump advice
+/// and the release of a refused mapping name the length given, so over part of a hugepage it refuses both and
+/// the rounded mapping stays with no base returned. Each script holds a refusal of that advice with another
+/// code, and no call reaches it: a call that maps first returns the pool's `ENOMEM` where no hugepage is free
+/// and the script's code where one is.
+#[test]
+fn a_hugepage_length_of_no_whole_hugepages_is_refused_and_maps_nothing() {
+    let begun = Instant::now();
+    let page = LinuxPlatform.page_size().unwrap();
+    for size in [HugepageSize::TwoMiB, HugepageSize::OneGiB] {
+        for len in [0, page, size.bytes() - page, size.bytes() + page] {
+            let _installed = install(vec![(
+                Call::AdviceOfAFreshMapping(len, libc::MADV_DONTDUMP),
+                Answer::Value(-1, libc::EAGAIN),
+            )]);
+            assert_eq!(
+                LinuxPlatform.map_hugepages(len, size),
+                Err(OsCode(libc::EINVAL)),
+                "{len} bytes of {size:?} hugepages"
+            );
+            census(&[], &[], 1);
+        }
+    }
+    assert!(begun.elapsed() < DEADLINE);
+}
+
 #[test]
 fn dormant_syscall_script_preserves_startup_allocation_count() {
     assert!(SCRIPT.with(|slot| slot.borrow().is_none()));

@@ -237,6 +237,8 @@ pub unsafe trait Platform: Sync {
     ///
     /// `ENOMEM` when the free hugepage pool cannot cover `len`, `EINVAL`
     /// when `size` is not a configured hugepage size, or another kernel code.
+    /// `LinuxPlatform` also answers `EINVAL`, ahead of the mapping call, for
+    /// a `len` that is no positive multiple of `size`.
     fn map_hugepages(&self, len: usize, size: HugepageSize) -> Result<NonNull<u8>, OsCode>;
 
     /// Requests transparent huge pages for the faults that populate the
@@ -779,7 +781,8 @@ pub(crate) fn read_at(file: &std::fs::File, bytes: &mut [u8], at: u64) -> Option
 ///
 /// The kernel's code where the mapping call fails. Where the kernel refuses the advice, the mapping is released
 /// once, at its base and full extent, and the error is the advice's code: the caller reads a failed mapping call
-/// and holds no base. For a `len` of whole pages of the mapping's size, which the callers' contract requires,
+/// and holds no base. For a `len` of whole pages of the mapping's size, which the callers' contract requires and
+/// `LinuxPlatform::map_hugepages` holds a hugepage mapping to,
 /// `madvise` refuses this advice only where the kernel cannot change the area's flags, for want of memory or at
 /// the process's limit of areas (`EAGAIN`). A release that the kernel refuses in that state leaves the range
 /// mapped until the process ends, and no result names it. An inaccessible mapping left so holds address space
@@ -857,8 +860,10 @@ unsafe fn mbind(
 }
 
 // SAFETY: every method passes its arguments to the kernel unchanged and
-// reports the kernel's own result; `mmap` yields a fresh page-aligned private
-// mapping of exactly `len` bytes, and `munmap` releases exactly its range.
+// reports the kernel's own result, but that `map_hugepages` refuses a `len`
+// of no positive multiple of the hugepage size ahead of any call; `mmap`
+// yields a fresh page-aligned private mapping of exactly `len` bytes, and
+// `munmap` releases exactly its range.
 // The dump advice behind `mmap` changes a flag of the mapping's area alone,
 // and a mapping whose advice the kernel refuses is returned to no caller,
 // released or, where the kernel refuses the release as well, still mapped.
@@ -879,6 +884,12 @@ unsafe impl Platform for LinuxPlatform {
     }
 
     fn map_hugepages(&self, len: usize, size: HugepageSize) -> Result<NonNull<u8>, OsCode> {
+        // The kernel rounds a hugetlb mapping up to whole hugepages, while the dump advice and the release of a
+        // refused mapping name `len`. Over part of a hugepage the kernel refuses both, and the rounded mapping
+        // would stay, with its reservation of the pool and no base returned. Such a `len` maps nothing.
+        if len == 0 || !len.is_multiple_of(size.bytes()) {
+            return Err(OsCode(libc::EINVAL));
+        }
         let encoding = match size {
             HugepageSize::TwoMiB => libc::MAP_HUGE_2MB,
             HugepageSize::OneGiB => libc::MAP_HUGE_1GB,
