@@ -70,6 +70,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         nonce: NONCE,
         writes: 0,
         faults: Faults::default(),
+        opened: Instant::now(),
     }
 }
 
@@ -1970,6 +1971,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             nonce: NONCE,
             writes: 0,
             faults: Faults::default(),
+            opened: Instant::now(),
         };
         (table, sends)
     };
@@ -2699,4 +2701,12 @@ fn a_write_of_a_call_that_was_not_sent_reads_unsent_beside_the_commits_of_the_ot
     let commits = fake.commits();
     let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
     assert_eq!(keys, ["page#7#0", "page#7#2"]);
+}
+
+#[test]
+fn the_store_client_of_a_table_reads_a_clock_that_a_pause_advances_by_its_wait() {
+    let mut client = over(&FakeTable::new());
+    let before = client.pause(0).expect("a table keeps a clock");
+    let after = client.pause(2_000).expect("a table keeps a clock");
+    assert!(after - before >= 2_000, "{before} us and then {after} us");
 }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -68,10 +68,12 @@
   tell four cases apart: a hold refused at 4,096 pairs, a held pair waiting for its page write, a committed pair
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
 - A page write carries at most 64 held entries of its page, the ones held first (`CARRIED` in `net/owner.rs`),
-  and one store call carries the writes of at most 16 pages (`AT_ONCE` in `storage/store/contract.rs`). A shard
-  of `P` pages therefore takes up to `P / 16` store calls, rounded up, to write each page that holds an entry
-  once, and an entry waits for its page's next write, or one such round longer for each 64 entries held ahead
-  of it on its page. A write that commits its page saturated answers every pair held on that page
+  and one store call carries the writes of at most 16 pages (`AT_ONCE` in `storage/store/contract.rs`). While
+  the store throttles no page write, a shard of `P` pages therefore takes up to `P / 16` store calls, rounded
+  up, to write each page that holds an entry once; behind throttled writes a call carries down to one page, and
+  the round takes up to `P` calls and the waits between them. An entry waits for its page's next write, or one
+  such round longer for each 64 entries held ahead of it on its page. A write that commits its page saturated
+  answers every pair held on that page
   (`Owner::cover_end`). A change costs its page's size in kilobytes, rounded up, in write units, shared among the
   entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
   page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
@@ -399,7 +401,36 @@
   (`judge` in `storage/store/client.rs`), and it may still commit. The owner writes a throttled coverage page
   again a thirty-second of the view period later, and its other pages' writes go on; while every reply of a
   page job is throttled it holds every page write, for that span at first and for twice as long behind each
-  further such job, up to the view period (`Done::Page` in `host/duties.rs`).
+  further such job, up to the view period (`Done::Page` in `host/duties.rs`). The job behind such a hold
+  writes another held page ahead of the throttled ones, and in a larger job the pages whose wait ended go
+  first in at most half of it, so a page the store throttles without end takes no other page's writes. Where
+  the store throttled at
+  least half of a page job's writes, the writes of pages tried again behind a throttle left out, the owner's
+  next page job carries as many pages as that job had answered; where it throttled none of those writes, or
+  no write of the job, the next job carries twice as many, up to sixteen. A start on that table shows the same
+  cause in another row: the starting host's entry reads `entries.recovery.check` `coverage`, or
+  `unresolved-page` at a fresh activation, with no store class, on each start in a row. Begin there. The
+  start's fence reads and then writes every coverage page of the shard under its own session
+  (`Fencing::fenced` in `storage/cache/coverage.rs`). Behind a pass with a throttled write it waits 100 ms,
+  carries in the next pass at most as many pages as that one had answered where the store throttled at least
+  half of its writes, and starts no further pass once 30 s have passed since its first; a pass with no
+  throttled write is followed by the next within the fence's count of store calls. The next start fences
+  every page again. So the starts end once the table admits the shard's pages inside 30 s, which takes two
+  capacities, each by the full page of `page_cap`. The write capacity is at or above the shard record's
+  `pages` times the KB of a page, divided by 30, with a tenth more. The read capacity is at or above six
+  tenths of that write capacity, beside the views' reads: a pass reads each page it carries at a read unit
+  for each 4 KB, 100 for a page of 400 KB, and a page whose write was throttled is read again in the next
+  pass. A read the table throttles is a failed read, for which the fence takes no wait, so a table raised in
+  write capacity alone can still end no start. A shard of fewer than 256 pages takes the read capacity of 256
+  pages, 2,253 units a second for pages of 400 KB, and a write capacity at or above the KB of one page. A
+  takeover or a restart under full pages of 400 KB asks
+  15,020 write units and 9,012 read units a second for 1,024 pages, and 35,200 and 21,120 for 2,400. By the
+  model of [the reconciler guide](../../agents/reconciler.md#store-reads), which gives the tenth its margin
+  at a store call of 10 ms and states what a slower store adds, three shapes end no start at a table of
+  4,000 write units a second: 1,024 pages of 400 KB, 2,400 pages of 400 KB and 1,024 pages of 205 KB. No
+  check refuses such a start ahead of its first write, and the row names no cause: unavailable reads and
+  writes of unknown outcome end a fence the same way. Name the entry, the record's `pages` and `page_cap`
+  and both capacities in the escalation.
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
