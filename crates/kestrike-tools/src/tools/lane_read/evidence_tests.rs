@@ -1,8 +1,10 @@
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, Permissions};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{Kind, Reader, Refusal, bounded, physical, read, within};
@@ -118,7 +120,10 @@ fn a_lane_s_evidence_under_the_directory_git_names_at_a_work_tree_is_refused() {
     let scratch = Scratch::new("evidence-named");
     let bin = scratch.0.join("bin");
     let tree = made(&scratch.0.join("tree"));
-    fs::write(tree.join(".git"), "gitdir: elsewhere\n").expect("the entry is written");
+    let entry = |named: &Path| {
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", named.display()))
+            .expect("the entry is written");
+    };
     let store = made(&tree.join("store"));
     let held = store.join("held");
     let other = made(&scratch.0.join("other"));
@@ -134,6 +139,7 @@ fn a_lane_s_evidence_under_the_directory_git_names_at_a_work_tree_is_refused() {
         (&other, &store, "common directory"),
     ] {
         stand_in(&bin, &answer(git_dir, common));
+        entry(git_dir);
         let sentence = format!(
             "{LEAD}, and {} stands in the {name} {}",
             held.display(),
@@ -143,6 +149,21 @@ fn a_lane_s_evidence_under_the_directory_git_names_at_a_work_tree_is_refused() {
     }
     stand_in(&bin, &answer(&other, &other));
     assert_eq!(judged(&bin, &held, LIMIT), (None, String::new()));
+    let another = format!(
+        "{LEAD}, and at {at} git rev-parse --git-dir names {}, neither the entry .git there nor \
+         the directory that entry's gitdir line names, so Git lists the tracked entries of \
+         another repository than the one at {at}",
+        other.display(),
+        at = tree.display()
+    );
+    for named in ["gitdir: elsewhere\n", "gitdir: \n", "elsewhere\n", ""] {
+        fs::write(tree.join(".git"), named).expect("the entry is written");
+        let refusal = judged(&bin, &held, LIMIT).0;
+        assert_eq!(refusal.as_ref(), Some(&another), "{named:?}");
+    }
+    entry(Path::new("../other"));
+    assert_eq!(judged(&bin, &held, LIMIT), (None, String::new()));
+    entry(&other);
     let unnamed = |word: &str| {
         format!(
             "git rev-parse {word} could not name a directory at {} for {}, {WHOSE}",
@@ -397,6 +418,164 @@ fn a_lane_s_evidence_that_holds_a_tracked_file_is_refused_and_an_untracked_one_p
     );
     assert_eq!(judged(&bin, &held, LIMIT).0, Some(sentence));
     assert_eq!(judged(&bin, &tree.join("other"), LIMIT).0, None);
+}
+
+fn git(top: &Path, words: &[&str]) {
+    let mut git = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let identity = ["-c", "user.name=a", "-c", "user.email=a@b.invalid"];
+    let local = [
+        "-c",
+        "protocol.file.allow=always",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    let ran = git
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .arg("-C")
+        .arg(top)
+        .args(identity)
+        .args(local)
+        .args(words)
+        .output()
+        .expect("git starts");
+    assert!(ran.status.success(), "git {words:?}: {ran:?}");
+}
+
+#[test]
+fn a_lane_s_evidence_in_a_repository_with_a_damaged_head_is_refused_inside_another_work_tree_too() {
+    let scratch = Scratch::new("evidence-damaged");
+    let bin = made(&scratch.0.join("bin"));
+    let outer = scratch.0.join("outer");
+    repository(&outer, false);
+    git(
+        &outer,
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    );
+    let inner = outer.join("inner");
+    repository(&inner, false);
+    let held = made(&inner.join("held"));
+    fs::write(held.join("report.json"), "{}\n").expect("the record is written");
+    git(&inner, &["add", "held/report.json"]);
+    let tracked = format!(
+        "{LEAD}, and Git tracks held/report.json under {}",
+        held.display()
+    );
+    assert_eq!(judged(&bin, &held, LIMIT).0, Some(tracked));
+    fs::write(inner.join(".git/HEAD"), "damaged\n").expect("HEAD is overwritten");
+    let another = format!(
+        "{LEAD}, and at {at} git rev-parse --git-dir names {}, neither the entry .git there nor \
+         the directory that entry's gitdir line names, so Git lists the tracked entries of \
+         another repository than the one at {at}",
+        outer.join(".git").display(),
+        at = inner.display()
+    );
+    assert_eq!(judged(&bin, &held, LIMIT).0, Some(another));
+
+    let alone = scratch.0.join("alone");
+    repository(&alone, false);
+    let kept = made(&alone.join("held"));
+    fs::write(alone.join(".git/HEAD"), "damaged\n").expect("HEAD is overwritten");
+    let unnamed = format!(
+        "git rev-parse --git-dir could not name a directory at {} for {}, {WHOSE}",
+        alone.display(),
+        kept.display()
+    );
+    assert_eq!(judged(&bin, &kept, LIMIT).0, Some(unnamed));
+
+    let linked = scratch.0.join("linked");
+    let place = linked.to_str().expect("the scratch path is UTF-8");
+    git(&outer, &["worktree", "add", "--quiet", "--detach", place]);
+    assert!(linked.join(".git").is_file(), "premise: a linked work tree");
+    assert_eq!(
+        judged(&bin, &linked.join("held"), LIMIT),
+        (None, String::new())
+    );
+
+    let from = outer.to_str().expect("the scratch path is UTF-8");
+    let above = scratch.0.join("above");
+    repository(&above, false);
+    git(&above, &["submodule", "--quiet", "add", from, "sub"]);
+    let file = fs::read_to_string(above.join("sub/.git")).expect("premise: a submodule's file");
+    assert_eq!(file, "gitdir: ../.git/modules/sub\n");
+    assert_eq!(
+        judged(&bin, &above.join("sub/held"), LIMIT),
+        (None, String::new())
+    );
+}
+
+#[test]
+fn a_git_directory_that_may_be_searched_and_not_read_names_its_own_repository() {
+    let scratch = Scratch::new("evidence-searched");
+    let bin = made(&scratch.0.join("bin"));
+    let tree = scratch.0.join("tree");
+    repository(&tree, false);
+    let held = made(&tree.join("held"));
+    let entry = tree.join(".git");
+    let mode = |mode: u32| {
+        fs::set_permissions(&entry, Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o300);
+    let listed = fs::read_dir(&entry).map(drop);
+    let judged = judged(&bin, &held, LIMIT);
+    mode(0o700);
+    // SAFETY: `geteuid` has no precondition.
+    let root = unsafe { libc::geteuid() } == 0;
+    assert!(root || listed.is_err(), "premise: {listed:?}");
+    assert_eq!(judged, (None, String::new()));
+}
+
+fn opening(thread: libc::pid_t) -> bool {
+    fs::read_to_string(format!("/proc/self/task/{thread}/syscall")).is_ok_and(|call| {
+        call.split_whitespace()
+            .next()
+            .and_then(|number| number.parse::<libc::c_long>().ok())
+            .is_some_and(|number| number == libc::SYS_openat)
+    })
+}
+
+#[test]
+fn a_git_entry_that_is_a_fifo_gets_no_reader_from_the_check_of_its_name() {
+    let scratch = Scratch::new("evidence-fifo");
+    let above = made(&scratch.0.join("above"));
+    let fifo = above.join(".git");
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "{made}");
+    let (named, name) = mpsc::channel();
+    let path = fifo.clone();
+    let writer = thread::spawn(move || {
+        // SAFETY: `gettid` has no precondition.
+        let _ = named.send(unsafe { libc::gettid() });
+        File::options().write(true).open(path).map(drop)
+    });
+    let id = name.recv().expect("the writer names its thread");
+    let begun = Instant::now();
+    while !opening(id) {
+        assert!(begun.elapsed() < LIMIT, "the writer reaches its open");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let named = super::names(&above, &above);
+    let waits = opening(id) && !writer.is_finished();
+    let reader = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .expect("the FIFO opens for the writer's release");
+    writer
+        .join()
+        .expect("the writer ends")
+        .expect("the writer's open returns once a reader stands");
+    drop(reader);
+    assert!(!named, "a FIFO names no Git directory");
+    assert!(waits, "the check opened the FIFO for reading");
 }
 
 #[test]

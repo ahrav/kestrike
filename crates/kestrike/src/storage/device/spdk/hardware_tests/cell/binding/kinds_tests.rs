@@ -390,7 +390,7 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     record.write_in_the_other_format(&cell.held());
     let before = unmoved();
     let lock = cell.lock();
-    let unread = "the mappings file: Version".to_owned();
+    let unread = "the mappings file: OtherVersion { record: 3, build: 4 }".to_owned();
     assert_eq!(local.held(&lock, pair), Err(unread.clone()));
     assert_eq!(probed(&base, &local, &lock), Err(unread));
     let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
@@ -7176,8 +7176,73 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
             unrecorded.contains("holds no mappings record"),
             "{word}: {unrecorded}"
         );
+        {
+            use super::super::super::commands_tests::opened;
+            use super::super::super::exercise::{Ended, end_record, open_record, record_name};
+            use super::super::super::owner::Opened;
+            use super::super::super::state as files;
+            let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            let (open, end) = (record_name("open", 1), record_name("end", 1));
+            let put = |name: &str, text: String| {
+                files::publish(&cycle.held(), name, text.as_bytes()).unwrap();
+            };
+            put(&open, open_record(&base, 1, &opened(Opened::Warm)));
+            let serving = held(None).expect_err("an accepted open with no end record");
+            assert!(
+                serving.contains("holds no mappings record"),
+                "{word}: {serving}"
+            );
+            put(&end, end_record(&base, 1, Ended::Failed));
+            assert_eq!(held(None), Ok(()), "{word}: an end record stands");
+            std::fs::write(cycle.held().join(&end), "end\n").unwrap();
+            let unread = held(None).expect_err("an end record that does not read");
+            assert!(unread.contains(&end), "{word}: {unread}");
+            std::fs::remove_file(cycle.held().join(&end)).unwrap();
+            put(&open, open_record(&base, 1, &opened(Opened::Refused)));
+            assert_eq!(held(None), Ok(()), "{word}: a refused open");
+            for (change, why) in [refusals[0], refusals[3]] {
+                let refused = held(Some(change)).expect_err(why);
+                assert!(refused.contains(why), "{word}: {change:?}: {refused}");
+            }
+            std::fs::write(cycle.held().join(&open), "open\n").unwrap();
+            let unread = held(None).expect_err("an open record that does not read");
+            assert!(unread.contains(&open), "{word}: {unread}");
+            std::fs::remove_file(cycle.held().join(&open)).unwrap();
+        }
         own.write(&cycle.held());
         assert_eq!(held(None), Ok(()), "{word}");
+        {
+            use super::super::super::exercise::record_name;
+            use super::super::super::state as files;
+            let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            let name = record_name("gated", 1);
+            let start = |played: Option<&[&str]>| {
+                let mut value = serde_json::json!({
+                    "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+                    "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
+                    "first_publish": null, "seed": 1, "keys": 1,
+                });
+                if let Some(played) = played {
+                    value["played"] = played.into();
+                }
+                files::publish(&cycle.held(), &name, format!("{value}\n").as_bytes()).unwrap();
+            };
+            start(Some(&["attachment-listing"]));
+            assert_eq!(held(None), Ok(()), "{word}: a start that played no attach");
+            start(Some(&["attachment-listing", "restart-attach"]));
+            let played = held(None).expect_err("a restart through the rig's bind");
+            let why = format!("{name} states restart-attach among its plays");
+            assert!(played.starts_with(&why), "{word}: {played}");
+            start(None);
+            let unlisted = held(None).expect_err("a start's record with no plays");
+            assert!(
+                unlisted.contains("states no list of its plays"),
+                "{word}: {unlisted}"
+            );
+            std::fs::remove_file(cycle.held().join(&name)).unwrap();
+        }
         for (change, why) in refusals {
             let refused = held(Some(change)).expect_err(why);
             assert!(refused.contains(why), "{word}: {change:?}: {refused}");
