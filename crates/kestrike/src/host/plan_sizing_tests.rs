@@ -53,7 +53,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_bytes);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 4124);
+    assert_eq!(units_bind.rest, 4125);
 }
 
 #[test]
@@ -536,8 +536,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(example.rest.div_ceil(delta - margin))
     ));
     page.states(&format!(
-        "2 changes an object, so {} PUTs fill a tenure's blocks",
-        delta / 2
+        "and the two records share a block, so {} PUTs fill a tenure's blocks",
+        grouped(delta)
     ));
     let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
     page.states(&format!(
