@@ -2598,6 +2598,8 @@
             "failover::zone_loop::tests::reclaim::relisted_slot::a_relisted_instance_keeps_its_census_slot_until_a_listing_omits_it_behind_the_detach",
             "failover::zone_loop::tests::reclaim::relisted_slot::a_successor_loop_keeps_the_slot_of_a_relisted_instance_by_its_listing_alone",
             "failover::zone_loop::tests::reclaim::relisted_slot::a_listing_that_the_survey_cannot_read_keeps_the_slot_behind_the_detach",
+            "failover::zone_loop::tests::reclaim::relisted_slot::a_late_listing_that_omits_a_relisted_instance_keeps_the_slot",
+            "failover::zone_loop::tests::reclaim::relisted_slot::a_survey_that_cannot_read_the_named_shard_keeps_the_slot_of_a_relisted_instance",
             "failover::zone_loop::tests::reclaim::relisted_slot::a_gone_entry_whose_listed_instance_another_entry_binds_keeps_no_slot",
             "failover::zone_loop::tests::reclaim::relisted_slot::a_relisted_gone_entry_keeps_no_slot_once_the_named_shard_s_record_names_the_candidate",
             "failover::zone_loop::tests::reclaim::a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind_the_other_shard_s_confirmation",
