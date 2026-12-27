@@ -273,3 +273,6 @@ fn a_suspend_inside_a_warm_load_ends_the_bring_up_held_with_the_checkpoint_named
     assert_eq!(shard_now(&store).checkpoint, named);
     drop(release(unbrought.custody, &control));
 }
+
+#[path = "outside_suspend_turn_tests.rs"]
+mod outside_suspend_turn;

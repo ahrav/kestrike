@@ -181,3 +181,6 @@ fn a_capturing_tenure_s_stop_over_64_acknowledged_invalidations_is_followed_by_a
         "each acknowledged interval stays on its page"
     );
 }
+
+#[path = "outside_suspend_tests.rs"]
+mod outside_suspend;
