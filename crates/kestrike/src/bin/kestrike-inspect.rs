@@ -34,18 +34,20 @@
 //! exactly. The image is only read.
 //!
 //! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
-//! the opened image differs from the stated value, and when a file's length changes between its digest
-//! and the scan's end.
+//! the opened image differs from the stated value, and when a file's length, modification time or change
+//! time changes between its digest and the scan's end.
 //!
-//! The scan writes the image's line ahead of its first read. It writes the
+//! The scan writes the image's line ahead of its first read of a unit; the
+//! reads of a stated digest stand ahead of that line. It writes the
 //! lines it holds at a reading of its clock that stands `LONGEST_HOLD` or
 //! more behind the last write a reading called for, and takes a reading
 //! where a read stands `CLOCK_STRIDE` past the last one, as `Hold` states:
 //! a line is held for one hold and the time the reads take to the next
 //! reading, and for as long as one read takes. A scan that is stopped has
-//! so written what it found up to its last write. A read that fails ends
-//! the scan with exit status 2 and a line that names the read's length and
-//! offset; the scan reads no further unit and prints no closing line.
+//! so written what it found up to its last write. A read that fails, in
+//! the digest's pass or in the scan's, ends the scan with exit status 2 and
+//! a line that names the read's length and offset; the scan reads no
+//! further unit and prints no closing line.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -1338,7 +1340,9 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
         Some(stated) => match opened.differs(stated) {
             Ok(None) => format!("{stated} as stated"),
             Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
-            Err(error) => return refused(format_args!("reading {shown}: {error}")),
+            Err((failed, error)) => {
+                return refused(format_args!("{} {shown}: {error}", reading(failed)));
+            }
         },
     };
     let out = match standard_output() {
@@ -1477,6 +1481,12 @@ where
     }
 }
 
+/// The words that name the failed read `(offset, len)` in the scan's diagnostic, ahead of the image: its
+/// length and its offset. A read of a stated digest and a read of a unit are named by the same words.
+fn reading((offset, len): (u64, usize)) -> String {
+    format!("reading {len} bytes at {offset} of")
+}
+
 /// The buffer the scan writes its lines through: [`HELD_BYTES`] of them over `out`, shared by the scan's lines
 /// and the rule's writes. Each caller of [`scanned`] builds its buffer here, so its size stands in one place.
 fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
@@ -1514,7 +1524,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
     let named = |error| {
         // The scan's one other source of an error is a write of its lines.
         let step = match watched.failed.get() {
-            Some((offset, len)) => format!("reading {len} bytes at {offset} of"),
+            Some(failed) => reading(failed),
             None => "writing the report of".to_owned(),
         };
         (step, error)
