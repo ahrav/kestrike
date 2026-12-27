@@ -694,12 +694,15 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
 /// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
-/// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
+/// does every mark where the host's boot does not read, and so does a mark of the running boot that stands at
+/// a process's aside name alone, where a removal set it aside, in a line that names that entry. A mark of
+/// another boot is removed, and the run goes
 /// on to its next steps under the mark. A run whose boot does not read ends with status 1 ahead of them: on a
 /// host its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an
 /// unlisted one, since its mappings are held to no boot. So ends a run on a host whose boot is another than
 /// the one the mappings name. Behind a start that ended ahead of its dataplane the listed run leaves no mark.
-/// A run that reads no mark, one that starts a listed host with no boot id, and one that goes on, on an
+/// A run that reads no mark, one that reads the mark's name alone, one that starts a listed host with no boot
+/// id, and one that goes on, on an
 /// unlisted host, over a boot id it could not read or over another boot's mappings each fail it: the line of
 /// the assignment's read would stand where the start's does.
 #[test]
@@ -724,6 +727,17 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert_eq!(run(&config, None), (10, unread.to_owned()));
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+
+    let aside = state.join("cell-unstopped.4242.aside");
+    std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
+    let before = snapshot([&files, &state]);
+    let set_aside = "kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
+                     taken this state directory's device in this boot, and no stop of it was proven; reboot \
+                     the host before the next start\n";
+    assert_eq!(run(&config, Some(BOOT)), (10, set_aside.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+    std::fs::remove_file(&aside).expect("the entry at the aside name");
 
     std::fs::write(&mark, EARLIER).expect("a mark of another boot");
     let (status, lines) = run(&config, Some(BOOT));

@@ -2,7 +2,8 @@
 //! file a removal names.
 //!
 //! - REFUSED-BY-BOOT: an admission refuses every mark but the well-formed id of another boot beside the
-//!   well-formed id of the running one, and leaves a mark it refuses as it stood.
+//!   well-formed id of the running one, and leaves a mark it refuses as it stood. It judges each entry at a
+//!   process's aside name the same way, ahead of the mark's name, and leaves a stale one where it stands.
 //! - CREATE-ONLY: a lay takes a name that links nothing and leaves every entry that stands at it.
 //! - REMOVES-ITS-FILE: a lift and an admission's removal take the mark's name only while it links their file,
 //!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
@@ -100,6 +101,17 @@ fn aside(state: &State) -> PathBuf {
     state
         .dir
         .join(format!("{MARK}.{}.aside", std::process::id()))
+}
+
+/// The names that two processes' removals rename the mark's entry to: this process's, and that of a process
+/// of the largest id a `u32` spells, which no process of the host holds.
+fn asides() -> [String; 2] {
+    [std::process::id(), u32::MAX].map(|pid| format!("{MARK}.{pid}.aside"))
+}
+
+/// An answer as its caller reads it: `ok`, or the refusal's own text.
+fn said<T>(answer: Result<T, BootMarkRefusal>) -> String {
+    answer.map_or_else(|refusal| refusal.to_string(), |_| "ok".to_owned())
 }
 
 /// The steps of a removal that unlinks its file, and of one that puts another writer's entry back.
@@ -337,6 +349,186 @@ fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing()
     }
 }
 
+/// REFUSED-BY-BOOT at a process's aside name. A removal renames the mark's entry to a name of its process
+/// ahead of its comparison, so a return that failed, or a process that ended between the two renames, leaves
+/// the entry there while the mark's name links nothing. An admission judges such an entry as it judges the
+/// mark, at this process's name and at another process's alike: the running boot's id, bytes of no id, another
+/// boot's id beside a running boot's id of no form, and any bytes where the boot's id was not read each refuse
+/// the start in the mark's own words, with the entry's name in the place of the mark's, and so do a directory,
+/// a link to a stale file and a link to nothing at the name. The refusal stands ahead of both answers that
+/// admit: where the mark's name links nothing, and beside another boot's mark at that name, which stays with
+/// no removal begun. Each entry stands as it stood, by its inode and its bytes. An admission that reads the
+/// mark's name alone fails it, and so do one that lists only where the mark's name links nothing, one that
+/// reads its own process's name alone or other processes' names alone, one that takes an entry for stale
+/// beside a boot's id it did not read, and one that follows a link at the name.
+#[test]
+fn an_entry_at_a_process_s_aside_name_is_judged_as_the_mark_is_ahead_of_both_admitting_answers() {
+    type Stand = fn(&Path);
+    let state = State::new();
+    let reboot = "reboot the host before the next start";
+    let current = format!(
+        "holds this boot's id: a process may have taken this state directory's device in this boot, and no \
+         stop of it was proven; {reboot}"
+    );
+    let malformed = format!("holds no boot's id; {reboot} and remove the file");
+    let unbooted = format!("stands and the host's boot id is malformed; {reboot}");
+    let unread = format!("stands and the host's boot id cannot be read; {reboot}");
+    let refused = [
+        (BOOT, Some(BOOT), &current),
+        ("b1", Some("b1"), &current),
+        ("no boot's id", Some(BOOT), &malformed),
+        (EARLIER, Some("b1"), &unbooted),
+        (EARLIER, None, &unread),
+        (BOOT, None, &unread),
+    ];
+    // A directory and two links at the name: none is read as a mark and none is followed.
+    let stood: [(&str, Stand, Stand); 3] = [
+        (
+            "a directory",
+            |entry| fs::create_dir(entry).unwrap(),
+            |entry| fs::remove_dir(entry).unwrap(),
+        ),
+        (
+            "a link to a stale file",
+            |entry| symlink("elsewhere", entry).unwrap(),
+            |entry| fs::remove_file(entry).unwrap(),
+        ),
+        (
+            "a link to nothing",
+            |entry| symlink("nowhere", entry).unwrap(),
+            |entry| fs::remove_file(entry).unwrap(),
+        ),
+    ];
+    for aside in asides() {
+        let entry = state.dir.join(&aside);
+        for (held, boot, why) in refused {
+            // With the mark's name linking nothing, and beside another boot's mark there.
+            for marked in [false, true] {
+                fs::write(&entry, held).unwrap();
+                if marked {
+                    fs::write(state.mark(), EARLIER).unwrap();
+                }
+                let before = state.entries();
+                let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(boot));
+                let row = format!("{held:?} at {aside} in {boot:?}, another boot's mark: {marked}");
+                assert_eq!(said(answer), format!("{aside} {why}"), "{row}");
+                assert_eq!(steps(&reached), [], "{row}: no removal is begun");
+                assert_eq!(state.entries(), before, "{row}");
+                fs::remove_file(&entry).unwrap();
+                if marked {
+                    fs::remove_file(state.mark()).unwrap();
+                }
+            }
+        }
+        fs::write(state.dir.join("elsewhere"), EARLIER).unwrap();
+        for (what, stand, clear) in stood {
+            stand(&entry);
+            let before = state.entries();
+            let answer = said(state.lock.admit_boot(Some(BOOT)));
+            let read = format!("{aside}: read: ");
+            assert!(answer.starts_with(&read), "{what} at {aside}: {answer}");
+            assert_eq!(state.entries(), before, "{what} at {aside}");
+            clear(&entry);
+        }
+        fs::remove_file(state.dir.join("elsewhere")).unwrap();
+    }
+}
+
+/// REFUSED-BY-BOOT for a stale entry at a process's aside name: the well-formed id of another boot beside the
+/// well-formed id of the running one refuses no start, at this process's name and at another process's. The
+/// admission writes nothing there: each entry stands by its inode and its bytes, with no step reached. Beside
+/// a stale mark at the mark's name the admission removes that mark by a removal's own steps, through this
+/// process's name, and the other process's entry stands as it stood. An admission that refuses every entry at
+/// an aside name fails it, and so does one that unlinks a stale entry there.
+#[test]
+fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
+    let state = State::new();
+    let [own, other] = asides();
+    for aside in [&own, &other] {
+        fs::write(state.dir.join(aside), EARLIER).unwrap();
+    }
+    let before = state.entries();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(said(answer), "ok");
+    assert_eq!(steps(&reached), [], "no step is reached");
+    assert_eq!(state.entries(), before);
+
+    fs::remove_file(state.dir.join(&own)).unwrap();
+    let before = state.entries();
+    fs::write(state.mark(), EARLIER).unwrap();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(said(answer), "ok", "beside a stale mark");
+    assert_eq!(steps(&reached), REMOVAL, "the stale mark's removal");
+    assert_eq!(
+        state.entries(),
+        before,
+        "the stale mark is gone and the other process's entry stands"
+    );
+}
+
+/// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
+/// period, a process's id as a process writes it and `.aside`. The running boot's id under the mark's staging
+/// name, under a name with no id, with an id of a leading zero, of a sign or past a `u32`, under an aside
+/// name with a suffix behind it and under another record's aside name refuses no start, whether the boot's id
+/// was read or not, and each entry stands. An admission that takes every name that opens with the mark's name
+/// for a mark fails it, and so does one that reads the id by a parse that takes a sign or a leading zero.
+#[test]
+fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
+    let state = State::new();
+    let names = [
+        "cell-unstopped.tmp",
+        "cell-unstopped.aside",
+        "cell-unstopped..aside",
+        "cell-unstopped.04242.aside",
+        "cell-unstopped.+4242.aside",
+        "cell-unstopped.4294967296.aside",
+        "cell-unstopped.4242.aside.tmp",
+        "cell-identity.4242.aside",
+    ];
+    for name in names {
+        fs::write(state.dir.join(name), BOOT).unwrap();
+    }
+    let before = state.entries();
+    for boot in [Some(BOOT), None] {
+        assert_eq!(said(state.lock.admit_boot(boot)), "ok", "in {boot:?}");
+    }
+    assert_eq!(state.entries(), before);
+}
+
+/// REFUSED-BY-BOOT where the state directory does not list: the admission refuses, since a listing it could
+/// not make shows no aside name free of a mark, and the listing is its first read. The thread's next opens
+/// are scripted to end interrupted, one more than an open retries, so the first open of the admission fails:
+/// it answers that its listing failed, with every scripted interruption spent there, over a mark's name that
+/// links nothing and over a stale mark, which stands with no removal begun. The admission behind it, whose
+/// directory lists, removes the stale mark and admits. An admission that admits over a listing it could not
+/// make fails it, and so does one that looks at the mark's name ahead of its listing, whose first open is
+/// the mark's and whose answer names the read: an entry that a removal returned to the mark's name between
+/// such a look and the listing would be read at neither.
+#[test]
+fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_mark_s_name() {
+    use super::held_directory::{INTERRUPTED, OPEN_RETRIES};
+    let state = State::new();
+    for stale in [false, true] {
+        if stale {
+            fs::write(state.mark(), EARLIER).unwrap();
+        }
+        let before = state.entries();
+        INTERRUPTED.set(OPEN_RETRIES + 1);
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        let unspent = INTERRUPTED.replace(0);
+        assert_eq!(
+            told(answer),
+            "listing: Interrupted",
+            "a stale mark: {stale}"
+        );
+        assert_eq!(unspent, 0, "a stale mark: {stale}");
+        assert_eq!(steps(&reached), [], "a stale mark: {stale}");
+        assert_eq!(state.entries(), before, "a stale mark: {stale}");
+    }
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+    assert_eq!(state.entries(), [], "the stale mark is removed");
+}
+
 /// REFUSED-BY-BOOT and CREATE-ONLY across two boots: an admission removes another boot's mark behind a look,
 /// a rename aside, a look there and a synced unlink, and admits. The lay that follows writes and syncs its
 /// file ahead of its link, syncs the directory behind it and looks at the name behind that sync, the mark
@@ -493,9 +685,10 @@ fn a_lay_replaces_no_entry_and_links_nothing_behind_a_failed_step() {
 /// cleanup's look finds it and it stands, by its inode, and refuses the boot's next admission. Where the
 /// cleanup fails too, the lay still reports its own sync: a cleanup that cannot rename the mark aside leaves
 /// it at its name, which refuses the next admission, and one that cannot unlink it leaves it at the process's
-/// name, where no admission reads it. A lay that leaves its mark behind the failed sync fails it, and so do a
-/// cleanup that unlinks the mark's name with no look or with no sync, and a lay that reports its cleanup's
-/// error in the place of its sync's.
+/// name, which refuses the next admission as well, in that entry's name: an admission cannot tell it from
+/// another writer's mark that a failed return left there. A lay that leaves its mark behind the failed sync
+/// fails it, and so do a cleanup that unlinks the mark's name with no look or with no sync, a lay that reports
+/// its cleanup's error in the place of its sync's, and an admission that reads the mark's name alone.
 #[test]
 fn a_lay_whose_directory_sync_fails_removes_the_mark_it_linked() {
     let state = State::new();
@@ -530,9 +723,14 @@ fn a_lay_whose_directory_sync_fails_removes_the_mark_it_linked() {
     fs::remove_file(state.mark()).unwrap();
 
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let aside_refused = format!("Aside({set_aside:?}, Current)");
     for (failed, stands, next) in [
         (RecordStep::Rename, MARK, "Current"),
-        (RecordStep::Unlink, set_aside.as_str(), "ok"),
+        (
+            RecordStep::Unlink,
+            set_aside.as_str(),
+            aside_refused.as_str(),
+        ),
     ] {
         let script = [
             (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC)),
