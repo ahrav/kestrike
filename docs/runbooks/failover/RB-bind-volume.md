@@ -3457,11 +3457,11 @@ and enabled, [The bind at boot](#the-bind-at-boot) comes first: What each end me
 this boot and routes each end. For a bind by hand, the one act is the release that the item on `AlreadyBound`
 of [step 3](#step-3-bind)'s Deviation makes over a record of another boot. That item states the read, the
 two prerequisites, the conditions that the Rollback sets ahead of every release and the command, and this
-section restates none of them. The release clears the record only under three conditions, and where one
-fails it refuses with a line of its own and keeps the record: nothing holds the lock of `{bind_state_dir}`
-(`Lock(Kind(WouldBlock))`); the record is of this instance (`Mappings(Instance)`) and of a boot other than
-the running one, since a record of the running boot is restored and not cleared; and each device the record
-names stands on its kernel driver at its recorded address (`Mappings(Boot)`). Only the line
+section restates none of them. The release clears a record of an earlier boot alone, and it refuses and
+keeps the record in three cases: a process holds the lock of `{bind_state_dir}` (`Lock(Kind(WouldBlock))`);
+the record is of another instance (`Mappings(Instance)`); a device the record names does not stand on its
+kernel driver at its recorded address (`Mappings(Boot)`). A record of the running boot is no such record:
+the release restores its devices, removes it and prints `released`, which that item escalates. Only the line
 `cleared the record of the earlier boot <boot>`, with the `boot=` value of the read's `record:` line, at exit
 0 leads on: run steps 1 to 3 then, with a fresh read of step 2 right before the bind. A read that ended
 `record: of another instance: no read of a device` licenses no release, as that item states, and a release
@@ -3481,7 +3481,7 @@ or no device there, and a line that names a driver shows a function there and no
 three reads show, the record stays as it is: run no release and no new bind, remove nothing by hand, and
 escalate to `{escalation_owner}` with the three reads and the state they show, and with the unit's state
 and its journal of this boot where the unit `kestrike-bind.service` is installed. No service counts as
-restored. The three states that the reads can show, and what the escalation rules on in each:
+restored. Three states, and what the escalation rules on in each:
 
 - The block's line names the recorded address for the serial, with a driver link that ends in `/nvme`: the
   volume's controller stands at the recorded address on its kernel driver. The release that the escalation
@@ -3500,6 +3500,10 @@ restored. The three states that the reads can show, and what the escalation rule
   at the recorded address. A release would restore a controller of the recorded PCI pair there as the record's
   own, whichever volume it serves, and refuse a function of another pair with `NotRecorded(...)`
   (step 3's Rollback): none is run.
+
+A read that shows neither part, a `host:` line among them, a veto of step 4, and a word of step 4 that did not
+come each end the same way: run no release and no bind, and escalate to `{escalation_owner}` with the owner's
+lines and the read.
 
 ## What a miss costs
 

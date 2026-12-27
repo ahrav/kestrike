@@ -268,7 +268,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   storage (`Reach::Instance`): escalate a suspected device there to `{escalation_provider}`.
   `driver` or `ready` recurs on every rerun beside a shard record of shared reach: the label alone proves
   neither a fault of the device nor a cause on the host, and two causes on the holding host are no fault of
-  the device. Ahead of the next sentence make two reads on the holding host, which one command makes:
+  the device. Ahead of a provider case make two reads on the holding host, which one command makes:
   RB-bind-volume's read of the record and its devices,
   `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume <volume> --address <address>`, as root
   under that runbook's Required access and with the arguments that
@@ -277,7 +277,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   and `boot=` to the host's instance and to its `boot now:` line. The second is the controller's driver link
   at the address the record names, the read's `driver:` line. A line `record: of another boot` or
   `record: of another instance` confirms a stale record (`Driver::StaleRecord` in `failover/restart.rs`) and
-  no ready failure of the device: the owner reports it as `driver`, and an owner of an earlier build as
+  no ready failure of the device: an owner whose restart's attach refuses the record reports `driver`, and
+  one that refuses it at its install on a withheld attachment, or an owner of an earlier build, reports
   `ready`. A `driver:` line that names another driver than `vfio-pci`, as the line of a controller on `nvme`
   does, or that holds `unread:` and ends in `No such file or directory`, the line of an address with no
   driver link, confirms a kernel binding (`Driver::KernelBinding`) and no live queue. Each cause that the
@@ -287,12 +288,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   nothing, and this runbook runs no bind and no release and opens no provider case for either cause. A
   `host:` line in the place of `boot now:` says that the instance ID or the boot ID could not be read as the
   kernel's own, which the owner's attach refuses as it refuses a stale record: escalate to
-  `{escalation_owner}` with the entry and the read. Where the read shows a record of this instance and boot
-  and a `driver:` line that ends in `/vfio-pci`, neither cause holds, and the hold goes on by the next
-  sentence, which applies to `driver` and `ready` in that case alone. A read that was not made, or that
-  answers in any other way, a `driver:` line that holds `no answer inside the read's bound` among them,
-  confirms no cause and opens no provider case: escalate to `{escalation_owner}` with the entry and what the
-  read printed.
+  `{escalation_owner}` with the entry and the read. A read that was not made, that has not returned three
+  minutes behind its start, or that answers in any other way, a `driver:` line that holds
+  `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
+  `{escalation_owner}` with the entry and what the read printed. Where the read shows a record of this
+  instance and boot and a `driver:` line that ends in `/vfio-pci`, neither cause holds, and the hold goes on
+  as another check's does, by the sentence that follows.
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
@@ -301,8 +302,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads; for a `driver` or `ready` that recurs beside a record of shared reach, the
-  read of the mappings record and its devices as run, with its whole output and its exit status, or that it
-  was not made and why.
+  read of the mappings record and its devices as run, with its time, its whole output and its exit status, or
+  that it was not made and why.
 
 ## The lineage arm refused
 
