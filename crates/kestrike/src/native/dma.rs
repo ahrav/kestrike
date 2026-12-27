@@ -325,7 +325,10 @@ impl DmaPort for NativeDma {
     }
 
     fn vfio_no_iommu(&self) -> Option<bool> {
-        // SAFETY: reads a VFIO module parameter.
+        // SAFETY: the call takes no argument. In the pinned DPDK it reads
+        // one byte of a VFIO module parameter and no state of the EAL, so
+        // it is sound ahead of `rte_eal_init` as well, where a start's
+        // read of the host's posture makes it.
         match unsafe { sys::rte_vfio_noiommu_is_enabled() } {
             0 => Some(false),
             1 => Some(true),
