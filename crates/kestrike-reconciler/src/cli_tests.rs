@@ -380,3 +380,38 @@ fn a_refused_check_or_install_names_the_first_word_that_breaks_its_command_line(
         assert!(expected.ends_with(&command), "{line:?}: {refused}");
     }
 }
+
+/// A refused `init`, `run` or `verdict` opens with the first word that breaks its line, as a refused `check`
+/// does, and a line with no word says that it holds no command. A parser that answers each of these lines with
+/// the words the command expects alone fails every row.
+#[test]
+fn a_refused_init_run_or_verdict_names_the_word_that_breaks_its_line_and_no_word_is_no_command() {
+    let rows: [(&[&str], &str); 6] = [
+        (&[], "no command is given"),
+        (
+            &["run"],
+            "`--config` is missing; expected `--config <file>` after run",
+        ),
+        (
+            &["init", "--config"],
+            "`--config` has no value; expected `--config <file>` after init",
+        ),
+        (
+            &["verdict", "--help"],
+            "`--help` stands where `--config` is expected; expected `--config <file>` after verdict",
+        ),
+        (
+            &["run", "/c", "--config"],
+            "`/c` stands where `--config` is expected; expected `--config <file>` after run",
+        ),
+        (
+            &["run", "--config", "/c", "--verbose", "--config"],
+            "`--verbose` stands behind `--config <file>`, where the line ends; expected `--config <file>` \
+             after run",
+        ),
+    ];
+    for (line, refusal) in rows {
+        let words: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(parse(&words), Err(refusal.to_owned()), "{line:?}");
+    }
+}

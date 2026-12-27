@@ -32,9 +32,10 @@ version word is answered ahead of the parse.
 
 `check` and `install` take the options of their lines above in that order,
 and the optional words behind them in any order. A refused command line of
-either names the first word that breaks it and what it breaks, as
-`` `--lock` stands where `--sha256` is expected ``, ahead of the words the
-command expects and the usage.
+a command that takes `--config` names the first word that breaks it and
+what it breaks, as `` `--lock` stands where `--sha256` is expected ``,
+ahead of the words the command expects and the usage. A line with no word
+reads `no command is given`.
 
 `init`, `verdict`, `check` and `install` each print a report on standard
 output. Where standard output refuses the report, as `/dev/full`, a pipe

@@ -249,10 +249,9 @@ fn install(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. For empty input or
-/// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. For `check` and
-/// `install` it names the word that breaks the command line and what it breaks, ahead of the words the command
-/// expects.
+/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. A line with no word says
+/// that no command is given. For `init`, `run`, `verdict`, `check` and `install` it names the first word that
+/// breaks the command line and what it breaks, ahead of the words the command expects.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -260,7 +259,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         return Err("an argument holds a control character".to_owned());
     }
     let Some(command) = args.first() else {
-        return Err("expected `--config <file>` after the command".to_owned());
+        return Err("no command is given".to_owned());
     };
     let make: fn(PathBuf) -> Command = match command.as_str() {
         "init" => |config| Command::Init { config },
@@ -284,10 +283,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         other => return Err(format!("unknown command {other:?}")),
     };
-    match &args[1..] {
-        [flag, config] if flag == "--config" => Ok(make(PathBuf::from(config))),
-        _ => Err("expected `--config <file>` after the command".to_owned()),
-    }
+    let cause = match leading(["--config"], &args[1..]) {
+        Ok(([config], [])) => return Ok(make(PathBuf::from(config))),
+        Ok((_, [word, ..])) => {
+            format!("`{word}` stands behind `--config <file>`, where the line ends")
+        }
+        Err(cause) => cause,
+    };
+    Err(format!(
+        "{cause}; expected `--config <file>` after {command}"
+    ))
 }
 
 #[cfg(test)]

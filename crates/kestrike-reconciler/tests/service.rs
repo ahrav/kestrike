@@ -1241,7 +1241,9 @@ mod init {
         assert!(output.stdout.is_empty());
         assert_eq!(
             stderr(&output),
-            format!("kestrike-reconciler: expected `--config <file>` after the command\n{USAGE}")
+            format!(
+                "kestrike-reconciler: `--config` is missing; expected `--config <file>` after verdict\n{USAGE}"
+            )
         );
     }
 
