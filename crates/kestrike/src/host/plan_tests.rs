@@ -2345,7 +2345,7 @@ fn churned(mix: &Mix) -> Churned {
         .expect("the keys plan")
         .layout()
         .units;
-    let config = sized((u64::from(prefix) + mix.payload) * IO_UNIT as u64);
+    let config = sized((prefix + mix.payload) * IO_UNIT as u64);
     let plan = planned(&config).expect("the sizing plans");
     let mut volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; LARGEST];
