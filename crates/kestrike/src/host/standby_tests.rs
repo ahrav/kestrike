@@ -5113,8 +5113,9 @@ fn differing(store: &Shared, plan: &Plan, planned: Reach) -> String {
         ),
         true => format!(
             "the volume record holds another layout than the plan's: {layout:?} against {:?}; no `keys_max` \
-             plans the recorded layout at this `object_bytes`",
-            plan.layout()
+             plans the recorded layout at this `object_bytes`; its delta region holds {} blocks",
+            plan.layout(),
+            crate::failover::records::delta_blocks(&layout)
         ),
     }
 }
