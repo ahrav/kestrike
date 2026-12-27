@@ -7694,6 +7694,41 @@ fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
     assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
+#[test]
+fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that_asks() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let kind = |ended: Result<Option<Released>, BindError>| match ended {
+        Ok(found) => Ok(found),
+        Err(BindError::Mappings(MappingsError::Io(error))) => Err(error.kind()),
+        Err(other) => panic!("another refusal than the record's read: {other}"),
+    };
+    let found = kind(binder.release_found(&[]).0);
+    let kept = kind(binder.release_kept(&[]).0.map(Some));
+    let plain = kind(binder.release(&[]).map(|()| None));
+    let record = mappings_path(&fixture.state_dir());
+    symlink(fixture.state_dir().join("absent"), &record).unwrap();
+    let over_a_link = binder.release_found(&[]).0;
+    fs::remove_file(&record).unwrap();
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let bound = kind(binder.release_found(&[]).0);
+    assert_eq!(
+        (found, kept, plain, bound),
+        (
+            Ok(None),
+            Err(io::ErrorKind::NotFound),
+            Err(io::ErrorKind::NotFound),
+            Ok(Some(Released::Restored)),
+        ),
+        "(release_found with no record, release_kept there, release there, release_found over a bind)"
+    );
+    assert!(
+        matches!(over_a_link, Err(BindError::Mappings(_))),
+        "a link at the record's name is a refusal of the read: {over_a_link:?}"
+    );
+}
+
 /// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
 /// kernel's driver, so a release clears the record with no bind ahead of it. The lines stand in the reverse of
 /// the writer's order, so these bytes are not the ones the decoded record encodes to.
@@ -7976,7 +8011,13 @@ fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_lis
     let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
     assert_eq!(
         reported,
-        ["kept the staging entry \"mappings.tmp\": bytes its record's proof refuses"]
+        [
+            "kept the staging entry \"mappings.tmp\": bytes its record's proof refuses".to_owned(),
+            format!(
+                "removed the staging entry \"authority.tmp\": a file of user {} with one name, empty",
+                euid()
+            )
+        ]
     );
     assert!(
         !mappings_path(&dir).exists(),
@@ -7997,7 +8038,7 @@ fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_lis
 }
 
 #[test]
-fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_and_reports_nothing()
+fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_and_reports_its_removal()
  {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new(4096);
@@ -8013,7 +8054,16 @@ fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_
     let (released, reported) = binder.release_kept(&[]);
     assert_eq!(released.ok(), Some(Released::Restored));
     let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
-    assert_eq!(reported, [""; 0], "the removal reports no entry");
+    assert_eq!(
+        reported,
+        [format!(
+            "removed the staging entry \"mappings.tmp\": a file of user {} with one name, {} bytes that its \
+             record's proof accepts",
+            euid(),
+            earlier.len()
+        )],
+        "the removal reports its entry"
+    );
     assert!(
         fs::symlink_metadata(&staged).is_err(),
         "the sweep removes the format 3 file at the staging name"
@@ -8640,6 +8690,79 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
     }
 }
 
+#[test]
+fn make_state_dir_makes_the_last_component_alone_under_a_parent_that_stands() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = private_scratch("make-state-dir");
+    let (root, owner) = (scratch.path().to_owned(), euid());
+    let made = root.join("made");
+    let first = super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let mode = fs::metadata(&made).map(|meta| meta.permissions().mode() & 0o7777);
+    fs::write(made.join("kept"), b"kept").unwrap();
+    let again = super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let kept = fs::read(made.join("kept")).ok();
+    let below = root.join("absent").join("state");
+    let refused = super::binder::make_state_dir(&below, owner);
+    let named = refused
+        .as_ref()
+        .err()
+        .and_then(super::binder::StateDirRefusal::of)
+        .map(|refusal| refusal.path().to_owned());
+    let above_made = root.join("absent").exists();
+    let file = root.join("file");
+    fs::write(&file, b"").unwrap();
+    let over_a_file = super::binder::make_state_dir(&file, owner).map_err(|error| error.kind());
+    assert_eq!(
+        (first, mode.ok(), again, kept.as_deref()),
+        (Ok(()), Some(0o700), Ok(()), Some(&b"kept"[..])),
+        "(a missing last component, its mode, the same directory again, the file it held)"
+    );
+    assert_eq!(
+        (refused.map_err(|error| error.kind()), named, above_made),
+        (
+            Err(std::io::ErrorKind::NotFound),
+            Some(root.join("absent")),
+            false
+        ),
+        "(a state directory under a missing parent, the path the refusal names, the parent stands afterwards)"
+    );
+    assert_eq!(over_a_file, Err(std::io::ErrorKind::AlreadyExists));
+}
+
+#[test]
+fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let scratch = private_scratch("admit-state-dir");
+    let (root, owner) = (scratch.path().to_owned(), euid());
+    let absent = root.join("absent").join("state");
+    let refused = super::binder::admit_state_dir(&absent, owner).map_err(|error| error.kind());
+    let made = [absent.exists(), root.join("absent").exists()];
+    let stands = root.join("stands");
+    fs::DirBuilder::new().mode(0o700).create(&stands).unwrap();
+    let admitted = super::binder::admit_state_dir(&stands, owner).map_err(|error| error.kind());
+    let entries = fs::read_dir(&stands).unwrap().count();
+    let file = root.join("file");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    let a_file = super::binder::admit_state_dir(&file, owner).map_err(|error| error.kind());
+    assert_eq!(
+        (refused, made, admitted, entries, a_file),
+        (
+            Err(std::io::ErrorKind::NotFound),
+            [false, false],
+            Ok(()),
+            0,
+            Err(std::io::ErrorKind::AlreadyExists)
+        ),
+        "(an absent directory, [it, its parent] stands afterwards, a directory that stands, its entries, a \
+         regular file of this user at the name)"
+    );
+}
+
 type Device = (&'static str, &'static str, &'static str);
 const CONTROLLER: Device = (BDF, "0x8061", "nvme");
 const ENA: Device = (ENI_BDF, "0xec20", "ena");
@@ -8998,5 +9121,45 @@ fn an_eni_whose_function_left_ahead_of_its_second_check_refuses_as_not_found() {
         ),
         (true, false),
         "(no driver write, the record)"
+    );
+}
+
+#[test]
+fn a_make_whose_lookup_of_the_state_directory_answers_eio_is_refused_ahead_of_the_creation() {
+    use super::binder::{EIO_AFTER, PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("make-unexamined");
+    let above = scratch.path().join("above");
+    fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+    let made = above.join("made");
+    let mut refused = Vec::new();
+    for call in 0.. {
+        EIO_AFTER.set(Some(call));
+        let ready = super::binder::make_state_dir(&made, euid());
+        if EIO_AFTER.take().is_some() {
+            ready.expect("a run whose every call answers passes");
+            break;
+        }
+        let error = ready.expect_err("a run with a failed call is refused");
+        let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+        let unread = matches!(
+            refusal.fault(),
+            StateDirFault::Unexamined(PathFault::Unread, failed) if failed.raw_os_error() == Some(libc::EIO)
+        );
+        let stands = fs::symlink_metadata(&made).is_ok();
+        refused.push((refusal.path().to_owned(), unread, error.to_string(), stands));
+        let _ = fs::remove_dir(&made);
+    }
+    let line = format!(
+        "{}: {}",
+        made.display(),
+        io::Error::from_raw_os_error(libc::EIO)
+    );
+    let first = refused.iter().find(|(path, ..)| *path == made);
+    assert_eq!(
+        first,
+        Some(&(made.clone(), true, line, false)),
+        "(the first refused run that names the state directory: its path, a failed read with EIO, its line, \
+         the directory stands behind it) of {refused:?}"
     );
 }

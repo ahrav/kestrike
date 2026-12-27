@@ -1226,3 +1226,40 @@ fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_120() {
          opens there, so it exits 0 and delivers no byte"
     );
 }
+
+#[test]
+fn a_working_copy_rewritten_behind_its_compare_ends_the_first_block_s_second_read() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let reads = reads_of(&recipe);
+    let (at, read) = (2, &reads[2]);
+    let (title, words, _) = READS[at];
+    let stage = staged(at);
+    let whole = stage.run(read, KEPT_LISTING, "", "");
+    assert_eq!(stage.told(read, &whole), passing(at), "{title}, as staged");
+
+    let stage = staged(at);
+    stage.hook("ahead", 2, "printf 'other-lock\\n' > Cargo.lock\n");
+    let ran = stage.run(read, KEPT_LISTING, "", "");
+    assert_eq!(
+        ran.events,
+        ["ahead 2"],
+        "the rewrite ran behind the compare's start"
+    );
+    assert_eq!(
+        ran.copy.as_deref(),
+        Some(OTHER_LOCK),
+        "the rewritten working copy"
+    );
+    let ended = format!(
+        "Cargo.lock holds other bytes than the kept lock of {} behind its compare\n",
+        stage.kind.display()
+    );
+    assert_eq!((ran.exit, ran.out.as_str()), (Some(1), ""), "{}", ran.err);
+    assert_eq!(ran.err, ended, "{title}");
+    assert_eq!(
+        ran.starts, words,
+        "each start of the read ran ahead of the end"
+    );
+}

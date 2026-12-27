@@ -758,6 +758,8 @@ mod finalize;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod first_pass_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod foreign_images;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod foreign_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fragmented_refusal_tests;
@@ -1333,7 +1335,7 @@ pub use recovery::{
     load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
+pub(crate) use recovery::{HeldBack, LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,

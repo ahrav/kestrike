@@ -688,6 +688,7 @@ fn owner_alone_detached(one_call: bool) -> (Cell, Lost, Host, usize) {
         let earlier = crate::failover::zone_loop::reclaim::Sent {
             at_us: 0,
             returned_us: None,
+            undated: false,
         };
         let of_the_standby = (active, instance(standby.get()));
         cell.zone.detached.insert(of_the_standby, earlier);
