@@ -5641,6 +5641,131 @@ fn a_first_copy_a_hold_delays_takes_what_is_left_of_the_progress_bound() {
     );
 }
 
+fn canary_admitted_under_a_short_bound() -> (Zone, ExitOperation) {
+    let mut zone = Zone::new();
+    for number in 1..=zone.fixture.hosts {
+        zone.fixture.digests.insert(number, OLD);
+    }
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.step();
+    let started = zone.decided(vec![zone.start()]);
+    let admitting = (0, vec![Decision::Accepted], State::Admitting, None);
+    assert_eq!(started, admitting);
+    let admitted = zone.fixture.zone.deployed().unwrap().admitted.clone();
+    assert_eq!(admitted.len(), 1);
+    let canary = admitted[0];
+    assert_eq!((canary.host, zone.unreleased()), (host(OWNER), 1));
+    (zone, canary.id)
+}
+
+fn delivery_verdicts(zone: &mut Zone) -> Vec<Result<(), Reason>> {
+    zone.publish();
+    let survey = zone.survey();
+    let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+    every.1
+}
+
+#[test]
+fn a_canary_whose_first_copy_its_host_s_health_withholds_past_the_progress_bound_goes_on_behind_one_resume()
+ {
+    let (mut zone, id) = canary_admitted_under_a_short_bound();
+    let unhealthy = crate::failover::report::Health::Unhealthy;
+    zone.fixture.health.insert(OWNER, unhealthy);
+    let withheld = (0, vec![], State::Verifying);
+    for tick in 1..=6 {
+        let (sent, decisions, state, _) = zone.decided(Vec::new());
+        assert_eq!((sent, decisions, state), withheld, "{tick}0 s unsent");
+        if tick == 1 {
+            let refused = vec![Err(Reason::HostUnhealthy)];
+            assert_eq!(delivery_verdicts(&mut zone), refused);
+        }
+    }
+    assert_eq!(zone.unreleased(), 1);
+    let halt = Some(Reason::ProgressUnverified);
+    let halted = |decisions: Vec<Decision>| (0, decisions, State::Halted, halt);
+    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "70 s unsent");
+    zone.fixture.health.remove(&OWNER);
+    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "healthy");
+    let resumed = zone.decided(vec![Command::Resume]);
+    let sent = (1, vec![Decision::Accepted], State::Verifying, None);
+    assert_eq!(resumed, sent, "a resume alone");
+    let request = zone.requests()[0];
+    let delivered = (request.kind, request.operation, request.owner);
+    assert_eq!(delivered, (Kind::Restart, id, host(OWNER)));
+    let behind = zone.decided(Vec::new());
+    assert_eq!(behind, (1, vec![], State::Verifying, None), "the next tick");
+    zone.restart_owner();
+    for _ in 0..3 {
+        zone.step();
+    }
+    assert_eq!((zone.unreleased(), zone.requests().len()), (0, 1));
+    assert_ne!(zone.fixture.zone.deployed().unwrap().state, State::Halted);
+}
+
+#[test]
+fn the_status_names_the_host_s_health_while_it_withholds_a_canary_s_first_copy() {
+    let (mut zone, _) = canary_admitted_under_a_short_bound();
+    let unhealthy = crate::failover::report::Health::Unhealthy;
+    zone.fixture.health.insert(OWNER, unhealthy);
+    let withheld = Some((State::Verifying, Some(Reason::HostUnhealthy)));
+    for _ in 0..2 {
+        zone.step();
+        assert_eq!(zone.requests().len(), 0);
+        assert_eq!(zone.survey().status().gate, withheld);
+    }
+    zone.fixture.health.remove(&OWNER);
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
+    assert_eq!(zone.survey().status().gate, Some((State::Verifying, None)));
+}
+
+#[test]
+fn a_first_copy_withheld_for_a_volume_of_a_shard_the_directory_omits_names_no_reason_beside_verifying()
+ {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    let record = zone.record();
+    let (generation, attempts) = (record.generation.get(), record.attempts);
+    zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
+    zone.fixture.world.volume(volume(2), in_use());
+    for number in [BYSTANDER, OWNER] {
+        zone.fixture.world.attach(volume(2), instance(number));
+    }
+    let unnamed = (0, vec![], State::Verifying, None);
+    for _ in 0..3 {
+        assert_eq!(zone.decided(Vec::new()), unnamed);
+    }
+    let refused = vec![Err(Reason::Inventory)];
+    assert_eq!(delivery_verdicts(&mut zone), refused);
+}
+
+#[test]
+fn a_resume_gives_a_restart_whose_copy_left_no_new_progress_bound() {
+    let (mut zone, id) = canary_admitted_under_a_short_bound();
+    for tick in 1..=6 {
+        let (sent, _, state, reason) = zone.decided(Vec::new());
+        assert!(sent >= 1, "{tick}0 s");
+        assert_eq!((state, reason), (State::Verifying, None), "{tick}0 s");
+    }
+    let sent = zone.requests().len();
+    let copies = zone.requests();
+    assert!(copies.iter().all(|request| request.operation == id));
+    let halt = Some(Reason::ProgressUnverified);
+    let halted = |decisions: Vec<Decision>| (sent, decisions, State::Halted, halt);
+    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "70 s unverified");
+    let resumed = zone.decided(vec![Command::Resume]);
+    assert_eq!(resumed, halted(vec![Decision::Accepted]), "a resume alone");
+    assert_eq!(zone.unreleased(), 1);
+}
+
 /// A zone of four hosts and two shards, each with a named standby, whose open deploy phase holds an unreleased
 /// restart of shard 2 under a started wave, and whose shard 1 then reads its active volume in `error`.
 fn lost_under_a_wave() -> Actuated {

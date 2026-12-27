@@ -119,7 +119,7 @@ use std::num::NonZeroU32;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{HostReport, VolumeEntry};
+use crate::failover::report::{ExitOperation, HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{in_progress, target, transfer_entries};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
@@ -153,6 +153,7 @@ pub struct Deploy {
     resend_us: u64,
     commands: Vec<Command>,
     sent: BTreeMap<[u8; 16], u64>,
+    unsent: Vec<ExitOperation>,
     last: Option<TickOutcome>,
 }
 
@@ -383,6 +384,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             resend_us,
             commands,
             sent: BTreeMap::new(),
+            unsent: Vec::new(),
             last: None,
         });
         Ok(())
@@ -518,14 +520,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return;
         };
         let commands = std::mem::take(&mut deploy.commands);
+        if deploy.gate.halt().is_some() && commands.contains(&Command::Resume) {
+            for id in &deploy.unsent {
+                deploy.gate.unsent(*id, now_us);
+            }
+        }
         let outcome = deploy.gate.tick(&observation, commands);
+        let restarts = (outcome.admitted.iter()).filter(|action| target(action).is_none());
+        deploy.unsent.extend(restarts.map(|action| action.id));
         let deliverable =
             |action: &Action| deploy.gate.deliverable(action.id, &observation).is_ok();
+        let earlier = |action: &&Action| !outcome.admitted.contains(action);
+        let withheld = (deploy.gate.unreleased())
+            .filter(earlier)
+            .filter(|action| !deploy.sent.contains_key(&action.id.bytes()))
+            .filter(|action| deploy.resend(action, view, now_us))
+            .find_map(|action| deploy.gate.deliverable(action.id, &observation).err());
         let waiting: Vec<Action> = (deploy.gate.unreleased())
-            .filter(|action| !outcome.admitted.contains(action))
+            .filter(earlier)
             .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))
             .copied()
             .collect();
+        let mut outcome = outcome;
+        if outcome.state == State::Verifying && outcome.reason.is_none() {
+            outcome.reason = withheld.filter(|reason| *reason != Reason::Inventory);
+        }
         for action in &waiting {
             let Ok(ahead_us) = budget.in_tick() else {
                 break;
@@ -533,12 +552,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if deploy.send(action, view, sink).is_some() {
                 let sent_us = budget.behind(ahead_us);
                 deploy.sent.insert(action.id.bytes(), sent_us);
+                deploy.unsent.retain(|id| *id != action.id);
             }
         }
         let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
             .map(|action| action.id.bytes())
             .collect();
         deploy.sent.retain(|id, _| kept.contains(id));
+        deploy.unsent.retain(|id| kept.contains(&id.bytes()));
         deploy.last = Some(outcome);
     }
 
