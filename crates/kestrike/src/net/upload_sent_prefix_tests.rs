@@ -129,7 +129,7 @@ fn a_first_send_left_unsent_takes_its_count_back_and_a_resend_left_unsent_keeps_
             "the only send was left unsent"
         );
         assert_eq!(run.send(), [(0, slot)], "the unsent fragment goes again");
-        run.core.tick(run.requests, RETRY_AT_US);
+        run.core.tick(run.requests, RETRY_AT_US, &0);
         assert_eq!(run.send(), [(0, slot)], "the retry resends the fragment");
         run.core.unsent(run.requests, slot);
         assert!(run.takes_receipt(1, RETRY_AT_US), "the earlier send stood");
@@ -171,7 +171,7 @@ fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
         let outcomes: Vec<_> = (0..=ATTEMPTS + 1)
             .map(|retry| {
                 let now = RETRY_AT_US + retry * RETRY_US;
-                run.core.tick(run.requests, now);
+                run.core.tick(run.requests, now, &0);
                 run.core.poll(run.requests, now, 8, |_, _| true);
                 run.core.outcome(run.requests, run.id)
             })
@@ -182,7 +182,50 @@ fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
             [None, None, None, None, unknown],
             "undecided through its resends, then `Unknown`"
         );
-        run.core.tick(run.requests, DEADLINE_US);
+        run.core.tick(run.requests, DEADLINE_US, &0);
         assert_eq!(run.core.outcome(run.requests, run.id), unknown);
+    });
+}
+
+#[test]
+fn a_receipt_of_an_upload_its_resends_ended_draws_its_put_cancel_at_and_above_the_sent_count() {
+    run(8, 2, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "fragment 0 is sent");
+        let mut now = RETRY_AT_US;
+        while run.core.outcome(run.requests, run.id).is_none() {
+            assert!(now < DEADLINE_US, "the resends end the upload");
+            run.core.tick(run.requests, now, &0);
+            run.core.poll(run.requests, now, 8, |_, _| true);
+            now += RETRY_US;
+        }
+        assert_eq!(
+            run.core.outcome(run.requests, run.id),
+            Some(UploadOutcome::Unknown)
+        );
+        let wire = run.requests.upload(run.id).unwrap().wire();
+        let before = run.core.snapshot(run.requests, run.id);
+        assert_eq!(run.requests.take_left(), None, "no PUT CANCEL is due yet");
+        for index in [1, 2] {
+            assert!(
+                !run.takes_receipt(index, now),
+                "the ended upload takes no receipt, index {index}"
+            );
+            assert_eq!(
+                run.requests.take_left().map(|left| left.wire),
+                Some(wire),
+                "a receipt of index {index} draws the ended upload's PUT CANCEL"
+            );
+            assert_eq!(
+                run.requests.take_left(),
+                None,
+                "one receipt, one PUT CANCEL"
+            );
+        }
+        assert_eq!(
+            run.core.snapshot(run.requests, run.id),
+            before,
+            "the receipts changed nothing of the ended upload"
+        );
     });
 }

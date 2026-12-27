@@ -23,6 +23,10 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
 //!   the policy's ceiling ([`CapturePolicy::unchanged`]) and leaves the pass idle.
+//! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
+//!   changed membership waits until a record view submitted after the start's first read of the log completes. A
+//!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
+//!   due, and a start that a roll requests, proceed on the views completed so far.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
 //!   writes its units into them before it allocates; that encode writes every byte of each unit it stages
 //!   ([`StagedCheckpoint::encode`]). Each walk turn and each encode checks the kept buffers with the cut's copy and
@@ -111,11 +115,13 @@ pub(super) struct Capture {
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
-    /// `CeilingNeedsChange` sets `idled` when it defers a start; a Publish acknowledgment clears `idled`.
-    idled: bool,
-    /// When present, `looked` counts the views already submitted at the first call of `viewed_behind_look` that
-    /// found `idled` set since `looked` was last empty.
+    /// `looked` records how many views had been submitted when a start held by `StartBehindView` first read the
+    /// log. `viewed_behind_look` clears `looked` when it observes that a view submitted after that read has
+    /// completed. Each pass start also clears `looked`.
     looked: Option<u64>,
+    /// `looks` counts time-ceiling starts that read the slot list and the log.
+    #[cfg(test)]
+    pub(super) looks: u64,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
     /// The unit buffers of the last stage and the kept buffers it did not take, which the next encode writes before
@@ -355,8 +361,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             ceiling_ends_hold: false,
             waits_ceiling: false,
             spent: false,
-            idled: false,
             looked: None,
+            #[cfg(test)]
+            looks: 0,
             spare: Cut::new(),
             kept: Vec::new(),
             yielding: false,
@@ -411,9 +418,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if matches!(capture.pass, Pass::Idle) {
             // The idle pass stays in place: a turn with no start due moves no pass state.
-            let started = self.start(owner, now);
-            if !matches!(started, Pass::Idle) {
-                self.counts().pass = started;
+            match self.start(owner, now) {
+                Ok(Pass::Idle) => {}
+                Ok(started) => self.counts().pass = started,
+                Err(exit) => {
+                    self.open = Open::Stopped;
+                    return Some(exit);
+                }
             }
             return None;
         }
@@ -460,7 +471,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
     /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
     /// policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log keeps the start owed.
-    /// A refused start waits one view period. A halted tenure
+    /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
+    /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
+    /// after the start's first read of the log completes. Each turn between that read and the completion returns
+    /// before the slot list and the capture mutex. A halted tenure
     /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an
     /// open that settled with the log closed, takes the capture mutex before the start and shares its outcomes: a
     /// busy mutex keeps the start owed, and a poisoned mutex or a closed storage refuses every later start.
@@ -468,8 +482,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-    ) -> Pass {
+    ) -> Result<Pass, Exit> {
         let planned = self.roll_asks_start();
+        if owner.replacing() {
+            self.counts().publish_due = true;
+        }
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
         if !planned {
             let capture = self.counts();
@@ -477,7 +494,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let held = now < capture.start_at && !(capture.ceiling_ends_hold && policy_due);
             let owed = capture.publish_due && !capture.waits_ceiling;
             if held || !(owed || policy_due) {
-                return Pass::Idle;
+                return Ok(Pass::Idle);
             }
         }
         if self.halted(owner) {
@@ -486,11 +503,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if self.counts().start_at == u64::MAX {
             self.planned_pass(None, Published::Refused);
-            return Pass::Idle;
+            let exiting = self.roll_active() || self.restart_accepted();
+            return self.unreplaced(owner, planned || exiting);
         }
         // A planned exit under way and an accepted restart each hold the elective starts.
         if (self.roll_active() || self.restart_accepted()) && !planned {
-            return Pass::Idle;
+            return Ok(Pass::Idle);
         }
         let (planned_restart, fill_stopped) = (planned, planned);
         let ready = self.open == Open::Opened
@@ -512,25 +530,30 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let due = now >= capture.start_at || unheld;
         let due = due && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
         if ready && due && !planned && !serving_due {
+            if self.awaits_view() {
+                return Ok(Pass::Idle);
+            }
+            #[cfg(test)]
+            {
+                self.counts().looks += 1;
+            }
             let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
                 Ok(true) => {
-                    let capture = self.counts();
-                    capture.policy.unchanged(nanos(now));
-                    capture.idled = true;
-                    return Pass::Idle;
+                    self.counts().policy.unchanged(nanos(now));
+                    return Ok(Pass::Idle);
                 }
-                Err(CaptureError::Unavailable) => return Pass::Idle,
-                Ok(false) if free && !self.viewed_behind_look() => return Pass::Idle,
+                Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
+                Ok(false) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
                 // The start path handles `Poisoned` and `Closed`.
                 Ok(false) | Err(_) => {}
             }
         }
         let Set::Here(possible) = &self.possible else {
-            return Pass::Idle;
+            return Ok(Pass::Idle);
         };
         if !ready || !due {
-            return Pass::Idle;
+            return Ok(Pass::Idle);
         }
         let free = possible.free_slot().is_some();
         let view_us = self.periods.view_us;
@@ -559,21 +582,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.serving_due = serving_due;
                 (capture.ceiling_ends_hold, capture.waits_ceiling) = (false, false);
                 capture.start_at = 0;
+                capture.looked = None;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
-                Pass::Walking {
+                Ok(Pass::Walking {
                     counter: started.counter,
                     cut,
-                }
+                })
             }
-            Ok(None) | Err(CaptureError::Unavailable) => Pass::Idle,
+            Ok(None) | Err(CaptureError::Unavailable) => Ok(Pass::Idle),
             // A poisoned capture mutex, a closed storage and a drained one, at the placement or at the start, refuse
             // every later start.
             Err(CaptureError::Poisoned | CaptureError::Closed | CaptureError::Drained) => {
                 capture.start_at = u64::MAX;
                 self.release(owner);
                 self.planned_pass(None, Published::Refused);
-                Pass::Idle
+                self.unreplaced(owner, planned)
             }
             Err(refusal) => {
                 capture.refused += 1;
@@ -581,8 +605,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.ceiling_ends_hold = false;
                 let slot = refusal == CaptureError::NoFreeCheckpointSlot;
                 self.bound_refused(None, slot);
-                Pass::Idle
+                match slot {
+                    true => self.unreplaced(owner, planned),
+                    false => Ok(Pass::Idle),
+                }
             }
+        }
+    }
+
+    fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        planned: bool,
+    ) -> Result<Pass, Exit> {
+        match owner.replacing() && !planned && !closed_to_writes(owner) {
+            true => Err(Exit::Rerun(Rerun::Withdrawn)),
+            false => Ok(Pass::Idle),
         }
     }
 
@@ -611,15 +649,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// `viewed_behind_look` returns `true` when `idled` is clear. With `idled` set, it stores the count of
-    /// submitted views in an empty `looked`, returns `true` once a view submitted after that count has completed,
-    /// and clears `looked` before returning `true` (`IdleStartBehindView`).
+    /// `StartBehindView` keeps the start idle until a view submitted after the first log read completes.
+    fn awaits_view(&self) -> bool {
+        let completed = self.views - u64::from(self.viewing.is_some());
+        (self.capture.as_ref())
+            .and_then(|capture| capture.looked)
+            .is_some_and(|looked| completed <= looked)
+    }
+
+    /// `viewed_behind_look` stores the count of submitted views in an empty `looked`, returns `true` once a view
+    /// submitted after that count has completed, and clears `looked` before returning `true` (`StartBehindView`).
     fn viewed_behind_look(&mut self) -> bool {
         let (submitted, outstanding) = (self.views, u64::from(self.viewing.is_some()));
         let capture = self.counts();
-        if !capture.idled {
-            return true;
-        }
         let behind = submitted - outstanding > *capture.looked.get_or_insert(submitted);
         if behind {
             capture.looked = None;
@@ -995,9 +1037,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let open_again = std::mem::take(&mut self.open_again);
         match published {
             Ok(read) => {
-                let capture = self.counts();
-                (capture.idled, capture.looked) = (false, None);
                 self.publication_settled();
+                self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
                 self.wrote = vec![submitted];
