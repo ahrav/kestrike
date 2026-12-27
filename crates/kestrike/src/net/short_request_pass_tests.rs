@@ -639,6 +639,24 @@ fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragmen
     );
 }
 
+/// Once the receipt covers both fragments, the two-fragment read sends COMPLETE while the longer read waits for enough bucket credit to send fragment 14.
+#[test]
+fn a_longer_reads_complete_goes_ahead_of_a_round_the_shaper_holds() {
+    let mut core = shaped();
+    let two = reading(&mut core, (1, 1), (8_192 + 100, 2));
+    let mut both = start_and_fragment(1).to_vec();
+    both.push((1, Kind::Data, 1));
+    assert_eq!(sent(&mut core, AT), both);
+    let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
+    let mut first = vec![(0, Kind::Start, 0)];
+    first.extend(data(0, 0..14));
+    assert_eq!(sent(&mut core, AT), first);
+    receipt(&mut core, &two, (2, 2));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 2)]);
+    assert!(core.is_ended(two.id) && !core.is_ended(long.id));
+    assert_eq!(sent(&mut core, AT + 16), [(0, Kind::Data, 14)]);
+}
+
 #[test]
 fn a_miss_and_an_empty_object_go_ahead_of_a_longer_read() {
     let mut core = shaped();
