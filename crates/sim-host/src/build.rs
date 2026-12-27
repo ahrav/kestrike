@@ -651,7 +651,9 @@ fn survey(tarball: &Path) -> Result<(u64, u64), String> {
 /// `sim capabilities` must accept the archive. The tree is then synced and
 /// renamed into place, replacing a directory that failed its check. A
 /// directory whose archive build record and binary still match the commit
-/// record gets only its `record.json` rewritten, with no download.
+/// record, with its archive directory at mode 0700 and its binary
+/// executable by its owner, gets only its `record.json` rewritten, with no
+/// download unless that write fails.
 ///
 /// # Errors
 ///

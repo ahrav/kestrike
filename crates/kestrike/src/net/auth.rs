@@ -1474,7 +1474,7 @@ mod wide {
 
     const LANES: usize = 16;
 
-    /// A pass costs about as much as fifteen 8 KiB PUT DATA tags hashed two chains at a time through the SHA extensions, regardless of lane count. The threshold serves full-fragment PUT DATA batches.
+    /// A pass over inputs with an 8 KiB covered body costs about as much as fifteen of their tags hashed two chains at a time through the SHA extensions, regardless of lane count. A DATA or PUT DATA input is 180 bytes, a length that figure does not cover.
     const LANES_MIN: usize = 15;
 
     /// Writes the tags of the leading inputs, in passes of up to [`LANES`] while at least [`LANES_MIN`] remain, and returns how many it wrote; none on a CPU without `avx512f`, `avx512bw` and `vpclmulqdq`.
