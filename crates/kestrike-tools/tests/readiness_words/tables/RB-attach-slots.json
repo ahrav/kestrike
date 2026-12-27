@@ -684,7 +684,7 @@
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"row": "Revision"}],
-   "equals": "51"},
+   "equals": "52"},
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "2", "field": "Action"}],
@@ -705,5 +705,17 @@
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "crates/kestrike/src/failover/poll.rs",
    "region": [],
-   "count": {"} else if volume.modification.is_some() {": 1}}
+   "count": {"} else if volume.modification.is_some() {": 1}},
+  {"case": "a_committed_attach_slot_runbook_reads_the_zone_s_reports_for_a_contradicted_row_and_moves_a_refused_slot",
+   "document": "docs/runbooks/failover/RB-attach-slots.md",
+   "region": [{"step": "2", "field": "Action"}],
+   "in": ["Read the `instance` of the host's report and of each other reporting host of the zone under `{report_viewer}`, beside `{directory_file}`",
+          "A slot whose host's report contradicts its row keeps that host until the slot's clock passes `attach_stuck_us`, when the slot moves to another host (`ZoneLoop::slots`).",
+          "Until then the shard gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the alarm"],
+   "out": ["other reporting host of the record",
+           "keeps that host while the alarm stands"]},
+  {"case": "a_committed_attach_slot_runbook_reads_the_zone_s_reports_for_a_contradicted_row_and_moves_a_refused_slot",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"flat": true}],
+   "in": ["The slot keeps that host until its clock passes `attach_stuck_us`, when the slot moves to another host (`ZoneLoop::slots`), which the shard then names its standby."]}
 ]}
