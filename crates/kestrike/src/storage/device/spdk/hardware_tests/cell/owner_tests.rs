@@ -332,11 +332,10 @@ pub(crate) struct Tight<'a, const POLLS: usize> {
     pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, each poll with `accepted == first + 1` runs `clear` extra simulation steps, one per buffer-sized chunk of the delta region.
-    clear: usize,
+    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
+    survey: usize,
     warmed: bool,
     fallback: bool,
-    writes: Option<usize>,
 }
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
@@ -355,10 +354,9 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            clear: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
-            writes: None,
         }
     }
 
@@ -366,7 +364,6 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
         let warm = super::binding::warm_sourced(authority);
         self.fallback = self.warmed && !warm;
         self.warmed |= warm;
-        self.writes = None;
     }
 }
 
@@ -392,10 +389,8 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         if let (Some(ahead), Some(control)) = (&mut self.ahead, self.sim.control()) {
             ahead(control);
         }
-        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
-        let first = *self.writes.get_or_insert(accepted);
-        if self.fallback && accepted == first + 1 {
-            for _ in 0..self.clear {
+        if std::mem::take(&mut self.fallback) {
+            for _ in 0..self.survey {
                 self.sim.step(volume, out);
             }
         }

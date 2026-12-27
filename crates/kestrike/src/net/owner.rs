@@ -5338,6 +5338,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.first_format_check()
     }
 
+    pub(crate) fn volume_zeroed(&self) -> bool {
+        self.volume.zeroed()
+    }
+
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.
     ///
     /// # Errors

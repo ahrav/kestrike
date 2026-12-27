@@ -33,7 +33,7 @@ use super::clock::Clock;
 use super::composed::{Composed, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
-use super::metadata::{Metadata, Reading, cells, readings_len, root_area_len};
+use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
     KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
@@ -923,6 +923,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, lent.label),
             readings_len(&area).saturating_mul(size_of::<Reading>()),
+            mark_words(&area).saturating_mul(size_of::<u64>()),
             composed
                 .recovery
                 .input_bytes
