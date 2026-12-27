@@ -90,7 +90,11 @@
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
 //! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
-//! tenure publishes four at the most. The capture policy has a 60-second ceiling. A pass is also due when the
+//! tenure publishes four at the most. The capture policy has a 60-second ceiling, and the ceiling's passes leave
+//! the slot above the format's least free once the tenure has named a checkpoint of its own (`CeilingLeavesSpare`
+//! of the duties' capture): under changes that arrive slower than the journal fills, a tenure names three
+//! checkpoints from its open and its ceilings, and its fourth slot stays for a due publication and for the pass
+//! a planned exit asks, the roll at its journal's bound among them. A pass is also due when the
 //! suffix requests publication, when a cold open owes one, or a roll requests a pass; the policy
 //! holds a pass to the storage's slot count and its side list to the entries the index admits. A pass that writes
 //! a unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
@@ -292,7 +296,8 @@ const SHARDS: usize = 1;
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
-/// not named before, so the count bounds a tenure's publications.
+/// not named before, so the count bounds a tenure's publications. The capture policy's time ceiling leaves the
+/// slot above the least to a due publication and to the pass a planned exit asks.
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;

@@ -55,7 +55,7 @@
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
 //! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. While a suffix reread waits for a free window, the reader keeps it queued and issues the slot rereads queued behind it. The reader issues a single-unit read of a split window ahead of every queued reread, reusing the window of its slot read.
 
-use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
+use crate::failover::records::{Ancestry, Layout, MIN_SLOTS, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
@@ -222,6 +222,18 @@ impl PossiblyNamed {
             .is_none()
             .then(|| place(&self.layout, &self.unavailable(), 0).ok())
             .flatten()
+    }
+
+    /// Whether a reservation that neither a due publication nor a planned exit asks finds a slot to take: the set
+    /// holds more free slots than its layout holds above [`MIN_SLOTS`]. A layout of `MIN_SLOTS` slots gives such
+    /// a reservation every free slot, and each slot a layout holds above that least stays free for the other two.
+    /// `false` where [`free_slot`](Self::free_slot) reads none.
+    pub fn elective_slot(&self) -> bool {
+        let unavailable = self.unavailable();
+        let outside = |slot: &u32| !unavailable.contains(slot);
+        let free = (0..self.layout.slots).filter(outside).count() as u64;
+        let spare = u64::from(self.layout.slots).saturating_sub(MIN_SLOTS);
+        self.free_slot().is_some() && free > spare
     }
 
     /// The slot a reservation of checkpoint `ck` for a cut of `rows` extent rows would take.

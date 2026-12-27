@@ -6612,6 +6612,51 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
     assert_eq!((full.slots(), full.free_slot()), before);
 }
 
+/// An elective reservation finds a slot while the set holds more free slots than its layout holds above
+/// `MIN_SLOTS`. Over the three slots of the least layout it finds one wherever `free_slot` reads one, down to the
+/// last. Over four slots it finds none at the last free slot, which `free_slot` still reads, and over five none at
+/// the last two. A quarantined slot and a slot an unsettled write names count as taken, and a set whose
+/// reservation a stage holds finds none, as `free_slot` reads none.
+///
+/// The rows are worked by hand from the slot counts: a set that starts with slot 0 named holds `K - 1` free slots,
+/// each row takes one more, and the spare is `K - 3`. A set that keeps no spare reads `true` in every row with a
+/// free slot, and one that keeps a slot of the least layout reads `false` in that layout's row of one free slot.
+#[test]
+fn an_elective_reservation_leaves_the_slots_a_layout_holds_above_the_least() {
+    assert_eq!(crate::failover::records::MIN_SLOTS, 3);
+    let slots = |slots: u32| Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + u64::from(slots) * 4,
+        slots,
+        ..layout(4)
+    };
+    // For each layout, whether an elective reservation finds a slot with slot 0 named and 0, 1, 2, ... further
+    // slots taken, until no slot stands free.
+    let rows: [(u32, &[bool]); 3] = [
+        (3, &[true, true, false]),
+        (4, &[true, true, false, false]),
+        (5, &[true, true, false, false, false]),
+    ];
+    for (count, elective) in rows {
+        let mut possible = PossiblyNamed::new((shard(), SESSION), slots(count), Some(named(0, 1)));
+        for (taken, &expected) in elective.iter().enumerate() {
+            let free = count - 1 - taken as u32;
+            let read = (possible.elective_slot(), possible.free_slot().is_some());
+            assert_eq!(read, (expected, free > 0), "{count} slots, {taken} taken");
+            // The odd slots leave through the quarantine and the even ones through an unsettled write.
+            let slot = taken as u32 + 1;
+            if slot % 2 == 1 {
+                possible.quarantine(slot);
+            } else {
+                possible.submit(Some(slot));
+            }
+        }
+    }
+    let mut held = set(Some(named(0, 1)));
+    assert!(held.elective_slot());
+    let _stage = staged(&mut held, named(1, 2));
+    assert_eq!((held.free_slot(), held.elective_slot()), (None, false));
+}
+
 /// A reserved stage over `cut` in a fresh set, encoded into `kept` under `budget`.
 fn staged_into(
     cut: &Cut,

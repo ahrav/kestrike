@@ -23,6 +23,12 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
 //!   the policy's ceiling ([`CapturePolicy::unchanged`]) and leaves the pass idle.
+//! - `CeilingLeavesSpare`: once the duties' read names a checkpoint of this tenure, a start that the policy's
+//!   triggers alone make due over a changed membership takes a slot only while the set holds more free slots than
+//!   its layout holds above the format's least ([`PossiblyNamed::elective_slot`]). A start this defers restarts the
+//!   policy's ceiling and leaves the pass idle, so the ceiling spends a tenure's slots down to that spare and no
+//!   further, and a layout of the format's least slots gives the ceiling each of them. A start with a publication
+//!   due and a start that a planned exit asks take a slot wherever one stands free.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
@@ -283,7 +289,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// pass of a tenure reserves them.
     ///
     /// Under such a policy a pass becomes due on the time ceiling or on a due publication, and `CeilingNeedsChange`
-    /// can still defer the start that the ceiling alone brings. The duties feed the byte
+    /// and `CeilingLeavesSpare` can still defer the start that the ceiling alone brings. The duties feed the byte
     /// trigger no bytes a FILL changed; a start that serves a due publication feeds it the most a count holds, so
     /// that start is due whatever the ceiling. A pass that served a due publication and ended with it still due
     /// holds the next start one view period (`Duties::finish`). Behind a pass that served the publication a cold
@@ -469,8 +475,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
-    /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
-    /// policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log keeps the start owed.
+    /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` or `CeilingLeavesSpare`
+    /// defers restarts the policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log
+    /// keeps the start owed.
     /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
     /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
     /// after the start's first read of the log completes. Each turn between that read and the completion returns
@@ -537,13 +544,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             {
                 self.counts().looks += 1;
             }
-            let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
+            let (free, elective) = match &self.possible {
+                Set::Here(set) => (set.free_slot().is_some(), set.elective_slot()),
+                _ => (false, false),
+            };
+            let own = self.own_cut(owner).is_some();
             match self.checkpoint_current(owner) {
                 Ok(true) => {
                     self.counts().policy.unchanged(nanos(now));
                     return Ok(Pass::Idle);
                 }
                 Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
+                // `CeilingLeavesSpare`: the ceiling counts again and the slot stays free.
+                Ok(false) if own && free && !elective => {
+                    self.counts().policy.unchanged(nanos(now));
+                    return Ok(Pass::Idle);
+                }
                 Ok(false) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
                 // The start path handles `Poisoned` and `Closed`.
                 Ok(false) | Err(_) => {}
@@ -637,16 +653,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
     ) -> Result<bool, CaptureError> {
-        let session = owner.tenure().get();
-        let own = (self.read.as_ref().map(Read::value))
-            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session));
-        match own {
-            Some(record) => {
-                let cut = record.cut;
-                (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))
-            }
+        match self.own_cut(owner) {
+            Some(cut) => (owner.storage()).with_suffix_counted(|log| log.empty_from(cut)),
             None => Ok(false),
         }
+    }
+
+    /// The cut of the checkpoint the duties' read names, where that checkpoint is one of the owner's tenure.
+    fn own_cut<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<u64> {
+        let session = owner.tenure().get();
+        (self.read.as_ref().map(Read::value))
+            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
+            .map(|record| record.cut)
     }
 
     /// `StartBehindView` keeps the start idle until a view submitted after the first log read completes.

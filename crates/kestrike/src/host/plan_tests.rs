@@ -23,8 +23,8 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, Record,
-    ShardRecord, Suffix, VolumeRecord, delta_blocks,
+    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, MIN_SLOTS, NamedCheckpoint,
+    Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
@@ -1175,9 +1175,9 @@ struct Round<'r, 'm> {
     write_room: usize,
 }
 
-/// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
+/// The rounds a tenure of the cases may run: four time ceilings of the plan's capture policy and the rounds of
 /// a case's own work.
-const ROUNDS: u64 = 1_400_000;
+const ROUNDS: u64 = 2_600_000;
 
 /// The key pairs of the index's hasher in a tenure of the cases: the first for a fresh tenure, the second for
 /// every other role, so a restart routes the keys it finds on the volume anew, as a start that draws its pair
@@ -1982,6 +1982,78 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
     assert_eq!(roll, Some((10_000_000, 50_000_000)));
     assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
     assert!(serving.requests.is_none() && serving.status_us.is_none());
+}
+
+/// An owner started from the plan keeps the checkpoint slot its layout holds above the format's least from the
+/// capture policy's time ceiling (`CeilingLeavesSpare`). One client PUTs an object each ten seconds from the
+/// suffix's opening on, so each ceiling finds a change above the cut of the checkpoint the record names. A fresh
+/// tenure names a checkpoint at its open and one at each of its next two ceilings, which leaves one of the
+/// layout's four slots free, and at the two ceilings behind those it names none: the record still names the
+/// third checkpoint a thousand rounds behind the fourth ceiling, and the tenure serves until the case stops it.
+///
+/// The shard record names a standby, so a tenure whose ceiling took the fourth slot would find none free one
+/// ceiling later, set its roll due there and end in the roll's planned restart inside the case's rounds. The case
+/// rejects that tenure by the four checkpoints it names and by its exit.
+#[test]
+fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_from_the_time_ceiling() {
+    use crate::failover::takeover::tests::designate;
+
+    const EVERY: u64 = 100_000;
+    let (config, plan) = lab();
+    assert_eq!(u64::from(plan.layout().slots), MIN_SLOTS + 1);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    designate(&volume.store, Host::new(9));
+    let object = vec![0x5A_u8; 1024];
+    let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), None);
+    let (mut upload, mut next, mut outcomes) = (None, 0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if rounds % 100 == 0 {
+            let record = volume.shard();
+            if record.checkpoint != last {
+                named.push(rounds);
+                last = record.checkpoint;
+            }
+        }
+        if rounds == 4 * CEILING_ROUNDS + 2_000 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let open = round.storage.with_suffix(|log| log.is_open());
+        if !matches!(open, Ok(true)) || (upload.is_none() && rounds < next) {
+            return;
+        }
+        let key = (object_key(1), outcomes.len() as u64);
+        let client = &mut round.clients[0];
+        if let Some(outcome) = put(client, &mut upload, key, &object, round.now).0 {
+            outcomes.push(outcome);
+            next = rounds + EVERY;
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, warm) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(
+        (exit, warm),
+        (Exit::Stopped, false),
+        "the checkpoints: {named:?}"
+    );
+    let [first, second, third] = named[..] else {
+        panic!("the tenure names three checkpoints in four ceilings: {named:?}");
+    };
+    assert!(first <= 1_000, "the checkpoint from the open: {named:?}");
+    for (at, ceilings) in [(second, 1), (third, 2)] {
+        let from = ceilings * CEILING_ROUNDS;
+        assert!(
+            (from..from + 2_000).contains(&at),
+            "a checkpoint at each of the next two ceilings: {named:?}"
+        );
+    }
+    // A PUT each ten seconds over 240 seconds, the first behind the open: a change ahead of each ceiling.
+    assert!(outcomes.len() >= 24, "{} PUTs ended", outcomes.len());
+    assert!(
+        (outcomes.iter()).all(|outcome| *outcome == UploadOutcome::Published),
+        "{outcomes:?}"
+    );
 }
 
 /// A power cut behind an acknowledged PUT on a fresh volume restarts warm on that object. A fresh tenure's
