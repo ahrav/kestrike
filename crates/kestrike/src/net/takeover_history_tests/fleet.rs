@@ -1923,7 +1923,12 @@ pub(crate) struct Evidence {
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<Activation>,
-    pub(crate) looks: Vec<(crate::net::ownership::Shard, Tenure, u64)>,
+    pub(crate) looks: Vec<(
+        crate::net::ownership::Shard,
+        Tenure,
+        crate::failover::records::VolumeId,
+        u64,
+    )>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -2988,7 +2993,7 @@ struct Cell {
     recoveries: Vec<Recovered>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
-    looks: Vec<(Tenure, u64)>,
+    looks: Vec<(Tenure, crate::failover::records::VolumeId, u64)>,
     /// Each tenure that attached, a load that did not open included.
     charges: Vec<Charge>,
     blockers: Vec<String>,
@@ -3567,7 +3572,7 @@ impl Cell {
         let stored = store.current(&Key::Volume(active));
         let version = stored.map_or(0, |item| item.version.get());
         drop(store);
-        self.looks.push((tenure, version));
+        self.looks.push((tenure, active, version));
     }
 
     /// The shard's current record, read with no store request.
@@ -6705,7 +6710,8 @@ impl<'c> Fleet<'c> {
         let looks: Vec<_> = (self.cells.iter())
             .flat_map(|cell| {
                 let shard = cell.placement.shard;
-                (cell.looks.iter()).map(move |&(tenure, version)| (shard, tenure, version))
+                let looks = cell.looks.iter();
+                looks.map(move |&(tenure, volume, version)| (shard, tenure, volume, version))
             })
             .collect();
         let activations: Vec<_> = (self.activations.iter())
