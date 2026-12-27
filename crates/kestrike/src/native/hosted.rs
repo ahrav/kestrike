@@ -94,8 +94,8 @@
 //!   record reads a release that ran to its end behind a start that met
 //!   its own rule with the host's count as its third. `check` tries the
 //!   lock once and answers at once, so its `check:running` names any
-//!   holder: a start that has not exited, another `check` that runs at
-//!   that moment, or, where the state directory is the one `kestrike-bind`
+//!   holder: a start that has not exited, a concurrent `check`, another
+//!   program that locks the directory, or, for a state directory `kestrike-bind`
 //!   wrote, that tool's bind or release. A monitor runs one `check` at a time for one state
 //!   directory. `check` renders its line under the lock and gives the
 //!   lock back ahead of the line's write, so a monitor that takes none of
@@ -2835,8 +2835,9 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// reason code of a step that could not: `check:state` for a directory it
 /// could not admit or lock, and `check:running` where another holder has
 /// the lock. A start holds the lock until its process exits; another
-/// `check`, or a `kestrike-bind` bind or release of a state directory that
-/// `kestrike-bind` wrote, can hold it as well.
+/// `check`, a `kestrike-bind` bind or release of a state directory that
+/// `kestrike-bind` wrote, or another program that locks the directory can
+/// hold it as well.
 ///
 /// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
 pub(crate) fn check(
@@ -2960,7 +2961,7 @@ pub(crate) fn checked(
                 .and_then(|held| OwnerLock::acquire_held(&held, state));
             let lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
-                    "another holder has the lock: a start that names this directory has not exited, another check runs, or, where kestrike-bind wrote this directory, its bind or its release runs"
+                    "another holder has the lock, and this step cannot tell which: it can be a start that names this directory and has not exited, another check, a kestrike-bind bind or release where kestrike-bind wrote this directory, or another program that locks it"
                         .to_owned(),
                     "check:running",
                 ),

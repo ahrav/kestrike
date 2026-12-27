@@ -311,8 +311,9 @@
 //! other step. `reason_code` names the first that fails:
 //! `check:state` (the state directory is refused), `check:running`
 //! (another holder has the state directory's lock: a running start that
-//! names the directory, another `check`, or a `kestrike-bind` bind or
-//! release of a state directory that `kestrike-bind` wrote), `check:count` (the
+//! names the directory, another `check`, a `kestrike-bind` bind or
+//! release of a state directory that `kestrike-bind` wrote, or another
+//! program that locks the directory), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release

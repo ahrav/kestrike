@@ -890,7 +890,7 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         let _running = kestrike::bind::OwnerLock::acquire(&dir).unwrap();
         let (line, said) = check_of(&dir);
         assert_eq!(line, result(false, "\"check:running\""));
-        let holder = "kestrike-client: check:running: --state: another holder has the lock: a start that names this directory has not exited, another check runs, or, where kestrike-bind wrote this directory, its bind or its release runs; no record was read\n";
+        let holder = "kestrike-client: check:running: --state: another holder has the lock, and this step cannot tell which: it can be a start that names this directory and has not exited, another check, a kestrike-bind bind or release where kestrike-bind wrote this directory, or another program that locks it; no record was read\n";
         assert_eq!(said, holder);
     });
     let came_up = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
