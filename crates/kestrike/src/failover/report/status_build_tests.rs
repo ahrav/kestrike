@@ -3126,7 +3126,7 @@ fn several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_
 fn the_part_counts_each_row_that_holds_moved_once() {
     let moved = |count| Some(crate::failover::zone_loop::status::Moved { count, last_us: 7 });
     let held = ShardStatus {
-        moved: moved(3),
+        moved: moved(2),
         ..row(1, ShardState::NoCandidate, Some(0))
     };
     let expired = ShardStatus {

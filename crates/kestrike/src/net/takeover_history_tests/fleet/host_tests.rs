@@ -3700,16 +3700,9 @@ fn a_queued_rerun_s_child_is_ended_for_a_wait_ahead_of_its_turn_and_at_a_turn_wi
 }
 
 /// The agent ends the turn of a run's held final status on that status, and its next report seals the held
-/// load. On the host-loss layout with no fault scripted, s4's boot tenure on H2 drops as a crash of its
-/// process drops it, so the status the fleet built for it the turn before is the run's last publication of
-/// the fleet's, and the run's held final status stands in the volume's cell, as the settlement of a bring-up
-/// that ended short of `Live` leaves it. The next turn of H2's agent receives the `Withdrawn` status the
-/// fleet makes for the publication that stopped and, behind it, the held final status. The agent latches the
-/// held load at the end of that turn, and with no later status of the volume the reports H2 seals from then
-/// on carry the held load as the shard's entry. With the `Withdrawn` status behind the held one the agent
-/// clears the latch inside the turn, and no report carries that entry.
+/// load.
 #[test]
-fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_of_its_turn() {
+fn the_agent_seals_the_held_load_of_a_final_status_as_the_one_status_of_its_turn() {
     use super::alarms::Source;
     use crate::failover::report::{Phase, Reader, ReportKey};
     let config = Config::host_loss(1);
@@ -3762,10 +3755,9 @@ fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_o
         .filter(|(_, status)| status.run() == run)
         .map(|(turn, status)| (*turn, status.phase))
         .collect();
-    let [(stopped_at, Phase::Withdrawn), (held_at, Phase::Held)] = received[..] else {
-        panic!("the Withdrawn status and the held final status behind it, once each: {received:?}");
+    let [(_, Phase::Held)] = received[..] else {
+        panic!("the held final status, once: {received:?}");
     };
-    assert_eq!(stopped_at, held_at, "one turn holds both");
     // The production reader reads every sealed report in order; the entries are those H2 sealed for the shard
     // behind the held turn.
     let mut reader = Reader::default();
@@ -15226,6 +15218,51 @@ fn each_kind_of_hold_publishes_the_status_the_product_builds_for_it_and_none_whe
             .collect();
         let expected: Vec<_> = built.into_iter().collect();
         assert_eq!(published, expected, "{name}");
+    }
+}
+#[test]
+fn a_hold_s_final_status_reaches_its_host_s_agent_once_and_no_withdrawn_status_follows_it() {
+    use super::volumes::Held;
+    use crate::failover::report::Phase;
+    use crate::failover::restart::{Check, Failed};
+    use crate::failover::retire::Target;
+    use crate::storage::store::StoreError;
+    const S3: usize = 3;
+    let config = Config::host_loss(1);
+    let checks = [
+        (
+            "a bump whose reply is unknown",
+            Check::Bump(StoreError::Unknown),
+        ),
+        ("the first Report", Check::FirstReport(Failed(None))),
+    ];
+    for (name, check) in checks {
+        let (mut fleet, _) = hosted(&config);
+        let h3 = (fleet.member_of(Host::new(H3).unwrap())).expect("H3's member");
+        let volume = fleet.cells[S3].placement.volume;
+        let target = Target::of(&fleet.record_now(S3));
+        let held = Held {
+            target: Some(target),
+            ..Held::of_restart(Some(restart_refusal(&fleet, S3, check)))
+        };
+        for (hold, turns) in [(10, 11..16), (16, 17..22)] {
+            fleet.round = hold;
+            fleet.held(S3, h3, held);
+            let mut phases = Vec::new();
+            for round in turns {
+                fleet.round = round;
+                let now = fleet.detector_now();
+                let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+                let taken = fleet.statuses(&live, h3, now);
+                let own = taken.iter().filter(|status| status.volume == volume);
+                phases.extend(own.map(|status| status.phase));
+            }
+            assert_eq!(
+                phases,
+                [Phase::Held],
+                "a hold at {name}, recorded at round {hold}: five turns of its host"
+            );
+        }
     }
 }
 

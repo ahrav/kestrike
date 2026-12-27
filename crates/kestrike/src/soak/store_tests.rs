@@ -15,6 +15,8 @@ use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
+#[path = "store_aside_tests.rs"]
+mod aside;
 #[path = "store_failed_sync_tests.rs"]
 pub(super) mod failed_sync;
 #[path = "store_record_mount_tests.rs"]
@@ -5387,6 +5389,11 @@ fn skipped(copy: &str, code: i32) -> bool {
             "premise: the call creates the store directory and runs the mount behind the create"
         }
         NO_RECORD_ON_THE_MOUNT => "premise: the tmpfs mounted at the store's name takes a record",
+        NO_RECORDS => "premise: the copy writes its store and its local records",
+        RESET_REMOVED => "a reset over a file mounted at an entry's name reaches an unlink",
+        RESET_UNREFUSED => {
+            "a reset over a file mounted at an entry's name ends otherwise than naming the mount"
+        }
         MOUNT_AT_THE_CREATE_ADMITTED => {
             "a tmpfs mounted at the store's name behind the store directory's create is admitted"
         }
@@ -5463,6 +5470,304 @@ fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
                 );
             }
         },
+    );
+}
+
+const RESET_REMOVED: i32 = 40;
+const RESET_UNREFUSED: i32 = 41;
+const NO_RECORDS: i32 = 42;
+
+fn a_reset_over_a_file_mounted_at(root: &Path, stored: bool) -> Result<(), i32> {
+    use crate::bind::configfs_pin_tests::mount_code;
+    let mut lock = locked_under(root)?;
+    volume_session(&mut lock, "vol-0a").map_err(|_| NO_RECORDS)?;
+    let state = Path::new("/state");
+    let store = state.join(STORE_DIR);
+    let written = ["authority", "authority-refused-0a1b"]
+        .iter()
+        .try_for_each(|name| fs::write(state.join(name), name))
+        .and_then(|()| fs::write("/beside/file", b"a mounted file"));
+    written.map_err(|_| NO_RECORDS)?;
+    let (held, name, lead) = match stored {
+        true => (
+            store.as_path(),
+            "shard-1",
+            "soak store: the entry \"shard-1\" cannot be held to the store directory's mount, and nothing is \
+             removed",
+        ),
+        false => (
+            state,
+            "authority-refused-0a1b",
+            "local records: the entry \"authority-refused-0a1b\" cannot be held to the state directory's \
+             mount, and nothing is removed",
+        ),
+    };
+    mount_code(
+        Path::new("/beside/file"),
+        &held.join(name),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let said = format!(
+        "{lead}: {}; {UNPLACED}",
+        record_mount::other_mount(held, name)?
+    );
+    let before = (names(&store), names(state));
+    let (ended, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    let unlinked = reached.iter().any(|(step, _)| *step == RecordStep::Unlink);
+    if unlinked || (names(&store), names(state)) != before {
+        return Err(RESET_REMOVED);
+    }
+    match ended {
+        Err(refused) if refused == said => Ok(()),
+        _ => Err(RESET_UNREFUSED),
+    }
+}
+
+#[test]
+fn a_reset_over_a_file_mounted_at_an_entry_s_name_removes_nothing() {
+    run_body(
+        "soak::store::tests::a_reset_over_a_file_mounted_at_an_entry_s_name_removes_nothing",
+        MOUNT_DEADLINE,
+        || {
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
+            let rows = [
+                (
+                    "the copy with a file mounted at the shard record's name",
+                    true,
+                ),
+                (
+                    "the copy with a file mounted at a local record's name",
+                    false,
+                ),
+            ];
+            let skips = rows.map(|(copy, stored)| {
+                let root = mount_root("reset-mounted");
+                let ended = in_a_copy_by(until, || {
+                    code(a_reset_over_a_file_mounted_at(&root, stored))
+                });
+                let mounted = root.join("beside/file");
+                if fs::symlink_metadata(&mounted).is_ok() {
+                    fs::remove_file(&mounted).unwrap();
+                }
+                remove_mount_root(&root);
+                skipped(copy, ended)
+            });
+            if skips.contains(&true) {
+                crate::bind::fixture::not_run(
+                    "this host refuses a mount in a user and mount namespace",
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn a_reset_removes_no_file_that_takes_an_entry_s_name_behind_its_preflight() {
+    use std::cell::Cell;
+    let rows = [
+        (
+            "the first entry of the store directory",
+            1,
+            "watermark",
+            true,
+        ),
+        ("a local record", 3, "authority", false),
+        ("the store's last entry", 5, "shard-1", true),
+    ];
+    for (case, at, entry, stored) in rows {
+        let state = state("reset-exchanged");
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        for name in ["authority", "authority-refused-0a1b"] {
+            fs::write(state.join(name), name).unwrap();
+        }
+        let store = state.join(STORE_DIR);
+        let other = state.join("kept");
+        fs::write(&other, b"another file").unwrap();
+        let target = match stored {
+            true => store.join(entry),
+            false => state.join(entry),
+        };
+        let (unlinks, taken) = (Cell::new(0), target.clone());
+        let observe = move |step| {
+            if step == RecordStep::Unlink {
+                unlinks.set(unlinks.get() + 1);
+                if unlinks.get() == at {
+                    fs::rename(&other, &taken).unwrap();
+                }
+            }
+        };
+        let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+        let stands = fs::read(&target).ok();
+        drop(lock);
+        remove(&state);
+        let refused = ended.expect_err(case);
+        let named = format!("the entry {entry:?} is not removed");
+        let cause = "its name links another file than the one pinned";
+        assert!(
+            refused.contains(&named) && refused.ends_with(cause),
+            "{case}: {refused}"
+        );
+        assert_eq!(
+            stands.as_deref(),
+            Some(&b"another file"[..]),
+            "{case}: the file that took the name stands with its bytes"
+        );
+    }
+}
+
+/// A shardless reset pins each store entry during its listing. The reset preserves the replacement file when
+/// the name refers to a different file than the one pinned during listing.
+#[test]
+fn a_reset_over_a_store_with_no_shard_record_removes_no_file_exchanged_for_an_entry_its_look_judged()
+ {
+    use std::cell::Cell;
+    use std::os::unix::ffi::OsStringExt;
+    let rows: [(&str, std::ffi::OsString, &str); 2] = [
+        (
+            "an empty staged watermark",
+            "watermark.tmp".into(),
+            r#"the entry "watermark.tmp" is not removed"#,
+        ),
+        (
+            "a name with a byte outside UTF-8",
+            std::ffi::OsString::from_vec(b"note-\xff".to_vec()),
+            r#"the entry "note-\xFF" is not removed"#,
+        ),
+    ];
+    for (case, entry, named) in rows {
+        for exchanged in [true, false] {
+            let (state, mut lock) = shardless("reset-look-exchanged");
+            let target = state.join(STORE_DIR).join(&entry);
+            staged(&target, b"");
+            let other = state.join("kept");
+            fs::write(&other, b"a cut watermark").unwrap();
+            let (unlinks, taken) = (Cell::new(0), target.clone());
+            let observe = move |step| {
+                if step == RecordStep::Unlink {
+                    unlinks.set(unlinks.get() + 1);
+                    if exchanged && unlinks.get() == 1 {
+                        fs::rename(&other, &taken).unwrap();
+                    }
+                }
+            };
+            let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+            let stands = fs::read(&target).ok();
+            drop(lock);
+            remove(&state);
+            if !exchanged {
+                assert_eq!(
+                    (ended, stands),
+                    (Ok(2), None),
+                    "{case}: with no exchange the reset removes the watermark and the entry"
+                );
+                continue;
+            }
+            let refused = ended.expect_err(case);
+            let cause = "its name links another file than the one pinned";
+            assert!(
+                refused.contains(named) && refused.ends_with(cause),
+                "{case}: {refused}"
+            );
+            assert_eq!(
+                stands.as_deref(),
+                Some(&b"a cut watermark"[..]),
+                "{case}: the file that took the name stands with its bytes"
+            );
+        }
+    }
+}
+
+/// The look holds each file it opens to the device and inode that the listing recorded for its name.
+#[test]
+fn the_reset_s_look_refuses_a_plan_over_a_file_that_took_a_judged_name_behind_the_listing() {
+    for entry in [
+        "watermark",
+        "watermark.tmp",
+        "watermark.displaced",
+        "page-1-0",
+    ] {
+        let (state, lock) = shardless("look-exchanged");
+        let path = state.join(STORE_DIR);
+        staged(&path.join("watermark.tmp"), b"");
+        fs::copy(path.join("watermark"), path.join("watermark.displaced")).unwrap();
+        plant_first_page(&path, &empty_first_page(), 0o600);
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let store = LocalStore::over(dir.clone(), owner).unwrap();
+        let looked = || {
+            let names = dir.names().unwrap();
+            let file = |name: &std::ffi::OsString| {
+                let entry = fs::symlink_metadata(dir.at(name)).unwrap();
+                (entry.dev(), entry.ino())
+            };
+            let listed: Vec<(u64, u64)> = names.iter().map(file).collect();
+            let watermark = (names.iter().zip(&listed))
+                .find(|(name, _)| **name == *"watermark")
+                .map(|(_, at)| *at);
+            (names, listed, watermark)
+        };
+        let (names, listed, watermark) = looked();
+        let copy = state.join("copy");
+        fs::copy(path.join(entry), &copy).unwrap();
+        fs::rename(&copy, path.join(entry)).unwrap();
+        let exchanged = unguarded(&store, watermark, (&names[..], &listed[..]), &[]);
+        let (names, listed, watermark) = looked();
+        let control = unguarded(&store, watermark, (&names[..], &listed[..]), &[]);
+        drop(store);
+        drop(lock);
+        remove(&state);
+        let refused = format!(
+            "soak store: the entry {entry:?} is another file than the one the reset listed under that name, and \
+             nothing is removed"
+        );
+        assert_eq!(exchanged, Err(refused), "{entry}");
+        assert_eq!(
+            control,
+            Ok(()),
+            "{entry}: the look admits the same bytes under a listing that holds the file"
+        );
+    }
+}
+
+/// If unlink returns ENOENT for a listed local record, the reset stops and leaves subsequent records in place.
+#[test]
+fn a_reset_ends_at_a_local_record_that_left_its_name_behind_the_listing() {
+    use std::cell::Cell;
+    let state = state("reset-left");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    for name in ["authority", "authority-refused-0a1b"] {
+        fs::write(state.join(name), name).unwrap();
+    }
+    let (unlinks, from, to) = (Cell::new(0), state.join("authority"), state.join("aside"));
+    let observe = move |step| {
+        if step == RecordStep::Unlink {
+            unlinks.set(unlinks.get() + 1);
+            if unlinks.get() == 3 {
+                fs::rename(&from, &to).unwrap();
+            }
+        }
+    };
+    let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+    let stands = (
+        fs::read(state.join("aside")).ok(),
+        state.join("authority-refused-0a1b").exists(),
+        state.join(STORE_DIR).join("shard-1").exists(),
+    );
+    drop(lock);
+    remove(&state);
+    let refused = ended.expect_err("a reset whose local record left its name");
+    assert!(
+        refused.contains("the entry \"authority\" is not removed or its removal is unconfirmed")
+            && refused.ends_with("No such file or directory (os error 2)"),
+        "{refused}"
+    );
+    assert_eq!(
+        stands,
+        (Some(b"authority".to_vec()), true, true),
+        "(the record under the name it was moved to, the retained refusal, the store's last entry)"
     );
 }
 
@@ -6488,11 +6793,12 @@ fn a_reset_cut_behind_its_first_removal_over_a_shard_record_leaves_a_store_the_o
     // An entry's device and inode in the rows: its place in the listing.
     let file = |at: usize| (0, at as u64);
     let ends = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
-        let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
+        let mut order: Vec<std::ffi::OsString> = listed.iter().map(Into::into).collect();
         let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
         reset_order(&mut order, &files, shard.map(file), watermark.map(file)).unwrap();
         assert_eq!(order.len(), listed.len());
-        (order[0].clone(), order[listed.len() - 1].clone())
+        let text = |name: &std::ffi::OsString| name.to_str().unwrap().to_owned();
+        (text(&order[0]), text(&order[listed.len() - 1]))
     };
     let name = str::to_owned;
     assert_eq!(
@@ -6593,8 +6899,10 @@ fn a_reset_s_order_tells_a_record_by_what_its_exact_name_resolves_to_and_refuses
  {
     let file = |at: usize| (7, at as u64);
     let ordered = |listed: &[&str], files: &[(u64, u64)], shard, watermark| {
-        let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
-        reset_order(&mut order, files, shard, watermark).map(|()| order)
+        let mut order: Vec<std::ffi::OsString> = listed.iter().map(Into::into).collect();
+        let text = |name: std::ffi::OsString| name.into_string().unwrap();
+        reset_order(&mut order, files, shard, watermark)
+            .map(|()| order.into_iter().map(text).collect::<Vec<String>>())
     };
     let apart = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
         let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
@@ -6913,7 +7221,7 @@ fn plan_refused_then(
     entry: &str,
     (refusal, both): (&str, bool),
     leaves: impl FnOnce(&Path),
-) {
+) -> String {
     let (state, mut lock) = shardless(name);
     let store = state.join(STORE_DIR);
     let planted = plant(&state, &store);
@@ -6958,6 +7266,7 @@ fn plan_refused_then(
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
     drop(lock);
     remove(&state);
+    ended
 }
 
 /// [`plan_refused_then`] with the entry removed by hand.
@@ -6966,10 +7275,10 @@ fn plan_refused(
     plant: impl FnOnce(&Path, &Path) -> PathBuf,
     entry: &str,
     refusal: (&str, bool),
-) {
+) -> String {
     plan_refused_then(name, plant, entry, refusal, |planted| {
         fs::remove_file(planted).unwrap();
-    });
+    })
 }
 
 /// A second name of the watermark's file, for which both opens refuse the store: in the store directory,
@@ -7006,6 +7315,71 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_secon
     );
 }
 
+#[test]
+fn a_reset_refused_over_a_kept_staging_entry_removes_nothing_and_takes_the_entry_moved_aside_by_its_bytes()
+ {
+    use std::os::unix::ffi::OsStrExt;
+    let rows: [(&str, &[u8], &str); 2] = [
+        (
+            "reset-kept-shard",
+            b"shard-1.tmp",
+            "of a record its first run creates",
+        ),
+        ("reset-kept-bytes", b"watermark.t\xffmp", "of its watermark"),
+    ];
+    let entries = |dir: &Path| {
+        let held = |entry: std::io::Result<fs::DirEntry>| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).ok())
+        };
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(held).collect();
+        entries.sort();
+        entries
+    };
+    for (name, kept, what) in rows {
+        let (state, mut lock) = shardless(name);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let kept = std::ffi::OsStr::from_bytes(kept);
+        staged(&store.join(kept), b"a cut record");
+        let before = volume_session(&mut lock, "vol-0a").map(drop);
+        assert!(before.is_err(), "{name}: the open over the kept entry");
+        let stood = [entries(&store), entries(&state)];
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let refused = ended.unwrap_err();
+        assert!(
+            refused.contains(what) && refused.contains("so nothing is removed"),
+            "{name}: {refused}"
+        );
+        assert!(!removal, "{name}: the refused reset reached no removal");
+        assert_eq!(
+            [entries(&store), entries(&state)],
+            stood,
+            "{name}: every entry of the store and of the state directory stands with its bytes"
+        );
+        let mut aside = kept.to_owned();
+        aside.push(".legacy");
+        fs::rename(store.join(kept), store.join(&aside)).unwrap();
+        let run = volume_session(&mut lock, "vol-0a").unwrap();
+        assert_eq!(run.epoch().get(), 2, "{name}: a first run behind the move");
+        assert_eq!(
+            fs::read(state.join("authority")).unwrap(),
+            b"a local record",
+            "{name}: the local record stands whole beside the run"
+        );
+        let left = fs::read_dir(&store).unwrap().count() + 1;
+        assert_eq!(
+            emptied(&mut lock, &[]),
+            Ok(left),
+            "{name}: the reset behind the run"
+        );
+        assert_eq!(entries(&store), [], "{name}: the moved entry is gone");
+        assert!(!state.join("authority").exists(), "{name}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// A first coverage page that the session's create of the shard refuses: one whose contents hold no slot,
 /// and a complete empty page at its first version whose mode is not the owner's 0600, which a create under
 /// a mask that takes the owner's write bit publishes. The session's open refuses the store for the page, the
@@ -7020,13 +7394,20 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first
         plant_first_page(store, &[0xff; 64], 0o600);
         store.join("page-1-0")
     };
-    plan_refused("reset-plan-malformed", malformed, page, unsent);
+    let ended = plan_refused("reset-plan-malformed", malformed, page, unsent);
+    let removal = ": remove that page, with no owner started over the store meanwhile, and run the reset again";
+    assert!(
+        ended.ends_with(removal),
+        "a page that does not load: {ended}"
+    );
     let closed = |state: &Path, store: &Path| {
         fs::write(state.join("authority"), b"a local record").unwrap();
         plant_first_page(store, &empty_first_page(), 0o400);
         store.join("page-1-0")
     };
-    plan_refused("reset-plan-mode", closed, page, unsent);
+    let ended = plan_refused("reset-plan-mode", closed, page, unsent);
+    let named = "remove that page, with no owner started over the store meanwhile";
+    assert!(ended.contains(named), "a page of mode 0400: {ended}");
 }
 
 #[test]
@@ -7284,15 +7665,14 @@ fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_ope
 /// page, beside a local record, the open refuses the store for the page, the reset refuses the plan with
 /// nothing removed and the page's bytes as they stood, and the open still refuses. Once the page takes an
 /// open for writing, the store is the control's and the open takes it.
-#[test]
-fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
+fn a_page_that_takes_no_open_refuses_the_plan(errno: i32, act: &str) {
     let (state, mut lock) = shardless("reset-plan-unwritable");
     let store = state.join(STORE_DIR);
     fs::write(state.join("authority"), b"a local record").unwrap();
     plant_first_page(&store, &empty_first_page(), 0o600);
     let stood = [names(&store), names(&state)];
     let page = fs::read(store.join("page-1-0")).unwrap();
-    UNWRITABLE.set(Some(libc::EPERM));
+    UNWRITABLE.set(Some(errno));
     let before = volume_session(&mut lock, "vol-0a");
     let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
     let behind = volume_session(&mut lock, "vol-0a");
@@ -7308,6 +7688,12 @@ fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
             && ended.contains("so nothing is removed"),
         "{ended}"
     );
+    let removes = ended.contains("remove that page");
+    assert!(
+        ended.ends_with(act) && removes == (errno == libc::EPERM),
+        "errno {errno}: a refused open names the page's removal where its own state can refuse it, and a \
+         failed one names none: {ended}"
+    );
     assert!(!removal, "the refused plan reached no removal");
     let behind = behind.map(|session| session.epoch().get()).unwrap_err();
     assert!(
@@ -7322,6 +7708,16 @@ fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
     drop(lock);
     fs::remove_file(state.join("authority")).unwrap();
     remove(&state);
+}
+
+#[test]
+fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
+    let denied = ": where the page's own mode or attributes refuse the open, remove that page, with no owner \
+                  started over the store meanwhile; otherwise keep the page and end what refused the open; then \
+                  run the reset again";
+    a_page_that_takes_no_open_refuses_the_plan(libc::EPERM, denied);
+    let unread = ": keep the page, end what refused the open, and run the reset again";
+    a_page_that_takes_no_open_refuses_the_plan(libc::EIO, unread);
 }
 
 /// An unmarked format 3 watermark of sixty-four slots, the fewest a file holds, as the decision on the format
@@ -8012,7 +8408,7 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
         let store = LocalStore::over(dir.clone(), owner).unwrap();
         // The store directory as the reset lists it: each name with its device and inode, and what the
         // watermark's name resolves to.
-        let file = |name: &str| {
+        let file = |name: &std::ffi::OsStr| {
             let entry = fs::symlink_metadata(dir.at(name)).ok()?;
             Some((entry.dev(), entry.ino()))
         };
@@ -8021,7 +8417,14 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
         // The lookup's failure, where the image has one, and whether the call it is set ahead of ran it.
         let fail = || OWNER_ERRNO.set((fault == "lookup").then_some(libc::ENOENT));
         fail();
-        let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+        let look = || {
+            unguarded(
+                &store,
+                file("watermark".as_ref()),
+                (&names[..], &listed[..]),
+                &[],
+            )
+        };
         let (looked, steps) = scripted_run(&[], |_| (), look);
         assert_eq!(OWNER_ERRNO.take(), None, "{what}: the look's load");
         drop(store);
@@ -8091,13 +8494,20 @@ fn the_reset_s_look_refuses_a_plan_over_a_marked_stage_whose_layout_the_sweep_ke
     );
     staged(&directory.join("watermark.tmp"), &stage);
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
     let names = dir.names().unwrap();
     let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-    let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+    let look = || {
+        unguarded(
+            &store,
+            file("watermark".as_ref()),
+            (&names[..], &listed[..]),
+            &[],
+        )
+    };
     let (looked, steps) = scripted_run(&[], |_| (), look);
     drop(store);
     let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
@@ -8305,20 +8715,27 @@ fn the_reset_s_look_refuses_a_plan_where_a_first_run_record_s_staging_name_resol
         staged(&directory.join(staging), b"");
         let held = contents(&directory);
         let store = LocalStore::over(dir.clone(), owner).unwrap();
-        let file = |name: &str| {
+        let file = |name: &std::ffi::OsStr| {
             let entry = fs::symlink_metadata(dir.at(name)).ok()?;
             Some((entry.dev(), entry.ino()))
         };
         let names = dir.names().unwrap();
         let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-        let respell = |name: &String| match name == staging {
-            true => respelled.to_owned(),
+        let respell = |name: &std::ffi::OsString| match *name == *staging {
+            true => respelled.into(),
             false => name.clone(),
         };
-        let folded: Vec<String> = names.iter().map(respell).collect();
+        let folded: Vec<std::ffi::OsString> = names.iter().map(respell).collect();
         let entry = format!("the staging entry {staging:?} of a record its first run creates");
-        let look = |names: &[String]| {
-            let look = || unguarded(&store, file("watermark"), (names, &listed[..]), &[]);
+        let look = |names: &[std::ffi::OsString]| {
+            let look = || {
+                unguarded(
+                    &store,
+                    file("watermark".as_ref()),
+                    (names, &listed[..]),
+                    &[],
+                )
+            };
             let (looked, steps) = scripted_run(&[], |_| (), look);
             let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
             assert!(read_only, "{staging}: the look's steps: {steps:?}");
@@ -8333,7 +8750,10 @@ fn the_reset_s_look_refuses_a_plan_where_a_first_run_record_s_staging_name_resol
         );
         // The sweep of the store's records over the same file, under the listed spelling and under the
         // exact name.
-        let swept = || -> Vec<String> { store.swept().iter().map(ToString::to_string).collect() };
+        let swept = || -> Vec<String> {
+            let (_, kept) = KeptStaging::parted(store.swept());
+            kept.iter().map(ToString::to_string).collect()
+        };
         fs::rename(directory.join(staging), directory.join(respelled)).unwrap();
         let spelling = "another spelling of a record's staging name";
         assert_eq!(
@@ -8609,7 +9029,25 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
     let after = names(&state);
     drop(lock);
     remove(&state);
-    assert_eq!((kept, swept), (Vec::<String>::new(), Vec::new()));
+    let gone = |name: &str, held: &str| {
+        format!("removed the staging entry {name:?}: a file of user {owner} with one name, {held}")
+    };
+    let whole = format!(
+        "{} bytes that its record's proof accepts",
+        slot(0, &created).len()
+    );
+    let mut kept = kept;
+    kept.sort();
+    assert_eq!(
+        (kept, swept),
+        (
+            vec![
+                gone("shard-1.tmp", &whole),
+                gone("volume-vol-0a.tmp", "empty")
+            ],
+            Vec::new()
+        )
+    );
     assert_eq!(written, Outcome::Committed(Version::FIRST));
     assert_eq!(read, Some(item));
     assert_eq!(after, ["shard-1"]);
@@ -8728,7 +9166,7 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
         "premise: each refused row's value is one its key's proof accepts at the first version and its own length"
     );
     let (dir, owner) = store_dir(&lock).unwrap();
-    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Vec<u8>> = rows
@@ -8805,7 +9243,7 @@ fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
         staged(&state.join("soak-store").join(name), bytes);
     }
     let (dir, owner) = store_dir(&lock).unwrap();
-    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Option<Vec<u8>>> = rows
@@ -8975,7 +9413,7 @@ fn the_store_s_open_keeps_a_staged_slot_of_a_later_version_and_one_with_bytes_be
         staged(&state.join("soak-store").join(name), bytes);
     }
     let (dir, owner) = store_dir(&lock).unwrap();
-    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Option<Vec<u8>>> = rows
