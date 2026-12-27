@@ -116,9 +116,11 @@
 //! at `cell-unstopped.<pid>.aside` is judged as the mark is: it refuses
 //! the same way unless it holds another boot's ID, and a start leaves
 //! such an entry where it stands. A start whose listing of `<bind dir>`
-//! for such an entry fails is refused with exit 1 as well, by a line
-//! that names no reboot, and removes no record. A start removes the mark
-//! of another boot,
+//! for such an entry fails in this read is refused with exit 1 as well,
+//! by a line that names no reboot, and removes no record; where the
+//! listing fails as the start reads the mark again ahead of its lay, the
+//! start is refused behind that removal and its first count. A start
+//! removes the mark of another boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
 //! end with its network function out of reach. A start that cannot lay
