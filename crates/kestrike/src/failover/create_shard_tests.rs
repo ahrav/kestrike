@@ -367,7 +367,7 @@ fn a_create_cut_behind_its_volume_record_is_taken_up_by_no_retry_of_either_shard
 }
 
 #[test]
-fn a_witness_of_another_shard_or_volume_creates_no_shard_record_and_no_page() {
+fn a_witness_of_another_shard_volume_or_reach_creates_no_shard_record_and_no_page() {
     let store = Shared::new();
     let mut provisioner = provisioner(&store);
     let first = provisioner
@@ -387,6 +387,11 @@ fn a_witness_of_another_shard_or_volume_creates_no_shard_record_and_no_page() {
         },
         ShardRecord {
             active: VolumeId::new("vol-0e").unwrap(),
+            ..creation()
+        },
+        ShardRecord {
+            reach: Reach::Instance,
+            generation: ShardGeneration::new(1).unwrap(),
             ..creation()
         },
     ];

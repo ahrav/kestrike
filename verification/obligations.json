@@ -22542,7 +22542,6 @@
         "storage::store_tests::a_create_commits_only_a_format_at_or_below_the_create_ceiling",
         "failover::reconcile_tests::reach::create_shard_over_an_absent_record_writes_no_single_reach_record",
         "failover::reconcile_tests::reach::create_shard_over_an_absent_record_writes_a_single_reach_record_at_generation_1",
-        "failover::reconcile_tests::reach::create_shard_writes_no_single_reach_record_at_a_generation_a_successor_names",
         "soak::store::tests::a_store_opened_on_either_reach_creates_a_single_reach_record_at_generation_1_and_refuses_one_at_generation_2",
         "storage::store_tests::a_zero_label_id_refuses_flag_at_both_creates_before_any_request",
         "failover::records::reach_tests::a_label_id_whose_last_byte_alone_is_nonzero_round_trips_under_pending_and_committed",
@@ -30890,7 +30889,7 @@
         "failover::rollout::tests::gate::each_row_of_the_format_table_holds_its_codec_s_version",
         "failover::rollout::tests::gate::a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build",
         "failover::create_shard_tests::a_create_cut_behind_its_volume_record_is_taken_up_by_no_retry_of_either_shard",
-        "failover::create_shard_tests::a_witness_of_another_shard_or_volume_creates_no_shard_record_and_no_page",
+        "failover::create_shard_tests::a_witness_of_another_shard_volume_or_reach_creates_no_shard_record_and_no_page",
         "failover::reconcile_tests::the_record_a_cut_create_left_retires_under_the_shard_it_names_and_is_taken_by_no_create",
         "failover::reconcile_tests::the_operator_s_naming_names_an_unnamed_active_volume_under_the_one_shard_that_names_it",
         "failover::reconcile_tests::a_shard_created_over_another_shard_s_first_volume_takes_nothing_from_it_through_its_flip"

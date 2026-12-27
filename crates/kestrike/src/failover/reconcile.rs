@@ -357,6 +357,7 @@ pub struct AttachRecorded {
 pub struct FirstProvisioned {
     shard: Shard,
     volume: VolumeId,
+    reach: Reach,
 }
 
 /// The volume record of the shard's active volume held `host`'s live attach event when the witness was made.
@@ -1377,7 +1378,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         record: ShardRecord,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
         clean(&record)?;
-        if (first.shard, first.volume) != (record.shard, record.active) {
+        if (first.shard, first.volume, first.reach) != (record.shard, record.active, record.reach) {
             return Err(ReconcileError::Conflict);
         }
         let key = Key::Shard(record.shard);
@@ -1434,6 +1435,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let first = FirstProvisioned {
             shard: record.shard,
             volume: record.active,
+            reach: record.reach,
         };
         self.create_shard(&first, record)
     }
@@ -1459,7 +1461,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(StoreError::Refused(Refusal::Condition)) => Err(ReconcileError::Conflict),
             created => {
                 created?;
-                Ok(FirstProvisioned { shard, volume })
+                Ok(FirstProvisioned {
+                    shard,
+                    volume,
+                    reach,
+                })
             }
         }
     }

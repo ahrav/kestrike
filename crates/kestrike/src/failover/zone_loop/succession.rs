@@ -265,12 +265,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let earlier = |(&volume, &since): (&VolumeId, &u64)| (since < self.ticks).then_some(volume);
         view.dropped = self.omitted.iter().filter_map(earlier).collect();
-        let picks = |records| {
-            let phase = match drive(view, records) {
-                Some(Drive::Runs(phase)) => Some(phase),
-                _ => None,
+        let picks = |records: &ShardRecords| {
+            let issued = |receipt: &&Receipt| {
+                receipt.phase == Phase::Issued && marks(receipt, &records.record).is_ok()
             };
-            matches!(phase, Some(Phase::Open | Phase::Issued))
+            pending(records).filter(issued).is_some()
+                || drive(view, records) == Some(Drive::Runs(Phase::Open))
         };
         let read = || view.shards.iter().filter_map(read_of);
         let actives: BTreeMap<Shard, VolumeId> = (read().filter(single))

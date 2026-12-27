@@ -933,7 +933,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   caller outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller,
   and so is a path of the service or a command that creates a shard. On this tree, outside the tests, the
   actuation is the one caller of `retire`, `add_spare`, `judge_spare` and `retire_judged`, and `retire_spare`
-  has none. `provision` has one caller, the replacement's create, which the actuation reaches under the standby gate; `record_attach_bound` has none. `provision_first` and `create_shard` have one caller, `Reconciler::create_first`, the act that creates a shard's first records, which takes no gate and has no caller outside the tests. A caller of `create_first` is a caller of `provision_first` and of `create_shard` for this step. A caller of `judge_spare` or `retire_judged` outside that actuation is a caller
+  has none. `provision` has one caller, the replacement's create, which the actuation reaches under the standby gate; `record_attach_bound` has one as well, the single-reach step of that actuation (`ZoneLoop::cross`). `provision_first` and `create_shard` have one caller, `Reconciler::create_first`, the act that creates a shard's first records, which takes no gate and has no caller outside the tests. A caller of `create_first` is a caller of `provision_first` and of `create_shard` for this step. A caller of `judge_spare` or `retire_judged` outside that actuation is a caller
   of `retire_spare` for this step. The change that opens the
   operator's release takes this step as well, for the flip's refusal alone: `Reconciler::flip_for` runs under an
   `OperatorRelease`.

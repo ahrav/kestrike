@@ -1819,7 +1819,10 @@ fn a_host_whose_listed_disk_a_receipt_names_takes_no_standby_role_past_its_cap()
 
 #[test]
 fn a_held_receipt_of_a_created_disk_keeps_its_host_s_last_role_until_the_release() {
-    for reach in SINGLE {
+    let cases = SINGLE
+        .into_iter()
+        .flat_map(|reach| [(reach, false), (reach, true)]);
+    for (reach, created) in cases {
         let mut cell = cell_of(&[reach, Reach::Shared]);
         let own = own_disk(1, reach);
         offer(&mut cell, &[own]);
@@ -1836,9 +1839,16 @@ fn a_held_receipt_of_a_created_disk_keeps_its_host_s_last_role_until_the_release
         listing.host_roles_max = 1;
         offer(&mut cell, &[own, free]);
         end_owner(&mut cell, 1);
-        cell.run_until(12, |cell| {
-            receipt(cell, 1).is_some_and(|receipt| receipt.phase.volume().is_some())
+        if !created {
+            let from = cell.faults.borrow().effects();
+            cell.faults.borrow_mut().at = Some((from + 3, Arm::Timeout { commit: false }));
+        }
+        cell.run_until(12, |cell| match created {
+            true => receipt(cell, 1).is_some_and(|receipt| receipt.phase.volume().is_some()),
+            false => cell.restarts == 1,
         });
+        let phase = receipt(&cell, 1).unwrap().phase;
+        assert_eq!(phase == Phase::Issued, !created, "{reach:?}: premise");
         let made = record_of(&cell, free.volume).unwrap();
         assert!(made.events.is_empty(), "{reach:?}: premise: no event");
         let hold = |receipt: Receipt| Receipt {
@@ -1851,7 +1861,10 @@ fn a_held_receipt_of_a_created_disk_keeps_its_host_s_last_role_until_the_release
             let census = super::actuate::census_of(cell.store()).unwrap();
             let slot = census.slot(id(2)).map(|slot| slot.host);
             let roles = [slot, cell.shard(2).standby];
-            assert!(!roles.contains(&Some(free.host)), "{reach:?}: {when}");
+            assert!(
+                !roles.contains(&Some(free.host)),
+                "{reach:?}, created {created}: {when}"
+            );
         };
         for _ in 0..40 {
             cell.tick();
