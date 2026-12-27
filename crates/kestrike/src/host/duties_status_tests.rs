@@ -220,6 +220,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
                 }
             },
             |owner, now| {
+                super::capture_tests::spend_slot(&mut duties);
                 let exit = duties.turn(owner, now);
                 super::capture_tests::change_behind(&duties, owner, &mut changed);
                 if let Some(status) = link.status.take() {

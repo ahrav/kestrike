@@ -555,9 +555,9 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
     });
 }
 
-/// QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows
-/// is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the
-/// tenure staged.
+/// QuarantineUntilBarrier: the tenure's passes, each of whose stages is left unlanded, publish into every
+/// checkpoint slot in turn. The start that follows is refused with `roll_due` set, the tenure keeps serving, and
+/// each capture staged a slot no other capture of the tenure staged.
 #[test]
 fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -575,6 +575,7 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
                 }
             },
             |owner, now| {
+                super::capture_tests::spend_slot(&mut duties);
                 let exit = duties.turn(owner, now);
                 change_behind(&duties, owner, &mut changed);
                 assert_eq!(exit, None);
@@ -1629,11 +1630,11 @@ fn a_panic_in_a_cycle_fails_with_its_seed_and_cycle() {
 }
 
 const PINNED: [&str; 3] = [
-    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 10; \
+    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 7; fills 10; \
      removals 8; checks 24; suffix loads 1; identity 53a35b9bb1531e3d",
     "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 9; \
      removals 9; checks 24; suffix loads 1; identity 88a29abdba5f94f0",
-    "publishing: 2 seeds of 2 restarts; publications 12; fills 19; removals 17; checks 48",
+    "publishing: 2 seeds of 2 restarts; publications 13; fills 19; removals 17; checks 48",
 ];
 
 /// The shard record's version in `store`.

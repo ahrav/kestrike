@@ -642,6 +642,7 @@ fn tenure(
                     if dead.get() {
                         return None;
                     }
+                    crate::host::duties::capture_tests::spend_slot(&mut duties);
                     let exit = duties.turn(owner, now);
                     let exit = match cut {
                         Some((offset, _))

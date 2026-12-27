@@ -185,9 +185,21 @@ pub(super) fn cut_covers_the_log(store: &Shared, storage: &Storage<TestPlatform>
 }
 
 pub(crate) fn owe_each_slot(duties: &mut CaptureDuties<'_>) {
+    spend_slot(duties);
     let capture = duties.capture.as_mut().unwrap();
     if capture.published < u64::from(layout().slots) && matches!(capture.pass, Pass::Idle) {
         capture.publish_due = true;
+    }
+}
+
+/// Leaves the stage of the pass in hand unlanded, as a unit write that the device did not complete leaves it, so
+/// the pass spends its slot for the rest of the tenure whatever its Publish does (`QuarantineUntilBarrier`). A case
+/// that scripts a tenure out of checkpoint slots calls it each turn.
+pub(crate) fn spend_slot(duties: &mut Duties<'_, impl Store, MemLog, TestPlatform>) {
+    if let Some(capture) = duties.capture.as_mut()
+        && let Pass::Writing { staged, .. } | Pass::Proving { staged, .. } = &mut capture.pass
+    {
+        staged.unland();
     }
 }
 
@@ -3479,6 +3491,96 @@ fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apa
         );
         assert_eq!(published(&duties), 0);
     });
+}
+
+/// What a cold tenure read that owed a publication whenever its pass stood idle behind its first one.
+struct Rotation {
+    /// The slot of each publication the set held named, in order.
+    named: Vec<u32>,
+    /// The slots quarantined at the last publication.
+    quarantined: Vec<u32>,
+    /// The publications ahead of a capture start refused for want of a slot, with `roll_due` at that turn.
+    refused: Option<(u64, bool)>,
+}
+
+/// Serves a cold tenure on the three checkpoint slots of the fixture's layout until `publications` publications or
+/// a capture start refused for want of a slot. Where `spent` holds, each pass's stage is left unlanded.
+fn rotation(publications: u64, spent: bool) -> Rotation {
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(24 * VIEW_US * 1_000));
+        let mut read = Rotation {
+            named: Vec::new(),
+            quarantined: Vec::new(),
+            refused: None,
+        };
+        let done = Cell::new(false);
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, stop| {
+                    if done.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    if spent {
+                        spend_slot(&mut duties);
+                    }
+                    let capture = duties.capture.as_mut().unwrap();
+                    if capture.published > 0 && matches!(capture.pass, Pass::Idle) {
+                        capture.publish_due = true;
+                    }
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_ref().unwrap();
+                    let (published, refused) = (capture.published, capture.refused);
+                    if published > read.named.len() as u64
+                        && matches!(duties.possible, super::Set::Here(_))
+                    {
+                        let set = duties.here();
+                        read.named.extend(set.slots().first());
+                        read.quarantined = set.quarantined().to_vec();
+                    }
+                    if refused > 0 && read.refused.is_none() {
+                        read.refused = Some((published, duties.roll_due));
+                    }
+                    done.set(read.refused.is_some() || read.named.len() as u64 >= publications);
+                    exit
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        read
+    })
+}
+
+/// QuarantineUntilBarrier: a tenure whose device completes every unit write publishes past its slot count. On the
+/// fixture's three checkpoint slots a cold tenure publishes seven captures, each into the lowest slot the set
+/// neither names nor quarantines: slot 0, then slot 1, then slot 0 again once the second Publish settled and left
+/// it free, and so on in turn. No slot is quarantined, no capture start is refused and `roll_due` stays clear. A
+/// set that quarantined each slot it dropped would name slots 0, 1 and 2 and refuse the fourth start, which is what
+/// the control reads where each stage is left unlanded.
+#[test]
+fn a_tenure_whose_unit_writes_all_complete_publishes_past_its_slot_count() {
+    assert_eq!(
+        layout().slots,
+        3,
+        "premise: the fixture's layout holds three slots"
+    );
+    let landed = rotation(7, false);
+    assert_eq!(landed.named, [0, 1, 0, 1, 0, 1, 0]);
+    assert_eq!(landed.quarantined, [0u32; 0]);
+    assert_eq!(landed.refused, None);
+    let spent = rotation(7, true);
+    assert_eq!(
+        spent.named,
+        [0, 1, 2],
+        "control: stages that did not land spend a slot each"
+    );
+    assert_eq!(spent.quarantined, [0, 1]);
+    assert_eq!(
+        spent.refused,
+        Some((3, true)),
+        "control: the fourth start finds no slot and the roll is due"
+    );
 }
 
 /// The time ceiling of the cases of a retry inside a hold: shorter than one view period.

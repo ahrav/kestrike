@@ -605,6 +605,7 @@ fn tenure(
                         None => {}
                     }
                 }
+                super::capture_tests::spend_slot(&mut duties);
                 let exit = duties.turn(owner, now);
                 tick_fills(storage, now);
                 if let Some(status) = link.status.take() {

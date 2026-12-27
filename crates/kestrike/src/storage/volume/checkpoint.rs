@@ -110,7 +110,8 @@ pub(crate) struct Leftovers {
 /// A checkpoint-unit command's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UnitDone {
-    /// `Written` reports one result for `count` consecutive units starting at `unit`.
+    /// `Written` reports one result for `count` consecutive units starting at `unit`: the device completed the
+    /// write with success while the volume still admitted checkpoint-unit commands.
     Written { slot: u32, unit: u32, count: u32 },
     /// The read-back ended; [`take_unit_for`](Volume::take_unit_for) compares its bytes with the stage's.
     Read { slot: u32, unit: u32 },
@@ -406,8 +407,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The result of the last unit command, once it ended, with a read-back of `staged`'s slot recorded in `staged`.
+    /// The stage also takes whether the result is the device's successful completion of a write to its slot, which
+    /// alone shows that its outstanding unit write ended (`QuarantineUntilBarrier`).
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
+        staged.took(matches!(done, UnitDone::Written { slot, .. } if slot == staged.slot()));
         if let UnitDone::Read { slot, unit } = done {
             staged.read_back((slot, unit), &self.metadata.copies.unit_bytes);
         }

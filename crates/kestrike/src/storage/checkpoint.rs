@@ -10,11 +10,17 @@
 //!   exact-version compare-and-swap, so no earlier write can commit after that success.
 //! - `QuarantineUntilBarrier`: a slot this tenure wrote that leaves the set, and the slot of a staged checkpoint
 //!   abandoned after a unit write, is quarantined for the rest of the tenure: an earlier attempt may still land on it,
-//!   and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's fence
-//!   is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's
-//!   start, which no attempt of this tenure reached, leaves the set free. Each slot therefore takes at most one
-//!   exposed reservation per tenure, and a tenure of `K` slots publishes at most `K` captures; a longer tenure needs
-//!   an in-tenure barrier that frees the quarantine.
+//!   and no in-tenure barrier ends such attempts. One slot leaves the set free, since no attempt is left on it: the
+//!   slot that a settling success of the tenure named until a later settling success dropped it, where its stage was
+//!   LANDED at its Publish. A stage is LANDED when the device completed every unit write the stage staged with
+//!   success and the stage took each result: such a write is on the medium and lands nothing later, the journal cell
+//!   holds one unit command at a time, and a Publish follows every unit's read-back, so no attempt of the stage is
+//!   left. Under the preservation model's END premise the next tenure's fence is the barrier of every other attempt,
+//!   so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's start, which no
+//!   attempt of this tenure reached, leaves the set free. A slot takes a second exposed reservation in a tenure only
+//!   behind a LANDED stage that the store named, so a tenure of `K` slots publishes more than `K` captures only
+//!   while its stages land and their Publishes settle; every other stage that wrote a unit spends its slot for the
+//!   rest of the tenure.
 //! - `ReservedBeforeWrite`: [`StagedCheckpoint::new`] reserves one slot outside the set and the quarantine for one
 //!   stage, and a checkpoint-unit write is admitted only to the reserved slot of its own stage before
 //!   that stage's Publish, so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`).
@@ -117,6 +123,10 @@ pub struct PossiblyNamed {
     highest: Option<(u64, u32)>,
     /// The slot named at the tenure's start while it stays in the set.
     fenced: Option<u32>,
+    /// Each slot's latest reservation, a slot at most once: the slot, the capture that reserved it, and whether that
+    /// capture's stage was LANDED when its Publish was submitted. A slot that went free and was reserved again holds
+    /// the later capture, so the earlier stage's Publish finds its slot taken (`keeps`).
+    holders: Vec<(u32, u32, bool)>,
 }
 
 /// Why [`StagedCheckpoint::new`] reserved no slot. A refusal changes nothing.
@@ -151,6 +161,7 @@ impl PossiblyNamed {
             reserved: None,
             highest: named.map(|ck| (ck.session, ck.capture)),
             fenced: named.map(|ck| ck.slot),
+            holders: Vec::new(),
         }
     }
 
@@ -265,7 +276,23 @@ impl PossiblyNamed {
 
     fn commit(&mut self, slot: u32, ck: Checkpoint) {
         self.reserved = Some((slot, ck));
+        self.hold(slot, ck.capture);
         self.highest = Some((ck.session, ck.capture));
+    }
+
+    /// Records `capture` as the latest reservation of `slot`, its stage not LANDED so far.
+    fn hold(&mut self, slot: u32, capture: u32) {
+        self.holders.retain(|&(held, ..)| held != slot);
+        self.holders.push((slot, capture, false));
+    }
+
+    /// Whether the set still holds `staged`'s slot for `staged`: the slot is in the set and no later stage reserved
+    /// it. A slot that a LANDED stage left free can enter the set again for a later stage, and that stage's units
+    /// then stand in it.
+    fn keeps(&self, staged: &StagedCheckpoint) -> bool {
+        let holder = (staged.slot, staged.checkpoint.capture);
+        let held = |&(slot, capture, _): &(u32, u32, bool)| (slot, capture) == holder;
+        self.contains(staged.slot) && self.holders.iter().any(held)
     }
 
     /// Reserves the lowest free slot for the stage of checkpoint `ck` over `cut` and raises the highest
@@ -313,25 +340,35 @@ impl PossiblyNamed {
     }
 
     /// Quarantines each slot of `before` that the set no longer holds, except the slot named at the tenure's start,
-    /// which goes free.
-    fn quarantine_left(&mut self, before: &[u32]) {
+    /// which goes free, and `named`, the slot a settling success of the tenure named until now, where its stage was
+    /// LANDED at its Publish (`QuarantineUntilBarrier`).
+    fn quarantine_left(&mut self, before: &[u32], named: Option<u32>) {
         for &slot in before {
             if self.contains(slot) {
                 continue;
             }
+            // The mark of the slot's stage ends with the slot's place in the set.
+            let holder = self.holders.iter_mut().find(|holder| holder.0 == slot);
+            let landed = holder.is_some_and(|holder| std::mem::take(&mut holder.2));
             if self.fenced == Some(slot) {
                 self.fenced = None;
-            } else {
+            } else if !(landed && named == Some(slot)) {
                 self.quarantine(slot);
             }
         }
     }
 
-    /// Ends `staged`'s reservation as its Publish is submitted; the Publish enters the slot into the set. A retry of a
-    /// stage whose first Publish already ended its reservation leaves a later stage's reservation in place.
+    /// Ends `staged`'s reservation as its Publish is submitted; the Publish enters the slot into the set, and the
+    /// set keeps whether the stage was LANDED. A retry of a stage whose first Publish already ended its reservation
+    /// leaves a later stage's reservation in place.
     fn consume(&mut self, staged: &StagedCheckpoint) {
         if self.admits(staged) {
             self.reserved = None;
+            let holder = (staged.slot, staged.checkpoint.capture);
+            let held = |&&mut (slot, capture, _): &&mut (u32, u32, bool)| (slot, capture) == holder;
+            if let Some(holder) = self.holders.iter_mut().find(held) {
+                holder.2 = staged.landed();
+            }
         }
     }
 
@@ -362,7 +399,7 @@ impl PossiblyNamed {
     fn abandon(&mut self, write: Submitted) {
         let before = self.slots();
         self.pending.retain(|p| p.id != write.0);
-        self.quarantine_left(&before);
+        self.quarantine_left(&before, None);
     }
 
     /// Takes `write`, sent with its outcome unsettled, as superseding every earlier unsucceeded write of its slot: a
@@ -383,7 +420,8 @@ impl PossiblyNamed {
 
     /// Takes the acknowledged success of `write`, which committed a record naming `named` at `version`. When
     /// `version` is at least the last settled one and every own write that has not succeeded was submitted before
-    /// `write`, the set becomes `named` alone and every slot it dropped is quarantined; otherwise `write` is marked
+    /// `write`, the set becomes `named` alone and every slot it dropped is quarantined, except the slot named at the
+    /// tenure's start and the slot named until now where its stage was LANDED; otherwise `write` is marked
     /// succeeded and the set keeps its slots.
     fn succeeded(&mut self, write: Submitted, named: Option<NamedCheckpoint>, version: Version) {
         let Some(at) = self.pending.iter().position(|p| p.id == write.0) else {
@@ -397,10 +435,10 @@ impl PossiblyNamed {
                 .all(|p| p.id == write.0 || p.succeeded || p.id < write.0);
         if settles {
             let before = self.slots();
-            self.named = named.map(|ck| ck.slot);
+            let was = std::mem::replace(&mut self.named, named.map(|ck| ck.slot));
             self.pending.clear();
             self.settled = Some(version);
-            self.quarantine_left(&before);
+            self.quarantine_left(&before, was);
         } else {
             self.pending[at].succeeded = true;
         }
@@ -425,6 +463,11 @@ pub struct StagedCheckpoint {
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
+    /// A unit write was staged and its result was not taken.
+    outstanding: bool,
+    /// A unit write left its cell with another result than the device's successful completion, so nothing shows
+    /// that the attempt ended.
+    unlanded: bool,
     /// A Publish of the stage was submitted, which consumed the reservation.
     published: bool,
 }
@@ -511,6 +554,8 @@ impl StagedCheckpoint {
                 verified,
                 units,
                 exposed: false,
+                outstanding: false,
+                unlanded: false,
                 published: false,
             }),
             Err(refusal) => Err((refusal, reservation)),
@@ -580,6 +625,8 @@ impl StagedCheckpoint {
             verified,
             units,
             exposed: false,
+            outstanding: false,
+            unlanded: false,
             published: false,
         })
     }
@@ -609,6 +656,7 @@ impl StagedCheckpoint {
             );
         }
         possible.reserved = Some((slot, checkpoint));
+        possible.hold(slot, checkpoint.capture);
         Self {
             checkpoint,
             slot,
@@ -616,6 +664,8 @@ impl StagedCheckpoint {
             verified: vec![false; units.len()],
             units,
             exposed: false,
+            outstanding: false,
+            unlanded: false,
             published: false,
         }
     }
@@ -647,10 +697,34 @@ impl StagedCheckpoint {
         }
     }
 
-    /// Records that a write of unit `unit` was staged: the slot is exposed and the unit awaits its read-back.
+    /// Records that a write of unit `unit` was staged: the slot is exposed, the write is outstanding until its result
+    /// is taken, and the unit awaits its read-back.
     pub(crate) fn wrote(&mut self, unit: u32) {
         self.exposed = true;
+        self.outstanding = true;
         self.verified[unit as usize] = false;
+    }
+
+    /// Takes the result of the stage's outstanding unit write, the one unit command the journal cell held: `written`
+    /// holds for the device's successful completion of that write, and any other result leaves the stage unlanded,
+    /// since nothing shows that its attempt ended. A result taken while no unit write is outstanding, a read-back's,
+    /// changes nothing.
+    pub(crate) fn took(&mut self, written: bool) {
+        if std::mem::take(&mut self.outstanding) {
+            self.unlanded |= !written;
+        }
+    }
+
+    /// LANDED: the device completed every unit write the stage staged with success and the stage took each result,
+    /// so no attempt of the stage can still land on its slot.
+    fn landed(&self) -> bool {
+        !self.outstanding && !self.unlanded
+    }
+
+    /// Leaves the stage unlanded, as a unit write that the device did not complete leaves it.
+    #[cfg(test)]
+    pub(crate) fn unland(&mut self) {
+        self.unlanded = true;
     }
 
     /// Takes the read-back of unit `unit` of slot `slot`, which returned `read`: a unit of this stage's slot is
@@ -681,8 +755,9 @@ impl StagedCheckpoint {
 
     /// Ends the stage. An unpublished stage releases its reservation: the slot is quarantined once a unit write was
     /// staged and free otherwise. A published stage's slot stays in the set: its own Publish's settling success
-    /// leaves it named, and a later settling success or the client's refusal of the Publish before sending
-    /// quarantines it.
+    /// leaves it named, and a later settling success then frees it where the stage was LANDED at its Publish and
+    /// quarantines it otherwise; a slot that leaves the set unnamed, by a settling success or by the client's
+    /// refusal of the Publish before sending, is quarantined.
     pub fn abandon(self, possible: &mut PossiblyNamed) {
         possible.release_stage(&self);
     }
@@ -693,8 +768,9 @@ impl StagedCheckpoint {
 pub enum WriteRefused {
     /// A unit of the staged checkpoint has not read back equal since its last write; a read-back may verify it.
     Unverified,
-    /// The stage holds neither the reservation nor, after its first submission, a slot in the set: a later success
-    /// or a refusal before sending moved its slot out, and the stage can never publish.
+    /// The stage holds neither the reservation nor, after its first submission, its slot in the set: a later success
+    /// or a refusal before sending moved its slot out, or a later stage reserved the slot behind it, and the stage
+    /// can never publish.
     Superseded,
     /// The capture proof identifies a different shard, session, or pass counter than the stage encodes.
     OtherPass,
@@ -743,7 +819,8 @@ pub enum WriteRefused {
 /// the stage's shard, session and capture number, and carry `epoch`, the capture epoch of the storage that took it,
 /// read by the caller at this call. The first
 /// submission consumes the stage's reservation. A retry after an unknown outcome resubmits the same checkpoint while
-/// its slot is still in the set; when `read` already names the stage, that outcome committed, and the retry
+/// its slot is still in the set and no later stage reserved it; when `read` already names the stage, that outcome
+/// committed, and the retry
 /// compare-and-swaps `read`'s own value, which settles the set as a Confirm does. The published record's cut is the
 /// proof's, and its ancestry keeps every suffix ending above that cut.
 ///
@@ -780,7 +857,7 @@ pub fn publish<S: Store, L: WatermarkLog>(
     if !staged.verified() {
         return Err(WriteRefused::Unverified);
     }
-    if !(possible.admits(staged) || staged.published && possible.contains(staged.slot)) {
+    if !(possible.admits(staged) || staged.published && possible.keeps(staged)) {
         return Err(WriteRefused::Superseded);
     }
     let record = read.value();

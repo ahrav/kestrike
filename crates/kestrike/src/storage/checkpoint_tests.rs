@@ -2776,6 +2776,181 @@ fn a_capture_with_no_free_slot_refuses_before_any_unit() {
     );
 }
 
+/// Publishes `stage` over the store's present record and returns the Publish's outcome.
+fn publish_next(
+    host: &mut Client<Shared, MemLog>,
+    possible: &mut PossiblyNamed,
+    stage: &mut StagedCheckpoint,
+) -> Result<(), WriteRefused> {
+    let current = read(host);
+    let known = current.value().checkpoint;
+    let proof = cut(stage.named().capture);
+    publish(
+        host,
+        possible,
+        &current,
+        (own(), known),
+        (&proof, CaptureEpoch::default()),
+        stage,
+    )
+    .map(|_| ())
+}
+
+/// QuarantineUntilBarrier: a named slot whose stage was LANDED goes free where a later settling success drops it.
+/// A tenure on three slots publishes seven captures whose stages each took their unit write as written: capture 1
+/// takes slot 0 and capture 2 slot 1, the lowest free ones, the second Publish's success leaves slot 0 free, and
+/// the captures then take slots 0 and 1 in turn with nothing quarantined. The store names capture 7 in slot 0, which
+/// held captures 1, 3 and 5 before, and a recovery loads capture 7's entries whole from it. A set that quarantined
+/// each slot it dropped would refuse the fourth stage.
+#[test]
+fn a_named_slot_whose_stage_landed_goes_free_for_a_later_capture() {
+    let layout = layout(4);
+    let store = seeded();
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
+    let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+    let mut slots = Vec::new();
+    let mut last = None;
+    for capture in 1..=7 {
+        let (mut stage, entries) = landed(&mut possible, &layout, &mut bytes, capture);
+        stage.took(true);
+        assert!(stage.landed(), "capture {capture}");
+        assert_eq!(publish_next(&mut host, &mut possible, &mut stage), Ok(()));
+        assert_eq!(possible.slots(), [stage.slot()], "capture {capture}");
+        assert_eq!(possible.quarantined(), [0u32; 0], "capture {capture}");
+        slots.push(stage.slot());
+        last = Some((stage.named(), entries));
+    }
+    assert_eq!(slots, [0, 1, 0, 1, 0, 1, 0]);
+    let (seventh, entries) = last.unwrap();
+    drop(host);
+    let (named, load) = recovered(&store, &layout, &bytes);
+    assert_eq!(named, Some(seventh));
+    assert_eq!(load, GuardedLoad::Warm(entries));
+}
+
+/// QuarantineUntilBarrier: a slot the set drops is quarantined where nothing shows that every attempt on it ended,
+/// and where the store never named it. Each arm publishes capture 1 into slot 0 and capture 2 into slot 1, whose
+/// success drops slot 0. Slot 0 is quarantined where the first stage's unit write was never taken, and where one
+/// of its unit writes left with another result than the device's success ahead of a write that was taken as
+/// written; it goes free where every unit write was taken as written. A LANDED stage whose Publish stays
+/// unanswered and is superseded was never named: its slot is quarantined as well.
+#[test]
+fn a_dropped_slot_is_quarantined_where_its_stage_did_not_land_or_was_never_named() {
+    type Lands = fn(&mut StagedCheckpoint);
+    let arms: [(&str, Lands, &[u32]); 3] = [
+        ("no result taken", |_| {}, &[0]),
+        (
+            "a write that did not end written",
+            |stage| {
+                stage.took(false);
+                stage.wrote(0);
+                stage.took(true);
+            },
+            &[0],
+        ),
+        (
+            "every write taken as written",
+            |stage| stage.took(true),
+            &[],
+        ),
+    ];
+    for (arm, lands, quarantined) in arms {
+        let layout = layout(4);
+        let store = seeded();
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
+        let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+        let (mut first, _) = landed(&mut possible, &layout, &mut bytes, 1);
+        lands(&mut first);
+        // The rewritten unit reads back equal again ahead of the Publish.
+        let unit: [u8; UNIT_LEN] = *first.units()[0];
+        first.read_back((first.slot(), 0), &unit);
+        assert_eq!(
+            publish_next(&mut host, &mut possible, &mut first),
+            Ok(()),
+            "{arm}"
+        );
+        let (mut second, _) = landed(&mut possible, &layout, &mut bytes, 2);
+        second.took(true);
+        assert_eq!(
+            publish_next(&mut host, &mut possible, &mut second),
+            Ok(()),
+            "{arm}"
+        );
+        assert_eq!((first.slot(), second.slot()), (0, 1), "{arm}");
+        assert_eq!(possible.quarantined(), quarantined, "{arm}");
+    }
+    let layout = layout(4);
+    let store = seeded();
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
+    let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+    let (mut first, _) = landed(&mut possible, &layout, &mut bytes, 1);
+    first.took(true);
+    let current = read(&mut host);
+    store.schedule(Arm::Hold);
+    assert_eq!(
+        publish(
+            &mut host,
+            &mut possible,
+            &current,
+            (own(), None),
+            (&cut(first.named().capture), CaptureEpoch::default()),
+            &mut first
+        )
+        .map(|_| ()),
+        Err(WriteRefused::Store(StoreError::Unknown))
+    );
+    let (mut second, _) = landed(&mut possible, &layout, &mut bytes, 2);
+    second.took(true);
+    assert_eq!(publish_next(&mut host, &mut possible, &mut second), Ok(()));
+    assert_eq!(
+        possible.quarantined(),
+        [first.slot()],
+        "a superseded Publish's slot was never named"
+    );
+}
+
+/// A stage whose slot a later stage reserved can never publish. Capture 1 publishes into slot 0 and capture 2
+/// into slot 1, which leaves slot 0 free; capture 3 reserves slot 0, lands its units there and publishes. A Publish
+/// of the first stage over that record refuses `Superseded` before any request and the store keeps capture 3's
+/// name. A check of the slot's place in the set alone would admit the first stage: slot 0 is in the set again, with
+/// capture 3's units in it.
+#[test]
+fn a_stage_whose_slot_a_later_stage_reserved_refuses_superseded() {
+    let layout = layout(4);
+    let store = seeded();
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
+    let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+    let mut stages = Vec::new();
+    for capture in 1..=3 {
+        let (mut stage, _) = landed(&mut possible, &layout, &mut bytes, capture);
+        stage.took(true);
+        assert_eq!(publish_next(&mut host, &mut possible, &mut stage), Ok(()));
+        stages.push(stage);
+    }
+    let (first, third) = (stages[0].slot(), stages[2].named());
+    assert_eq!(
+        (first, third.slot),
+        (0, 0),
+        "premise: capture 3 took the first stage's slot"
+    );
+    assert!(possible.contains(first));
+    let commits_before = store.0.borrow().commit_count(&Key::Shard(shard()));
+    assert_eq!(
+        publish_next(&mut host, &mut possible, &mut stages[0]),
+        Err(WriteRefused::Superseded)
+    );
+    assert_eq!(
+        store.0.borrow().commit_count(&Key::Shard(shard())),
+        commits_before,
+        "the refusal precedes any request"
+    );
+    assert_eq!(stored(&store).1.checkpoint, Some(third));
+}
+
 /// Each `(session, capture)` is reserved at most once and only above the named one, so a unit identity has one
 /// encoding; a refusal reserves nothing.
 #[test]
