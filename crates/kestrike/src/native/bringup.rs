@@ -773,7 +773,7 @@ pub(crate) trait Stages<P: Platform> {
     /// The environment's native log of initialization, taken once, where
     /// the stages kept it for their caller in place of its write to the
     /// process's error stream; `None` where they wrote it there or made
-    /// none.
+    /// none, and where a sharer of their slot took it first.
     fn native_log(&mut self) -> Option<String> {
         None
     }

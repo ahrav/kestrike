@@ -243,8 +243,11 @@
 //! the environment's initialization, which holds each device driver's
 //! probe report, is among the lines held back: the start keeps it while
 //! the dataplane is up and writes it on the error stream behind the `end`
-//! record, ahead of its reasons and inside the same two seconds, so a
-//! start that is killed or that parks writes none of it. These bounds cover the
+//! record, ahead of its reasons and inside the same two seconds. A start
+//! asked to contain, which publishes no `end` record, writes it ahead of
+//! its park, inside two seconds of its own. A start that is killed writes
+//! none of it, and neither does a start that parks behind its attempt at
+//! its `end` record. These bounds cover the
 //! program's own lines, not what the native libraries write to the same
 //! streams themselves while the dataplane comes up and while it is released, and
 //! they do not bound the stop as a
@@ -515,11 +518,16 @@
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
-//! by a watchdog whose deadline passed, the program parks with its memory
-//! held, publishes no `end` record and writes none of the native log of
-//! the environment's initialization, which it holds back for the lines
-//! behind that record: the drivers' probe report of a contained start
-//! reaches no journal. Under the unit the service manager's stop timeout
+//! by a watchdog whose deadline passed, the program writes the native log
+//! of the environment's initialization, which it held back, on the error
+//! stream, and then parks with its memory held and publishes no `end`
+//! record. The log goes out line by line on a helper thread that the
+//! asking thread waits on for at most two seconds, so the drivers' probe
+//! report of a contained start reaches the unit's journal as a best
+//! effort: a log the error stream did not take in that time, or refused,
+//! is cut or lost, and the park follows either way. The helper begins no
+//! line past those two seconds; the one line the stream was taking then
+//! can go out behind the park's line. Under the unit the service manager's stop timeout
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.

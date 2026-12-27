@@ -245,8 +245,18 @@
 //!   keep that log in place of the stage's write of it to the error
 //!   stream, which waits on its reader without bound while the start
 //!   holds its arena and its locks. A start whose supervisor is asked to
-//!   contain publishes no end record and none of the lines behind it, so
-//!   a contained start writes none of that log. A start that ends at or
+//!   contain publishes no end record and none of the lines behind it. Its
+//!   supervisor writes that log itself ahead of its park, through a
+//!   handle of the error stream of its own: line by line on a helper
+//!   thread that the asking thread waits on for at most `SAID`, and the
+//!   park follows whatever the write did. So a contained start's log goes
+//!   out whole, cut or not at all inside that bound, and the park, the
+//!   missing end record and the held locks are the same in each case. The
+//!   helper begins no line past the bound; the one line it was inside at
+//!   the bound can go out behind the park's notice where the stream takes
+//!   it later. The
+//!   log goes out once: the stages and the supervisor share its one slot,
+//!   and the one that takes it first writes it. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
 //!   its function's bus mastering shown off on its polling thread:
@@ -304,7 +314,9 @@
 //! `start-fail` takes the same words, reads the same key file and builds
 //! the same client, and fails at its stations ahead of any session, so it
 //! sends nothing and listens on no socket. Asked to contain,
-//! the start's supervisor parks the asking thread, the polling thread,
+//! the start's supervisor writes the environment's kept native log on the
+//! error stream, inside the bound SIGNAL gives that write, and then parks
+//! the asking thread, the polling thread or a watchdog's,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
 //! function's bus mastering was not shown off parks its starter
@@ -1624,11 +1636,13 @@ impl Observer for Probe {
     }
 }
 
-/// The start's supervisor. Asked to contain, by the port behind an unproven
-/// stop, by a recovery of the transport or by the teardown watchdog, it
-/// parks the asking thread for good: the process keeps its memory held,
-/// publishes no end record and writes none of the environment's native log,
-/// which the start keeps for the lines behind that record.
+/// The park of a start asked to contain, and the public start's
+/// supervisor. Asked to contain, by the port behind an unproven stop, by a
+/// recovery of the transport or by the teardown watchdog, it parks the
+/// asking thread for good: the process keeps its memory held and publishes
+/// no end record. It writes none of the environment's native log: the
+/// program's supervisor, [`Logged`], writes that log ahead of this park,
+/// and the public start, which watches nothing, writes none of it.
 struct Parked;
 
 impl Supervisor for Parked {
@@ -1639,7 +1653,14 @@ impl Supervisor for Parked {
 
 /// The program's supervisor: [`Parked`] behind the environment's kept
 /// native log. It shares the slot the start's stages keep that log in and
-/// holds a handle of its own of the error stream.
+/// holds a handle of its own of the error stream. Asked to contain, it
+/// sets SIGINT, SIGHUP and SIGQUIT ignored, as the park does, so that none
+/// of them ends the process inside the write's bound; it then writes the
+/// log through that handle ([`write_log`](Self::write_log)) and parks the
+/// asking thread, whatever the write did. So the drivers' probe report of
+/// a start that publishes no end record reaches the unit's journal as a
+/// best effort. The start's mark of the boot was laid ahead of its arena
+/// and stands through both.
 pub(crate) struct Logged {
     /// The slot the environment's stage fills, which the stages' own take
     /// reads as well: the log goes to whichever takes it first.
@@ -1660,17 +1681,54 @@ impl Logged {
         }
     }
 
-    /// The write ahead of the park, a function of its own beside it. This
-    /// commit holds the cases of that write and what they need to build:
-    /// the log and the stream are taken as the write takes them, and no
-    /// line goes out.
+    /// SIGNAL: the write ahead of the park, a function of its own beside
+    /// it. It takes the kept log out of the slot and writes it line by
+    /// line through the supervisor's handle of the error stream, on a
+    /// helper thread that the asking thread waits on for at most [`SAID`]
+    /// ([`within`]): a stream that takes no byte, a write the stream
+    /// refuses and a helper that could not start each leave the log cut
+    /// or unwritten and keep the asking thread from its park no longer
+    /// than that. The bound cuts the log as well: the helper begins no
+    /// line past it, by its own clock. A helper still inside a line's
+    /// write at the bound is left running, with its handle kept and never
+    /// joined inside its write, so that one line can go out behind the
+    /// park's notice where the stream takes it later, and no line follows
+    /// it.
+    ///
+    /// The log goes out once. The slot's lock gives it to one taker, this
+    /// write or the stages' own take behind a release, so a containment
+    /// behind a start's last lines finds no log and writes nothing, and a
+    /// second containment finds neither log nor stream. The write holds
+    /// no lock across a write of a line and takes no stream of the
+    /// start's last lines. It shares with them the list of the helpers'
+    /// handles ([`HELPERS`]) alone, whose lock covers an edit of the list
+    /// and no write and no join. It reads no record.
     pub(crate) fn write_log(&self) {
-        drop((self.kept.take(), shared(&self.err).take()));
+        let Some(log) = self.kept.take() else {
+            return;
+        };
+        let Some(mut err) = shared(&self.err).take() else {
+            return;
+        };
+        let Some(until) = Instant::now().checked_add(SAID) else {
+            return;
+        };
+        let _ = within(SAID, move || {
+            for line in log.lines() {
+                if Instant::now() > until {
+                    break;
+                }
+                let _ = err.write_all(format!("{line}\n").as_bytes());
+            }
+            let _ = err.flush();
+        });
     }
 }
 
 impl Supervisor for Logged {
     fn contain(&self) {
+        // The park ignores the terminal's signals where it begins; the write stands ahead of it for up to its bound, so they are ignored from here.
+        crate::net::serving::ignore_terminal_signals();
         self.write_log();
         Parked.contain();
     }
@@ -1771,7 +1829,7 @@ impl Streams {
 
     /// A further duplicate of the process's standard error, which the
     /// start's supervisor owns: a containment writes through it and takes
-    /// no handle and no lock of the start's own lines.
+    /// no stream of the start's own lines.
     ///
     /// # Errors
     ///
@@ -2652,7 +2710,9 @@ pub(crate) fn admitted_on(
 /// A start over the process's native stages: what [`admitted_on`] gives on the running host, with
 /// `wait` as the bound of its wait for the state directory's lock, then
 /// the guarded start over [`native_bench`] with `streams` as its
-/// output. A start refused ahead of its first count, the guard's refusal
+/// output and, beside them, the handle of the error stream its supervisor
+/// writes the kept native log through where it is asked to contain. A
+/// start refused ahead of its first count, the guard's refusal
 /// included, gives its locks back ahead of its line on the error stream.
 pub(crate) fn native(
     kind: Kind,
@@ -2714,7 +2774,9 @@ pub(crate) fn native_on<P: Platform, S: Stages<P>>(
 /// builds for itself: its own placement on a CPU below `limit`, the native
 /// environment's bound on a core's number, as the library's start places
 /// its polling thread, then [`native_stages`], the running host's platform,
-/// the parking supervisor and the port's own transport for its driver. The
+/// the supervisor that parks behind those stages' kept log, which it
+/// writes through `contained`, its own handle of the error stream
+/// ([`Logged`]), and the port's own transport for its driver. The
 /// placement stands first, ahead of the
 /// bring-up's read of the thread's CPU.
 pub(crate) fn native_bench(limit: u32, contained: Stream) -> Bench<Native, LinuxPlatform> {
@@ -2735,7 +2797,8 @@ pub(crate) fn native_bench(limit: u32, contained: Stream) -> Bench<Native, Linux
 
 /// SIGNAL: the stages [`native`] has its polling thread build, the process's
 /// native calls in the form that keeps the environment's native log: their
-/// environment stage puts that log aside for the start's last lines and
+/// environment stage puts that log aside, for the start's last lines or
+/// for its supervisor's write ahead of a park, and
 /// writes none of it to the error stream while the start holds its arena
 /// and its locks.
 pub(crate) fn native_stages() -> Native {
