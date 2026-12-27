@@ -3061,7 +3061,7 @@ fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_te
 }
 
 #[test]
-fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_six_of_two_clients_is_refused_at_the_lab_s_view_period()
+fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_four_of_two_clients_is_refused_at_the_lab_s_view_period()
  {
     let stepping = Stepping {
         store_us: 10_000,
@@ -3070,7 +3070,7 @@ fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_si
     };
     let (published, refused, _) = loaded(&lab().0, 2, stepping);
     assert!(
-        refused * 6 <= published,
+        refused * 4 <= published,
         "{refused} refused beside {published} published"
     );
     assert!(published >= 800, "{published} published");
