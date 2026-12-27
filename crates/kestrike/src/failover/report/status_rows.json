@@ -105,7 +105,7 @@
     "id": "store-unread",
     "earlier_ticks": "status line: `blockers=StoreUnavailable:<n>`",
     "names": "`.shards[] | select(.blocker == \"StoreUnavailable\") | {shard, source, error, ticks}`",
-    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads"
+    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold"
   },
   {
     "id": "sources-unread",

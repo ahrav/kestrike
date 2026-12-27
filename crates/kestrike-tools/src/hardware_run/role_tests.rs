@@ -84,6 +84,24 @@ fn a_recorded_signal_ends_a_clean_role_uncredited_with_exit_5() {
     assert_eq!(ended.credited, Value::Bool(false));
 }
 
+/// The verdict line is one line whatever the failure's text holds: the writer escapes each control
+/// character and each of U+2028 and U+2029, a carriage return and a line feed as `\r\n`, and
+/// writes every other code point as it stands, the no-break space U+00A0 among them. A role that
+/// writes the line as it stands writes more than one line here. One that replaces a line feed alone
+/// leaves the carriage return and U+2028, at each of which a reader of lines ends a line, and one
+/// that writes the line through `text::escaped` writes U+00A0 as `\xa0`.
+#[test]
+fn a_failure_that_holds_a_line_feed_leaves_the_verdict_on_one_line() {
+    let ended = finish("role-one-line", Ok(1), |_, execution| {
+        execution.fail(Text::from("a\r\nb\u{2028}c\u{a0}d"));
+    });
+    assert_eq!(ended.code, 1, "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        "host-pair/owner: not credited: a\\r\\nb\\u2028c\u{a0}d\n"
+    );
+}
+
 #[test]
 fn a_held_group_ends_the_role_with_exit_4_and_its_custody_line() {
     let ended = finish("role-held", Ok(0), |_, execution| {

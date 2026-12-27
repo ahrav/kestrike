@@ -241,6 +241,7 @@ impl Fresh {
                     _ => refused,
                 })?;
         let volume = self.rebound(client, &record, committed.value())?;
+        self.look(device, &fenced, (volume.layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, &record)?;
         Ok(Activated::of(

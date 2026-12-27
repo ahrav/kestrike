@@ -1,0 +1,1191 @@
+//! The owner's send turn over two peers on two links while a send takes no frame.
+//!
+//! A turn's two control classes, its ownership reply and its bootstrap replies, share the control credits, half the owner's batch, and the class that goes first alternates turn by turn. The data round takes what they left of the batch. A control reply whose send takes no frame does not end the batch: it stays where it waited, whole, and costs its visit as a sent reply does, so a turn's sends stay within the batch whatever the transport takes. One that the transport refuses as recovery due ends the batch there, with nothing offered behind it. A serving window that refuses the bootstrap round at its precheck ends the turn's bootstrap replies and its data, a control reply's own denied admission ends the batch, and a data round the window denies settles no frame behind the last datagram a failed call was charged to.
+//!
+//! The cases run over the scene of the PUT cases, whose two clients hold active sessions over one link each. A link's count of sends of which it took no frame counts the owner's transport calls toward its peer, since the owner's transport offers the link one datagram a call and stops a batch at the first datagram a link refuses.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::loss_grant_tests::Expiring;
+use super::tests::{install_view, query_body, session_header, token};
+use super::*;
+use crate::net::link::Faults;
+use crate::net::owner_tests::{Answered, Call, ONE_REPLY_RING, OWNER, PRINCIPALS, payload};
+use crate::net::put_tests::{Scene, acknowledged_answers, keep_answers, request, scene_with};
+
+/// The control replies the owner holds for its two peers: each peer's bootstrap reply slot with the count of waiting slots, and each peer's ownership reply with the count of queued ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slots {
+    replies: [Option<Bootstrap>; 2],
+    waiting: u32,
+    ownership: [Option<OwnershipReply>; 2],
+    queued: u32,
+}
+
+impl Slots {
+    /// The kind, session epoch and sequence of each control reply held for `peer`, its bootstrap reply first.
+    fn of(&self, peer: usize) -> Vec<(Kind, u64, u64)> {
+        let reply = self.replies[peer].map(|reply| (reply.kind, reply.epoch, reply.sequence));
+        let ownership =
+            self.ownership[peer].map(|(header, _)| (header.kind, header.epoch, header.sequence));
+        reply.into_iter().chain(ownership).collect()
+    }
+
+    /// The control replies held over both peers.
+    fn held(&self) -> u32 {
+        self.waiting + self.queued
+    }
+}
+
+fn slots(scene: &Scene<'_, '_>) -> Slots {
+    let owner = &scene.owner;
+    Slots {
+        replies: [owner.replies[0], owner.replies[1]],
+        waiting: owner.waiting,
+        ownership: [owner.ownership[0], owner.ownership[1]],
+        queued: owner.ownership_waiting,
+    }
+}
+
+/// Has each send toward `peer` take no frame while `refusing`, and each take its frame otherwise.
+fn set_refusing(scene: &Scene<'_, '_>, peer: usize, refusing: bool) {
+    let faults = Faults {
+        would_block: if refusing { 100 } else { 0 },
+        ..Faults::default()
+    };
+    scene.nets[peer].borrow_mut().set_faults(0, faults);
+}
+
+/// The sends toward `peer` of which its link took no frame.
+fn refused(scene: &Scene<'_, '_>, peer: usize) -> u64 {
+    scene.nets[peer].borrow().report(0).blocked
+}
+
+/// Every frame the owner sent toward `peer` since the last read of its link, with its body, in send order; the link keeps none.
+fn left_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Header, Vec<u8>)> {
+    let crc = scene.owner.crc;
+    let mut frames = Vec::new();
+    scene.nets[peer].borrow_mut().retain(0, |bytes| {
+        let frame = parse(crc, bytes, false).expect("a frame of the owner");
+        frames.push((frame.header(), frame.raw_body().to_vec()));
+        false
+    });
+    frames
+}
+
+/// The kind, session epoch and sequence of each frame of `kind` among `frames`.
+fn of_kind(frames: &[(Header, Vec<u8>)], kind: Kind) -> Vec<(Kind, u64, u64)> {
+    let of_kind = frames.iter().filter(|(header, _)| header.kind == kind);
+    of_kind
+        .map(|(header, _)| (header.kind, header.epoch, header.sequence))
+        .collect()
+}
+
+/// The request of each INVALIDATED among `frames`.
+fn invalidated(frames: &[(Header, Vec<u8>)]) -> Vec<u64> {
+    let answers = frames
+        .iter()
+        .filter(|(header, _)| header.kind == Kind::Invalidated);
+    answers.map(|(header, _)| header.request).collect()
+}
+
+/// Client `peer` starts a new opening beside its active session, and its HELLO stands alone on the link toward the owner: a GET the client's poll sent again is taken off the link. Returns the HELLO's header.
+fn hello(scene: &mut Scene<'_, '_>, peer: usize) -> Header {
+    let (now, crc) = (scene.turn * 100, scene.owner.crc);
+    scene.clients[peer].session(now);
+    let _ = scene.clients[peer].poll(now);
+    let mut hellos = Vec::new();
+    scene.nets[peer].borrow_mut().retain(1, |bytes| {
+        let header = parse(crc, bytes, false)
+            .expect("a frame of the client")
+            .header();
+        if header.kind == Kind::Hello {
+            hellos.push(header);
+        }
+        header.kind != Kind::Get
+    });
+    assert_eq!(hellos.len(), 1, "premise: the opening sends one HELLO");
+    hellos[0]
+}
+
+/// Peer `peer` asks a question of `kind` about the owner's shard under its active session: WHO HOLDS, which the owner answers with a HOLDER bound to no tenure, or a PROBE, which it answers with a WRONG OWNER bound to the serving tenure. Returns the question's header, which its answer carries under the answer's kind.
+fn asks(scene: &mut Scene<'_, '_>, peer: usize, kind: Kind) -> Header {
+    let body = query_body(kind, token(scene).shard, None);
+    let header = session_header(scene, peer, kind, body.len());
+    scene.inject_edited(peer, &header, &body, |_| {});
+    header
+}
+
+/// The control reply that waits for peer 0 in a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Challenge,
+    Holder,
+}
+
+/// Two peers on two links, at reply rings of one. Peer 1 holds one INVALIDATED in its ring and two with the owner, and asks for the fixture's object. Peer 0's link takes no frame of a send while a control reply waits for peer 0: the CHALLENGE to its HELLO in one row, the HOLDER to its WHO HOLDS in the other. Each turn offers that reply once and leaves it whole where it waited, and in those same turns peer 1's work goes on: the first turn sends its first INVALIDATED and a kept answer takes the place in the ring, the turns behind it send the two others and the DATA of its GET with the object's bytes, and nothing leaves toward peer 0. The reply to peer 0 leaves whole at the first turn its link takes a frame.
+#[test]
+fn a_control_reply_whose_link_takes_no_frame_holds_back_no_other_peer_s_answers_or_data() {
+    for control in [Control::Challenge, Control::Holder] {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+            install_view(&mut scene);
+            let (_covered, asked) = keep_answers(&mut scene, 3);
+            let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+            let get = scene.get(1, request(0, 8), 1);
+            scene.inject(1, &get);
+            set_refusing(&scene, 0, true);
+            // From the frame peer 0 sends: a CHALLENGE names the epoch behind the last one the owner issued its peer and echoes the HELLO's sequence, and a HOLDER carries its question's epoch and sequence.
+            let issued = scene.owner.sessions.view(PeerId(0)).issued;
+            let reply = match control {
+                Control::Challenge => (Kind::Challenge, issued + 1, hello(&mut scene, 0).sequence),
+                Control::Holder => {
+                    let question = asks(&mut scene, 0, Kind::WhoHolds);
+                    (Kind::Holder, question.epoch, question.sequence)
+                }
+            };
+            let offered = refused(&scene, 0);
+            scene.turns(1);
+            let waited = slots(&scene);
+            assert_eq!(
+                (waited.of(0), waited.held(), refused(&scene, 0) - offered),
+                (vec![reply], 1, 1),
+                "{control:?}, premise: the reply to peer 0 waits behind one send of which its link took no frame"
+            );
+            let mut toward = left_toward(&mut scene, 1);
+            assert_eq!(
+                (invalidated(&toward), scene.owner.kept_invalidated().len()),
+                (vec![asked[0]], 1),
+                "{control:?}: the turn of the refused send sends peer 1's first INVALIDATED, and a kept answer takes its place in the ring"
+            );
+            for turn in 2..=4 {
+                scene.turns(1);
+                assert_eq!(
+                    (slots(&scene), refused(&scene, 0) - offered),
+                    (waited, turn),
+                    "{control:?}, turn {turn}: each turn offers the reply once and leaves it whole where it waited"
+                );
+                toward.extend(left_toward(&mut scene, 1));
+            }
+            assert_eq!(
+                (invalidated(&toward), scene.owner.kept_invalidated().len()),
+                (asked, 0),
+                "{control:?}: each INVALIDATED of peer 1 leaves while peer 0's link takes no frame"
+            );
+            let data = toward
+                .iter()
+                .filter(|(header, _)| (header.kind, header.request) == (Kind::Data, get.request));
+            let data: Vec<&[u8]> = data.map(|(_, body)| &body[..]).collect();
+            assert_eq!(
+                data,
+                [&payload(1000, 1)[..]],
+                "{control:?}: the DATA of peer 1's GET leaves with the object's bytes"
+            );
+            assert_eq!(
+                left_toward(&mut scene, 0),
+                [],
+                "{control:?}: nothing left toward peer 0"
+            );
+            set_refusing(&scene, 0, false);
+            scene.turns(1);
+            let left = left_toward(&mut scene, 0);
+            assert_eq!(
+                (of_kind(&left, reply.0), left.len(), slots(&scene).held()),
+                (vec![reply], 1, 0),
+                "{control:?}: the reply leaves whole, and alone, at the first turn its link takes a frame"
+            );
+        });
+    }
+}
+
+/// The owner's receive step alone over what stands on both links, so no send stands between a frame's taking and the reading of its reply.
+fn receive(scene: &mut Scene<'_, '_>) {
+    for net in &scene.nets {
+        net.borrow_mut().advance(scene.turn);
+    }
+    scene.owner.receive_batch(scene.turn * 100);
+}
+
+/// BOUNDED under a transport that takes no frame for either peer. At a batch of four a turn has two control credits and leaves the data round two sends. The control replies of `waits` wait for each peer, a CHALLENGE, a HOLDER or both, at least two over the two peers, and three INVALIDATED wait in peer 1's ring of eight. Each of two turns, in one of which the ownership reply leads and in the other the bootstrap replies, makes three transport calls: one for each control credit, each of one datagram, and one of the data round, which carries the two datagrams the control visits left of the batch. Behind each turn every control reply waits whole where it waited. Once the links take frames again each peer receives each of its control replies once, and peer 1 its three INVALIDATED in order.
+fn under_a_transport_that_takes_no_frame(waits: [&[Kind]; 2]) {
+    /// The owner's batch in this case.
+    const BATCH: u32 = 4;
+    // From the configuration: the control classes take half the batch, and the data round what they leave.
+    let (credits, left) = (u64::from(BATCH / 2), (BATCH - BATCH / 2) as usize);
+    let config = OwnerConfig {
+        batch: BATCH,
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 3);
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        // From the frames each peer sends: its CHALLENGE names the epoch behind the last one the owner issued it and echoes its HELLO's sequence, and its HOLDER carries its question's epoch and sequence.
+        let replies = [0, 1].map(|peer| {
+            let mut replies = Vec::new();
+            if waits[peer].contains(&Kind::Challenge) {
+                let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+                let echo = hello(&mut scene, peer).sequence;
+                replies.push((Kind::Challenge, issued + 1, echo));
+            }
+            if waits[peer].contains(&Kind::Holder) {
+                let question = asks(&mut scene, peer, Kind::WhoHolds);
+                replies.push((Kind::Holder, question.epoch, question.sequence));
+            }
+            replies
+        });
+        receive(&mut scene);
+        let waited = slots(&scene);
+        assert_eq!(
+            (
+                [0, 1].map(|peer| waited.of(peer)),
+                waited.held() as usize,
+                scene.owner.kept_invalidated().len()
+            ),
+            (replies.clone(), waits[0].len() + waits[1].len(), 0),
+            "premise: each peer's control replies wait, and peer 1's ring holds its three INVALIDATED"
+        );
+        let refused_calls = |scene: &Scene<'_, '_>| refused(scene, 0) + refused(scene, 1);
+        for peer in [0, 1] {
+            set_refusing(&scene, peer, true);
+        }
+        for turn in 0..2 {
+            let offered = refused_calls(&scene);
+            scene.owner.transport.largest_batch = 0;
+            scene.turns(1);
+            assert_eq!(
+                (
+                    refused_calls(&scene) - offered,
+                    scene.owner.transport.largest_batch
+                ),
+                (credits + 1, left),
+                "turn {turn}: one call for each control credit and one of the data round, which carries what the control visits left of the batch"
+            );
+            assert_eq!(
+                slots(&scene),
+                waited,
+                "turn {turn}: every control reply waits whole where it waited"
+            );
+        }
+        for peer in [0, 1] {
+            set_refusing(&scene, peer, false);
+        }
+        let mut toward = [Vec::new(), Vec::new()];
+        for _ in 0..8 {
+            scene.turns(1);
+            for peer in [0, 1] {
+                toward[peer].extend(left_toward(&mut scene, peer));
+            }
+        }
+        for peer in [0, 1] {
+            let control = [Kind::Challenge, Kind::Holder].map(|kind| of_kind(&toward[peer], kind));
+            assert_eq!(
+                control.concat(),
+                replies[peer],
+                "peer {peer} receives each of its control replies once"
+            );
+        }
+        assert_eq!(
+            (
+                invalidated(&toward[0]),
+                invalidated(&toward[1]),
+                slots(&scene).held()
+            ),
+            (Vec::new(), asked, 0),
+            "peer 1 receives its three INVALIDATED in order, and no control reply waits"
+        );
+    });
+}
+
+/// A CHALLENGE and a HOLDER wait for each peer: whichever class leads a turn spends both credits or leaves the other one.
+#[test]
+fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_no_more() {
+    let both: &[Kind] = &[Kind::Challenge, Kind::Holder];
+    under_a_transport_that_takes_no_frame([both, both]);
+}
+
+/// One CHALLENGE and one HOLDER wait, so in the turn the bootstrap replies lead the CHALLENGE leaves a credit and the ownership reply spends it behind the bootstrap round: its refused send is charged to the batch as well, and the data round carries two of the three INVALIDATED.
+#[test]
+fn an_ownership_reply_refused_behind_the_bootstrap_round_is_charged_to_the_batch() {
+    under_a_transport_that_takes_no_frame([&[Kind::Challenge], &[Kind::Holder]]);
+}
+
+/// What one batch offered its transport and left behind it.
+#[derive(Debug, PartialEq, Eq)]
+struct Offered {
+    /// Each call of the transport's send inside the batch, logged at its entry, a refused one too.
+    calls: Vec<Call>,
+    /// The kind of each control reply that waits for each peer behind the batch, its bootstrap reply first.
+    waits: [Vec<Kind>; 2],
+    /// The sends the batch counted sent and failed.
+    counted: (u64, u64),
+    /// The peer at which the next bootstrap round starts.
+    start: u16,
+}
+
+/// One batch at a batch of six, which gives a turn three control credits, over reply rings of eight. A CHALLENGE waits for each peer, P for peer 0 and Q for peer 1, with the bootstrap round's start at P; a HOLDER bound to no tenure waits for peer 1, and four INVALIDATED stand in peer 1's ring, so the data round has frames for whatever the control visits leave of the batch. The ownership reply leads the batch with `leads` and trails the bootstrap round without. With `passes` the transport takes that many calls and from then on refuses each call as recovery due; with `blocked` peer 0's link takes no frame of a send and reports no error. The transport logs each of its send calls at the call's entry.
+fn a_batch_offered(leads: bool, passes: Option<usize>, blocked: bool) -> Offered {
+    let mut left = None;
+    let config = OwnerConfig { batch: 6, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 4);
+        hello(&mut scene, 0);
+        hello(&mut scene, 1);
+        asks(&mut scene, 1, Kind::WhoHolds);
+        receive(&mut scene);
+        let waited = slots(&scene);
+        let kinds = |held: &Slots| -> [Vec<Kind>; 2] {
+            [0, 1].map(|peer| held.of(peer).iter().map(|reply| reply.0).collect())
+        };
+        assert_eq!(
+            (
+                kinds(&waited),
+                asked.len(),
+                scene.owner.kept_invalidated().len()
+            ),
+            (
+                [vec![Kind::Challenge], vec![Kind::Challenge, Kind::Holder]],
+                4,
+                0
+            ),
+            "premise: P waits for peer 0, Q and the HOLDER for peer 1, and peer 1's ring holds its four INVALIDATED"
+        );
+        scene.owner.reply_cursor = 0;
+        // The batch gives the lead to the class that did not hold it.
+        scene.owner.ownership_leads = !leads;
+        set_refusing(&scene, 0, blocked);
+        scene.owner.transport.calls = Some(Vec::new());
+        scene.owner.transport.due_behind = passes;
+        let before = scene.owner.report;
+        scene.owner.send_batch(scene.turn * 100);
+        let (after, report) = (slots(&scene), scene.owner.report);
+        for peer in [0, 1] {
+            let whole = |reply| waited.of(peer).contains(reply);
+            assert!(
+                after.of(peer).iter().all(whole),
+                "peer {peer}: a reply that waits behind the batch waits whole, under its epoch and its sequence"
+            );
+        }
+        left = Some(Offered {
+            calls: scene.owner.transport.calls.take().unwrap_or_default(),
+            waits: kinds(&after),
+            counted: (report.sent - before.sent, report.failed - before.failed),
+            start: scene.owner.reply_cursor,
+        });
+    });
+    left.expect("the scene ran")
+}
+
+/// A control reply that the transport refuses as recovery due ends the batch there: the transport takes nothing until its recovery ran, so the batch offers it nothing more. Each row holds the batch's whole log of transport calls.
+///
+/// In the first row the HOLDER leads and its post is the one the transport takes; P is then refused as recovery due. The log ends at P: Q is not offered and the data round makes no call, though two control credits and five sends of the batch stood behind the HOLDER. P and Q wait whole in their slots, one send counts sent and none failed, and the round's start is left at P, so P stays eligible where the next round begins. In the second row the HOLDER leads and is itself refused: it waits in its queue again, and neither CHALLENGE nor a data frame is offered. In the third the bootstrap round leads and both CHALLENGEs leave; the HOLDER trails, is refused, and the data round makes no call with four sends of the batch left.
+///
+/// The rows reject an owner that reads the refusal as a send of which the transport took no frame and reported no error, charges the visit and goes on: behind the refused reply its log holds the offer of each control reply a credit is left for and the data round's call.
+#[test]
+fn a_control_reply_refused_as_recovery_due_ends_the_batch_with_nothing_offered_behind_it() {
+    let (challenge, holder) = (Some(Kind::Challenge), Some(Kind::Holder));
+    let rows = [(true, 1), (true, 0), (false, 2)]
+        .map(|(leads, passes)| a_batch_offered(leads, Some(passes), false));
+    let expected = [
+        Offered {
+            calls: vec![
+                (1, holder, 1, Answered::Took(1)),
+                (0, challenge, 1, Answered::Due),
+            ],
+            waits: [vec![Kind::Challenge], vec![Kind::Challenge]],
+            counted: (1, 0),
+            start: 0,
+        },
+        Offered {
+            calls: vec![(1, holder, 1, Answered::Due)],
+            waits: [vec![Kind::Challenge], vec![Kind::Challenge, Kind::Holder]],
+            counted: (0, 0),
+            start: 0,
+        },
+        Offered {
+            calls: vec![
+                (0, challenge, 1, Answered::Took(1)),
+                (1, challenge, 1, Answered::Took(1)),
+                (1, holder, 1, Answered::Due),
+            ],
+            waits: [Vec::new(), vec![Kind::Holder]],
+            counted: (2, 0),
+            start: 1,
+        },
+    ];
+    assert_eq!(
+        rows, expected,
+        "the HOLDER leads and is taken and P is refused as recovery due; the HOLDER leads and is refused; the HOLDER trails the bootstrap round and is refused"
+    );
+}
+
+/// The control of the case above: P's link takes no frame of P's send and reports no error, in the place of the refusal as recovery due. P waits whole in its slot and its visit is charged as a sent reply's, and the batch goes on: Q is offered and leaves, and the data round carries three INVALIDATED, the batch of six less the three control visits, P's among them. It rejects an owner that ends the batch at every send the transport did not take, and one that leaves P's visit uncharged, whose data round carries four.
+#[test]
+fn a_control_reply_whose_send_takes_no_frame_is_charged_and_the_batch_goes_on() {
+    let (challenge, holder) = (Some(Kind::Challenge), Some(Kind::Holder));
+    assert_eq!(
+        a_batch_offered(true, None, true),
+        Offered {
+            calls: vec![
+                (1, holder, 1, Answered::Took(1)),
+                (0, challenge, 1, Answered::Took(0)),
+                (1, challenge, 1, Answered::Took(1)),
+                (1, Some(Kind::Invalidated), 3, Answered::Took(3)),
+            ],
+            waits: [vec![Kind::Challenge], Vec::new()],
+            counted: (5, 0),
+            start: 1,
+        },
+        "the HOLDER leads and is taken, and P's link takes no frame of P's send"
+    );
+}
+
+/// The serving window expires between a send that took no frame and its retry. The turn of the refused send leaves the CHALLENGE to peer 0 in its slot and sends peer 1's first INVALIDATED. The window then closes and peer 0's link takes frames again, so the window alone stands before the retry: the next turn sends nothing toward either peer, the CHALLENGE waits whole in its slot, and the answers of peer 1 stay where they were, one in its ring and one with the owner.
+#[test]
+fn a_window_that_expires_behind_a_refused_send_refuses_the_retry_and_sends_no_data() {
+    use crate::failover::serving::{Denial, Event, Operation};
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let (_covered, asked) = keep_answers(&mut scene, 3);
+        set_refusing(&scene, 0, true);
+        let issued = scene.owner.sessions.view(PeerId(0)).issued;
+        let challenge = (Kind::Challenge, issued + 1, hello(&mut scene, 0).sequence);
+        let offered = refused(&scene, 0);
+        scene.turns(1);
+        let waited = slots(&scene);
+        assert_eq!(
+            (waited.of(0), waited.held(), refused(&scene, 0) - offered),
+            (vec![challenge], 1, 1),
+            "premise: the CHALLENGE waits behind one send of which its link took no frame"
+        );
+        assert_eq!(
+            (
+                invalidated(&left_toward(&mut scene, 1)),
+                scene.owner.kept_invalidated().len()
+            ),
+            (vec![asked[0].1.request], 1),
+            "the turn of the refused send sends peer 1's first INVALIDATED, and a kept answer takes its place in the ring"
+        );
+        let token = scene.owner.volume.serving_token().expect("a token");
+        let reply = Operation::Reply {
+            lineage: token.lineage,
+        };
+        let closed = |scene: &Scene<'_, '_>| scene.owner.volume.admit_authority(reply, Some(token));
+        let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+        assert_eq!(
+            closed(&scene),
+            Err(Denial::WindowExpired),
+            "premise: the window is closed ahead of the retry"
+        );
+        // The link takes frames again, so the window alone stands before the retry.
+        set_refusing(&scene, 0, false);
+        let sent = scene.owner.report.sent;
+        scene.turns(1);
+        assert_eq!(
+            closed(&scene),
+            Err(Denial::WindowExpired),
+            "premise: the window stays closed through the turn"
+        );
+        assert_eq!(
+            (
+                slots(&scene),
+                left_toward(&mut scene, 0),
+                left_toward(&mut scene, 1),
+                scene.owner.report.sent - sent,
+                scene.owner.kept_invalidated().len()
+            ),
+            (waited, Vec::new(), Vec::new(), 0, 1),
+            "the retry is refused: the CHALLENGE waits whole, no frame leaves toward either peer, and peer 1's answers stay in its ring and with the owner"
+        );
+    });
+}
+
+/// A reply's own admission is denied behind a precheck that passed, in a round whose first reply took no frame. A CHALLENGE waits for each peer, peer 0's on a link that takes no frame, and the round visits peer 0's first. While the window stands the round goes on behind the refused send: peer 1's CHALLENGE leaves, the data round sends peer 1's first INVALIDATED, and a kept answer takes its place in the ring. Where the window ends behind the first reply's admission, the admission of peer 1's CHALLENGE is denied and the batch ends there: both CHALLENGEs wait whole, no frame leaves toward peer 1, and its answers stay where they were, one in its ring and two with the owner.
+#[test]
+fn a_reply_s_denied_admission_behind_a_refused_send_ends_the_batch_with_no_data_sent() {
+    for stands in [true, false] {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+            let (_covered, asked) = keep_answers(&mut scene, 3);
+            // From each peer's HELLO: its CHALLENGE names the epoch behind the last one the owner issued it and echoes the HELLO's sequence.
+            let challenges = [0, 1].map(|peer| {
+                let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+                (
+                    Kind::Challenge,
+                    issued + 1,
+                    hello(&mut scene, peer).sequence,
+                )
+            });
+            receive(&mut scene);
+            let waited = slots(&scene);
+            assert_eq!(
+                ([0, 1].map(|peer| waited.of(peer)), waited.held()),
+                (challenges.map(|challenge| vec![challenge]), 2),
+                "stands {stands}, premise: a CHALLENGE waits for each peer"
+            );
+            scene.owner.reply_cursor = 0;
+            set_refusing(&scene, 0, true);
+            // Each admission of a reply takes one reading of the serving clock, and the round's precheck takes none: the first reading admits peer 0's CHALLENGE, and the second is the admission of peer 1's.
+            scene.owner.set_serving_clock(Box::new(Expiring {
+                readings: Rc::new(Cell::new(0)),
+                within: if stands { usize::MAX } else { 1 },
+            }));
+            let (offered, sent) = (refused(&scene, 0), scene.owner.report.sent);
+            scene.owner.send_batch(scene.turn * 100);
+            scene.owner.offer_kept();
+            let toward = left_toward(&mut scene, 1);
+            let left = (
+                of_kind(&toward, Kind::Challenge),
+                invalidated(&toward),
+                scene.owner.report.sent - sent,
+                scene.owner.kept_invalidated().len(),
+            );
+            assert_eq!(
+                refused(&scene, 0) - offered,
+                1,
+                "stands {stands}: the round offers peer 0's CHALLENGE once, behind the precheck and its own admission"
+            );
+            if stands {
+                let behind = Slots {
+                    replies: [waited.replies[0], None],
+                    waiting: 1,
+                    ..waited
+                };
+                assert_eq!(
+                    (slots(&scene), left),
+                    (
+                        behind,
+                        (vec![challenges[1]], vec![asked[0].1.request], 2, 1)
+                    ),
+                    "the window stands: behind the refused send peer 1's CHALLENGE and its first INVALIDATED leave, and peer 0's CHALLENGE waits whole"
+                );
+            } else {
+                assert_eq!(
+                    (slots(&scene), left),
+                    (waited, (Vec::new(), Vec::new(), 0, 2)),
+                    "the window ends: both CHALLENGEs wait whole, no frame leaves, and peer 1's answers stay in its ring and with the owner"
+                );
+            }
+        });
+    }
+}
+
+/// A serving clock that reads 0 through its reading number `within` and fails from the next reading on, as a clock does that detected a suspend. An admission on a failed reading is refused as one past the window's end is.
+struct Failing {
+    readings: Rc<Cell<usize>>,
+    within: Rc<Cell<usize>>,
+}
+
+impl crate::storage::ServingClock for Failing {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.readings.get() + 1;
+        self.readings.set(reading);
+        (reading <= self.within.get()).then_some(0)
+    }
+}
+
+/// Installs a [`Failing`] clock whose every reading stands, and returns its count of readings and the number of the last reading that stands.
+fn failing_clock(scene: &mut Scene<'_, '_>) -> (Rc<Cell<usize>>, Rc<Cell<usize>>) {
+    let (readings, within) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(usize::MAX)));
+    scene.owner.set_serving_clock(Box::new(Failing {
+        readings: Rc::clone(&readings),
+        within: Rc::clone(&within),
+    }));
+    (readings, within)
+}
+
+/// Closes the serving window, then has a machine of the same session serve in the old one's place, under a token equal in every field and a window that stands. It is the cases' stand-in for a renewal, which a volume on the Report basis takes from its own judged Report alone.
+fn renew(scene: &mut Scene<'_, '_>) {
+    use crate::failover::serving::{Denial, Event, Operation};
+    let token = scene.owner.volume.serving_token().expect("a token");
+    let reply = Operation::Reply {
+        lineage: token.lineage,
+    };
+    let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+    assert_eq!(
+        scene.owner.volume.admit_authority(reply, Some(token)),
+        Err(Denial::WindowExpired),
+        "premise: the window stands closed"
+    );
+    // An activated epoch is `2E + 2` for the attempt count `E` its session was bumped from.
+    let attempts = token.epoch.get() / 2 - 1;
+    let session = crate::storage::session_on(token.shard, token.generation.get(), attempts);
+    scene.owner.volume.serve_tenure(session);
+    assert_eq!(
+        (
+            scene.owner.volume.serving_token(),
+            scene.owner.volume.admit_authority(reply, Some(token))
+        ),
+        (Some(token), Ok(token)),
+        "premise: the window stands again under the same token"
+    );
+}
+
+/// The reading of the data round at which a row's window ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Denied {
+    /// The round's grant, ahead of its staging.
+    Grant,
+    /// The round's recheck ahead of its transport call.
+    Recheck,
+}
+
+/// The serving window ends inside the data round, at its grant or at its recheck ahead of the transport, on a batch with no control reply or, with `blocked`, on a batch whose one CHALLENGE took no frame. Peer 1 holds the INVALIDATED X in its ring of one and Y with the owner. The clock fails at the row's reading, so the batch's last reading is the denied one. The denied round sends nothing and settles nothing: X stays in the ring, Y stays with the owner, and a CHALLENGE that took no frame waits whole. The window then closes and is renewed under the same token, and two batches send X and then Y, with no frame of a client between.
+fn a_window_ends_inside_the_data_round(blocked: bool, denied: Denied) {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let row = format!("a blocked CHALLENGE {blocked}, {denied:?}");
+        let (_covered, asked) = keep_answers(&mut scene, 2);
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        if blocked {
+            hello(&mut scene, 0);
+            receive(&mut scene);
+            set_refusing(&scene, 0, true);
+        }
+        let waited = slots(&scene);
+        assert_eq!(
+            waited.held(),
+            u32::from(blocked),
+            "{row}, premise: the control replies that wait"
+        );
+        let (readings, within) = failing_clock(&mut scene);
+        // Each admission of the batch takes one reading: the CHALLENGE's own where one waits, then the data round's grant, then its recheck ahead of the transport. The readings ahead of the row's stand.
+        let stand = usize::from(blocked) + usize::from(denied == Denied::Recheck);
+        let before = readings.get();
+        within.set(before + stand);
+        let now = scene.turn * 100;
+        let (offered, sent) = (refused(&scene, 0), scene.owner.report.sent);
+        scene.owner.send_batch(now);
+        scene.owner.offer_kept();
+        assert_eq!(
+            (readings.get() - before, refused(&scene, 0) - offered),
+            (stand + 1, u64::from(blocked)),
+            "{row}, premise: the batch's last reading is the denied one, behind the CHALLENGE's one refused send"
+        );
+        assert_eq!(
+            (
+                left_toward(&mut scene, 1),
+                scene.owner.report.sent - sent,
+                scene.owner.kept_invalidated().len(),
+                slots(&scene)
+            ),
+            (Vec::new(), 0, 1, waited),
+            "{row}: the denied round sends nothing and settles nothing: X stays in the ring and Y with the owner"
+        );
+        within.set(usize::MAX);
+        renew(&mut scene);
+        let mut toward = Vec::new();
+        for _ in 0..2 {
+            scene.owner.send_batch(now);
+            scene.owner.offer_kept();
+            toward.extend(left_toward(&mut scene, 1));
+        }
+        assert_eq!(
+            (
+                invalidated(&toward),
+                scene.owner.kept_invalidated().len(),
+                slots(&scene)
+            ),
+            (asked, 0, waited),
+            "{row}: behind the renewal X leaves and then Y, and the CHALLENGE waits whole"
+        );
+    });
+}
+
+#[test]
+fn a_window_that_ends_at_the_data_round_s_grant_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(false, Denied::Grant);
+}
+
+#[test]
+fn a_window_that_ends_at_the_data_round_s_recheck_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(false, Denied::Recheck);
+}
+
+#[test]
+fn a_window_that_ends_at_the_grant_behind_a_refused_challenge_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(true, Denied::Grant);
+}
+
+#[test]
+fn a_window_that_ends_at_the_recheck_behind_a_refused_challenge_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(true, Denied::Recheck);
+}
+
+/// A CHALLENGE for each peer, taken by the receive step alone, with the round's start at peer 0, whose link takes no frame. Returns what each CHALLENGE names, from its peer's HELLO, and the slots as they wait.
+fn two_challenges_behind_a_refusing_link(
+    scene: &mut Scene<'_, '_>,
+) -> ([(Kind, u64, u64); 2], Slots) {
+    let challenges = [0, 1].map(|peer| {
+        let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+        (Kind::Challenge, issued + 1, hello(scene, peer).sequence)
+    });
+    receive(scene);
+    let waited = slots(scene);
+    assert_eq!(
+        ([0, 1].map(|peer| waited.of(peer)), waited.held()),
+        (challenges.map(|challenge| vec![challenge]), 2),
+        "premise: a CHALLENGE waits for each peer"
+    );
+    scene.owner.reply_cursor = 0;
+    set_refusing(scene, 0, true);
+    (challenges, waited)
+}
+
+/// The slots of [`two_challenges_behind_a_refusing_link`] once peer 1's CHALLENGE left: peer 0's waits whole.
+fn first_alone(waited: Slots) -> Slots {
+    Slots {
+        replies: [waited.replies[0], None],
+        waiting: 1,
+        ..waited
+    }
+}
+
+/// The round resumes at the reply whose own admission was denied. The window holds one admission: peer 0's CHALLENGE takes it and its link refuses the send, and peer 1's CHALLENGE is denied. The window closes, is renewed under the same token and again holds one admission. It goes to peer 1, whose CHALLENGE leaves, and peer 0's is not offered ahead of it.
+#[test]
+fn a_round_resumes_at_the_reply_whose_admission_was_denied() {
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        let (challenges, waited) = two_challenges_behind_a_refusing_link(&mut scene);
+        let (readings, within) = failing_clock(&mut scene);
+        let now = scene.turn * 100;
+        within.set(readings.get() + 1);
+        let offered = refused(&scene, 0);
+        scene.owner.send_batch(now);
+        assert_eq!(
+            (
+                refused(&scene, 0) - offered,
+                left_toward(&mut scene, 1),
+                slots(&scene)
+            ),
+            (1, Vec::new(), waited),
+            "premise: the window's one admission goes to peer 0's CHALLENGE, which its link refuses, and peer 1's is denied"
+        );
+        within.set(usize::MAX);
+        renew(&mut scene);
+        within.set(readings.get() + 1);
+        let offered = refused(&scene, 0);
+        scene.owner.send_batch(now);
+        let toward = left_toward(&mut scene, 1);
+        assert_eq!(
+            (
+                of_kind(&toward, Kind::Challenge),
+                toward.len(),
+                refused(&scene, 0) - offered,
+                slots(&scene)
+            ),
+            (vec![challenges[1]], 1, 0, first_alone(waited)),
+            "behind the renewal the window's one admission goes to peer 1, whose CHALLENGE leaves"
+        );
+    });
+}
+
+/// Two turns in an open window at a batch of two, which gives a turn one control credit. The first turn's credit goes to peer 0's CHALLENGE, whose link refuses the send, and nothing leaves. The round's start advances by one peer, so the second turn's credit goes to peer 1, whose CHALLENGE leaves, and peer 0's is not offered in that turn.
+#[test]
+fn a_refused_reply_at_the_round_s_start_yields_the_next_turn_to_the_next_peer() {
+    let config = OwnerConfig { batch: 2, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let (challenges, waited) = two_challenges_behind_a_refusing_link(&mut scene);
+        let offered = refused(&scene, 0);
+        scene.turns(1);
+        assert_eq!(
+            (
+                refused(&scene, 0) - offered,
+                left_toward(&mut scene, 1),
+                slots(&scene)
+            ),
+            (1, Vec::new(), waited),
+            "the first turn's one credit goes to peer 0's refused send"
+        );
+        scene.turns(1);
+        let toward = left_toward(&mut scene, 1);
+        assert_eq!(
+            (
+                of_kind(&toward, Kind::Challenge),
+                toward.len(),
+                refused(&scene, 0) - offered,
+                slots(&scene)
+            ),
+            (vec![challenges[1]], 1, 1, first_alone(waited)),
+            "the second turn's one credit goes to peer 1, whose CHALLENGE leaves"
+        );
+    });
+}
+
+/// What a batch left whose ownership reply met a failed clock: the clock's readings inside the batch, the sends peer 0's link refused, the kinds of the frames sent toward peer 1, the answers the owner keeps, whether peer 0's CHALLENGE waits whole, whether peer 1's ownership reply waits whole, and the peer at which the next bootstrap round starts.
+#[derive(Debug, PartialEq, Eq)]
+struct BehindOwnership {
+    readings: usize,
+    refused: u64,
+    toward: Vec<Kind>,
+    kept: usize,
+    challenge: bool,
+    answer: bool,
+    start: u16,
+}
+
+/// At a batch of four, whose turn has two control credits, peer 0's CHALLENGE waits behind a link that takes no frame, and peer 1, whose link is open, holds the INVALIDATED X in its ring of one, Y with the owner, and the answer to its `question`: a WRONG OWNER bound to the serving tenure for a PROBE, a HOLDER bound to no tenure for WHO HOLDS. One batch runs, led by the ownership reply with `leads` and by the CHALLENGE without, under a clock whose first `stand` readings of the batch stand and that fails from the next.
+fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> BehindOwnership {
+    behind_an_ownership_reply_at(question, leads, stand, false)
+}
+
+/// [`behind_an_ownership_reply`], with `closed` behind a serving window that the owner's deadline sample already reads as ended, so the bootstrap round is refused at its precheck.
+fn behind_an_ownership_reply_at(
+    question: Kind,
+    leads: bool,
+    stand: usize,
+    closed: bool,
+) -> BehindOwnership {
+    let mut left = None;
+    let config = OwnerConfig {
+        batch: 4,
+        ..ONE_REPLY_RING
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let _covered = keep_answers(&mut scene, 2);
+        let asked = asks(&mut scene, 1, question);
+        hello(&mut scene, 0);
+        receive(&mut scene);
+        set_refusing(&scene, 0, true);
+        let waited = slots(&scene);
+        let answer = waited.ownership[1].map(|(header, bound)| (header.sequence, bound.is_some()));
+        assert_eq!(
+            (
+                waited.replies[0].map(|reply| reply.kind),
+                answer,
+                waited.held()
+            ),
+            (
+                Some(Kind::Challenge),
+                Some((asked.sequence, question == Kind::Probe)),
+                2
+            ),
+            "premise: the CHALLENGE waits for peer 0 and the answer for peer 1, bound for a PROBE alone"
+        );
+        scene.owner.reply_cursor = 0;
+        // The batch gives the lead to the class that did not hold it.
+        scene.owner.ownership_leads = !leads;
+        if closed {
+            use crate::failover::serving::Event;
+            let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+        }
+        let (readings, within) = failing_clock(&mut scene);
+        let before = readings.get();
+        within.set(before + stand);
+        let offered = refused(&scene, 0);
+        scene.owner.send_batch(scene.turn * 100);
+        scene.owner.offer_kept();
+        let after = slots(&scene);
+        let toward = left_toward(&mut scene, 1);
+        left = Some(BehindOwnership {
+            readings: readings.get() - before,
+            refused: refused(&scene, 0) - offered,
+            toward: toward.iter().map(|(header, _)| header.kind).collect(),
+            kept: scene.owner.kept_invalidated().len(),
+            challenge: (after.replies, after.waiting) == (waited.replies, waited.waiting),
+            answer: (after.ownership, after.queued) == (waited.ownership, waited.queued),
+            start: scene.owner.reply_cursor,
+        });
+    });
+    left.expect("the scene ran")
+}
+
+/// A bound ownership reply's denied admission behind a CHALLENGE whose send took no frame ends the batch. The CHALLENGE's own admission takes one reading, and a bound reply takes four: its admission, the two of its claim, and its admission again behind the claim. The clock fails at the first or at the last of the reply's four. The batch's last reading is the denied one, so the data round's grant is never read, and X stays in its ring, Y with the owner and the CHALLENGE in its slot. The denied reply leaves its queue, and the bootstrap round, which ran whole, starts the next batch one peer on.
+#[test]
+fn a_bound_ownership_reply_s_denied_admission_behind_a_refused_challenge_ends_the_batch() {
+    for stand in [0, 3] {
+        assert_eq!(
+            behind_an_ownership_reply(Kind::Probe, false, 1 + stand),
+            BehindOwnership {
+                readings: 1 + stand + 1,
+                refused: 1,
+                toward: Vec::new(),
+                kept: 1,
+                challenge: true,
+                answer: false,
+                start: 1,
+            },
+            "the clock fails behind {stand} readings of the WRONG OWNER"
+        );
+    }
+}
+
+/// A bound ownership reply's denied admission ends the batch it leads: no bootstrap reply is offered behind it and the data round's grant is never read.
+#[test]
+fn a_bound_ownership_reply_s_denied_admission_ends_the_batch_it_leads() {
+    for stand in [0, 3] {
+        assert_eq!(
+            behind_an_ownership_reply(Kind::Probe, true, stand),
+            BehindOwnership {
+                readings: stand + 1,
+                refused: 0,
+                toward: Vec::new(),
+                kept: 1,
+                challenge: true,
+                answer: false,
+                start: 0,
+            },
+            "the clock fails behind {stand} readings of the WRONG OWNER"
+        );
+    }
+}
+
+/// A CHALLENGE whose own admission is denied ends the batch it leads: no ownership reply is visited behind it. The clock fails at the batch's first reading, the CHALLENGE's, which is the batch's only one. The WRONG OWNER bound to the tenure waits whole in its queue, the CHALLENGE in its slot, and the next bootstrap round starts at the denied CHALLENGE.
+#[test]
+fn a_bootstrap_reply_s_denied_admission_ends_the_batch_ahead_of_the_ownership_reply() {
+    assert_eq!(
+        behind_an_ownership_reply(Kind::Probe, false, 0),
+        BehindOwnership {
+            readings: 1,
+            refused: 0,
+            toward: Vec::new(),
+            kept: 1,
+            challenge: true,
+            answer: true,
+            start: 0,
+        }
+    );
+}
+
+/// The control of the cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied and ends it: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0.
+#[test]
+fn an_unbound_ownership_reply_leaves_under_a_failed_clock() {
+    for (leads, stand, readings, refused) in [(false, 1, 1 + 2 + 1, 1), (true, 0, 2 + 1, 0)] {
+        assert_eq!(
+            behind_an_ownership_reply(Kind::WhoHolds, leads, stand),
+            BehindOwnership {
+                readings,
+                refused,
+                toward: vec![Kind::Holder],
+                kept: 1,
+                challenge: true,
+                answer: false,
+                start: u16::from(!leads),
+            },
+            "the HOLDER leads: {leads}"
+        );
+    }
+}
+
+/// The control of the denied CHALLENGE's case: a bootstrap round that the window refuses at its precheck, ahead of any visit, still lets the turn's ownership reply be visited, so a HOLDER bound to no tenure answers where the owner does not serve. The window has ended at the owner's deadline sample and the clock stands. The batch takes three readings, the one by which it asks whether the owner serves and the two of the HOLDER's claim; the HOLDER leaves, the CHALLENGE is not visited, and the bootstrap round's start stands.
+#[test]
+fn an_unbound_ownership_reply_leaves_behind_a_bootstrap_round_refused_at_its_precheck() {
+    assert_eq!(
+        behind_an_ownership_reply_at(Kind::WhoHolds, false, 8, true),
+        BehindOwnership {
+            readings: 1 + 2,
+            refused: 0,
+            toward: vec![Kind::Holder],
+            kept: 1,
+            challenge: true,
+            answer: false,
+            start: 0,
+        }
+    );
+}
+
+/// What the batch that ended peer 1's active session at a spent send sequence left for the peer, and what the owner sent it once its link took frames again.
+#[derive(Debug, PartialEq, Eq)]
+struct BehindASpentSequence {
+    /// Whether the peer's session is active and whether it has a handshake pending, behind the batch.
+    sessions: (bool, bool),
+    /// The control replies that wait for the peer behind the batch.
+    waits: Vec<(Kind, u64, u64)>,
+    /// The ownership replies the owner counts queued behind the batch, and the bits its queue's map holds set.
+    queued: [u32; 2],
+    /// The INVALIDATED answers the owner keeps behind the batch.
+    kept: usize,
+    /// Every frame the owner sent the peer in the two turns behind its link's recovery.
+    recovered: Vec<(Kind, u64, u64)>,
+}
+
+/// At reply rings of one and a batch of `batch`, peer 1 holds the INVALIDATED X in its ring and Y with the owner, and its active session has spent its last send sequence. With `ready` a READY of that session waits for it. Otherwise its client opens anew, and the CHALLENGE to its HELLO waits. With `question` the answer to its WHO HOLDS or its PROBE waits as well. The peer's link takes no frame through one batch the bootstrap reply leads, in which a frame of the session finds no sequence, and takes frames again from the two turns behind it. Returns what was left, with what the CHALLENGE names and the question's header.
+fn behind_a_spent_send_sequence(
+    batch: u32,
+    ready: bool,
+    question: Option<Kind>,
+) -> (
+    BehindASpentSequence,
+    Option<(Kind, u64, u64)>,
+    Option<Header>,
+) {
+    let mut left = None;
+    let config = OwnerConfig {
+        batch,
+        ..ONE_REPLY_RING
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let peer = PeerId(1);
+        install_view(&mut scene);
+        let _covered = keep_answers(&mut scene, 2);
+        let asked = question.map(|kind| asks(&mut scene, 1, kind));
+        let opened = if ready {
+            let active = scene.owner.sessions.active(peer).expect("a session");
+            let (owner_nonce, client_nonce) = scene.owner.sessions.nonces(peer).expect("nonces");
+            scene.owner.replies[1] = Some(Bootstrap {
+                tenure: Some(crate::net::owner_view::tenure_of(token(&scene))),
+                peer,
+                kind: Kind::Ready,
+                owner_nonce,
+                client_nonce,
+                epoch: active.epoch,
+                caps: active.caps,
+                sequence: 1,
+            });
+            scene.owner.waiting += 1;
+            None
+        } else {
+            // From the frame the peer sends: a CHALLENGE names the epoch behind the last one the owner issued its peer and echoes the HELLO's sequence.
+            let issued = scene.owner.sessions.view(peer).issued;
+            Some((Kind::Challenge, issued + 1, hello(&mut scene, 1).sequence))
+        };
+        // At a batch of two a receive step takes one datagram a link, so two steps take the question and the HELLO.
+        for _ in 0..2 {
+            receive(&mut scene);
+        }
+        let waited = slots(&scene);
+        assert_eq!(
+            (
+                waited.replies[1].map(|reply| reply.kind),
+                waited.ownership[1].map(|(header, bound)| (header.kind, bound.is_some())),
+                scene.owner.kept_invalidated().len()
+            ),
+            (
+                Some(if ready { Kind::Ready } else { Kind::Challenge }),
+                question.map(|kind| match kind {
+                    Kind::Probe => (Kind::WrongOwner, true),
+                    _ => (Kind::Holder, false),
+                }),
+                1
+            ),
+            "premise: the bootstrap reply and the question's answer wait for peer 1, and the owner keeps Y"
+        );
+        scene.owner.exhaust_sends(peer);
+        set_refusing(&scene, 1, true);
+        // The batch gives the lead to the class that did not hold it.
+        scene.owner.ownership_leads = true;
+        scene.owner.send_batch(scene.turn * 100);
+        scene.owner.offer_kept();
+        let sessions = (
+            scene.owner.sessions.active(peer).is_some(),
+            scene.owner.sessions.pending(peer).is_some(),
+        );
+        let waits = slots(&scene).of(1);
+        let bits = scene.owner.ownership_queued.iter();
+        let queued = [
+            scene.owner.ownership_waiting,
+            bits.map(|word| word.count_ones()).sum(),
+        ];
+        let kept = scene.owner.kept_invalidated().len();
+        assert_eq!(
+            left_toward(&mut scene, 1),
+            Vec::new(),
+            "premise: the link took no frame"
+        );
+        set_refusing(&scene, 1, false);
+        scene.turns(2);
+        let recovered = left_toward(&mut scene, 1)
+            .iter()
+            .map(|(header, _)| (header.kind, header.epoch, header.sequence))
+            .collect();
+        left = Some((
+            BehindASpentSequence {
+                sessions,
+                waits,
+                queued,
+                kept,
+                recovered,
+            },
+            opened,
+            asked,
+        ));
+    });
+    left.expect("the scene ran")
+}
+
+/// The end of a session at a spent send sequence leaves the peer's pending handshake, so the CHALLENGE that names it outlives the retirement. The data round finds no sequence for X behind the CHALLENGE's refused send: the session ends, X and Y leave with it, and the CHALLENGE waits. It leaves with the HELLO's echo once the link takes frames, alone.
+#[test]
+fn a_challenge_of_the_pending_handshake_outlives_a_session_the_data_round_found_spent() {
+    let (left, challenge, _) = behind_a_spent_send_sequence(8, false, None);
+    let challenge = challenge.expect("a CHALLENGE");
+    assert_eq!(
+        left,
+        BehindASpentSequence {
+            sessions: (false, true),
+            waits: vec![challenge],
+            queued: [0, 0],
+            kept: 0,
+            recovered: vec![challenge],
+        }
+    );
+}
+
+/// A HOLDER bound to no tenure answers under no session, so it outlives the retirement beside the CHALLENGE. The ownership reply leads the first turn behind the recovery.
+#[test]
+fn an_unbound_ownership_reply_outlives_a_session_the_data_round_found_spent() {
+    let (left, challenge, asked) = behind_a_spent_send_sequence(8, false, Some(Kind::WhoHolds));
+    let challenge = challenge.expect("a CHALLENGE");
+    let asked = asked.expect("a question");
+    let holder = (Kind::Holder, asked.epoch, asked.sequence);
+    assert_eq!(
+        left,
+        BehindASpentSequence {
+            sessions: (false, true),
+            waits: vec![challenge, holder],
+            queued: [1, 1],
+            kept: 0,
+            recovered: vec![holder, challenge],
+        }
+    );
+}
+
+/// A WRONG OWNER bound to the tenure finds the session's sequence spent at its own send, behind the CHALLENGE's refused one. It leaves with the session and the CHALLENGE waits.
+#[test]
+fn a_challenge_of_the_pending_handshake_outlives_a_session_an_ownership_reply_found_spent() {
+    let (left, challenge, _) = behind_a_spent_send_sequence(8, false, Some(Kind::Probe));
+    let challenge = challenge.expect("a CHALLENGE");
+    assert_eq!(
+        left,
+        BehindASpentSequence {
+            sessions: (false, true),
+            waits: vec![challenge],
+            queued: [0, 0],
+            kept: 0,
+            recovered: vec![challenge],
+        }
+    );
+}
+
+/// A WRONG OWNER bound to the tenure still waits in its queue where the data round finds the session's sequence spent: at a batch of two the CHALLENGE's refused send spends the turn's one control credit, so no ownership reply is visited ahead of the data round. The bound reply leaves with the session: its slot is empty, the owner counts none queued and the queue's map holds no bit, and the CHALLENGE waits and leaves alone behind the recovery.
+#[test]
+fn a_bound_ownership_reply_leaves_with_a_session_the_data_round_found_spent() {
+    let (left, challenge, _) = behind_a_spent_send_sequence(2, false, Some(Kind::Probe));
+    let challenge = challenge.expect("a CHALLENGE");
+    assert_eq!(
+        left,
+        BehindASpentSequence {
+            sessions: (false, true),
+            waits: vec![challenge],
+            queued: [0, 0],
+            kept: 0,
+            recovered: vec![challenge],
+        }
+    );
+}
+
+/// The control of the cases above: a READY of the ended session leaves with it, whichever send found the sequence spent, and nothing is sent the peer behind the recovery.
+#[test]
+fn a_ready_of_a_session_that_ended_at_a_spent_sequence_leaves_with_it() {
+    for question in [None, Some(Kind::Probe)] {
+        let (left, _, _) = behind_a_spent_send_sequence(8, true, question);
+        assert_eq!(
+            left,
+            BehindASpentSequence {
+                sessions: (false, false),
+                waits: Vec::new(),
+                queued: [0, 0],
+                kept: 0,
+                recovered: Vec::new(),
+            },
+            "the question {question:?}"
+        );
+    }
+}
