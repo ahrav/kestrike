@@ -943,7 +943,9 @@ fn the_host_fixture_s_root_reads_mode_0700_under_an_open_umask() {
         };
         assert_eq!(umask, 0, "premise: the child's umask");
         let (_, root) = host();
-        let parent = root.parent().expect("the fixture's root stands in its base");
+        let parent = root
+            .parent()
+            .expect("the fixture's root stands in its base");
         let inherits = HeldDirectory::open(parent).and_then(|held| held.inherits_acl());
         let inherits = inherits.map_err(|error| error.kind());
         let mode = std::fs::symlink_metadata(&root).unwrap().mode() & 0o777;

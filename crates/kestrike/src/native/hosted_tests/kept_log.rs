@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use std::fs::File;
 #[cfg(debug_assertions)]
 use std::io::Read;
-use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, AtomicU8};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -16,13 +16,13 @@ use super::super::bringup_tests::{Hooks, Plant, Process, hosted_guarded, run_in_
 use super::super::dataplane_tests::{BOOT, mappings};
 use super::super::hosted::{Locked, Logged, Streams, native_bench};
 use super::super::watchdog::Supervisor;
+#[cfg(debug_assertions)]
+use super::pipe;
 use super::{
     DEADLINE, Kept, Masked, Masks, ROUTED, RUN, Taken, UNRETURNED, UNSTOPPED, credential,
     fails_over, free, full, handler_of, lines_of, manager, reaches, reader, record, scratch,
     scripted, stalled, start_of, stop_the_unit, value, write_signals_masked,
 };
-#[cfg(debug_assertions)]
-use super::pipe;
 use crate::bind::{BOOT_MARK_NAME, OwnerLock};
 #[cfg(debug_assertions)]
 use crate::instrument::refuse_every;
@@ -605,7 +605,15 @@ fn a_supervisor_never_asked_to_contain_ends_the_helper_of_its_log_and_joins_it()
     assert_eq!(held, waiting, "the premise: the helper holds its stream");
     drop(supervisor);
     let ended = ended.try_recv();
-    assert_eq!(ended, Ok(()), "the helper let its stream go ahead of the drop's return");
+    assert_eq!(
+        ended,
+        Ok(()),
+        "the helper let its stream go ahead of the drop's return"
+    );
     assert!(taken.lock().unwrap().is_empty(), "no line was written");
-    assert_eq!(kept.take().as_deref(), Some(PROBE), "the log stays in its slot");
+    assert_eq!(
+        kept.take().as_deref(),
+        Some(PROBE),
+        "the log stays in its slot"
+    );
 }
