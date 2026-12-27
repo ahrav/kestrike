@@ -533,8 +533,9 @@ sh {bind_checkout}/scripts/bind-holders.sh "$ctrl"
   files, starts `name match only: `: in `maps` the line ends in a name of the first heading behind a `/` or a space,
   with or without ` (deleted)` behind it. In a ring's slot the path is that name alone or ends in `/` and that name,
   with or without `\040(deleted)` behind it. The tool of step 3 does not count a slot whose path is that name alone
-  with `\040(deleted)` behind it: the kernel appends that mark to a path, which holds a `/`, so such a text is another
-  file's name. The script prints that slot behind `name match only: ` all the same, and its line ends this step as
+  with `\040(deleted)` behind it: the kernel appends that mark to a path, which holds a `/`, so the mark there is a
+  part of the printed name, and that name is not the device's. The text does not show which file the ring holds. The
+  script prints that slot behind `name match only: ` all the same, and its line ends this step as
   every line does. Both scans compare text, not link state or device number, so a file of
   that name on another device can print with the same mark. Behind its mark, each byte outside printable ASCII
   prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:` and `name match only:`
