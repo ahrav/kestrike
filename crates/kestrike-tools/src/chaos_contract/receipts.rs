@@ -171,7 +171,8 @@ impl Checker {
         };
         let wanted = as_dict(get(fence, "probe"));
         let Some(record) = probes.get(ident.as_ref().unwrap_or(&Text::new())) else {
-            let detail = "no probe receipt: run scripts/probe_fence.py for this fence";
+            let detail = "no probe receipt: run bash scripts/tool.sh probe-fence LEDGER FENCE for this \
+                          fence";
             self.add(ident.as_ref(), "probe-missing", Text::from(detail));
             return Ok(());
         };

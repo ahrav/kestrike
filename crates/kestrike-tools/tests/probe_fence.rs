@@ -280,6 +280,25 @@ fn judged(top: &Path, fence: &str) -> Vec<String> {
         .collect()
 }
 
+/// `command` is the tool's command as a caller writes it: the launcher's words and, behind them,
+/// the words of the usage line that the tool writes for a start with no ledger and no fence.
+fn command(top: &Path) -> String {
+    let mut bare = Command::new(BINARY);
+    bare.arg(top).arg("probe-fence");
+    let ran = bounded(bare, RUN);
+    let line = text(&ran.stderr);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stdout).as_str()),
+        (Some(2), ""),
+        "{line}"
+    );
+    let words = line
+        .strip_prefix("usage: ")
+        .and_then(|rest| rest.strip_suffix('\n'));
+    let words = words.expect("a start with no ledger and no fence writes the usage line");
+    format!("bash scripts/tool.sh {words}")
+}
+
 const NONE: [&str; 0] = [];
 
 /// Whether `cause` is one line behind the tool's name.
@@ -311,16 +330,23 @@ fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
 /// states the fence's probe missing ahead of the run, states no finding on the fence behind it:
 /// it reads the receipt at the fence's place, holds both recorded strings to the row's, and
 /// finds the row's expected text in the recorded output, which the stand-in wrote on its
-/// standard error. The receipt's text is [`RECEIPT`] around a time of the form [`TIME`], which
-/// the validator's reading alone does not hold: it takes an identity's output with its line feed
-/// and a receipt of another layout. The tool's one line on standard output names the fence.
+/// standard error. The finding of a missing probe tells its reader what to run, so it holds
+/// [`command`], the launcher's words with the words of the tool's own usage line: a finding
+/// that names a program the tree does not hold lacks them. The receipt's text is [`RECEIPT`]
+/// around a time of the form [`TIME`], which the validator's reading alone does not hold: it
+/// takes an identity's output with its line feed and a receipt of another layout. The tool's one
+/// line on standard output names the fence.
 #[test]
 fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
     let tree = tree(IDENTITY, REFUSED, EXPECT);
+    let command = command(&tree.0);
     let missing = judged(&tree.0, FENCE);
     assert!(
-        matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
-        "{missing:?}"
+        matches!(
+            &missing[..],
+            [finding] if finding.starts_with("probe-missing: ") && finding.contains(&command)
+        ),
+        "{missing:?} names {command}"
     );
     let ran = probed(&tree.0, FENCE);
     assert_eq!(
