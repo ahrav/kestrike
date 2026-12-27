@@ -521,26 +521,19 @@ const RECORD_DEADLINE: Duration = Duration::from_secs(60);
 const RECORD_READS: usize = 8;
 const RECORD_PAUSE: Duration = Duration::from_millis(1);
 
-/// The kernel renders a ring's record into a buffer of its own, which the
-/// reader's bound does not cover and which grows with the ring's table.
-/// The record's length follows the table's slots: a slot's line is the
-/// slot's number in at least five places, a colon and a blank, the file's
-/// name or, from Linux 6.14, its path, with four bytes for each blank,
-/// tab, line feed and backslash of it, and a line feed, and the rest of a
-/// ring at rest is under a page. The kernel hands the record over from
-/// one buffer, the first of one page, two, four and so on that the record
-/// fits in with a byte to spare, so that buffer is at most twice the
-/// record's length where the record is longer than a page, and at most
-/// twice the ceiling.
+/// The kernel renders a ring's record itself, outside the reader's bound,
+/// and the record grows with the ring's table. Its length follows the
+/// table's slots: a slot's line is the slot's number in at least five
+/// places, a colon and a blank, the file's name or, from Linux 6.14, its
+/// path, with four bytes for each blank, tab, line feed and backslash of
+/// it, and a line feed, and the rest of a ring at rest is under a page.
 ///
 /// The ring here is a real ring of this process with one file in each
 /// slot of its table, at two sizes of the table. One read with room for
-/// twice the ceiling returns the whole record, as a read from one buffer
-/// does, and the record holds a line for each slot. A kernel that printed
-/// more for a slot than the ceiling counts would fail the case. No read
-/// shows the kernel's buffer: the case computes its size from the
-/// record's length by the rule above, which is read in the kernel's
-/// source, and a kernel that sized its buffer by another rule would pass.
+/// twice the ceiling returns the whole record, and the record holds a
+/// line for each slot. A kernel that printed more for a slot than the
+/// ceiling counts would fail the case. The case holds the record's
+/// length alone: no read shows the buffer the kernel renders it into.
 /// The case runs in a child of its own, where the helpers of a real ring
 /// may run.
 #[test]
@@ -614,26 +607,16 @@ fn the_kernel_s_record_stays_under_a_ceiling_of_its_slots() {
         );
         let longest = listed.iter().map(|line| line.len() + 1).max().unwrap();
         let unslotted = read - listed.iter().map(|line| line.len() + 1).sum::<usize>();
-        // No read shows the kernel's buffer. Its size here is computed
-        // from the record's length by the rule the case's comment gives,
-        // so the last assertion's half on it follows from the ceiling of
-        // the record and holds no kernel to that rule.
-        let mut buffer = page;
-        while buffer <= read {
-            buffer *= 2;
-        }
         println!(
             "the kernel's record of a ring of {slots} slots: {read} bytes, {unslotted} outside \
-             the slots' lines and at most {longest} a line, under a ceiling of {ceiling}; the \
-             kernel's buffer for it holds {buffer} bytes, under {}",
-            2 * ceiling
+             the slots' lines and at most {longest} a line, under a ceiling of {ceiling}"
         );
         assert!(
             longest <= line && unslotted <= page,
             "the record of {slots} slots holds a line of {longest} bytes, against {line}, and \
              {unslotted} bytes outside its slots' lines, against a page of {page}"
         );
-        assert!(read <= ceiling && buffer <= 2 * ceiling);
+        assert!(read <= ceiling);
         lengths.push(read);
     }
     assert!(
