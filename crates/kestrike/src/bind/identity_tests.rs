@@ -252,8 +252,16 @@ fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node()
         }
         fixture.host.check_unused(namespace).map(drop)
     };
-    assert_eq!(checked("nvme90", "nvme90n10"), Ok(()));
     for (controller, namespace) in [
+        ("nvme90", "nvme90n10"),
+        ("nvme90", "nvme90n2147483647"),
+        ("nvme2147483647", "nvme2147483647n1"),
+    ] {
+        assert_eq!(checked(controller, namespace), Ok(()), "{namespace}");
+    }
+    for (controller, namespace) in [
+        ("nvme90", "nvme90n2147483648"),
+        ("nvme2147483648", "nvme2147483648n1"),
         ("nvme090", "nvme090n1"),
         ("nvme90", "nvme90n01"),
         ("nvme90", "nvme90n00"),

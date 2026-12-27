@@ -4929,10 +4929,11 @@ toolchain pin or `RUSTUP_TOOLCHAIN` as a key; the one line
 that are places of a host stay
 the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
 an incomplete run and 2 for a tool failure. Every run records a signal
-that reaches the command behind the admission and its reading of the
-project file: a run that a signal interrupts there is an incomplete one,
-but for a signal that
-ends a Git child of a scratch copy, which is exit 2; where its closing
+that reaches the command from its read of `HEAD`'s commit on, which stands
+ahead of every read of the checkout's files: a run that a signal
+interrupts there is an incomplete one, but for a signal that
+ends a Git child of an opening read or of a scratch copy, or that the
+admission's census takes, which is exit 2; where its closing
 comparison of the checkout then
 fails, as under a signal that also ends that comparison's Git, it is exit
 3 still and writes no receipt. Ahead of that point a signal ends the
@@ -4951,12 +4952,19 @@ with the row's expected text, and exit 0 a surviving mutant. A rejection's
 detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
 the row's expected text as the ledger states it; the line of the failed
 test's output that holds the text stands in the run's report, as `said`, and
-on standard error, and in no receipt, so cite that line from the report. A rerun builds
+on standard error, and in no receipt, so cite that line from the report. A rerun of the
+workspace lane builds
 its target over the workspace's packages, as the lane's
 `cargo test --locked --workspace` does, so its test executable holds each
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
-that names no one such executable is exit 2. A rerun holds
+that names no one such executable is exit 2. Ahead of the reruns of the
+workspace lane of a selection that holds a library's test it builds the
+workspace's library tests as the lane does, by the two selections that the
+judged commit's `scripts/rust-lane.sh` states in its arrays `library` and
+`tools_library`, so that the kernel library's test compiler and the tools
+library's never run in one build; a commit whose script states no such
+array, and a build that fails, are exit 2. A rerun holds
 `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
 the host fails, so such a case gives no verdict. The head, the
 evidence and each scratch copy name one commit, the checkout holds no
@@ -4972,7 +4980,13 @@ entry elsewhere. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
 under `quint/` on a row of the Quint lane, where the row says that the saved
-receipt differs from the derived one. A judged commit that lists a link whose target is
+receipt differs from the derived one. So does the command itself, for a row
+of every lane, for a file of the declaration that the admission reads for a
+checker job that a record of the catalog names or that the workflow credits
+by profiles (the job's declaration under `verification/`, and for `kani`
+the Verus lane's declaration and trust inventory as well): the judged
+commit holds each such file as a regular file, and an untracked copy at
+its path, where the commit lacks the file, is exit 2. A judged commit that lists a link whose target is
 absolute, passes above the top or names no regular file or directory of
 that commit is exit 2 as well: a copy holds a link by its text and not by
 what it leads to. An exact test is held to an `ok`
@@ -5038,7 +5052,10 @@ model ran under: Loom takes them from the model's builder in the source
 at the judged commit wherever no `LOOM_` variable reaches the test. The
 recipe is the hosted `loom` job's two steps under the
 workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
-`RUST_TEST_THREADS`, and then the lane's receipt step. `--mutant` applies
+`RUST_TEST_THREADS`, and then the lane's receipt step. Both steps run
+under a home that the recipe makes beside the scratch copy's worktree,
+and an entry at its name that is no directory of the caller's alone ends
+the run at exit 2 ahead of the next step. `--mutant` applies
 the row's line and reruns each test of the selection through
 `reproduce-test --release` under `RUSTFLAGS="--cfg loom"`, with no
 `LOOM_` variable in the rerun's environment and a watchdog of 3,600

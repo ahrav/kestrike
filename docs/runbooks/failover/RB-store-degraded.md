@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -79,7 +79,7 @@
   the table's pages together; a write above either is throttled: the owner writes that page again a
   thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
-  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
+  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
   reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)): of the class `refused` only a bump that was
   not sent does (`Refusal::Unsent`), and its rerun bumps from the same `E`.
@@ -508,19 +508,21 @@ them.
   from its first line and, where the file's last byte ends a line, `whole` behind it. A read of the holds
   counts only behind `whole`. Each line is appended under the lock, behind
   a read of the file's last byte and of its size,
-  `[ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && s=$(wc -c </dev/fd/8) && { printf '%s\n' '<line>' >>/dev/fd/8 && sync /dev/fd/8 && [ /dev/fd/8 -ef {hold_file} ] && echo written || { truncate -s "$s" /dev/fd/8 && echo 'taken out'; }; }`,
+  `[ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && s=$(wc -c </dev/fd/8) && { printf '%s\n' '<line>' >>/dev/fd/8 && sync /dev/fd/8 && [ /dev/fd/8 -ef {hold_file} ] && echo written || { truncate -s "$s" /dev/fd/8 && sync /dev/fd/8 && echo 'taken out'; }; }`,
   in one of three forms, each with
   the run's own name and the time:
   - `hold <run> <time> <enabled> <active>` opens a hold ahead of its first act. A run that finds no hold
     standing writes what `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler`
     printed under the lock ahead of that line, the unit's own state ahead of the holds; a run that finds
     the hold of a run standing, a `hold` line without the `end` line of its run, writes `-` for both and
-    changes no earlier line. Beside the two words the run reads the unit's jobs,
-    `systemctl list-jobs --no-legend --full kestrike-reconciler.service`, which exits 0 and prints one
-    row for each job the unit has, and nothing where it has none. A row whose third word reads `start` or
-    `restart`, beside an `<active>` word of `inactive` or `failed`, is a start that waits in the queue and
-    that the stop below cancels: the run writes `activating` for `<active>`, the word of a unit whose start
-    is owed, and records the row in the Evidence. Where the listing fails, the run writes `unknown` for
+    changes no earlier line. On both sides of the two words the run reads the unit's jobs,
+    `systemctl list-jobs --no-legend --full kestrike-reconciler.service`, once ahead of them and once behind
+    them: it exits 0 and prints one
+    row for each job the unit has, and nothing where it has none. A row of either listing whose third word reads `start` or
+    `restart`, beside an `<active>` word of `inactive` or `failed`, is a start that waits in the queue, or that
+    left it between the two listings, and
+    that the stop below cancels or ends: the run writes `activating` for `<active>`, the word of a unit whose start
+    is owed, and records the row in the Evidence. Where a listing fails, the run writes `unknown` for
     `<active>`. Beside an `<active>` word of `deactivating` the run records the listing's rows with their
     read time: a restart issued by a responder, as in RB-census step 3,
     is a stop followed by a start, and this step's stop can replace a conflicting pending job.
@@ -549,13 +551,15 @@ them.
   A line counts as written only behind `written`: the file's last byte ended a line, its `printf` and its
   `sync` both exited 0, and the name
   still names the locked file. A try in which one of the three fails takes its bytes out again, by the
-  `truncate` to the size read ahead of the `printf`, and prints `taken out`: the file then holds what it
-  held ahead of the try, so a line whose `sync` did not return 0 stands for no reader, and a hold whose
+  `truncate` to the size read ahead of the `printf` and a `sync` of the file behind it, and prints `taken out`
+  behind both: the file then holds what it
+  held ahead of the try, also behind a power cut, so a line whose `sync` did not return 0 stands for no reader, and a hold whose
   `end` line was not written stands for every reader. The retry reads the holds again under the lock and
   appends the line anew behind that read, with the same two values, and takes it as written only behind
   that try's `written`; a `sync` alone behind a failed one shows nothing of the first line. A try that
-  read a last byte that ended a line and prints neither word did not take its bytes out, and the file can
-  hold bytes that were not written: the run keeps the lock, which keeps every
+  read a last byte that ended a line and prints neither word did not take its bytes out, or did not write
+  that cut out, and the file can
+  hold bytes that were not written, now or behind a power cut: the run keeps the lock, which keeps every
   other reader from the file, and escalates to `{escalation_store}` with the exit of each command. A run
   makes the disable and the stop only behind the `written` of its own `hold` line. A `hold` line that no
   try wrote out is not shown written (the Deviation): the run makes no act on the unit and escalates to
@@ -571,10 +575,11 @@ them.
   bytes behind its last newline are the opening of one line whose append was cut ahead of its newline and
   took nothing out. A run of this step and a takeover, which append, cut that tail under the lock ahead
   of their read of the holds, in three acts of one shell. First the read, which changes nothing:
-  `n=$(tail -n 1 /dev/fd/8 | wc -c) && [ "$n" -gt 0 ] && [ "$(tail -c "$n" /dev/fd/8 | tr -d '\n' | wc -c)" -eq "$n" ] && tail -c "$n" /dev/fd/8 | cat -v && echo && echo "torn $n"`.
+  `n=$(tail -n 1 /dev/fd/8 | wc -c) && [ "$n" -gt 0 ] && [ "$(tail -c "$n" /dev/fd/8 | tr -d '\n' | wc -c)" -eq "$n" ] && ( set -o pipefail; tail -c "$n" /dev/fd/8 | cat -v ) && echo && echo "torn $n"`.
   It counts the bytes behind the last newline, reads that many bytes from the file's end once
   more and goes on only where it read them all and none of them is a newline, and prints them with their
-  count behind the word `torn`. On an empty file, on a file whose last byte ends a line and on a read
+  count behind the word `torn`. The print's pipe runs in a subshell under `pipefail`, so a `tail` that fails
+  there ends the command ahead of the word. On an empty file, on a file whose last byte ends a line and on a read
   that fails it prints no `torn`. Second the copy: the run sends the printed lines to `{escalation_store}`
   and records them and the sending in the Evidence. Third, behind a copy that is shown sent, the cut:
   `[ "$n" -gt 0 ] && [ "$(tail -n 1 /dev/fd/8 | wc -c)" -eq "$n" ] && [ "$(tail -c "$n" /dev/fd/8 | tr -d '\n' | wc -c)" -eq "$n" ] && truncate -s -"$n" /dev/fd/8 && sync /dev/fd/8 && [ /dev/fd/8 -ef {hold_file} ] && echo cut`.
@@ -607,13 +612,17 @@ them.
   runbook to `{escalation_store}`. A torn tail stands as a hold for each reader that appends no line; a
   run of this step and a takeover cut it first, as above, and read the holds behind the cut. No read of the holds creates the file or writes its first line. A
   `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: the hold
-  stands and its stop is not shown. The cut run, where it finds its line under the lock, makes the disable
-  and the stop below and writes its `held` line. Another run of this step writes its own `hold` line, with
+  stands and its stop is not shown. The cut run, where it finds its line under the lock, first writes the
+  file out, `sync /dev/fd/8`, since it can have been cut between the line's `printf` and its `sync`, and
+  behind that exit 0 makes the disable
+  and the stop below and writes its `held` line; where that `sync` fails, the line is one that no try wrote
+  out, and the run makes no act on the unit. Another run of this step writes its own `hold` line, with
   `-` for both values, makes the disable and the stop behind it and writes its own `held` line: no run
   writes a line under another run's word. A
   reader of any other step changes nothing and escalates to its own step's contact with the file.
 
-  Under the lock, cut a torn tail, read the holds, read the unit's two words and its jobs, and write this
+  Under the lock, cut a torn tail, read the holds, read the unit's jobs, its two words and its jobs once
+  more, and write this
   run's `hold` line. Behind that line's `written`, on a unit
   that reads `enabled`, `sudo systemctl disable kestrike-reconciler`. The `disable` removes the unit's link
   under `multi-user.target.wants`, prints `Removed` with the link's path and syncs nothing, so a power cut
@@ -626,22 +635,30 @@ them.
   unit alone where no loaded unit pulls it in, and shows no timer, path or socket.
   `systemctl show -p TriggeredBy -p OnFailureOf -p OnSuccessOf kestrike-reconciler` prints three empty values
   where no loaded unit triggers it. Over the directories the service manager reads, one at a time,
-  `for d in $(systemctl show -p UnitPath --value); do echo "element $d"; find -H "$d" \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \); echo "find=$?"; grep -Rl -- kestrike-reconciler "$d"; echo "grep=$?"; done`
+  `for d in $(systemctl show -p UnitPath --value); do echo "element $d"; find -H "$d" \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \); echo "find=$?"; grep -D skip -Rl -- kestrike-reconciler "$d"; echo "grep=$?"; done`
   prints each directory behind the word `element` and, under it, the unit's own file, its drop-in
   directory and its drop-ins alone where no other unit has its name, no link names it and no unit file
   names it, loaded or not. The `grep` follows each link, so it reads a unit file that is linked into a
-  directory. An element is read where `find=0` stands under it with `grep=0` or `grep=1`. An element
+  directory, and `-D skip` makes it pass over a FIFO, a socket and a device: without it the `grep` opens a
+  FIFO and waits for a writer
+  under the lock. An element is read where `find=0` stands under it with `grep=0` or `grep=1`. An element
   whose own path the `find` printed with `No such file or directory` is absent and counts as read. Every
   other element was not read, and neither was a reply with no `element` line: the start paths then count
-  as not read. These reads cover no cron job, no script, no person
+  as not read. An `element` line that holds a quotation mark or a backslash was not read either and holds
+  the run: the service manager prints a member that holds a blank in quotes, the loop splits it into two
+  names, and `find` reports each as `No such file or directory`. These reads cover no cron job, no script, no person
   who runs `systemctl start` and no unit installed behind them. Behind that, on every unit of
-  the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`. The stop alone holds a
+  the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`, which exits 0: a stop
+  job that a start replaced fails, and the unit can read `inactive` behind it while that start waits. On
+  any other exit make the stop again, and a unit whose stop command does not exit 0 inside the Timeout
+  takes no `held` line and is not shown stopped (the Deviation). The stop alone holds a
   unit until the next boot of its host, which starts an enabled unit (`WantedBy=multi-user.target` in the
   unit file). Read both values back, `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler`, which print `disabled` and `inactive` or `failed`, and the
   host's processes, `ps -ww -eo pid,user,lstart,args`, which list no process whose arguments name the program
-  `kestrike-reconciler` with its word `run`. Write the
-  `held` line with both values and release the lock, `exec 8<&-`. Keep `{state_dir}/watermark` as it
+  `kestrike-reconciler` with its word `run` and none whose arguments hold the words `run --config` under
+  another program's name, as a run started from a kept file has them. Write the
+  `held` line with both values, only behind a stop command that exited 0, and release the lock, `exec 8<&-`. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
@@ -684,7 +701,11 @@ them.
   reads that host's holds first: write this run's `hold` line in that host's `{hold_file}` with `unknown`
   for both values, make no further act there, and write its `held` line with both values read; where that
   file is absent or takes no line, the host is not shown held (the Deviation). A named host that the
-  fleet's record shows gone holds no unit, and the run records that reading. The passes read the lines of
+  fleet's record shows gone holds no unit, and its branch counts as read only from a kept copy of its
+  `{hold_file}` that holds the file's last lines: the run reads the copy as a reader without the lock
+  reads one, takes each host that a line of it names in a `<run>` word that opens with `to:<host>:` into
+  the pass, and records the copy's source with that reading. Without such a copy the hosts that the gone
+  host's file named are not known, and the zone is not shown closed (the Deviation). The passes read the lines of
   the hold files and no other record: a takeover that takes a unit's lock behind this run's `hold` line
   finds the hold of another run standing and waits, as the guide states. A `hold` line that a takeover
   wrote ahead of this form carries no `to:` word and names no host. So a standing hold of another run
@@ -700,14 +721,16 @@ them.
   lock was not taken inside the Timeout, on which this run made no act; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
   step cannot be ruled out; for a unit whose `hold` or `held` line is not shown written, because its `printf`
-  or its `sync` failed in each try, the file took no line or the name no longer named the locked file, and of these a unit without this run's `hold` line was not disabled and not stopped by it; for a pass over the named hosts whose command printed no `named`; for a unit whose file holds a standing hold of another run that names no host and is not shown to be a restore's; for a host that a takeover's standing hold names, which holds no unit of the table yet and whose `{hold_file}` is absent or took no line of this run; for a unit that another unit can start, because a read of the start paths prints
+  or its `sync` failed in each try, the file took no line or the name no longer named the locked file, and of these a unit without this run's `hold` line was not disabled and not stopped by it; for a pass over the named hosts whose command printed no `named`; for a unit whose file holds a standing hold of another run that names no host and is not shown to be a restore's; for a named host that the fleet's record shows gone and of whose `{hold_file}` no kept copy holds the last lines; for a host that a takeover's standing hold names, which holds no unit of the table yet and whose `{hold_file}` is absent or took no line of this run; for a unit that another unit can start, because a read of the start paths prints
   a second unit, a trigger or a link, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
 - **Retry or reconcile:** a run that lost its shell takes the unit's lock again, cuts a torn tail and reads
   the holds. Where that lock is not taken and the Action's listing shows the lost shell, by its user, its
   start, its terminal and its command, the run ends that shell first, `kill -HUP <pid>`, and makes the
   listing again: the lock is free once the listing exits 1 with no row. Its
-  `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
+  `hold` line with no `held` line: write the locked file out, `sync /dev/fd/8`, and behind its exit 0 make
+  the disable and the stop of the Action and write the `held` line; a `sync` that fails leaves a `hold`
+  line that no try wrote out, and the run makes no act on the unit and escalates as the Action states for one.
   No `hold` line of its own: it made no act on the unit, since each act stands behind that line's
   `written`, so take the Action from its first read of the unit.
   Its Rollback was under way and its `end` line is absent: take the Rollback again from its condition, the

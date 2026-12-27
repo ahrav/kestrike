@@ -260,8 +260,10 @@ impl Deploy {
             owner: action.host,
             deadline_us,
         };
-        let delivery = sink.deliver(action.host, &encode(&request, &key));
+        // An attempt counts as sent from ahead of the sink's call, so one whose answer an unwind takes is no
+        // first copy that a later `Resume` renews.
         self.gate.sent(action.id);
+        let delivery = sink.deliver(action.host, &encode(&request, &key));
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
