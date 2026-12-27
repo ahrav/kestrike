@@ -269,6 +269,7 @@ pub(crate) fn probed<E>(refused: &bringup::StartError<E>) -> bool {
     match refused {
         Refused::Inventory(_)
         | Refused::CallerClaim(_)
+        | Refused::Value(_)
         | Refused::Second
         | Refused::Core
         | Refused::Config(_)

@@ -343,6 +343,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Principal => 111,                   // `principal`
         Refused::Batch | Refused::Endpoint(Endpoint::Batch) => 112, // `clients.batch`
         Refused::Endpoint(Endpoint::Receive(Packets::Reserve)) => 113, // `dataplane.reserve`
+        Refused::Endpoint(Endpoint::Ring { .. }) => 113, // `dataplane.reserve`
         Refused::Endpoint(
             Endpoint::NoPeers
             | Endpoint::RequestSlots

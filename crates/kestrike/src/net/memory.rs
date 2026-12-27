@@ -113,6 +113,11 @@ pub enum EndpointConfigError {
     },
     /// The batch is zero or above the receive reserve.
     Batch,
+    Ring {
+        reserve: u32,
+        ring: u32,
+        batch: u32,
+    },
     Receive(PacketPoolError),
     /// The total charge overflows `usize`.
     Overflow,
@@ -153,6 +158,7 @@ impl EndpointConfig {
     pub fn validate<T>(
         &self,
         arena: &ValidatedBufferConfig,
+        _ring: u32,
     ) -> Result<ValidEndpointConfig<T>, EndpointConfigError> {
         if self.peers == 0 {
             return Err(EndpointConfigError::NoPeers);

@@ -103,6 +103,7 @@
 {"enum":"net::memory::EndpointConfigError","variant":"MissingKind","sites":[["net/memory.rs","EndpointConfig::validate","call"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:endpoint-config"},
 {"enum":"net::memory::EndpointConfigError","variant":"ReceiveRoom","sites":[["net/memory.rs","EndpointConfig::validate","struct"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:endpoint-config"},
 {"enum":"net::memory::EndpointConfigError","variant":"Batch","sites":[["net/memory.rs","EndpointConfig::validate","path"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:endpoint-config"},
+{"enum":"net::memory::EndpointConfigError","variant":"Ring","sites":[],"state":"unmeasured"},
 {"enum":"net::memory::EndpointConfigError","variant":"Receive","sites":[["net/memory.rs","EndpointConfig::validate","call"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:endpoint-config"},
 {"enum":"net::memory::EndpointConfigError","variant":"Overflow","sites":[["net/memory.rs","EndpointConfig::validate","eager"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:endpoint-config"},
 {"enum":"net::memory::SourcesError","variant":"Count","sites":[["net/memory.rs","sources","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:endpoint-memory"},

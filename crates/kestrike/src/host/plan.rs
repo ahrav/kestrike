@@ -834,7 +834,7 @@ impl Plan {
             receive_reserve: RECEIVE.1,
             batch: self.owner.batch,
         };
-        let judged = shape.validate::<()>(arena);
+        let judged = shape.validate::<()>(arena, 0);
         (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
     }
 

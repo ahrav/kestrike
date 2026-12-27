@@ -74,6 +74,8 @@ const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_
 const SWEEP: &str =
     "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run";
 
+const UNVALUED: &str = "native::hosted::runtime_tests::a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage";
+
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
 const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
@@ -588,6 +590,7 @@ impl Scripted {
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
+        let counts = (dataplane.descriptors, dataplane.batch);
         hosted_start(config, self.latch, move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
             let counted = Some(Arc::clone(&script.counted));
@@ -599,6 +602,7 @@ impl Scripted {
             script.plant.set(staged);
             script.unwritable.set(unwritable);
             script.sized.set(Some(sized));
+            script.counts.set(Some(counts));
             PLANT.set(plant);
             on_polling_thread();
             Box::new(move |_| gate.pass())
@@ -1477,6 +1481,41 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
     let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The polling thread rejects zero `descriptors` or `batch` at `Stage::Thread` before the environment probe, leaving the process available for a corrected start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage() {
+    // The 120-second deadline bounds the test if a hosted start stalls.
+    crate::exact_child::run(UNVALUED, Duration::from_secs(120), || {
+        let scene = Scripted::new();
+        let refused_by = |value: bringup::ValueError, change: fn(&mut Config)| {
+            let mut unvalued = config();
+            change(&mut unvalued);
+            let refused = scene.start(unvalued, None, None).err();
+            let Some(StartError::Stage(refusal)) = refused else {
+                panic!("{value:?} refuses the start at a stage: {refused:?}");
+            };
+            let cause = Failure::Dataplane(bringup::StartError::Value(value));
+            assert_eq!((refusal.stage, refusal.cause), (Stage::Thread, cause));
+            assert_eq!(refusal.release, Ok(ReleaseReport::default()));
+            assert!(refusal.times.is_empty(), "{value:?}: no stage completed");
+            let steps = scene.steps();
+            assert_eq!((steps.read(), steps.clears()), ((0, 0), 0), "{value:?}");
+        };
+        refused_by(bringup::ValueError::Descriptors, |config| {
+            config.dataplane.descriptors = 0;
+        });
+        refused_by(bringup::ValueError::Batch, |config| {
+            config.dataplane.batch = 0;
+        });
+        let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    });
 }
 
 /// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its four allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.

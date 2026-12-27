@@ -314,9 +314,10 @@ impl ConfigError {
             Self::Slots => "slots",
             Self::Principal => "principal",
             Self::Batch | Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
-            Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => {
-                "dataplane.reserve"
-            }
+            Self::Endpoint(
+                EndpointConfigError::Receive(PacketPoolError::Reserve)
+                | EndpointConfigError::Ring { .. },
+            ) => "dataplane.reserve",
             Self::Endpoint(
                 EndpointConfigError::MissingKind(_)
                 | EndpointConfigError::ReceiveRoom { .. }
@@ -488,7 +489,7 @@ impl Config {
             receive_reserve,
             batch: client.batch,
         };
-        let endpoint = shape.validate(&arena).map_err(ConfigError::Endpoint)?;
+        let endpoint = shape.validate(&arena, 0).map_err(ConfigError::Endpoint)?;
         // CALLED, NOT COPIED: the engine's own range check judges both session caps, the window among them, which no check ahead of it reads.
         if !client.caps.in_range() {
             return Err(ConfigError::Caps);

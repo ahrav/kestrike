@@ -156,7 +156,7 @@ fn owners_of(
     let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers: (boards.iter())
             .map(|releases| PeerMemory {
                 releases,

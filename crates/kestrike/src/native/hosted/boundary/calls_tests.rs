@@ -474,6 +474,11 @@ fn grouped() -> Vec<ConfigError> {
         Endpoint::MissingKind(kind),
         Endpoint::ReceiveRoom { data_room: 1 },
         Endpoint::Batch,
+        Endpoint::Ring {
+            reserve: 1,
+            ring: 1,
+            batch: 1,
+        },
         Endpoint::Overflow,
     ];
     let endpoint = endpoint.into_iter().chain(packets.map(Endpoint::Receive));
@@ -504,6 +509,7 @@ fn grouped() -> Vec<ConfigError> {
             | Endpoint::MissingKind(_)
             | Endpoint::ReceiveRoom { .. }
             | Endpoint::Batch
+            | Endpoint::Ring { .. }
             | Endpoint::Overflow
             | Endpoint::Receive(_) => {}
         }

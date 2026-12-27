@@ -168,7 +168,7 @@ fn mempools(
         receive_reserve: 8,
         batch: 8,
     }
-    .validate::<u64>(arena.config())
+    .validate::<u64>(arena.config(), 0)
     .unwrap();
     let memory = endpoint.initialize(arena, budget).unwrap();
     let view = &memory.receive;

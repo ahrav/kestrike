@@ -740,7 +740,7 @@ fn a_kept_challenge_that_reaches_a_client_in_its_backoff_yields_one_activation()
     let ceiling_us = 4 * open_us;
     let memory = DriverMemory {
         receive: &view,
-        endpoint: shape.validate(packets.config()).unwrap(),
+        endpoint: shape.validate(packets.config(), 0).unwrap(),
         peers: vec![PeerMemory {
             releases: &releases,
             sources: Box::default(),

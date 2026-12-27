@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use super::bringup::{
     CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Native, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, run,
+    ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, ValueError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
@@ -263,6 +263,8 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// Each case can override `(payload pool descriptor count, transport batch size)` as a pair.
+    pub(super) counts: Cell<Option<(u32, usize)>>,
     /// The command register the scripted network function reads from the environment's stage on, for the port's handle and for every later open, where a case sets one: zero for a register that reads all zeroes, and bus-master enable alone for a function whose clear writes zero. Unset, the function reads as the fixture makes it, live with bus mastering on.
     pub(super) function: Cell<Option<u16>>,
     /// Whether the scripted network function's command register refuses its open where a hosted start claims the function, where a case sets it: the function's `config` entry is gone by then.
@@ -338,6 +340,11 @@ impl Script {
     /// The receive ring's bound and the reserve the stages are to be given: the case's own where it set them, else the bring-up cases' configuration's.
     fn sizes(&self) -> (u32, u32) {
         (self.sized.get()).unwrap_or((config().receive, config().reserve))
+    }
+
+    /// The stages use the case's count pair when set and `(config().descriptors, config().batch)` otherwise.
+    fn counts(&self) -> (u32, usize) {
+        (self.counts.get()).unwrap_or((config().descriptors, config().batch))
     }
 }
 
@@ -739,10 +746,12 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::PayloadPool) {
             return Err(MempoolError::Count);
         }
+        assert_eq!(descriptors, self.script.counts().0);
+        // If `PacketMempool::payload_charge(descriptors)` returns `None`, the payload pool stage returns `MempoolError::Count` before charging `budget`.
+        PacketMempool::payload_charge(descriptors).ok_or(MempoolError::Count)?;
         budget
             .charge(POOL_CHARGES[1])
             .map_err(MempoolError::Budget)?;
-        assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
         Ok(pool(&mock, device))
@@ -837,7 +846,7 @@ impl Stages<TestPlatform> for Scripted {
         }
         let roles = pools.map(|pool| pool.ops().role());
         assert_eq!(roles, [Role::Header, Role::Payload, Role::Receive]);
-        assert_eq!(batch, config().batch);
+        assert_eq!(batch, self.script.counts().1);
         assert_eq!(
             watch.deadline(),
             config().recovery,
@@ -2478,6 +2487,88 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched());
+}
+
+const RECEIVE_32: [PoolSpec; 3] = [
+    POOLS[0],
+    PoolSpec {
+        count: 32,
+        ..POOLS[1]
+    },
+    POOLS[2],
+];
+
+fn start_under(
+    process: &mut Process,
+    config: &DataplaneConfig<'_>,
+) -> (Ended<(), Refused>, Vec<Step>) {
+    let script = &process.script;
+    script.sized.set(Some((config.receive, config.reserve)));
+    script.counts.set(Some((config.descriptors, config.batch)));
+    process.start(None, None, config, |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    })
+}
+
+/// Value validation precedes stage execution and memory mapping. A value error preserves the process's single start for a valid configuration.
+fn refused_by_its_value(refused: ValueError, change: fn(&mut DataplaneConfig<'_>)) {
+    let arena = BufferConfig {
+        pools: &RECEIVE_32,
+        ..config().arena
+    };
+    let good = DataplaneConfig {
+        arena,
+        receive: 32,
+        ..config()
+    };
+    let mut bad = good;
+    change(&mut bad);
+    let mut process = Process::new();
+    let (ended, log) = start_under(&mut process, &bad);
+    let refused = StartError::Value(refused);
+    assert_eq!(refused.stage(), None);
+    assert_eq!(
+        (ended.body, ups(&log)),
+        (Err(refused), vec![]),
+        "the value is refused ahead of every stage"
+    );
+    assert_eq!(ended.release, Ok(ReleaseReport::default()));
+    assert_eq!(log, [], "no release stage ran");
+    let memory = process.memory.as_ref().expect("the start ran");
+    assert!(memory.all().is_empty(), "nothing was mapped");
+    assert!(!process.latched(), "the process's one start is unspent");
+    let (corrected, log) = start_under(&mut process, &good);
+    let body = corrected.body;
+    body.expect("the corrected value starts in the same process");
+    assert_eq!(ups(&log), UP, "every stage ran");
+    released(corrected.release);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_reserve_at_the_receive_count_is_refused_by_its_field_ahead_of_every_stage() {
+    refused_by_its_value(ValueError::Reserve, |config| config.reserve = 32);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_payload_pool_of_no_descriptor_is_refused_by_its_field_ahead_of_every_stage() {
+    refused_by_its_value(ValueError::Descriptors, |config| config.descriptors = 0);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_batch_of_zero_is_refused_by_its_field_ahead_of_every_stage() {
+    refused_by_its_value(ValueError::Batch, |config| config.batch = 0);
 }
 
 /// Each refused release stage ends the release there with the stage, its

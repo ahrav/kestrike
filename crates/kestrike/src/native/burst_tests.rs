@@ -2592,7 +2592,7 @@ fn a_composed_endpoint_charges_each_allocation_once() {
     let payload = mock::payload_pool(arena, 8);
     let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
     let pools = [header.state, payload.state, receive.state];
-    let valid = config.validate::<u64>(arena.config()).unwrap();
+    let valid = config.validate::<u64>(arena.config(), 0).unwrap();
     let mut budget = EngineBudget::unlimited();
     use crate::instrument::charged;
     let (memory, _, endpoint) = charged(&mut budget, |b| valid.initialize(arena, b).unwrap());

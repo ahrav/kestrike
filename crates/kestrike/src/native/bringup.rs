@@ -184,6 +184,19 @@ pub struct DataplaneConfig<'a> {
     pub peers: &'a [(Ipv4Addr, u16)],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueError {
+    Reserve,
+    Descriptors,
+    Batch,
+}
+
+impl DataplaneConfig<'_> {
+    pub const fn check_values(&self) -> Result<(), ValueError> {
+        Ok(())
+    }
+}
+
 /// An acquisition stage, in the order a start runs them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -261,6 +274,7 @@ pub enum StartError<E> {
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
+    Value(ValueError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
     /// The calling thread's core is unreadable; no stage ran.
@@ -329,7 +343,11 @@ impl<E> StartError<E> {
     /// is refused ahead of that stage's call.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
-            Self::Inventory(_) | Self::CallerClaim(_) | Self::Second | Self::Core => return None,
+            Self::Inventory(_)
+            | Self::CallerClaim(_)
+            | Self::Value(_)
+            | Self::Second
+            | Self::Core => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
