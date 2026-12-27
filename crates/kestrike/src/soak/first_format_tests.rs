@@ -354,3 +354,6 @@ fn a_soak_under_a_session_below_the_volume_s_roots_ends_stale_session_with_no_wr
     assert_eq!(run.writes, 0);
     assert!(*store.borrow() == before);
 }
+
+#[path = "outside_gate_writes_tests.rs"]
+mod gate_writes;
