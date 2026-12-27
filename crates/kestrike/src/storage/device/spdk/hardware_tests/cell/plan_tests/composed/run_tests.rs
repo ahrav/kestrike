@@ -278,7 +278,8 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
         assert!(count(&steady["ended"][word]["acked"]) > 0, "{steady}");
     }
     let invalidated = count(&steady["ended"]["invalidate"]["acked"]);
-    assert!(count(&steady["absent"]) <= invalidated, "{steady}");
+    let looked = count(&steady["held"]) + count(&steady["absent"]);
+    assert!(looked <= invalidated, "{steady}");
     for phase in ["load", "refill"] {
         let acked = count(&phased(&ran, phase)["ended"]["fill"]["acked"]);
         assert_eq!(acked, population, "{phase}");
@@ -302,6 +303,7 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
     let absent = count(&restart["absent"]);
     assert_eq!(acked, [0, 0, absent], "{restart}");
     assert!(absent > 0, "{restart}");
+    assert_eq!(count(&restart["held"]), 0, "{restart}");
     assert_eq!(count(&restart["evicted"]), 0);
 }
 
@@ -470,6 +472,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             "elapsed_us",
             "ended",
             "evicted",
+            "held",
             "history",
             "issued",
             "maintained",
@@ -697,13 +700,18 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
     let mut tally = Tally {
         issued: [1, 2, 3, 4],
         history: 5,
+        held: 17,
         absent: 6,
         restarted: 7,
         writes_failed: 8,
         ..Tally::default()
     };
-    tally.ended[1][2] = 9;
-    tally.ended[3][3] = 10;
+    tally.ended = [
+        [20, 21, 22, 23, 24, 25],
+        [30, 31, 32, 33, 34, 35],
+        [40, 41, 42, 43, 44, 45],
+        [50, 51, 52, 53, 54, 55],
+    ];
     tally.refused.insert("revoked".to_owned(), 11);
     tally.maintained.insert("open", (12, 13));
     let phased = Phased {
@@ -717,17 +725,25 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
     assert_eq!(lines.phase(&phased), Ok(()));
     let text = lines.into_text();
     let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-    let none = || serde_json::json!({"hit": 0, "miss": 0, "acked": 0, "refused": 0, "error": 0, "mismatched": 0});
-    let (mut fill, mut replace) = (none(), none());
-    (fill["acked"], replace["refused"]) = (9.into(), 10.into());
+    let ended = |hit: u64| {
+        serde_json::json!({
+            "hit": hit,
+            "miss": hit + 1,
+            "acked": hit + 2,
+            "refused": hit + 3,
+            "error": hit + 4,
+            "mismatched": hit + 5,
+        })
+    };
     let stated = serde_json::json!({
         "phase": "steady",
         "open": 14,
         "rows": 0,
         "issued": {"get": 1, "fill": 2, "invalidate": 3, "replace": 4},
-        "ended": {"get": none(), "fill": fill, "invalidate": none(), "replace": replace},
+        "ended": {"get": ended(20), "fill": ended(30), "invalidate": ended(40), "replace": ended(50)},
         "refused": {"revoked": 11},
         "history": 5,
+        "held": 17,
         "absent": 6,
         "restarted": 7,
         "evicted": 15,
@@ -961,7 +977,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     );
     assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
-    let composed = "a0971d9d0dfe6c8a78c88a886e15c72012b9907d7c3d3fcac55bf09fb7b64df1";
+    let composed = "57be633baa9c062e6960938f1c41eda0493dc49d6d098cf01d1729bfc1ec4dbd";
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);

@@ -3,7 +3,7 @@
 //! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives.
 
 use super::dispatch::Module;
-use super::{Case, CaseFields, Command, Family, Refusal, Traces, forms};
+use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 use crate::json::Integer;
 
@@ -173,6 +173,11 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
+/// Each committed trace binds by its recipe, its count of steps and the model's digest.
+fn declaration() -> Result<Declaration, Refusal> {
+    forms::recipe_traces((FIXTURES, FAMILY_NAME, MODEL), REPLAY_TRACES)
+}
+
 pub(super) const FAMILY: Family = Family {
     constants: &[("BOUND", BOUND)],
     module: &Module {
@@ -187,5 +192,5 @@ pub(super) const FAMILY: Family = Family {
             forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
         }
     },
-    binds_traces: Traces::Bound(|_| forms::traced((FIXTURES, FAMILY_NAME), MODEL, &REPLAY_TRACES)),
+    binds_traces: Traces::Bound(|_| declaration()),
 };

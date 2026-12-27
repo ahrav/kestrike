@@ -274,7 +274,7 @@ fn scenarios() -> Vec<(String, Config)> {
     use super::hosts::WaveCase;
     use super::reconcile::CrashCell;
     use super::volumes::ReplaceCell;
-    let named: [(&str, Config); 52] = [
+    let named: [(&str, Config); 53] = [
         ("restarts", Config::six(1)),
         ("host-loss", Config::host_loss(1)),
         ("partition-loss", Config::partition_loss(1)),
@@ -297,6 +297,7 @@ fn scenarios() -> Vec<(String, Config)> {
         ("double-loss", Config::double_loss(1)),
         ("quorum-loss", Config::quorum_loss(1)),
         ("unknown-bump", Config::unknown_bump(1)),
+        ("held-ring", Config::held_ring(1)),
         ("partition-repair", Config::partition_repair(1)),
         ("partition-repair-at", Config::partition_repair_at(1)),
         ("census-full", Config::census_full(1)),
@@ -617,7 +618,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (123, 1, 24));
+    assert_eq!((passed.len(), not_run, not_judged), (124, 1, 24));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";
@@ -832,15 +833,149 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     assert_eq!(passed, []);
 }
 
-/// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's restart over the lost
-/// device holds at a device check, which its host's reports carry (`hold-device`), and s3 reads `Cold` while its
-/// replacement is pending and `Silent` behind the flip to the replacement until its owner's cold start reports: the
-/// flip waits for the lost volume's detach to settle, the length of that silent run follows where the flip's round
-/// lands in the hosts' report period, and the run reaches the row's window of six statuses (`shard-silent`). Under
-/// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
-/// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing and `owner-attach-ended` fires beyond the set. The loss flip ends the displaced owner's entry after the
-/// fence's detach and two settled listings.
+/// The host whose restart holds s3 on the lost volume in the loss scenarios of `small`, and the shards whose records
+/// name it as standby.
+const HOLDER: u64 = 1004;
+const STOOD_FOR: [u64; 2] = [1, 2];
+
+/// `HOLDER` holds s3 and keeps its standby roles. Each of its reports that holds s3's entry in phase `held` reads
+/// health healthy and names it standby of the shards of `STOOD_FOR`. No status counts `standby-silent`, and the
+/// loop names no host standby of those shards.
+fn the_holder_keeps_its_standby_roles(name: &str, report: &Report) {
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "{name}: a reader refused a sealed record");
+    let s3 = hosts::FAULTED as u32 + 1;
+    let holds = |&(_, host, shard): &(u64, u64, u32)| (host, shard) == (HOLDER, s3);
+    assert!(report.hosts.held.iter().any(holds), "{name}: H3 holds s3");
+    let (mut held, mut counting) = (Vec::new(), Vec::new());
+    for input in &inputs {
+        let Input::Record {
+            at_us,
+            source,
+            view,
+        } = input
+        else {
+            continue;
+        };
+        if *source == "status" {
+            let parts = view["zones"].as_array().expect("a status's zone parts");
+            let counts = parts
+                .iter()
+                .filter_map(|part| part["blockers"][alarms::CAUSED].as_u64());
+            let count: u64 = counts.sum();
+            counting.extend((count > 0).then_some((*at_us, count)));
+        } else if view["writer"]["host"] == HOLDER {
+            let entries = view["entries"].as_array().expect("a report's entries");
+            let holding =
+                |entry: &serde_json::Value| entry["shard"] == s3 && entry["phase"] == "held";
+            if !entries.iter().any(holding) {
+                continue;
+            }
+            let waits = |entry: &&serde_json::Value| {
+                entry["phase"] == "standby" && entry["role"] == "standby" && entry["named"] == true
+            };
+            let named: Vec<u64> = (entries.iter().filter(waits))
+                .filter_map(|entry| entry["shard"].as_u64())
+                .collect();
+            held.push((*at_us, view["health"] == "healthy", named));
+        }
+    }
+    assert!(
+        held.len() >= 3
+            && held
+                .iter()
+                .all(|(_, healthy, named)| *healthy && named == &STOOD_FOR),
+        "{name}: three reports of H3 or more hold s3's held entry, and each reads healthy and names H3 standby \
+         of shards {STOOD_FOR:?}: {held:?}"
+    );
+    assert_eq!(counting, [], "{name}: no status counts standby-silent");
+    let named: Vec<(u32, u64)> = (report.recon.designations.iter())
+        .filter(|designation| STOOD_FOR.contains(&u64::from(designation.shard)))
+        .map(|designation| (designation.shard, designation.host))
+        .collect();
+    assert_eq!(
+        named,
+        [],
+        "{name}: the loop names no other host standby of the shards H3 stands by for"
+    );
+}
+
+fn holders_unhealthy(inputs: &mut [Input]) -> Vec<&mut serde_json::Value> {
+    let mut views = Vec::new();
+    for input in inputs {
+        if let Input::Record { source, view, .. } = input
+            && *source == "report"
+            && view["writer"]["host"] == HOLDER
+            && view["health"] == "unhealthy"
+        {
+            views.push(view);
+        }
+    }
+    views
+}
+
+#[test]
+fn standby_silent_is_permitted_only_behind_three_unhealthy_reports_of_one_boot_of_a_named_standby()
+{
+    use super::ended_tests::{armed, case_of};
+    let detached = super::ended::Case {
+        rerun: Some(hosts::HELD_RERUN_ROUNDS),
+        ..case_of(None, Some((hosts::FAULTED, 20)))
+    };
+    let row = armed(&Config::settle(1), detached);
+    let (inputs, refused) = alarms::inputs(&row.report.alarm_log);
+    assert_eq!(refused, 0, "a reader refused a sealed record");
+    let fired = alarms::rows(&alarms::fired(&catalog(), &inputs));
+    assert!(fired.contains(alarms::CAUSED), "{fired:?}");
+    let stated: Vec<&'static str> = (fired.iter())
+        .filter(|row| row.as_str() != alarms::CAUSED)
+        .map(|row| &*Box::leak(row.clone().into_boxed_str()))
+        .collect();
+    let stated = Expected::Rows(Box::leak(stated.into_boxed_slice()));
+    let judged = alarms::judged(&row.report.alarm_log, &catalog(), stated, true);
+    assert_eq!(
+        judged,
+        Verdict::Pass,
+        "the one row fired beside the stated set"
+    );
+    assert!(alarms::yielded(&inputs));
+    let mut two = inputs.clone();
+    holders_unhealthy(&mut two)[1]["health"] = "healthy".into();
+    assert!(!alarms::yielded(&two), "H3's second report reads healthy");
+    let mut rebooted = inputs.clone();
+    holders_unhealthy(&mut rebooted)[1]["writer"]["boot"] = "another".into();
+    assert!(
+        !alarms::yielded(&rebooted),
+        "H3's second report carries another boot"
+    );
+    let mut unnamed = inputs.clone();
+    for view in holders_unhealthy(&mut unnamed) {
+        let entries = view["entries"].as_array_mut().expect("a report's entries");
+        for entry in entries
+            .iter_mut()
+            .filter(|entry| entry["role"] == "standby")
+        {
+            entry["named"] = false.into();
+        }
+    }
+    assert!(
+        !alarms::yielded(&unnamed),
+        "H3's reports name it standby of no shard"
+    );
+    let mut wider = inputs.clone();
+    for input in &mut wider {
+        if let Input::Record { source, view, .. } = input
+            && *source == "status"
+        {
+            let count = &mut view["zones"][0]["blockers"][alarms::CAUSED];
+            if count.as_u64() > Some(0) {
+                *count = 3.into();
+            }
+        }
+    }
+    assert!(!alarms::yielded(&wider), "a status counts three shards");
+}
+
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -852,13 +987,22 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra [\"owner-attach-ended\"]",
-        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
-         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
-         owner past six statuses"
+        listed, "missing [\"shard-silent\", \"volume-lost\"] extra [\"shard-blocked\"]",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: H3's restart holds on the lost \
+         device for the rest of the run, H3 reads healthy, and the status reads s3 blocked past three statuses"
     );
     let report = run_shared(&config).expect("a run that ends");
-    let narrower = Expected::Rows(&["hold-device", "volume-lost"]);
+    the_holder_keeps_its_standby_roles("lost-alone", &report);
+    let silent = crate::failover::zone_loop::status::Blocker::StandbySilent;
+    let runs: Vec<_> = (report.recon.runs.iter())
+        .filter(|run| run.1 == silent)
+        .collect();
+    assert!(
+        runs.is_empty(),
+        "H3's hold of s3 on the lost volume moves no health bit, so no row of the run reads StandbySilent: \
+         {runs:?}"
+    );
+    let narrower = Expected::Rows(&["hold-device", "producer-missing", "volume-lost"]);
     let judged = alarms::judged(
         &report.alarm_log,
         &catalog(),
@@ -869,10 +1013,6 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(judged, Verdict::Fail(rule, extra.to_owned()));
 }
 
-/// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
-/// s3's replacement (`replacement-held`) until the operator's release, beside the lost volume, the held restart, the
-/// blocked shard and the shard with no live owner. Under `LostListedHealthy` (code 101) at s3 the zone double lists
-/// the lost volume healthy: the loop reads no loss to hold, and `replacement-held` and `volume-lost` read missing.
 #[test]
 fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -882,8 +1022,10 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
         listed,
-        "missing [\"replacement-held\", \"volume-lost\"] extra []"
+        "missing [\"replacement-held\", \"shard-silent\", \"volume-lost\"] extra []"
     );
+    let report = run_shared(&config).expect("a run that ends");
+    the_holder_keeps_its_standby_roles("correlated", &report);
 }
 
 #[test]
@@ -906,6 +1048,7 @@ fn the_late_correlated_loss_fires_shard_silent_and_its_control_fails_it() {
         report.summary()
     );
     fires_its_set_with(config, "shard-silent");
+    the_holder_keeps_its_standby_roles("correlated-late", &report);
     let shipped = catalog();
     let Expected::Rows(stated) = alarms::expected(&config) else {
         panic!("the late correlated loss states its set");
@@ -1445,6 +1588,15 @@ fn holds_shard_silent_to_its_ground(name: &str, config: &Config, report: &Report
         report.summary()
     );
     assert!(credited(report), "{name}: {}", report.summary());
+    let (inputs, _) = alarms::inputs(&report.alarm_log);
+    let fires = alarms::rows(&alarms::fired(&catalog(), &inputs)).contains(alarms::CAUSED);
+    assert!(
+        !fires,
+        "{name}: a hold on a lost volume moves no health bit, so no loss scenario fires standby-silent"
+    );
+    if !matches!(config.scenario, Scenario::Replace(_)) {
+        the_holder_keeps_its_standby_roles(name, report);
+    }
 }
 
 /// Whether the fast tier of the volume cases runs replacement cell `cell`: one ending of each boundary, the ending
@@ -1997,7 +2149,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 48] = [
+const UNJUDGED: [&str; 53] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -2010,6 +2162,7 @@ const UNJUDGED: [&str; 48] = [
     "handoff-due",
     "exit-restarting",
     "exit-stuck",
+    "coverage-page-near-cap",
     "coverage-saturated",
     "first-hit-slow",
     "recovery-stuck",
@@ -2022,6 +2175,7 @@ const UNJUDGED: [&str; 48] = [
     "replacement-issued",
     "replacement-exhausted",
     "report-schema",
+    "report-label",
     "stale-serving",
     "shard-recovering",
     "sources-unread",
@@ -2036,16 +2190,19 @@ const UNJUDGED: [&str; 48] = [
     "store-unknown-rate-reconciler",
     "registrant-ended",
     "withdrawn-unverified",
+    "wave-held",
     "fresh-held-operator",
     "instances-unread",
     "volumes-unread",
     "warm-up-unended",
     "enrolling-past-stuck-bound",
-    "standby-silent",
     "retirement-parked-fresh",
     "fresh-refused",
     "owner-ended-fault",
     "metadata-unsupported",
+    "owner-lost-unfenced",
+    "absent-pair",
+    "first-format-held",
 ];
 
 /// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set

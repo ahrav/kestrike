@@ -52,8 +52,10 @@ instance id, the state, the cgroup layout or the signal handlers fail. It
 exits 1 when a stint ends with an error, such as a failed write of its
 state; a new root that cannot be recorded pauses the runner in phase
 blocked instead. check reads assignment.json from the bucket, prints the
-partition and exits 0, or 2 when it refuses it. status prints the health
-record and exits 0, 1 for a warning, or 2 for a critical condition.
+partition and exits 0, or 2 when it refuses it or standard output refuses
+the partition. status prints the health
+record and exits 0, 1 for a warning, 2 for a critical condition, or 3
+when standard output refuses a record whose verdict alone exits 0.
 publish stores each new head of main once, until SIGTERM or SIGINT, and
 keeps its record at publisher.json: running with the pass's step while a
 pass runs, and how the last pass ended otherwise.

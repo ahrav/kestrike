@@ -38,6 +38,9 @@ fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
         low_units,
         min_free_slots,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }
 }
 
@@ -1887,6 +1890,9 @@ fn wide_storage(slots: usize, records: usize) -> Storage<TestPlatform> {
         low_units: 64,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let config = StorageConfig {
         metadata_cap: Some(64),
@@ -1947,6 +1953,9 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
             low_units: 2,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         });
         StorageConfig {
             volume,
@@ -1963,8 +1972,57 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
     );
 }
 
+#[test]
+fn a_bound_of_the_largest_charge_and_spare_rights_below_the_objects_rights_validate_and_the_next_refuse()
+ {
+    let base = storage_config(SLOTS);
+    let (cmax, rights) = (
+        base.validate().unwrap().largest_geometry().total_units(),
+        base.object_rights,
+    );
+    let config = |apart_units, read_units, spare_rights| {
+        let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+        volume.maintenance = Some(VolumeWatermarks {
+            low_units: 2,
+            min_free_slots: 1,
+            retired_units: cmax,
+            apart_units,
+            read_units,
+            spare_rights,
+        });
+        StorageConfig {
+            volume,
+            ..storage_config(SLOTS)
+        }
+    };
+    assert!(config(cmax, 0, rights - 1).validate().is_ok());
+    assert!(config(cmax + 1, 1, 0).validate().is_ok());
+    assert_eq!(
+        config(cmax, 1, 0).validate().err(),
+        Some(ConfigError::ReadUnitsAboveApart {
+            read_units: 1,
+            apart_units: cmax,
+            record_units: cmax,
+        })
+    );
+    assert_eq!(
+        config(cmax - 1, 0, 0).validate().err(),
+        Some(ConfigError::ApartUnitsBelowLargest {
+            apart_units: cmax - 1,
+            record_units: cmax,
+        })
+    );
+    assert_eq!(
+        config(cmax, 0, rights).validate().err(),
+        Some(ConfigError::SpareRightsOutOfRange {
+            spare_rights: rights,
+            object_rights: rights,
+        })
+    );
+}
+
 /// A reservation like [`reserve_big`]'s, cancelled so it retires nothing.
-fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
+pub(super) fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
         .reserve(Some(4), Some(100), &mut generous())
         .map(|owner| owner.cancel().unwrap())
@@ -1982,6 +2040,9 @@ fn allowance() -> Storage<TestPlatform> {
         low_units: 2,
         min_free_slots: 1,
         retired_units: cmax,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }))
 }
 
@@ -2078,6 +2139,9 @@ fn one_retired_beside(wide: bool) -> (Storage<TestPlatform>, u64, usize, u64) {
         low_units: crate::failover::records::FIRST_SLOT_UNIT + cmax,
         min_free_slots: 1,
         retired_units: cmax,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = storage_capped(UNITS, Some(marks), WIDE_BODY);
     publish_big(&storage, 1);
@@ -2270,6 +2334,9 @@ fn run_storage(low_units: u64, retired_units: u64) -> Storage<TestPlatform> {
             low_units,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         }),
         THREE,
         1,
@@ -2773,11 +2840,14 @@ fn a_watermark_at_the_placeable_ceiling_keeps_residents_within_the_remainder() {
 /// A storage whose headroom keeps `low_units` free units, one free slot and
 /// a retired allowance of `retired_units`, full of one-unit residents behind
 /// a two-unit one, and the keys of the one-unit residents.
-fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Vec<u8>) {
+pub(super) fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Vec<u8>) {
     let marks = VolumeWatermarks {
         low_units,
         min_free_slots: 1,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = storage_capped(UNITS, Some(marks), crate::storage::IO_UNIT + 1);
     let wide = vec![0; crate::storage::IO_UNIT + 1];

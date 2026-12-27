@@ -11,7 +11,7 @@ fn read(text: &str) -> Record {
 fn place(line: usize, path: &str, words: &str) -> Place {
     Place {
         line,
-        path: path.to_owned(),
+        path: path.into(),
         words: words.to_owned(),
     }
 }
@@ -31,6 +31,25 @@ fn a_quotation_takes_the_path_named_last_before_it() {
     ];
     assert_eq!(read(text).places, expected);
     assert_eq!(faults(text), []);
+}
+
+#[test]
+fn the_quotations_behind_one_path_span_share_one_copy_of_its_text() {
+    let record = read("`src/a.rs`: \"one\" \"two\"\n\"three\" `src/b.rs`: \"four\"\n");
+    let expected = [
+        place(1, "src/a.rs", "one"),
+        place(1, "src/a.rs", "two"),
+        place(2, "src/a.rs", "three"),
+        place(2, "src/b.rs", "four"),
+    ];
+    assert_eq!(record.places, expected);
+    let held: Vec<*const u8> = record
+        .places
+        .iter()
+        .map(|place| place.path.as_ptr())
+        .collect();
+    assert_eq!([held[1], held[2]], [held[0]; 2], "one span, one copy");
+    assert_ne!(held[3], held[0]);
 }
 
 #[test]
@@ -136,6 +155,7 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
         format!("sys_read at commit `{ID}`\n"),
         format!("a _read at commit `{ID}`\n"),
         format!("unread at commit `{ID}`\n"),
+        format!("2read at commit `{ID}`\n"),
         format!("e\u{301}read at commit `{ID}`\n"),
         format!("\u{e9}read at commit `{ID}`\n"),
         format!("\u{200d}read at commit `{ID}`\n"),
@@ -148,6 +168,10 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
         format!("(read at commit `{ID}`)\n"),
         format!("rows:read at commit `{ID}`\n"),
         format!("the rows \u{2014} read at commit `{ID}`\n"),
+        format!("the rows\u{a0}read at commit `{ID}`\n"),
+        format!("the rows\u{3000}read at commit `{ID}`\n"),
+        format!("\u{201c}kept\u{201d}read at commit `{ID}`\n"),
+        format!("stray\u{201d}read at commit `{ID}`\n"),
     ] {
         assert_eq!(commits(&declared), [(1, ID.to_owned())], "{declared}");
     }
@@ -170,6 +194,7 @@ fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them
         "read at commit **",
         "read at commit: **",
         "read at commit (**",
+        "read at commit **:**",
         "read at\ncommit:\n*",
     ] {
         let declared = format!("{words} `{ID}`\n");
@@ -238,13 +263,27 @@ fn a_quotation_behind_the_record_s_own_path_is_a_fault() {
     assert_eq!(record.faults, [(1, fault.clone())]);
     assert_eq!(record.places, [place(2, "src/a.rs", "kept")]);
     assert_eq!(record.cells, 1);
-    for spelled in ["DOCS/RECORD.MD", "docs/Record.md"] {
-        let record = read(&format!("`{spelled}`: \"its own words\"\n"));
+    for spelled in [
+        "DOCS/RECORD.MD",
+        "docs/Record.md",
+        "docs/record.md.",
+        "docs./record.md",
+        "Docs../RECORD.md...",
+    ] {
+        let record = read(&format!("`{spelled}`: \"its own words\" \"not stated\"\n"));
         assert_eq!(record.faults, [(1, fault.clone())], "{spelled}");
         assert_eq!(record.places, [], "{spelled}");
+        assert_eq!(record.cells, 1, "{spelled}");
     }
-    let other = read("`docs/record.md.txt`: \"kept\"\n");
-    assert_eq!(other.places, [place(1, "docs/record.md.txt", "kept")]);
+    for other in [
+        "docs/record.md.txt",
+        "docs/.record.md",
+        "docs/record.md./x",
+        "docs/record",
+    ] {
+        let record = read(&format!("`{other}`: \"kept\"\n"));
+        assert_eq!(record.places, [place(1, other, "kept")], "{other}");
+    }
 }
 
 #[test]

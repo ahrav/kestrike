@@ -2,7 +2,8 @@
 //! and the [`Store`] trait each class implements.
 //!
 //! A class gives linearizable reads and conditional writes on one record, every commit raising the record's
-//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, or unknown.
+//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, a throttled
+//! reply, or unknown.
 //! Every write is a create or an exact-version compare-and-swap of a whole value, so the client knows the value
 //! each of its commits holds.
 //!
@@ -10,10 +11,12 @@
 //!   A class that sends its writes to a service returns it only when a request byte may have reached the service.
 //!   Such a class returns [`Refusal::Unsent`] for a write whose call ended at its credential refresh or its
 //!   connection setup.
+//! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
+//!   its rate limit. The write may have committed.
 
 use core::num::NonZeroU64;
 
-use crate::failover::loss::RECEIPT_FENCE_LEN;
+use crate::failover::loss::RECEIPT_CAUSE_LEN;
 use crate::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
@@ -77,6 +80,8 @@ pub enum Outcome {
     NotCommitted(Refusal),
     /// The write may or may not have committed: a timeout, a failure that may commit, or a lost reply.
     Unknown,
+    /// The store replied that the request exceeds its rate limit. The write may have committed.
+    Throttled,
 }
 
 /// The largest record value a store class accepts, 400 KiB. The simulated and soak stores accept a value of this
@@ -89,7 +94,7 @@ const _: () = assert!(
     SINGLE_REACH_LEN <= ITEM_LIMIT
         && VOLUME_MAX <= ITEM_LIMIT
         && CENSUS_MAX <= ITEM_LIMIT
-        && RECEIPT_FENCE_LEN <= ITEM_LIMIT
+        && RECEIPT_CAUSE_LEN <= ITEM_LIMIT
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +113,17 @@ pub enum Refusal {
 /// The read returned no value: the store is unreachable, the read timed out, or the class returned an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    Lost,
+    /// The store refused the request, or the class gives no cause.
+    Other,
+}
+
+/// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
+/// [`Store::write_all`] call.
+pub const AT_ONCE: usize = 16;
 
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
 /// returns. The client copies it into each read and refuses an exact-version write of a read whose copy differs
@@ -132,8 +148,8 @@ impl Instance {
     }
 }
 
-/// A store class. Each call issues at most one request and makes no retry, because a retry reports a condition failure
-/// when the first conditional write committed.
+/// Each call attempts each named record at most once. Repeating a committed conditional write can report a condition
+/// failure.
 pub trait Store {
     /// A linearizable read: the record's value at one point between the call and its return, reflecting every
     /// commit acknowledged before the call, or `None` when the record is absent at that point. A write that overlaps
@@ -144,7 +160,28 @@ pub trait Store {
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
 
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.read(key).map_err(|Unavailable| ReadFailure::Other)
+    }
+
+    /// `read_all` issues one read per slice entry and returns results in input order. An implementation may issue
+    /// the reads of one call concurrently; each result follows [`Store::read`]'s contract. The default
+    /// implementation reads the keys sequentially.
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        keys.iter().map(|key| self.read(key)).collect()
+    }
+
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
+
+    /// Issues one write for each element, on distinct keys, and returns the outcomes in the elements' order. Each
+    /// element gets one attempt under [`Store::write`]'s contract. Implementations may issue the writes of one call
+    /// concurrently. This default issues them in order, each after the previous reply.
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        writes
+            .iter()
+            .map(|(key, write)| self.write(key, write))
+            .collect()
+    }
 
     /// The identity of this store instance. The production class returns the identity of the table instance its
     /// exchange read when it was built: one value for the life of one table instance and a different value for every

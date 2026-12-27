@@ -50,7 +50,7 @@ use super::policy::PendingMark;
 use super::prefetch::hint_read;
 use super::shards::IndexImage;
 use super::volume::VolumeWatermarks;
-use crate::index::{Identity, Key, KeyHasher, KeyRoute, Prefetch, ValidatedIndex};
+use crate::index::{Identity, Key, KeyHasher, KeyPair, KeyRoute, Prefetch, ValidatedIndex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::ValidatedConfig;
@@ -134,6 +134,7 @@ pub(super) struct Pool {
     /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
     /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
+    pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
     /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A
@@ -180,6 +181,18 @@ impl Pool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rekey {
+    Installed,
+    NotLoading,
+    Occupied,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READER_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The index: its validated geometry, its keyed hash state, and the mapping
 /// that holds every shard's tables and the reader scratch.
 #[derive(Debug)]
@@ -188,6 +201,7 @@ pub(super) struct IndexOwner {
     pub(super) image: IndexImage,
     pub(super) geometry: ValidatedIndex,
     pub(super) hasher: KeyHasher,
+    pub(super) stated: std::sync::OnceLock<KeyPair>,
 }
 
 impl IndexOwner {
@@ -622,6 +636,44 @@ impl<P: Platform> Storage<P> {
         index
             .hasher
             .route_unpaid(key, &index.geometry, Prefetch::NONE)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn index_key_pair(&self) -> Option<KeyPair> {
+        Some(self.index()?.hasher.key_pair())
+    }
+
+    pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
+        let index = self.index()?;
+        let keyed = super::CHECKPOINT_KEYED_VERSION;
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION == keyed;
+        #[cfg(test)]
+        let drawn = drawn && !READER_CAPTURE.get();
+        match drawn {
+            true => Some(index.hasher.key_pair()),
+            false if super::CHECKPOINT_KEPT_VERSION == keyed => index.stated.get().copied(),
+            false => None,
+        }
+    }
+
+    pub(super) fn rekey_index(&self, pair: KeyPair) -> Rekey {
+        let Some(index) = self.index() else {
+            return Rekey::Occupied;
+        };
+        if self.readiness.state() != super::readiness::State::Loading {
+            return Rekey::NotLoading;
+        }
+        let empty = index.geometry.enabled().iter().all(|enabled| {
+            self.shard_report(enabled.shard)
+                .is_some_and(|report| report.visible == 0 && report.reserved == 0)
+        });
+        if !empty || *index.stated.get_or_init(|| pair) != pair {
+            return Rekey::Occupied;
+        }
+        match index.hasher.rekey(pair) {
+            true => Rekey::Installed,
+            false => Rekey::Occupied,
+        }
     }
 
     /// Replaces the index's keyed hash state with `hasher`, a fixed key pair

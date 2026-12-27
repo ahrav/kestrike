@@ -56,6 +56,8 @@ mod custody;
 pub(crate) mod custody_witness;
 #[cfg(test)]
 mod custody_witness_tests;
+#[cfg(test)]
+mod device_answer_bytes_tests;
 mod disk;
 #[cfg(test)]
 mod disk_contract;
@@ -77,6 +79,8 @@ mod identify_bytes_tests;
 mod identify_capture_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
+#[cfg(test)]
+mod identify_saved_pages_tests;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
@@ -116,6 +120,8 @@ mod reservation;
 mod reserved_completion_tests;
 mod shape;
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;
@@ -154,6 +160,8 @@ pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
+pub(crate) use acceptance::serves_kind;
+pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
@@ -163,6 +171,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
+pub(crate) use arena::admitted as arena_admitted;
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -207,12 +216,12 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+pub(crate) use shape::ShapeHeld;
 pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
-pub(crate) use spdk::MAX_COMMAND;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -230,14 +239,16 @@ pub(crate) use spdk::{
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
     LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
-    StatisticsFailure, StatisticsHandle,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
-pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
     Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
-pub(crate) use table::{BorrowUntilDrop, slot_of};
+pub(crate) use table::{
+    BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+};
 pub use torn_write::TornWriteFields;

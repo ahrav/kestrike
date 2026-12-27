@@ -8,7 +8,7 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 
 use super::super::actuate::{Cell, plant_record, shard};
-use super::super::observe::{S, error, in_use};
+use super::super::observe::{S, error, in_use, unvalued};
 use super::super::turns::replace_of;
 use super::super::world::Event;
 use super::{FLIP_TICKS, flipped, lost_zone, named, receipt, warning};
@@ -237,7 +237,7 @@ fn a_stage_that_ends_by_its_flip_ahead_of_the_bound_raises_no_fence_alarm() {
 fn an_unconfirmed_wait_behind_an_unnamed_created_spare_alarms_fence_at_the_stage_s_bound() {
     let (mut cell, lost) = lost_zone();
     created(&mut cell, 1);
-    cell.fixture.world.volume(lost.active, in_use());
+    cell.fixture.world.volume(lost.active, unvalued());
     let bound = stage_bound(&cell);
     let unconfirmed = Verdict::Wait(Reason::Unconfirmed);
     let through = (bound, bound + 3 * TICK_US);
@@ -376,8 +376,13 @@ fn a_read_that_shows_a_hold_a_flip_or_a_later_attempt_keeps_its_own_verdict_past
 
 #[test]
 fn an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next_attempt() {
-    for (requests, made) in [(true, false), (true, true), (false, false)] {
-        let case = (requests, made);
+    for (requests, made, healthy) in [
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let case = (requests, made, healthy);
         let (mut cell, lost) = lost_zone();
         let spare = named(&mut cell);
         if !requests {
@@ -402,11 +407,12 @@ fn an_abandon_behind_the_loop_s_own_detach_alarms_fence_on_each_wait_of_the_next
                 Verdict::Wait(Reason::Unhealthy)
             }
             false => {
-                cell.fixture.world.volume(lost.active, in_use());
+                let read = if healthy { in_use() } else { unvalued() };
+                cell.fixture.world.volume(lost.active, read);
                 Verdict::Wait(Reason::Unconfirmed)
             }
         };
-        let expected = match requests {
+        let expected = match requests && !healthy {
             true => Verdict::Alarm(Reason::Fence),
             false => waits,
         };

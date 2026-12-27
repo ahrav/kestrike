@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-following-read-goes-behind-a-lone-short-read-and-spares-the-gets-the-key-reads-the-kind",
+  "kind": "contract-change",
+  "changed": "The key of FOLLOW-SPARES in the invariant of a-following-read-goes-behind-a-lone-short-read-and-spares-the-gets gains the kind. hdd_on_ebs of crates/kestrike/src/storage/device/acceptance.rs, which Following::on of crates/kestrike/src/storage/volume/following.rs reads, held for attach facts with a kept read share under the Identify model Amazon Elastic Block Store, whatever kind the facts named. It now holds only where the facts also name the kind hdd (AttachFacts::kind). The four identity rows keep their answers, since DeviceAcceptance::form_over forms the share from the kind: the hdd row of the EBS controller alone holds following-read state. Facts of the kind ebs whose share reads kept, which no attach of the tree's driver forms, held the state before and hold none now. The invariant's sentence on the key states the three parts and the reason the share and the model without the kind are no key; the transition names the ebs facts with a kept share among the attach facts of its cases.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-following-read-goes-behind-a-lone-short-read-and-spares-the-gets",
+    "reason": "The attach facts carry the kind the acceptance record was formed for, and the key read two properties that an ebs volume can share with an st1 volume, the kept share and the model, so facts that name ebs under a kept share were classed as hdd on the EBS controller: such a volume would send following reads and wait up to 250 ms at its close. Two cases hold the key and fail on the key without the kind: storage::device::acceptance_tests::hdd_on_ebs_reads_the_kind_beside_the_share_and_the_model reads the predicate over ebs facts with a kept share, the same facts under the kind hdd and hdd facts under a lent share, and storage::volume::following_tests::ebs_facts_with_a_kept_read_share_send_the_short_get_alone reads the device's accepted commands and the volume's state behind one short GET on the simulated disk. No case reads a real device."
+  }
+}

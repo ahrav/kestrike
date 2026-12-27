@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::agent::tests::{answer, keys, reader_key, reporting, slices};
+use super::agent::tests::{answer, directory, keys, reader_key, reporting, slices};
 use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records};
@@ -26,7 +26,7 @@ use super::link::{Inbound, Link, Status};
 use super::recover::{Recovery, Role, Signals, role, stand_by};
 use super::recover_tests::{Identity, restarted_over};
 use super::serve::loop_tests::{
-    CLIENT_END, OWNER_END, Rounds, Stage, TestOwner, staged_by, staged_over,
+    CLIENT_END, OWNER_END, ROUND_US, Rounds, Stage, TestOwner, staged_by, staged_over,
 };
 use super::serve::tests::warm_volume_certified;
 use super::{Exit, HostGate};
@@ -44,10 +44,13 @@ use crate::failover::report::{
 };
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
-use crate::failover::sim::host;
+use crate::failover::sim::{Plane, host};
 use crate::failover::takeover::tests::{
     c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
 };
+use crate::failover::withhold::W_US;
+use crate::host::time_namespace::Source;
+use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
@@ -105,16 +108,12 @@ fn clock(now: u64) -> Clock {
 }
 
 fn agent_of(own: Host, store: &Shared) -> Agent {
-    let peers: Vec<_> = [a_host(), c_host(), host(21), host(22)]
-        .into_iter()
-        .filter(|peer| *peer != own)
-        .collect();
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, 1_000),
         watch_bounds(),
-        keys(own, &peers),
+        keys(own),
         reporting(own, 3 * H),
     )
     .unwrap();
@@ -223,7 +222,16 @@ fn linked_duties<'w>(
     records: Records<'w>,
     link: &'w Link,
 ) -> Duties<'w, Shared, MemLog, TestPlatform> {
-    let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
+    linked_duties_over(stage, stage.store.clone(), records, link)
+}
+
+fn linked_duties_over<'w, S: Store>(
+    stage: &Stage<'w>,
+    store: S,
+    records: Records<'w>,
+    link: &'w Link,
+) -> Duties<'w, S, MemLog, TestPlatform> {
+    let client = Client::open(store, MemLog::default()).unwrap();
     Duties::new(
         (
             &HostGate::qualified(),
@@ -297,6 +305,12 @@ fn succeed_beside(
     standby.waiting.set(true);
     let standby = RefCell::new(standby);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    attempts.settle(c_pair(), crate::failover::report::Barrier::Settled);
+    let own = instance_of(c_host()).as_str().to_owned();
+    let mut plane = Plane {
+        listed: [(volume_id(), vec![own])].into(),
+        down: 0,
+    };
     staged_by(
         (registry.clone(), c_pair(), false),
         (store.clone(), media.clone()),
@@ -304,14 +318,22 @@ fn succeed_beside(
         |disk, arena, fencing_clock, serving| {
             let fencer = fencer_of(disk, c_pair(), arena, fencing_clock);
             let recovery = stand_by(
-                (&HostGate::qualified(), &StandbyGate::qualified()),
-                (&inputs_of(c_host()), &instance),
-                &mut client(store),
+                (
+                    &HostGate::qualified(),
+                    &StandbyGate::qualified(),
+                    &Source::INITIAL,
+                ),
+                (&inputs_of(c_host()), &instance, &mut |_, _, _, _| Ok(())),
+                (&mut client(store), &mut plane),
                 &stored_c(),
-                |_| panic!("the named standby persists nothing"),
+                (
+                    |_| panic!("the named standby persists nothing"),
+                    &mut || panic!("the enrolled standby asks for no device"),
+                ),
                 fencer,
                 serving,
                 Signals {
+                    settling: &mut crate::host::Settling::new(false),
                     stop: &stop,
                     period: |_| {
                         periods.set(periods.get() + 1);
@@ -437,7 +459,7 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     standby.fence = Some(store.clone());
     let census = super::first_end_tests::counting(super::first_end_tests::Faulting::Nothing);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
-    super::first_end_tests::counted();
+    super::first_end_tests::counted(&census);
     assert_eq!(succeeded.exit, Exit::Stopped);
     assert!(succeeded.nominations >= 1);
     let census = census.borrow();
@@ -554,7 +576,13 @@ fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
     assert_eq!(nominations, 0, "the control nominates no held owner");
 }
 
-const SCALED_GRACE: u64 = 50 * H;
+/// The unheld-park test uses a restart grace of 3,500 detector windows. A parked row stands aside from the silence
+/// rule while its receipt is at most [`STALE_US`] old, so this grace exceeds that bound.
+const SCALED_GRACE: u64 = 3_500 * H;
+const _: () = assert!(
+    SCALED_GRACE > STALE_US,
+    "a parked row stands aside while its receipt is at most STALE_US old, so the case scales its grace above it"
+);
 
 fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
     let store = warm_volume_certified(0).0.clone();
@@ -576,7 +604,7 @@ fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
         ..parked
     };
     let mut bits = Vec::new();
-    for n in 1..=100 {
+    for n in 1..=3_600 {
         let now = n * H;
         let published = [parked];
         let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
@@ -820,6 +848,183 @@ fn the_control_whose_preempt_misses_the_predecessor_fails_the_isolation_case() {
     );
 }
 
+#[derive(Clone)]
+struct Failing {
+    store: Shared,
+    reads_fail: Rc<Cell<bool>>,
+}
+
+impl Store for Failing {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        match self.reads_fail.get() {
+            true => Err(Unavailable),
+            false => self.store.read(key),
+        }
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> StoreOutcome {
+        self.store.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
+const DISPLACED_READ_US: u64 = 12_000_000;
+
+struct Displaced {
+    exit: Exit,
+    named: (Host, Option<Host>),
+    gets: Vec<(u64, Fetched, usize)>,
+}
+
+fn displaced_with_failing_store_reads() -> Displaced {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    staged_over(volume, |mut stage| {
+        let (mut owner, mut standby) = agents(&store);
+        let reads_fail = Rc::new(Cell::new(false));
+        let failing = Failing {
+            store: stage.store.clone(),
+            reads_fail: Rc::clone(&reads_fail),
+        };
+        let mut duties = linked_duties_over(&stage, failing, records(), owner.link);
+        let apart = registry();
+        {
+            let (table, mut copy) = (stage.registry.borrow(), apart.borrow_mut());
+            copy.entries = table.entries.clone();
+            copy.rtype = table.rtype;
+        }
+        let media = stage.media.clone();
+        let turns = Cell::new(0);
+        let taken_at = Cell::new(None::<u64>);
+        let mut serving = None::<Status>;
+        let mut to_owner = Vec::<Vec<u8>>::new();
+        let gets = RefCell::new(Vec::<(u64, Fetched, usize)>::new());
+        let pending = RefCell::new(None::<(u64, RequestId, Vec<u8>)>);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let Some(taken) = taken_at.get() else {
+                    return;
+                };
+                if turn % 30 == 0 {
+                    rounds.skip.set(rounds.skip.get() + 400 * H);
+                }
+                let now = turn * ROUND_US + rounds.skip.get();
+                let mut pending = pending.borrow_mut();
+                if let Some((sent, id, bytes)) = pending.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    gets.borrow_mut()
+                        .push((*sent - taken, outcome, bytes.len()));
+                    *pending = None;
+                }
+                if now >= taken + DISPLACED_READ_US {
+                    if pending.is_none() {
+                        stop.store(true, Ordering::Release);
+                    }
+                } else if pending.is_none()
+                    && let Ok(id) = rounds.try_get(1)
+                {
+                    *pending = Some((now, id, Vec::new()));
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                turns.set(turns.get() + 1);
+                let exit = duties.turn(a, now);
+                let Some(status) = serving else {
+                    exchange(&mut owner, &mut standby, now, turns.get() > 20);
+                    if standby.nominations.get() > 0 {
+                        fence_owner(&store);
+                        let taken = succeed(&store, &media, &apart, &mut standby);
+                        assert_eq!(taken.exit, Exit::Stopped, "C took over");
+                        reads_fail.set(true);
+                        let record = shard_now(&store);
+                        let epoch = ActivatedEpoch::new(2 * record.attempts).unwrap();
+                        serving = Some(Status {
+                            tenure: Some((record.generation, epoch)),
+                            report_age_us: Some(0),
+                            read_age_us: Some(0),
+                            ..Status::idle(shard(), volume_id(), run(3), Phase::Serving)
+                        });
+                        taken_at.set(Some(now));
+                    }
+                    return exit;
+                };
+                let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        heartbeats: &slices(&to_owner),
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                for (_, message) in &out.messages {
+                    assert!(owner.link.inbox.deliver(*message));
+                }
+                let at = standby.now.get().max(now);
+                standby.now.set(at);
+                let records = [shard_now(&store)];
+                let placement = placement();
+                let turned = standby.agent.turn(
+                    at,
+                    Inputs {
+                        statuses: &[status],
+                        heartbeats: &slices(&beats_to(&out, c_host())),
+                        sync: Some(Synced {
+                            records: &records,
+                            directory: &directory(1, &placement),
+                        }),
+                        clock: clock(at),
+                        ..Inputs::NONE
+                    },
+                );
+                to_owner = beats_to(&turned, a_host());
+                exit
+            },
+        );
+        let record = shard_now(&store);
+        Displaced {
+            exit: served.exit,
+            named: (record.owner, record.standby),
+            gets: gets.into_inner(),
+        }
+    })
+}
+
+#[test]
+fn a_displaced_owner_that_no_record_names_answers_misses_once_its_read_is_older_than_the_withhold()
+{
+    let row = displaced_with_failing_store_reads();
+    assert_eq!(row.exit, Exit::Stopped);
+    assert_eq!(row.named, (c_host(), None), "the record names A nowhere");
+    let bytes = |from: u64, to: u64| {
+        let sent = (row.gets.iter()).filter(|(sent, ..)| (from..to).contains(sent));
+        sent.filter(|(_, outcome, bytes)| *outcome == Fetched::Complete && *bytes > 0)
+            .count()
+    };
+    assert!(
+        bytes(W_US / 2, W_US) > 0,
+        "A serves its hits behind the takeover"
+    );
+    let later: Vec<_> = (row.gets.iter())
+        .filter(|(sent, ..)| *sent >= W_US)
+        .collect();
+    assert!(
+        (later.iter()).all(|(_, outcome, bytes)| {
+            *bytes == 0 && matches!(outcome, Fetched::Missing | Fetched::Failed(_))
+        }),
+        "each GET sent the withhold's age behind the takeover hands out no byte: {later:?}"
+    );
+    assert!(
+        !later.is_empty(),
+        "GETs sent behind that age had their outcome"
+    );
+}
+
 /// One turn of `agent` at `now` that syncs the shard record `store` holds.
 fn resync(agent: &mut Agent, store: &Shared, now: u64) {
     let records = [shard_now(store)];
@@ -829,7 +1034,7 @@ fn resync(agent: &mut Agent, store: &Shared, now: u64) {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                placement: &placement,
+                directory: &directory(1, &placement),
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -1012,6 +1217,7 @@ fn a_restart_held_on_a_bump_that_was_not_sent_is_reported_and_taken_over_by_its_
 /// outcome the production classifier gives DynamoDB's `AccessDeniedException` and reaches no record.
 struct Denying {
     store: Shared,
+    denies: bool,
     /// The writes denied so far.
     writes: Rc<Cell<u32>>,
 }
@@ -1021,7 +1227,10 @@ impl Store for Denying {
         self.store.read(key)
     }
 
-    fn write(&mut self, _: &Key, _: &Write) -> StoreOutcome {
+    fn write(&mut self, key: &Key, write: &Write) -> StoreOutcome {
+        if !self.denies {
+            return self.store.write(key, write);
+        }
         self.writes.set(self.writes.get() + 1);
         classify("com.amazonaws.dynamodb.v20120810#AccessDeniedException")
     }
@@ -1058,6 +1267,19 @@ fn denied_restart(
     owner: &mut Owner,
     standby: &mut Standby,
 ) -> Denied {
+    refused_restart(store, registry, owner, standby, (true, true))
+}
+
+fn refused_restart(
+    store: &Shared,
+    registry: &Control,
+    owner: &mut Owner,
+    standby: &mut Standby,
+    (denies, handed): (bool, bool),
+) -> Denied {
+    if !denies {
+        registry.borrow_mut().budget = Some(0);
+    }
     let read = shard_now(store);
     let now = standby.now.get() + H;
     resync(&mut owner.agent, store, now);
@@ -1073,6 +1295,7 @@ fn denied_restart(
     let writes = Rc::new(Cell::new(0));
     let denying = Denying {
         store: store.clone(),
+        denies,
         writes: writes.clone(),
     };
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
@@ -1095,7 +1318,7 @@ fn denied_restart(
         &attempts,
         1,
     );
-    if let Some(status) = last {
+    if let Some(status) = last.filter(|_| handed) {
         assert!(super::recover::hand_over(&owner.link.status, status, 8).is_ok());
     }
     Denied {
@@ -1409,6 +1632,100 @@ fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status
     );
 }
 
+struct Rerun {
+    unhealthy: Vec<u64>,
+    sealed: Vec<bool>,
+    nominations: usize,
+    read: Vec<Failure>,
+}
+
+fn rerun_behind(delay: u64, named: bool) -> Rerun {
+    use crate::failover::report::Ended;
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, _media, exit, mut owner, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    if !named {
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            standby: None,
+            ..record
+        });
+    }
+    let held = refused_restart(&store, &registry, &mut owner, &mut standby, (false, true));
+    assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
+    assert_eq!(held.part.check, Some(RecoveryCheck::FirstReport));
+    assert!(
+        held.last.is_some(),
+        "the held restart builds its final status"
+    );
+    standby.reading = DECLARED;
+    let record = shard_now(&store);
+    let tenure = crate::failover::report::held_tenure(Target {
+        attempts: record.attempts + 1,
+        ..Target::of(&record)
+    });
+    let starting = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(shard(), volume_id(), run(3), Phase::Starting)
+    };
+    let serving = Status {
+        tenure,
+        ..Status::idle(shard(), volume_id(), run(3), Phase::Serving)
+    };
+    let (mut unhealthy, mut sealed) = (Vec::new(), Vec::new());
+    for after in 1..=delay + 12 {
+        let now = held.started + after * H;
+        if after == delay {
+            assert!(owner.link.status.publish(starting), "the successor starts");
+        }
+        if after > delay {
+            assert!(owner.link.status.publish(serving), "the successor serves");
+        }
+        let out = owner_turn(&mut owner, now);
+        if let Some(report) = &out.report {
+            let report = Reader::default().accept(report, reader_key).unwrap();
+            let own = report.entries.iter().find(|entry| entry.shard == shard());
+            sealed.push(own.is_some_and(|entry| entry.held_shape().is_some()));
+        }
+        (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+        standby.turn(now);
+        if !owner.agent.healthy(now) {
+            unhealthy.push(after);
+        }
+    }
+    Rerun {
+        unhealthy,
+        sealed,
+        nominations: standby.nominations.get(),
+        read: standby.read.take(),
+    }
+}
+
+#[test]
+fn a_sealed_refusal_starts_no_nomination_where_the_successor_serves_twenty_windows_later() {
+    let rerun = rerun_behind(20, true);
+    let held = rerun.sealed.iter().filter(|held| **held).count();
+    assert!(
+        held >= 5,
+        "the reports of the delay hold the entry: {:?}",
+        rerun.sealed
+    );
+    assert_eq!(
+        rerun.sealed.last(),
+        Some(&false),
+        "the serving successor ends the entry"
+    );
+    assert_eq!(
+        rerun.unhealthy,
+        [20],
+        "the bit turns at the successor's Starting status alone"
+    );
+    assert!(!rerun.read.contains(&Failure::Declared), "{:?}", rerun.read);
+    assert_eq!(rerun.nominations, 0, "C nominates no takeover");
+    let unnamed = rerun_behind(20, false);
+    assert_eq!((unnamed.unhealthy, unnamed.nominations), (vec![], 0));
+}
+
 /// The window closes of C's detector the capture case watches.
 const WATCHED: usize = 5;
 
@@ -1445,8 +1762,6 @@ impl Captured {
     }
 }
 
-/// A serves the warm volume under a capture policy whose time ceiling is one millisecond, so a pass is due once
-/// none is in flight and a millisecond has passed since the last one started, and answers no request.
 /// Each round C's agent turns first, over the heartbeats A's agent sent the round before, and A's agent then turns
 /// over A's status of the round, so a window C's detector closes is read before A's next heartbeat reaches it. The
 /// watch starts at the first heartbeat of A's agent whose status was built with an ended command of a capture pass
@@ -1479,6 +1794,7 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |a: &mut TestOwner<'_>, now| {
+                    super::duties::capture_tests::owe_each_slot(&mut duties);
                     let exit = duties.turn(a, now);
                     let report = a.volume_report();
                     let payload = report.reads_done

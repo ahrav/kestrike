@@ -14,7 +14,7 @@ use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, frami
 use super::remove::{InvalidateError, Invalidation};
 use super::volume_fixture::arena_with;
 pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
-pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at};
+pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at, try_reserve_version};
 use crate::index::IndexConfig;
 use crate::index::Key;
 use crate::index::{Bucket, Identity};
@@ -299,6 +299,31 @@ fn storage_sized(
     )
 }
 
+pub(crate) fn storage_apart(
+    shape: Shape,
+    read_ops: u32,
+    body_cap: usize,
+    (allowance, apart, spare_rights): (u64, u64, usize),
+    object_rights: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
+    config.body_cap = body_cap;
+    config.volume.maintenance = None;
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        apart_units: apart * largest,
+        read_units: largest,
+        spare_rights,
+        ..floor_marks(&config, PUTS, allowance * largest)
+    });
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[PUTS as usize],
+    )
+}
+
 pub(crate) fn storage_leasing(lease_limit: usize) -> Storage<TestPlatform> {
     let config = StorageConfig {
         lease_limit,
@@ -357,6 +382,9 @@ pub(crate) fn floor_marks(
             .placeable_ceiling(),
         min_free_slots: 1,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     probe.volume.maintenance = Some(marks);
     marks.low_units = probe
@@ -454,9 +482,23 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
 }
 
 pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_joining_filling(write_join, FIXTURE, PUTS as usize)
+}
+
+pub(crate) fn storage_joining_filling(
+    write_join: u32,
+    shape: Shape,
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills);
     config.volume.write_join = write_join;
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[fills],
+    )
 }
 
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
@@ -1131,7 +1173,7 @@ pub(crate) fn hardware_storage_on(
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (8, 8))
 }
 
-/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. It holds `keys` objects that are each published once, where the payload holds their bytes, and refuses a further fill at that count.
+/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. `keys` is the most visible keys it can hold, an upper bound: it holds up to `keys` objects that are each published once, where the payload holds their bytes, in a room above 28 a bucket chain of its index that is full through its one overflow bucket, at 14 keys a bucket, can refuse a new key below that count, and it refuses a further fill at that count.
 ///
 /// # Panics
 ///

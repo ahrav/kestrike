@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-standby-silent-the-slot-s-clock-stands-on-an-overrun",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry changes, on the ticks a census slot's clock stands still, and the record gains one test. The old words: \"or answered Wait with Settling or Budget, holds no time\". The new words: \"or answered Wait with Settling, Budget or Overrun, the tick's end having refused the call ahead of its request, holds no time\". An attach step that the tick's end refuses sends no request (CALL-IN-TICK), so the slot's host has been asked nothing on that tick; the clock ran through such ticks and failed the host at attach_stuck_us for a call the loop never sent.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "The record's tests list and the failover_unit entry of scripts/test-inventory.json name failover::zone_loop::tests::stalled_call::an_attach_that_overruns_past_the_stuck_bound_charges_the_slot_s_host_nothing: twenty ticks in a row, 200 s against a stuck bound of 120 s, on which the attach step of the slot's host answers Wait with Overrun and sends no call, the plan naming that host on each, and the first call in time, which attaches that host. Ahead of the rule the case fails on tick 13, where the plan names no attach of the host."
+  }
+}

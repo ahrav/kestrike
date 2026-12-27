@@ -372,7 +372,10 @@ fn open_dirs(dir: &Path) -> io::Result<()> {
             dir.display()
         )));
     };
-    let parent = File::open(parent_dir(dir))?;
+    let parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(parent_dir(dir))?;
     let mut walk = vec![owned_dir(&parent, name)?];
     while let Some((held, children)) = walk.last_mut() {
         let Some(child) = children.pop() else {
@@ -609,6 +612,13 @@ pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     dir
 }
 
+#[cfg(test)]
+pub(crate) fn binary(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt as _;
+    replace(path, bytes).expect("the binary is written");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the binary's mode");
+}
+
 /// A shell opens `path` for writing, so only its process tree holds the
 /// writable descriptor. If a child forked by another thread of this
 /// process inherited that descriptor, an exec of `path` while the child
@@ -803,7 +813,8 @@ mod tests {
     #[test]
     fn a_tree_with_a_read_only_directory_is_removed() {
         let dir = scratch("read-only");
-        let tree = dir.join("tree");
+        let parent = dir.join("parent");
+        let tree = parent.join("tree");
         fs::create_dir_all(tree.join("closed/inner")).expect("the tree");
         fs::write(tree.join("closed/inner/file"), b"x").expect("a file");
         let mode = |path: &Path, mode| {
@@ -812,6 +823,7 @@ mod tests {
         };
         mode(&tree.join("closed/inner"), 0o600);
         mode(&tree.join("closed"), 0o500);
+        mode(&parent, 0o300);
         // SAFETY: `geteuid` reads this process's effective user id.
         if unsafe { libc::geteuid() } != 0 {
             // Root bypasses directory permissions, so only another user
@@ -821,6 +833,7 @@ mod tests {
         }
         remove_entry(&tree).expect("the tree is removed");
         assert!(!exists(&tree).expect("the tree is read"));
+        mode(&parent, 0o700);
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }
 

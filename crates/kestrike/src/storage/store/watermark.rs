@@ -5,15 +5,19 @@
 //! every value it reads or commits, except the pages `Client::create_shard` creates, which the reconciler never
 //! reads or writes again. A later result at a lower version, with a lower `(g, E)` or fence, or at an
 //! equal version with a different one is evidence of a lost, rolled-back or doubly won write or of a stale read;
-//! [`Regression`] names it, and the client refuses, withdraws and alarms. Volume records have no watermark entry.
+//! on a [`Regression`] the client refuses the result, withdraws and alarms.
+//!
+//! The watermark keeps each volume record's highest read or committed version in memory for the life of the open
+//! client. A later result of that record below its mark is a [`Regression::Value`],
+//! as for a shard record. The file holds the marks of shard records and pages: a log keeps, returns and compares
+//! those, and a clone carries those. Each open starts with empty volume marks. The client's first read or commit
+//! of a volume record sets that record's mark.
 //!
 //! The encoding this build writes, format 2, is a 64-byte header and a table of 64-byte slots. Each slot holds one
 //! mark or the free marker and closes with a digest of its index and bytes; the marks fill a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
-//! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot. A reload
-//! of a format 2 file writes the bytes it read back over themselves with one write, one data sync and a directory
-//! sync, so a crash during it leaves each sector holding the bytes the device held or the
-//! bytes the reload read. Outside a failed writeback, either the path names the file the reload read and those bytes
+//! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot.
+//! Outside a failed writeback, either the path names the file the reload read and those bytes
 //! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
 //! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
 //! before or after that raise or record. A slot at a
@@ -42,10 +46,11 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
+use crate::bind::Mappings;
 use crate::bind::record_step::{RecordStep, step};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
-    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head,
+    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, VolumeId, head,
     put_checkpoint,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -163,11 +168,47 @@ struct Mark {
     seen: Presence,
 }
 
+impl Mark {
+    fn order(&self) -> Option<(u64, u64, u32)> {
+        let (generation, named) = self.adopted?;
+        Some((generation.get(), named.session, named.capture))
+    }
+
+    fn agrees(&self, other: &Self) -> bool {
+        let versions = self.version.cmp(&other.version);
+        let values = self.value.cmp(&other.value);
+        (versions == values || (versions.is_ne() && values.is_eq()))
+            && (self.order() != other.order() || self.adopted == other.adopted)
+    }
+}
+
 /// The highest store values one host observed or adopted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
+    /// The highest version of each volume record the client has read or committed since opening.
+    volumes: Volumes,
 }
+
+/// The volume marks of one open client, keyed by volume.
+#[derive(Debug, Default)]
+struct Volumes(BTreeMap<VolumeId, Version>);
+
+/// A clone of `Volumes` is empty, so a watermark that a log keeps or returns carries the durable marks alone.
+impl Clone for Volumes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// Every two `Volumes` values are equal, so [`Watermark`] equality compares the durable marks alone.
+impl PartialEq for Volumes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Volumes {}
 
 #[derive(Debug, Default)]
 struct Presence(Option<Seen>);
@@ -236,10 +277,8 @@ pub trait WatermarkLog {
     /// That holds where no sync reported a failed writeback. Behind a sync of the log's file or of its directory
     /// that returned an error, a `reload` that returns successfully is no proof of repair: a file system can
     /// report a failed writeback once and answer the next sync with success while the bytes or the directory
-    /// entry are still off the device. Where the path still names the recorded file, in the format this build
-    /// writes, [`FileLog`]'s reload behind a record whose directory sync failed writes that file's bytes back
-    /// and syncs it and the directory: it rewrites the file and makes no rename, so it writes no directory
-    /// entry again. Behind a crash the path can name an earlier file, or none, and the reload acts on the file
+    /// entry are still off the device.
+    /// Behind a crash the path can name an earlier file, or none, and the reload acts on the file
     /// it finds: it converts one of the other format and refuses an absent one `NotFound`. The failure is held
     /// by the process that saw it alone, whose client stays withdrawn: no opener carries it across a restart,
     /// so a later process's successful reload says nothing of it. A caller that saw a sync fail does not take
@@ -263,7 +302,8 @@ pub trait WatermarkLog {
 
 impl Watermark {
     /// Checks a result of `key` at `version` holding `value` and raises the mark to it, returning whether the mark
-    /// changed. A volume key has no entry, so its result checks nothing.
+    /// changed. The durable marks cover shard records and pages; [`Watermark::observe_volume`] checks a volume
+    /// record, and a result of any other key passes with `Ok(false)`.
     pub(super) fn observe(&mut self, key: Key, at: (Version, Value)) -> Result<bool, Regression> {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
@@ -295,6 +335,37 @@ impl Watermark {
             version < held.version || value < held.value || reused
         });
         (!regressed).then_some(()).ok_or(Regression::Value(key))
+    }
+
+    /// Refuses a result of `volume`'s record at a `version` below the highest version this watermark observed for
+    /// that record, and sets the volume's mark to `version` otherwise. A result at the marked version passes with
+    /// any bytes.
+    pub(super) fn observe_volume(
+        &mut self,
+        volume: VolumeId,
+        version: Version,
+    ) -> Result<(), Regression> {
+        let held = self.volumes.0.entry(volume).or_insert(version);
+        if version < *held {
+            return Err(Regression::Value(Key::Volume(volume)));
+        }
+        *held = version;
+        Ok(())
+    }
+
+    pub(super) fn without_volume_marks(self) -> Self {
+        Self {
+            volumes: Volumes::default(),
+            ..self
+        }
+    }
+
+    pub(super) fn reuses(&self, key: &Key, version: Version) -> bool {
+        let held = match key {
+            Key::Volume(volume) => self.volumes.0.get(volume).copied(),
+            key => self.held(key),
+        };
+        held.is_some_and(|held| version <= held)
     }
 
     /// Refuses an absent record of `key` when the watermark holds a mark for it: shard records and pages are never
@@ -427,6 +498,39 @@ impl Watermark {
             && record.generation.get() <= mark.value.0
         {
             mark.adopted = Some((record.generation, named));
+        }
+    }
+
+    /// `adopt` preserves or raises each mark field independently for the selected `keys`.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) -> bool {
+        let entries = keys.iter().copied().filter_map(Entry::of);
+        let raised = entries.filter_map(|entry| Some((entry, from.marks.get(&entry)?)));
+        let agrees = |(entry, mark): (Entry, &Mark)| {
+            (self.marks.get(&entry)).is_none_or(|held| held.agrees(mark))
+        };
+        if !raised.clone().all(agrees) {
+            return false;
+        }
+        raised.for_each(|(entry, mark)| self.merge(entry, mark));
+        true
+    }
+
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        (other.marks.iter()).all(|(entry, mark)| {
+            (self.marks.get(entry)).is_some_and(|held| {
+                held.agrees(mark) && held.version >= mark.version && held.order() >= mark.order()
+            })
+        })
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    fn merge(&mut self, entry: Entry, mark: &Mark) {
+        let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
+        held.version = held.version.max(mark.version);
+        held.value = held.value.max(mark.value);
+        if held.order() < mark.order() {
+            held.adopted = mark.adopted;
         }
     }
 
@@ -643,6 +747,9 @@ impl Watermark {
                 }
             }
         }
+        if mark.marks.is_empty() && count > MIN_SLOTS {
+            return Err(CodecError::Length);
+        }
         Ok((mark, indices, count))
     }
 }
@@ -792,8 +899,6 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the log keeps the
 /// writer's handle on the new file for in-place raises, so a file another writer renames over the path never
 /// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing. Over a file of the
-/// format this build writes it writes the bytes it read back where they lie, syncs them and the directory, refuses
-/// when the path then names another file, and keeps that handle for in-place raises. Over a file of the other
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
 /// writes, in a table of the source's slot count, through the atomic writer's form for a caller that replaces the
 /// file it read: the writer exchanges its new file with the entry at the path in one call, looks at the entry the
@@ -846,8 +951,7 @@ struct Table {
 /// order starting at slot 0. If the table's slot count differs from the count returned by [`Watermark::doubled`],
 /// the sweep also requires `None` for every observation because a conversion writes `None` for each one.
 enum Staged {
-    /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages: marks out of key
-    /// order, or, in format `FORMAT`, bytes that differ from [`Watermark::encoded`] over the table's slot count.
+    /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages.
     /// For the other format, the decoder verifies each slot's digest against its index and bytes and requires
     /// zero bytes in unused fields.
     Unproved,
@@ -862,6 +966,14 @@ enum Staged {
 }
 
 type Live = (File, Vec<u8>);
+
+/// `Published` selects how [`written`] publishes the new file: `Create` requires a vacant name, `Over` exchanges
+/// the new file with the file read, and `Replace` renames over any entry.
+enum Published<'a> {
+    Create,
+    Over(&'a File),
+    Replace,
+}
 
 impl Staged {
     fn of(bytes: &[u8]) -> Self {
@@ -921,15 +1033,26 @@ impl FileLog {
     /// requires `beside` to open and decode the log in `directory` before the unlink, and the sweep writes the
     /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
+    /// After the write-back, the log's name must still link the written-back file on the directory's mount
+    /// before the sweep unlinks the stage.
+    /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
+    /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
+    /// includes the staging entries the sweep retains.
     #[must_use]
-    pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+    pub fn swept(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+    ) -> (Vec<crate::bind::KeptStaging>, Vec<crate::bind::KeptStaging>) {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
-            match self.judged(directory, Self::staged_bytes(file, |_| true)?)? {
+            match self.judged(directory, Self::staged_bytes(file, |_| true)?, true)? {
                 None => Ok(false),
                 Some(None) => Ok(true),
-                Some(Some((live, held))) => self.written_back(&live, &held).map(|()| true),
+                Some(Some((live, held))) => {
+                    self.written_back(&live, &held)?;
+                    self.names(directory, &live).map(|()| true)
+                }
             }
         };
         let family = crate::bind::Family {
@@ -937,25 +1060,37 @@ impl FileLog {
             bound: LOAD_LIMIT,
             whole: &whole,
         };
-        crate::bind::sweep_at(directory, &[family])
+        crate::bind::KeptStaging::parted(crate::bind::sweep_at(directory, &[family]))
     }
 
     /// `judged` returns `None` when the sweep keeps the stage that holds `staged`, `Some(None)` for an empty
-    /// watermark, and `Some(Some((file, bytes)))` when the log in `directory` accounts for the stage's marks,
+    /// watermark when `self.load()` succeeds or `LogReading::of` classifies its error as `Known`, and
+    /// `Some(Some((file, bytes)))` when the log in `directory` accounts for the stage's marks,
     /// with the log's file open for reading and writing and the bytes read from it.
     pub(crate) fn judged(
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
         staged: Vec<u8>,
+        write: bool,
     ) -> io::Result<Option<Option<Live>>> {
         let converted = match Staged::of(&staged) {
             Staged::Unproved => return Ok(None),
-            Staged::Unmarked => return Ok(Some(None)),
+            Staged::Unmarked => {
+                return match self.load().map_err(|error| (LogReading::of(&error), error)) {
+                    Ok(_) | Err((LogReading::Known, _)) => Ok(Some(None)),
+                    Err((LogReading::Misplaced, error)) => Err(error),
+                    Err((LogReading::Unread(_), _)) => Ok(None),
+                    Err((LogReading::Failed, error)) => Err(io::Error::new(
+                        error.kind(),
+                        format!("the log {:?} beside it was not read: {error}", self.name),
+                    )),
+                };
+            }
             Staged::Recorded => None,
             Staged::Converted(marks, slots) => Some((marks, slots)),
         };
         drop(staged);
-        let (live, held, beside, capacity) = self.beside(directory)?;
+        let (live, held, beside, capacity) = self.beside(directory, write)?;
         match converted.is_some_and(|(marks, slots)| beside != marks || capacity != slots) {
             true => Ok(None),
             false => Ok(Some(Some((live, held)))),
@@ -965,6 +1100,7 @@ impl FileLog {
     fn beside(
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
+        write: bool,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
         let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
             Some(_) => error,
@@ -985,17 +1121,39 @@ impl FileLog {
             )
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular_placed(&self.name, true).map_err(refused)?;
+        let file = held.regular_placed(&self.name, write).map_err(refused)?;
         let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         let (mark, _, slots, _) =
             Watermark::decode_slots(&bytes).map_err(|_| refused(undecoded(&bytes)))?;
-        if !held.links(&self.name, &file).map_err(refused)? {
+        if !held.links_placed(&self.name, &file).map_err(refused)? {
             return Err(refused(replaced(&held, &self.name)));
         }
         if file.metadata().map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
         }
         Ok((file, bytes, mark, slots))
+    }
+
+    fn names(&self, directory: std::os::fd::BorrowedFd<'_>, live: &File) -> io::Result<()> {
+        let refused = |error: io::Error, found: &str| match crate::bind::Misplaced::of(&error) {
+            Some(_) => error,
+            None => io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the log {:?} beside it {found} behind the write-back: {error}",
+                    self.name
+                ),
+            ),
+        };
+        let looked = crate::bind::HeldDirectory::duplicate(directory)
+            .and_then(|held| held.links_placed(&self.name, live));
+        let other = "names another file";
+        match looked {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(refused(io::ErrorKind::NotFound.into(), other)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(refused(error, other)),
+            Err(error) => Err(refused(error, "could not be looked up")),
+        }
     }
 
     fn written_back(&self, file: &File, bytes: &[u8]) -> io::Result<()> {
@@ -1041,6 +1199,7 @@ impl FileLog {
     /// `new` propagates errors from opening the parent directory of `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
+        crate::bind::HeldDirectory::admits(name)?;
         crate::bind::check_record_name(name)?;
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {
@@ -1071,26 +1230,48 @@ impl FileLog {
         })
     }
 
+    /// `seed` publishes the empty watermark only if the log's name is vacant. An existing entry stays unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
+    /// entry at the log's name.
+    pub fn seed(&mut self) -> io::Result<()> {
+        self.table = None;
+        let (owner, mark) = (owner()?, Watermark::default());
+        let (slots, create) = (mark.doubled(), Published::Create);
+        self.table = Some(written(&self.dir, &self.name, &mark, slots, create, owner)?);
+        Ok(())
+    }
+
     pub(crate) fn pinned(&self) -> io::Result<File> {
         self.dir.placed(&self.name)
     }
 
-    /// The log's load of `pinned`, the entry [`pinned`](Self::pinned) returned, with no sweep and no write:
-    /// the watermark the file holds, and whether the file is of another format than this build writes, which
-    /// a reload converts.
-    #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<(Watermark, bool)> {
-        let owner = owner()?;
-        let file = crate::bind::reopened_regular(&self.name, pinned, false)?;
-        let bytes = own_bytes(&file, owner, || ())?;
-        let (mark, _, _, version) =
-            Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
-        Ok((mark, version != FORMAT))
+    pub(crate) fn user() -> io::Result<u32> {
+        owner()
     }
 
-    pub fn entry(&self) -> io::Result<std::fs::Metadata> {
-        let read = crate::bind::past_pin("metadata read of the pinned log");
-        self.pinned()?.metadata().map_err(read)
+    /// `loaded` decodes the watermark in `pinned`, the entry [`pinned`](Self::pinned) returned.
+    pub(crate) fn loaded(&self, pinned: &File, owner: u32) -> io::Result<Watermark> {
+        self.seen(pinned, owner).map(|(mark, _)| mark)
+    }
+
+    fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, u64)> {
+        let file = crate::bind::reopened_regular(&self.name, pinned, false)
+            .map_err(|error| Unloaded::read(error, false))?;
+        let bytes = own_bytes(&file, owner, sized)?;
+        let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
+        let read = crate::bind::past_pin("metadata read of the opened log");
+        let links = file.metadata().map_err(read)?.nlink();
+        Ok((mark, links))
+    }
+
+    /// `looked` returns the watermark of the log file and that file's hard-link count, both read through one
+    /// open of one pinned entry, so the count belongs to the file that was decoded.
+    pub fn looked(&self) -> io::Result<(Watermark, u64)> {
+        let owner = Self::user()?;
+        self.seen(&self.pinned()?, owner)
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -1131,8 +1312,12 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
-        if !self.dir.links(&self.name, &table.file)? {
-            return Err(replaced(&self.dir, &self.name));
+        #[cfg(test)]
+        if let Some(change) = WRITTEN.take() {
+            change();
+        }
+        if !self.dir.links_placed(&self.name, &table.file)? {
+            return Err(io::ErrorKind::NotFound.into());
         }
         table
             .slots
@@ -1147,7 +1332,8 @@ impl WatermarkLog for FileLog {
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// one whose read returns fewer bytes than the length looked at ahead of it,
     /// or one that does not decode, refuses with `InvalidData`, and the error names which of them the load met
-    /// (`Shared` for the owner and mode, [`Unloaded`] for the others). The open's and the read's errors pass as
+    /// (`Shared` for the owner and mode, [`UnreadFormat`] for a header that states a format version outside
+    /// [`READS`], [`Unloaded`] for the others). The open's and the read's errors pass as
     /// they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
@@ -1155,10 +1341,8 @@ impl WatermarkLog for FileLog {
     /// LOG-MOUNT: `load` returns `InvalidData` carrying `Misplaced` when the file's mount ID differs from its
     /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
-        let owner = owner()?;
-        let file = (self.dir.regular_placed(&self.name, false))
-            .map_err(|error| Unloaded::read(error, false))?;
-        decoded(&file, owner)
+        let owner = Self::user()?;
+        self.loaded(&self.pinned()?, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1174,7 +1358,7 @@ impl WatermarkLog for FileLog {
             &self.name,
             mark,
             mark.doubled(),
-            None,
+            Published::Replace,
             owner,
         )?);
         Ok(())
@@ -1209,8 +1393,7 @@ impl WatermarkLog for FileLog {
     /// ahead of the reload; behind a raise or a record whose sync did not return, the format 3 file keeps that
     /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
     /// has made them durable. A record whose directory sync fails returns that error with the new file in place;
-    /// behind it the log stands outside this guarantee, as behind any failed writeback, and the next reload writes
-    /// the format 2 file's bytes back and syncs the directory without making the exchange again.
+    /// behind it the log stands outside this guarantee, as behind any failed writeback.
     ///
     /// The reload returns the record's error, with the format 3 file or the new one in place, and `NotFound` when
     /// the path names another file than the one it wrote once the directory is synced. Its record is the
@@ -1235,22 +1418,6 @@ impl WatermarkLog for FileLog {
     ///
     /// - The format 3 file at the path, alone or beside a whole staged file: the sweep removes the staged
     ///   file, and the reload converts the format 3 file.
-    /// - The format 3 file at the path and the converted file at the displaced name, behind a crash between
-    ///   the writer's move and its exchange: the sweep leaves the displaced name, and the reload's record finds
-    ///   it taken and refuses `AlreadyExists` with a text that names it, with nothing changed. Every later
-    ///   conversion refuses so until an operator removes that entry.
-    /// - The converted file at the path and the format 3 file at the displaced name, behind a crash between
-    ///   the exchange and the unlink: the reload loads the marks the conversion read, and the file at the
-    ///   displaced name stands, read by no open.
-    /// - The converted file at the path and another writer's file at the displaced name, behind a crash
-    ///   between the exchange and the swap back: the reload loads the path's file, with the marks the
-    ///   conversion read, and reads nothing at the displaced name, where the other writer's file is kept.
-    /// - Another writer's file at the path and the converted file at the displaced name, behind a crash
-    ///   between the swap back and the record's unlink of its own file: the reload reads the path's file as it
-    ///   stands, and where that file is of format 3 its record refuses as in the second image.
-    ///
-    /// No sweep and no open reads, removes or refuses over an entry at the displaced name, and a record of the
-    /// log, which hands the writer no file read, runs beside one.
     ///
     /// The record reads its file's mode twice. Ahead of the new file's link the writer reads it on the unnamed
     /// descriptor: a mode that does not read 0600 returns `PermissionDenied` with the format 3 file in place and
@@ -1277,16 +1444,30 @@ impl WatermarkLog for FileLog {
     /// from its parent directory's. That check precedes the read and every write.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
+        let read = self.admitted()?;
+        self.finished(read)
+    }
+}
+
+/// `Admitted` holds a log file that passed the reload's read-only checks, together with the bytes and marks the
+/// reload read from that file.
+pub(crate) struct Admitted {
+    file: File,
+    bytes: Vec<u8>,
+    pub(crate) mark: Watermark,
+    slots: BTreeMap<Entry, usize>,
+    capacity: usize,
+    version: u16,
+    owner: u32,
+}
+
+impl FileLog {
+    pub(crate) fn admitted(&self) -> io::Result<Admitted> {
         let owner = owner()?;
         let file = (self.dir.regular_placed(&self.name, true))
             .map_err(|error| Unloaded::read(error, false))?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let bytes = own_bytes(&file, owner, || {
-            #[cfg(test)]
-            if let Some(change) = SIZED.take() {
-                change();
-            }
-        })?;
+        let bytes = own_bytes(&file, owner, sized)?;
         let (mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         #[cfg(test)]
@@ -1294,11 +1475,59 @@ impl WatermarkLog for FileLog {
             change();
         }
         unshared(&self.dir, &self.name, &file)?;
+        Ok(Admitted {
+            file,
+            bytes,
+            mark,
+            slots,
+            capacity,
+            version,
+            owner,
+        })
+    }
+
+    fn displaced(&self) -> std::ffi::OsString {
+        let mut displaced = self.name.clone();
+        displaced.push(crate::bind::DISPLACED_SUFFIX);
+        displaced
+    }
+
+    /// `clears` returns `(device, inode)` for a regular file at the log's displaced name that passes the `owner`
+    /// check, has exactly one link, and holds a watermark that `live` covers.
+    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> Option<(u64, u64)> {
+        let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
+            let bytes = own_bytes(&file, owner, || ())?;
+            let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
+            let entry = file.metadata()?;
+            Ok((entry.nlink() == 1 && live.covers(&mark)).then_some((entry.dev(), entry.ino())))
+        });
+        met.ok().flatten()
+    }
+
+    fn cleared(&self, live: &Watermark, owner: u32) {
+        if self.clears(live, owner).is_some() {
+            let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
+        }
+    }
+
+    pub(crate) fn finished(&mut self, read: Admitted) -> io::Result<Watermark> {
+        self.table = None;
+        let Admitted {
+            file,
+            bytes,
+            mark,
+            slots,
+            capacity,
+            version,
+            owner,
+        } = read;
+        self.cleared(&mark, owner);
         let table = match version == FORMAT {
             true => {
-                file.write_all_at(&bytes, 0)?;
-                file.sync_data()?;
-                crate::bind::Mappings::sync_in(&self.dir)?;
+                let at = crate::bind::DISPLACED_SUFFIX;
+                let copied = Mappings::renewed_in(&self.dir, (&self.name, at), &bytes, &file);
+                let file = copied.map_err(unconverted)?;
+                owned(&file, owner)?;
                 Table {
                     file,
                     slots,
@@ -1306,16 +1535,15 @@ impl WatermarkLog for FileLog {
                 }
             }
             false => {
-                // The record reads the marks and the source's slot count alone. The file's bytes end here, with the
-                // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
-                // the encoding the record lays out.
                 drop((bytes, slots));
-                written(&self.dir, &self.name, &mark, capacity, Some(&file), owner)
-                    .map_err(unconverted)?
+                step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
+                crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
+                let over = Published::Over(&file);
+                written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
         };
-        if !self.dir.links(&self.name, &table.file)? {
-            return Err(replaced(&self.dir, &self.name));
+        if !self.dir.links_placed(&self.name, &table.file)? {
+            return Err(io::ErrorKind::NotFound.into());
         }
         self.table = Some(table);
         Ok(mark)
@@ -1323,10 +1551,10 @@ impl WatermarkLog for FileLog {
 }
 
 /// Replaces the file at `path` whole with `mark` in a table of `slots` slots, as [`Watermark::encoded`] lays it
-/// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With `read`,
+/// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With [`Published::Over`],
 /// the file a converting reload read at `path`, the writer replaces that file and no other: it exchanges the new
-/// file with the entry at the path and unlinks the entry it displaced only where that is `read`
-/// (`Mappings::write_kept_over`); a record passes none and replaces whatever file the path names,
+/// file with the entry at the path and unlinks the entry it displaced only where that is the file read
+/// (`Mappings::write_kept_over`); a record passes [`Published::Replace`] and replaces whatever file the path names,
 /// since the marks it writes are the client's own.
 ///
 /// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
@@ -1341,13 +1569,13 @@ impl WatermarkLog for FileLog {
 /// # Errors
 ///
 /// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
-/// with `read`, `NotFound`, with the path naming what it named, where the path names another file than `read`
+/// with [`Published::Over`], `NotFound`, with the path naming what it named, where the path names another file than the file read
 /// or none: nothing of the record is left where the error carries the writer's `Displaced`, and where it
 /// carries `DisplacedUncleared` the writer's cleanup failed and its file may stand, at the displaced name or
 /// at the staging name, where the sweep of the log's next open
 /// ([`FileLog::swept`]) keeps it while it holds marks and the log beside it does not load, and that open is
-/// refused; with `read`, `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
-/// own error on a file system that refuses it, each with `read` at the path and nothing of the record left;
+/// refused; with [`Published::Over`], `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
+/// own error on a file system that refuses it, each with the file read at the path and nothing of the record left;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where it
 /// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the
@@ -1358,24 +1586,21 @@ fn written(
     name: &std::ffi::OsStr,
     mark: &Watermark,
     slots: usize,
-    read: Option<&File>,
+    published: Published<'_>,
     owner: u32,
 ) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let bytes = mark.encoded(slots);
-    let file = match read {
-        Some(read) => crate::bind::Mappings::write_kept_over(dir, name, &bytes, read)?,
-        None => crate::bind::Mappings::kept_in(dir, name, &bytes, true, None)?,
+    let file = match published {
+        Published::Over(read) => Mappings::write_kept_over(dir, name, &bytes, read)?,
+        Published::Replace => Mappings::kept_in(dir, name, &bytes, true, None)?,
+        Published::Create => {
+            Mappings::create_kept_in(dir, name, &bytes).map_err(|(error, _)| error)?
+        }
     };
-    let meta = file.metadata()?;
-    if !private(&meta, owner) || meta.nlink() > 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the recorded file is not the log's user's alone with mode 0600, or the file has a second name",
-        ));
-    }
+    owned(&file, owner)?;
     let indices = mark
         .marks
         .keys()
@@ -1421,6 +1646,24 @@ fn unconverted(error: io::Error) -> io::Error {
     }
 }
 
+fn owned(file: &File, owner: u32) -> io::Result<()> {
+    let meta = file.metadata()?;
+    match private(&meta, owner) && meta.nlink() <= 1 {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the recorded file is not the log's user's alone with mode 0600, or the file has a second name",
+        )),
+    }
+}
+
+fn sized() {
+    #[cfg(test)]
+    if let Some(change) = SIZED.take() {
+        change();
+    }
+}
+
 fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
     let (mut seen, mut shared, mut long) = (false, false, false);
     let read = read_log(file, |meta| {
@@ -1431,26 +1674,31 @@ fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u
         !shared
     });
     let read = read.map_err(|error| Unloaded::read(error, seen));
-    match (shared, long) {
+    let refused = match (shared, long) {
         (true, _) => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
-        // An unread format version in the header takes precedence over the size refusal.
-        (false, true) => {
-            let mut header = [0; SLOT];
-            #[cfg(test)]
-            let failed = HEADER_ERRNO.take().map(io::Error::from_raw_os_error);
-            #[cfg(not(test))]
-            let failed = None;
-            let headed = failed.map_or_else(|| file.read_exact_at(&mut header, 0), Err);
-            match headed.map(|()| undecoded(&header)) {
-                Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
-                Ok(_) => read,
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => read,
-                Err(error) => Err(crate::bind::past_pin("header read of the opened log")(
-                    error,
-                )),
-            }
-        }
-        (false, false) => read,
+        (false, true) => read,
+        (false, false) => return read,
+    };
+    let mut header = [0; SLOT];
+    #[cfg(test)]
+    let failed = HEADER_ERRNO.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let headed = failed.map_or_else(|| file.read_exact_at(&mut header, 0), Err);
+    match headed.map(|()| undecoded(&header)) {
+        Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
+        Ok(_) => refused,
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => refused,
+        Err(error) => Err(crate::bind::past_pin("header read of the opened log")(
+            error,
+        )),
+    }
+}
+
+fn unstated(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
+        _ => error,
     }
 }
 
@@ -1462,11 +1710,6 @@ fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u
 /// to the same mode ahead of the file's link.
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o7777 == 0o600 && meta.uid() == owner
-}
-
-fn decoded(file: &File, owner: u32) -> io::Result<Watermark> {
-    let bytes = own_bytes(file, owner, || ())?;
-    Watermark::decode(&bytes).map_err(|_| undecoded(&bytes))
 }
 
 fn read_log(file: &File, accept: impl FnOnce(&std::fs::Metadata) -> bool) -> io::Result<Vec<u8>> {
@@ -1498,33 +1741,30 @@ thread_local! {
 /// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
 /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn owner() -> io::Result<u32> {
-    let unread = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
-        _ => error,
-    };
     #[cfg(test)]
     if let Some(errno) = OWNER_ERRNO.take() {
-        return Err(unread(io::Error::from_raw_os_error(errno)));
+        return Err(unstated(io::Error::from_raw_os_error(errno)));
     }
     std::fs::metadata("/proc/self")
         .map(|meta| meta.uid())
-        .map_err(unread)
+        .map_err(unstated)
 }
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
 /// the link count through the open `file` before they write.
-fn unshared(
+pub(crate) fn unshared(
     dir: &crate::bind::HeldDirectory,
     name: &std::ffi::OsStr,
     file: &File,
 ) -> io::Result<()> {
-    if !dir.links(name, file)? {
-        return Err(replaced(dir, name));
+    if !dir.links_placed(name, file)? {
+        return Err(io::ErrorKind::NotFound.into());
     }
-    if file.metadata()?.nlink() > 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
+    match file.metadata().map_err(unstated)?.nlink() {
+        1 => Ok(()),
+        0 => Err(io::ErrorKind::NotFound.into()),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
     }
-    Ok(())
 }
 
 fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Error {
@@ -1538,7 +1778,9 @@ fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Err
 thread_local! {
     pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
-    pub(super) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// An in-place raise runs the `WRITTEN` test hook once after `sync_data` succeeds and before `dir.links_placed` rechecks the path.
+    pub(super) static WRITTEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1615,8 +1857,8 @@ fn undecoded(bytes: &[u8]) -> io::Error {
     }
 }
 
-/// The condition on which a load or a reload refused the log's file with `InvalidData`, beside the owner and
-/// mode, which `Shared` names, as the error's cause. It displays as that kind does, so the error's text is the
+/// A load or reload reports `Unloaded` as the cause of `InvalidData` for file kind, length, or decoding failures.
+/// `Unloaded` displays the same text as `InvalidData`, so the error's text is the
 /// kind's own with or without the cause, and a caller that names the condition reads it through
 /// [`Unloaded::of`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1663,6 +1905,30 @@ impl std::fmt::Display for Unloaded {
 }
 
 impl std::error::Error for Unloaded {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogReading {
+    /// `Unread` and `Misplaced` take precedence over `Known` for `NotFound` and `InvalidData`.
+    Known,
+    Unread(UnreadFormat),
+    Misplaced,
+    Failed,
+}
+
+impl LogReading {
+    pub fn of(error: &io::Error) -> Self {
+        if let Some(cause) = UnreadFormat::of(error) {
+            return Self::Unread(cause);
+        }
+        if crate::bind::Misplaced::of(error).is_some() {
+            return Self::Misplaced;
+        }
+        match error.kind() {
+            io::ErrorKind::InvalidData | io::ErrorKind::NotFound => Self::Known,
+            _ => Self::Failed,
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

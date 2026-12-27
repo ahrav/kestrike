@@ -233,13 +233,17 @@ fn answer(watch: &Receiver<Watch>, threads: &Threads) {
 /// Runs `caller` on [`CALLERS`] [`watched`] threads at once, each with the
 /// count of its own threads, joins every thread this starts and resumes the
 /// first panic among them.
+///
+/// A caller hands its listener over a rendezvous channel: the send returns
+/// once the answering thread has received the listener, so the report of
+/// the caller's first thread start reaches a running thread.
 fn beside(caller: impl Fn(&Threads) + Sync) {
     let counts: Vec<Threads> = (0..CALLERS).map(|_| Threads::default()).collect();
     let ended: Vec<thread::Result<()>> = thread::scope(|scope| {
         let started: Vec<_> = counts
             .iter()
             .map(|threads| {
-                let (watch, watching) = mpsc::channel();
+                let (watch, watching) = mpsc::sync_channel(0);
                 let answers = scope.spawn(move || answer(&watching, threads));
                 let caller = &caller;
                 let calls = scope.spawn(move || {

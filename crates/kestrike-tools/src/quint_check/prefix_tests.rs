@@ -199,7 +199,7 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
 
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    bound(&replay(), "cxA2");
+    bound(&replay(), ("cxA2", "prefix", "prefix.qnt"));
 }
 
 /// The replay's test reads the checkout's model and the declared recipes, so a replay that carries a mutation, a recipe

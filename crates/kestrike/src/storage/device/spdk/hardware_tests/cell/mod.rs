@@ -8,6 +8,9 @@ macro_rules! unit_test {
 pub(super) mod binding;
 #[cfg(test)]
 mod binding_tests;
+pub(super) mod boundary;
+#[cfg(test)]
+mod boundary_tests;
 pub(super) mod cap;
 #[cfg(test)]
 mod cap_tests;
@@ -26,6 +29,9 @@ mod exercise_tests;
 pub(super) mod extend;
 #[cfg(test)]
 mod extend_tests;
+pub(super) mod holds;
+#[cfg(test)]
+mod holds_tests;
 pub(super) mod inputs;
 #[cfg(test)]
 mod inputs_tests;
@@ -52,6 +58,12 @@ mod phases_tests;
 #[cfg(test)]
 mod plan_tests;
 pub(super) mod record;
+pub(super) mod replace;
+#[cfg(test)]
+mod replace_tests;
+pub(super) mod returned;
+#[cfg(test)]
+mod returned_tests;
 pub(super) mod rules;
 #[cfg(test)]
 mod rules_tests;

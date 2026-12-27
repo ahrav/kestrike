@@ -8,9 +8,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -496,5 +497,43 @@ fn carries_takes_the_whole_entry_alone() {
             "{}",
             String::from_utf8_lossy(environ)
         );
+    }
+}
+
+fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).expect("the directory lists") {
+        let entry = entry.expect("the entry reads");
+        let kind = entry.file_type().expect("the entry's type reads");
+        if kind.is_dir() {
+            files_under(&entry.path(), found);
+        } else if kind.is_file() {
+            found.push(entry.path());
+        }
+    }
+}
+
+#[test]
+fn the_stand_in_cargo_s_watch_records_the_watched_names_and_no_value_of_its_environment() {
+    const VALUE: &[u8] = b"the-value-of-a-name-the-watch-does-not-read";
+    let lane = Lane::new();
+    let mut command = lane.command(lane.bin().join("cargo"));
+    command
+        .arg("tree")
+        .env("STUB_WATCH", "PATH LANE_WATCH_ABSENT")
+        .env("STUB_WATCH_LOG", lane.path("cargo-watch.txt"))
+        .env("LANE_WATCH_UNNAMED", OsStr::from_bytes(VALUE));
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(0), "{got:?}");
+    assert_eq!(
+        lane.read("cargo-watch.txt"),
+        "PATH set tree\nLANE_WATCH_ABSENT unset tree\n"
+    );
+    let mut found = Vec::new();
+    files_under(lane.dir(), &mut found);
+    assert!(found.contains(&lane.path("cargo-watch.txt")), "{found:?}");
+    for path in found {
+        let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let holds = bytes.windows(VALUE.len()).any(|window| window == VALUE);
+        assert!(!holds, "{} holds the value", path.display());
     }
 }

@@ -14,6 +14,7 @@ use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need, Zone};
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, Unit, plan};
+use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
 use crate::storage::store::Key;
@@ -26,11 +27,15 @@ use super::actuate::{
 use super::config::config_of;
 use super::directory::instance;
 use super::first_binding::{
-    bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
+    PARKED, bound, holder_poll, name, parked, parked_under, records_of as recorded, run_stray, slot,
 };
 use super::observe::{S, START, ZONE, volume};
+use super::owed::writes;
 use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
+
+#[path = "stated.rs"]
+mod stated;
 
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
@@ -118,6 +123,7 @@ pub(super) fn record_on(cell: &Cell, number: u32, third: Host) -> Host {
         instance: instance(third.get()),
         unbound: &peers,
         listing: None,
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     let era = crate::failover::records::ERA;
@@ -187,6 +193,7 @@ fn a_later_detach_of_the_released_instance_restarts_the_release_settle() {
     let sent = Sent {
         at_us: resent,
         returned_us: None,
+        undated: false,
     };
     cell.zone.detached.insert(pair, sent);
     cell.zone.clean.retain(|(_, held, _), _| *held != volume(1));
@@ -247,7 +254,7 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     cell.drop_ended_pairs();
     let mut reader = Reconciler::new(reconciler_client(cell.store()));
     let witness = reader
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), lost, &[], &[])
         .unwrap();
     plant_volume(&cell, 1, |held| *held = pinned);
     cell.fault_next(Arm::Timeout { commit: false });
@@ -546,11 +553,6 @@ fn gone_candidate() -> (Cell, Host) {
     (cell, late)
 }
 
-/// RECORD-SETTLED for the loop's own detach request, for each reply: a gone entry's instance lists again and is
-/// detached, with an unknown reply in one case and a second request after a first that lingers in another. The
-/// host's next attach entry is recorded at the first survey `tick_us + detach_settle_us` after the last detach
-/// request and waits `Settling` before it. A survey one microsecond before that time waits also when its actuation
-/// falls after it.
 #[test]
 fn a_host_detached_again_after_gone_records_no_new_attach_before_that_detach_settles() {
     let faults = [
@@ -566,7 +568,7 @@ fn a_host_detached_again_after_gone_records_no_new_attach_before_that_detach_set
         let seen = run(&mut cell, 200, |cell| !cell.listed(1).contains(&shown));
         let detached = reclaims_of(&seen, late).last().unwrap().0;
         let config = cell.bounds.config();
-        let settled = detached + config.tick_us + config.detach_settle_us;
+        let settled = detached + 2 * config.tick_us + config.detach_settle_us;
         drain_others(&mut cell, late);
         if let Some(standby) = cell.shard(1).standby {
             cell.lose(standby.get());
@@ -594,9 +596,6 @@ fn a_host_detached_again_after_gone_records_no_new_attach_before_that_detach_set
     }
 }
 
-/// RECORD-SETTLED counts from the first survey after the detach request: the caller's next survey comes three ticks
-/// after the call that sent the detach of a gone entry's instance, and the host's next attach entry is recorded
-/// `detach_settle_us` after that survey.
 #[test]
 fn a_new_attach_entry_settles_from_the_first_survey_after_the_detach() {
     let (mut cell, late) = gone_candidate();
@@ -613,7 +612,7 @@ fn a_new_attach_entry_settles_from_the_first_survey_after_the_detach() {
     cell.now_us = returned;
     let seen = run(&mut cell, 400, |cell| cell.volume(1).live(late).is_some());
     let records = records_of(&seen, late);
-    let recorded = (returned + settle_us, Verdict::Advance);
+    let recorded = (returned + tick_us + settle_us, Verdict::Advance);
     assert_eq!(*records.last().unwrap(), recorded, "{records:?}");
     cell.clean();
 }
@@ -661,14 +660,11 @@ fn an_entry_recorded_while_its_instances_detach_settles_takes_no_attach_request_
     assert!(settling, "{seen:?}");
 }
 
-/// RECORD-SETTLED across a restart, and its control: a loop that starts inside the settle time of an earlier run's
-/// detach of a gone entry's instance records the host's next entry `tick_us + detach_settle_us` after its own first
-/// survey, and a loop older than that span records the next entry of a host whose gone entry it never detached
-/// again with no `Settling` wait.
 #[test]
 fn a_new_loop_records_a_gone_hosts_next_entry_a_settle_time_after_its_first_survey() {
     for relisted in [false, true] {
         let (mut cell, late) = gone_candidate();
+        let released = cell.now_us - cell.bounds.config().tick_us;
         let mut started = None;
         if relisted {
             let shown = instance(late.get()).as_str().to_owned();
@@ -680,23 +676,14 @@ fn a_new_loop_records_a_gone_hosts_next_entry_a_settle_time_after_its_first_surv
         drain_others(&mut cell, late);
         let seen = run(&mut cell, 400, |cell| cell.volume(1).live(late).is_some());
         let records = records_of(&seen, late);
-        let waited = records
-            .iter()
-            .any(|(_, held)| *held == Verdict::Wait(Reason::Settling));
-        assert_eq!(waited, relisted, "{records:?}");
-        if let Some(started) = started {
-            let config = cell.bounds.config();
-            let settled = started + config.tick_us + config.detach_settle_us;
-            assert_eq!(records.last().unwrap().0, settled, "{records:?}");
-        }
+        let config = cell.bounds.config();
+        let found = started.unwrap_or(released + config.tick_us);
+        let settled = found + 2 * config.tick_us + config.detach_settle_us;
+        assert_eq!(records.last().unwrap().0, settled, "{records:?}");
         cell.clean();
     }
 }
 
-/// RECORD-SETTLED keeps the detach time by volume and instance: a full record sheds the detached host's gone entry
-/// for another host's attach entry, written by a second reconciler inside the settle time, and the detached host's
-/// next entry still waits `Settling` until `tick_us + detach_settle_us` after the detach request, in a loop older
-/// than that span.
 #[test]
 fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detach_to_settle() {
     use crate::failover::records::{ERA, MAX_EVENTS};
@@ -739,7 +726,7 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
     let seen = run(&mut cell, 20, |cell| !cell.listed(1).contains(&shown));
     let requested = *reclaims_of(&seen, detached).last().unwrap();
     assert_eq!(requested.1, Reclaim::DetachRequested);
-    let settled = requested.0 + span;
+    let settled = requested.0 + cell.bounds.config().tick_us + span;
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(reconciler_client(cell.store()));
     let peers: Vec<crate::failover::attachments::Peer> = (1..=cell.fixture.hosts)
@@ -758,6 +745,7 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
         instance: instance(other.get()),
         unbound: &peers,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     peer.record_standby(&gate, shard(1), volume(1), other, ERA, &bounds, &binding)
@@ -775,9 +763,6 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
     cell.clean();
 }
 
-/// RECORD-SETTLED's first-survey reading: a new loop records no attach entry before `tick_us + detach_settle_us`
-/// after its first survey on a compacted volume record, or for an instance that a retained gone entry of any host
-/// binds, and records at once on an uncompacted record whose gone entries bind other instances.
 #[test]
 fn a_new_loop_waits_a_settle_time_where_the_record_cannot_exclude_an_earlier_detach() {
     use crate::failover::records::ERA;
@@ -804,7 +789,7 @@ fn a_new_loop_waits_a_settle_time_where_the_record_cannot_exclude_an_earlier_det
                 _ => None,
             })
             .unwrap();
-        let started = first.status().started_us;
+        let found = cell.now_us;
         plant_volume(&cell, 1, |held| {
             for n in [40, 41] {
                 let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
@@ -830,7 +815,7 @@ fn a_new_loop_waits_a_settle_time_where_the_record_cannot_exclude_an_earlier_det
             .any(|(_, held)| *held == Verdict::Wait(Reason::Settling));
         assert_eq!(waited, history != History::BindsOther, "{history:?}");
         let config = cell.bounds.config();
-        let settled = started + config.tick_us + config.detach_settle_us;
+        let settled = found + 2 * config.tick_us + config.detach_settle_us;
         let recorded = records.last().unwrap().0;
         match history {
             History::BindsOther => assert!(recorded < settled, "{records:?}"),
@@ -878,15 +863,22 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     }];
     let mut planted = Reconciler::new(reconciler_client(cell.store()));
     let witness = planted
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), lost, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
-    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[], || {
-        Err(crate::failover::attachments::Unlisted)
-    });
+    let early = planted.release_attach(
+        &gate,
+        &cell.shard(1),
+        &witness,
+        &one,
+        timing,
+        &[],
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     assert_eq!(
         early,
         Err(crate::failover::reconcile::ReconcileError::Conflict)
@@ -900,9 +892,16 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         },
     ];
     planted
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, lost));
 }
@@ -991,6 +990,8 @@ fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks
         .unwrap();
     let entries = hosts_of(&cell.volume(1));
     let calls = cell.fixture.world.events().len();
+    let served = super::deposed::serving(&cell.shard(1));
+    super::moves::round(&mut cell, successor, &[served]);
     let seen = run(&mut cell, 40, |cell| cell.shard(1).standby.is_some());
     assert_eq!(cell.shard(1).standby, Some(deposed));
     assert_eq!(hosts_of(&cell.volume(1)), entries);
@@ -1770,8 +1771,10 @@ fn a_recorded_bound_entry_takes_no_attach_request_behind_another_shard_s_name_on
 /// shard names the host in no role. With no name on the volume record, as a shard's first volume has it, and with
 /// the shard's own, the entry is ended at that bound. Where the survey shows the record naming another shard, the
 /// plan holds no `End`, no `Detach` and no `ReleaseAttach` through the same ticks: the entry stays live, the volume
-/// record takes no write and the provider no detach. Where the name lands behind the survey that planned the
-/// `End`, the step raises `Step(ForeignVolume)` and writes nothing.
+/// record takes no write and the provider no detach. The other shard is one the cell holds no record of, so the
+/// survey reads none and the exit of the shard's own candidate stays shut (`Zone::exits`). Where the name lands
+/// behind the survey that planned the `End`, the step raises `Step(ForeignVolume)` and writes nothing, for the
+/// same absent record.
 #[test]
 fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
     use crate::failover::reconcile::ReconcileError;
@@ -1876,7 +1879,7 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
         census_of(cell.store()).and_then(|census| census.slot(shard(number)))
     };
     let mut seen = Vec::new();
-    let mut rows = Vec::new();
+    let mut expected = Vec::new();
     for (named, unnamed) in [(1, 2), (2, 1)] {
         for other in [
             Other::OwnVolume,
@@ -1941,8 +1944,11 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
             let from_us = cell.now_us;
             let mut sighting = None;
             let mut ends = Vec::new();
+            let mut left = None;
             while cell.now_us - from_us < 2 * stuck_us {
                 let at = cell.now_us - from_us;
+                let moved = slot_of(&cell, named).is_none_or(|slot| slot.host != candidate);
+                left = left.or(moved.then_some(at));
                 let survey = held_tick(&mut cell);
                 let view = survey.observation().zone.as_ref().unwrap();
                 assert!(
@@ -1954,16 +1960,27 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
                     .filter(|step| matches!(step, Step::End { host, .. } if *host == candidate));
                 ends.extend(ending.map(|step| (at, *step)));
                 let sighted = cell.zone.sighted.get(&entry).map(|&(by, _, _)| (at, by));
+                let sighted = sighted.filter(|&(_, by)| by != shard(named));
                 sighting = sighting.or(sighted);
             }
             let live = cell.volume(named).live(candidate).is_some();
             seen.push((row, sighting, ends, live, cell.attach_calls().len()));
-            rows.push(row);
+            let exit = left.filter(|_| other == Other::SlotOnTheCandidate);
+            assert_eq!(
+                exit.is_some(),
+                other == Other::SlotOnTheCandidate,
+                "{row:?}"
+            );
+            let end = Step::End {
+                shard: shard(unnamed),
+                host: candidate,
+                fenced: false,
+            };
+            let exits: Vec<(u64, Step)> = exit.map(|at| (at, end)).into_iter().collect();
+            expected.push((row, None, exits, exit.is_none(), 0));
         }
     }
-    // No sighting of the waiting entry, no end of the candidate, the entry live and no attach request.
-    let waited = |row: (u32, Other)| (row, None, Vec::new(), true, 0);
-    assert_eq!(seen, rows.into_iter().map(waited).collect::<Vec<_>>());
+    assert_eq!(seen, expected);
 
     // The name on the volume's record, and whether the entry of the second shard's named standby is overdue.
     let scans = [
@@ -1998,6 +2015,757 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
             "naming {named:?}: the other shard's named standby in the overdue scan"
         );
     }
+}
+
+/// The scene of the exit under HOLD-UNDER-NAMED-SHARD: two shards, each on a volume of its own. The loop recorded
+/// the attach of shard 1's candidate on its census slot and requested it, and the candidate holds its enrollment
+/// back, so its entry of volume 1 is live and bound with no enrolled pair and the volume's listing shows its
+/// instance. Shard 2's record names the candidate in no role and shard 2's census slot stands on another host.
+/// Two hosts that no slot and no record names then take an entry of volume 1 as well, and the second one's is
+/// ended, `change` alters the records and the census, and volume 1's record takes shard 2's name: the volume
+/// that shard 1's record names active is one whose own record names shard 2, while shard 2's record stays on
+/// volume 2 unless `change` moves it, and the survey reads both shards.
+/// Returns the cell, the candidate, and those two hosts, the one with the live entry first.
+fn candidate_under_another_shard_s_name(
+    change: impl FnOnce(&Cell, Host),
+) -> (Cell, Host, [Host; 2]) {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let candidate = hosts_of(&cell.volume(1))[1];
+    cell.unenrolled.extend(1..=cell.fixture.hosts);
+    let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
+    cell.run_until(40, |cell| {
+        cell.zone.requests.contains_key(&entry) && slot(cell, 2).is_some()
+    });
+    let slots = [1, 2].map(|number| slot(&cell, number).unwrap().host);
+    assert_eq!(
+        slots[0], candidate,
+        "shard 1's slot stands on the candidate"
+    );
+    assert_ne!(slots[1], candidate, "shard 2's slot stands elsewhere");
+    let (first, second) = (cell.shard(1), cell.shard(2));
+    let named = [first.owner, second.owner]
+        .into_iter()
+        .chain(first.standby)
+        .chain(second.standby);
+    let named: Vec<Host> = named.chain(slots).collect();
+    assert_eq!(named.iter().filter(|&&host| host == candidate).count(), 1);
+    let held = cell.volume(1);
+    assert_eq!(held.enrolled(candidate), None);
+    let shown = instance(candidate.get());
+    assert!(cell.listed(1).iter().any(|id| id == shown.as_str()));
+    let unnamed = (1..=cell.fixture.hosts).map(host);
+    let unnamed: Vec<Host> = unnamed.filter(|host| !named.contains(host)).collect();
+    let ended = record_entry(&cell, unnamed[1]);
+    let (seq, _) = cell.volume(1).latest(ended).unwrap();
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    other
+        .end_attach(&gate, shard(1), volume(1), ended, seq)
+        .unwrap();
+    let third = record_entry(&cell, unnamed[0]);
+    change(&cell, candidate);
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+    (cell, candidate, [third, ended])
+}
+
+/// The steps of shard 1 on an attach entry of `host` in `seen`, each with its verdict.
+fn entry_steps(seen: &[(u64, Outcome)], host: Host) -> Vec<(Step, Verdict)> {
+    let own = |step: &Step| match *step {
+        Step::End { shard: of, .. }
+        | Step::Detach { shard: of, .. }
+        | Step::ReleaseAttach { shard: of, .. } => of == shard(1) && host_of(step) == Some(host),
+        _ => false,
+    };
+    let steps = seen
+        .iter()
+        .map(|(_, outcome)| (outcome.step, outcome.verdict));
+    steps.filter(|(step, _)| own(step)).collect()
+}
+
+/// The detach requests the provider took for `host`'s instance on shard `number`'s volume.
+fn detach_requests(cell: &Cell, number: u32, host: Host) -> usize {
+    let events = cell.fixture.world.events();
+    let own = |event: &&Event| matches!(**event, Event::Detach(of, detached) if of == volume(number) && detached == instance(host.get()));
+    events.iter().filter(own).count()
+}
+
+/// The exit under HOLD-UNDER-NAMED-SHARD: a shard ends, detaches and releases the attach entry of its own
+/// candidate on an active volume whose record names another shard. That shard can never enroll the candidate
+/// there, since each of its enrollment steps refuses the volume, and the other shard's record names another
+/// volume active, so no step of that shard ends the entry: without the exit it holds one of the volume's attach
+/// places for as long as the name stands. The census slot of the shard names the candidate, the other shard's
+/// record names it in no role and the other shard's slot stands on another host, and the entry holds no
+/// enrolled pair. The loop ends the entry at the first survey that shows the name, requests the detach of its
+/// instance and marks the entry gone once two listings omit it. The entry of a host that no slot names stays
+/// live through the same ticks, the ended entry of another such host stays ended, and no step of the shard names
+/// either host: the exit is the candidate's alone. Behind the gone mark the candidate's instance is attached to
+/// the volume again: the loop requests its detach once more, over the same gone entry, and the listing omits it.
+#[test]
+fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whose_record_names_another_shard()
+ {
+    let (mut cell, candidate, [third, ended]) = candidate_under_another_shard_s_name(|_, _| ());
+    let named_us = cell.now_us;
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+        if gone(&cell, 1, candidate) {
+            break;
+        }
+    }
+    let reclaimed = kinds(&reclaims_of(&seen, candidate));
+    assert_eq!(
+        reclaimed,
+        [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone],
+        "the candidate's entry: {:?}",
+        entry_steps(&seen, candidate)
+    );
+    let first = (seen.iter()).find(|(_, outcome)| host_of(&outcome.step) == Some(candidate));
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+        fenced: false,
+    };
+    assert_eq!(
+        first.map(|(at, outcome)| (*at, outcome.step, outcome.verdict, outcome.reclaim)),
+        Some((named_us, end, Verdict::Advance, Some(Reclaim::Ended))),
+        "the end runs and ends the entry at the first survey that shows the name"
+    );
+    assert!(gone(&cell, 1, candidate));
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    assert_eq!(entry_steps(&seen, third), []);
+    assert!(cell.volume(1).live(third).is_some());
+    assert_eq!(entry_steps(&seen, ended), []);
+    let left = cell.volume(1).latest(ended).map(|(_, event)| event.kind);
+    assert_eq!(left, Some(EventKind::Ended));
+    let marked = cell.volume(1).latest(candidate).map(|(seq, _)| seq);
+    let shown = instance(candidate.get()).as_str().to_owned();
+    cell.fixture
+        .world
+        .attach(volume(1), instance(candidate.get()));
+    assert!(cell.listed(1).contains(&shown));
+    let again = run(&mut cell, 200, |cell| !cell.listed(1).contains(&shown));
+    let relisted = entry_steps(&again, candidate);
+    assert!(!cell.listed(1).contains(&shown), "{relisted:?}");
+    assert_eq!(detach_requests(&cell, 1, candidate), 2, "{relisted:?}");
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: candidate,
+    };
+    assert!(
+        relisted.contains(&(detach, Verdict::Advance)),
+        "{relisted:?}"
+    );
+    let entry = (cell.volume(1).latest(candidate)).map(|(seq, event)| (seq, event.kind));
+    assert_eq!(entry, marked.map(|seq| (seq, EventKind::Gone)));
+    assert_eq!(cell.volume(1).shard, Some(shard(2)), "the name stands");
+    cell.clean();
+}
+
+/// The exit stands where both shard records name the volume active: the scene above with the other shard's
+/// record moved onto volume 1 before the name lands, so the volume that shard 1's record names active is the
+/// one that shard 2's record names active and that names shard 2. Shard 2's record names the candidate in no
+/// role and shard 2's slot stands on another host, so the candidate's entry is still shard 1's own to end: shard
+/// 1's steps end it at the first survey, request its detach once and mark it gone. The steps are told by their
+/// shard, since shard 2's plan holds steps on the entries of the volume as well.
+#[test]
+fn the_exit_stands_where_the_other_shard_s_record_names_the_volume_active_as_well() {
+    let both = |cell: &Cell, _: Host| plant_shard(cell, 2, |record| record.active = volume(1));
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(both);
+    assert_eq!(
+        [1, 2].map(|number| cell.shard(number).active),
+        [volume(1); 2]
+    );
+    let named_us = cell.now_us;
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, candidate));
+    assert!(gone(&cell, 1, candidate));
+    let own = |(_, outcome): &&(u64, Outcome)| {
+        outcome.step.shard() == shard(1) && host_of(&outcome.step) == Some(candidate)
+    };
+    let reclaimed: Vec<(u64, Reclaim)> = (seen.iter().filter(own))
+        .filter_map(|(at, outcome)| Some((*at, outcome.reclaim?)))
+        .collect();
+    assert_eq!(
+        kinds(&reclaimed),
+        [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone],
+        "shard 1's steps on the candidate's entry: {:?}",
+        entry_steps(&seen, candidate)
+    );
+    assert_eq!(reclaimed[0].0, named_us, "the end at the first survey");
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    cell.clean();
+}
+
+/// The exit keeps the shard's census slot. The scene is the one above with the shard record's attempt count
+/// moved on before the name lands, as an owner's restart moves it, so the slot stands reserved for a target the
+/// record left and the record names no standby: the state in which a slot whose host's entry has ended is
+/// released. The exit's detach and its gone mark prove the candidate's entry by that slot, so the loop holds
+/// the release behind them: the entry is ended, its detach requested and the entry marked gone, and at every
+/// tick up to the gone mark the census lists the shard's slot on the candidate. Behind the gone mark the ordinary
+/// rule keeps the slot, through the three more ticks the case runs: the candidate does not read lost and holds
+/// no ended entry, and its slot is what proves the detach of an instance that lists again behind the gone entry.
+#[test]
+fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_candidate_s_entry_reads_gone()
+ {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    assert_eq!(reserved.host, candidate);
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    assert_eq!(cell.shard(1).standby, None);
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+        if gone(&cell, 1, candidate) {
+            break;
+        }
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left ahead of the gone mark: {:?}",
+            entry_steps(&seen, candidate)
+        );
+    }
+    let reclaimed = kinds(&reclaims_of(&seen, candidate));
+    assert_eq!(
+        reclaimed,
+        [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone],
+        "the candidate's entry: {:?}",
+        entry_steps(&seen, candidate)
+    );
+    for _ in 0..3 {
+        cell.tick();
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left behind the gone mark"
+        );
+    }
+    cell.clean();
+}
+
+/// The slot's hold starts with the plan that ends the live entry. The scene is the slot's scene above, and the
+/// candidate is lost while its entry stands live, the state in which the ordinary rule releases a stale slot:
+/// its host reads lost. The fixture strips the `End` from each plan, so the entry stays live through three
+/// surveys that read the candidate lost, and behind each of them the census lists the shard's slot on the
+/// candidate. A hold that starts at the ended entry releases the slot on the first of them, and the end, the
+/// detach and the gone mark behind it would find no slot to prove the entry by. The ends then run, and the slot
+/// stands at every tick up to the gone mark. Behind the gone mark the hold is over and the ordinary rule
+/// decides: the candidate reads lost, so the plan releases its stale slot, and the census lists no slot of the
+/// shard within twenty ticks, with the entry gone still. A hold that keeps every slot of a volume under another
+/// shard's name keeps this one.
+#[test]
+fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_its_live_entry() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    cell.ends = false;
+    cell.lose(candidate.get());
+    let lost = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let found = view.hosts.iter().find(|view| view.entry.host == candidate);
+        found.is_some_and(|view| view.verdict == HostEvidence::Lost)
+    };
+    let mut read_lost = 0;
+    for _ in 0..60 {
+        let (survey, _) = cell.tick();
+        read_lost += usize::from(lost(&survey));
+        assert!(cell.volume(1).live(candidate).is_some());
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left a live entry on the exit behind {read_lost} surveys that read its host lost"
+        );
+        if read_lost == 3 {
+            break;
+        }
+    }
+    assert_eq!(read_lost, 3, "the candidate reads lost on three surveys");
+    cell.ends = true;
+    for _ in 0..200 {
+        cell.tick();
+        if gone(&cell, 1, candidate) {
+            break;
+        }
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left ahead of the gone mark"
+        );
+    }
+    assert!(gone(&cell, 1, candidate));
+    let mut released = false;
+    for _ in 0..20 {
+        cell.tick();
+        released = slot(&cell, 1).is_none();
+        if released {
+            break;
+        }
+    }
+    assert!(
+        released,
+        "the stale slot of a lost candidate stands twenty ticks behind the gone mark"
+    );
+    assert!(gone(&cell, 1, candidate));
+    cell.clean();
+}
+
+#[test]
+fn a_relisted_detach_whose_write_back_failed_sends_ahead_of_the_release_of_its_shard_s_slot() {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    cell.lose(candidate.get());
+    for _ in 0..260 {
+        cell.tick();
+        if gone(&cell, 1, candidate) {
+            break;
+        }
+    }
+    assert!(gone(&cell, 1, candidate));
+    assert_eq!(slot(&cell, 1), Some(reserved));
+    (cell.fixture.world).attach(volume(1), instance(candidate.get()));
+    cell.restart();
+    let record = Key::Shard(shard(1));
+    cell.faults.borrow_mut().unwritten.push(record);
+    let before = detach_requests(&cell, 1, candidate);
+    let mut failed = 0;
+    for _ in 0..60 {
+        cell.tick();
+        failed += usize::from(cell.zone.retried.contains_key(&(shard(1), volume(1))));
+    }
+    assert!(
+        failed > 0,
+        "the write-back ahead of the relisted detach fails"
+    );
+    assert_eq!(detach_requests(&cell, 1, candidate), before);
+    cell.faults.borrow_mut().unwritten.clear();
+    for _ in 0..4 {
+        cell.tick();
+    }
+    assert_eq!(
+        detach_requests(&cell, 1, candidate),
+        before + 1,
+        "slot: {:?}",
+        slot(&cell, 1)
+    );
+}
+
+/// The slot's hold ends where the survey refutes the exit. The scene is the slot's scene above: the slot stands
+/// reserved for a target the record left, and the record names no standby. The exit ends the candidate's entry,
+/// and the other shard's record then comes to name the candidate standby. The next survey refutes the exit, so
+/// the hold is over and the ordinary rule decides: the host's own entry reads ended, and the plan releases the
+/// stale slot. Behind that one tick the census lists no slot of the shard, the other shard's record names the
+/// candidate standby still, no step of the shard ran on the entry, and the entry reads ended with no detach
+/// requested. A hold that keeps every slot of a volume under another shard's name keeps this one.
+#[test]
+fn the_exit_s_hold_of_the_census_slot_ends_where_the_other_shard_s_record_comes_to_name_the_candidate()
+ {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    assert_eq!(cell.shard(1).standby, None);
+    let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+    run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+    assert_eq!(slot(&cell, 1), Some(reserved));
+    plant_shard(&cell, 2, |record| record.standby = Some(candidate));
+    let at = cell.now_us;
+    let (_, outcomes) = cell.tick();
+    let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|step| (at, step)).collect();
+    assert_eq!(cell.shard(2).standby, Some(candidate));
+    assert_eq!(
+        slot(&cell, 1),
+        None,
+        "the stale slot of the ended entry stands behind a survey that refutes the exit: {seen:?}"
+    );
+    assert_eq!(entry_steps(&seen, candidate), []);
+    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    cell.clean();
+}
+
+/// A survey that could not read the named shard plans no step of the candidate's entry and keeps the slot. The
+/// scene is the slot's scene above. On the first tick, with the entry live, and again behind the end of the
+/// entry, one tick's reads of the other shard's record fail. The survey of such a tick lists that shard unread,
+/// so it shows no exit and its plan holds no step of the candidate's entry: on the first tick the entry stays
+/// live, where a plan that takes an unread shard for an exit plans the end. The survey refutes no exit either,
+/// and the census still lists the shard's slot on the candidate behind each of the two ticks, where a plan that
+/// reads a failed read as no exit releases the slot of the ended entry. The surveys behind them read both shards
+/// again: the entry is ended, its detach requested and the entry marked gone, each proved by that slot.
+#[test]
+fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_under_way() {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+    // One tick whose reads of the other shard's record fail, and the outcomes of its steps.
+    let unread_tick = |cell: &mut Cell| {
+        cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        cell.faults.borrow_mut().unread = None;
+        let zone = survey.observation().zone.as_ref().unwrap();
+        let read: Vec<bool> = (zone.shards.iter())
+            .map(|view| view.records.is_ok())
+            .collect();
+        assert_eq!(read, [true, false], "the other shard alone is unread");
+        let steps = outcomes.into_iter().map(|step| (at, step));
+        steps.collect::<Vec<(u64, Outcome)>>()
+    };
+    for state in [EventKind::Attach, EventKind::Ended] {
+        let unread = unread_tick(&mut cell);
+        assert_eq!(
+            entry_steps(&unread, candidate),
+            [],
+            "a step of the entry on a survey that could not read the named shard, over the {state:?} entry"
+        );
+        assert_eq!(kind(&cell), Some(state));
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left on the survey that could not read the named shard: {unread:?}"
+        );
+        if state == EventKind::Attach {
+            let ended = run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+            assert_eq!(kind(&cell), Some(EventKind::Ended));
+            assert_eq!(slot(&cell, 1), Some(reserved));
+            let reclaimed = kinds(&reclaims_of(&ended, candidate));
+            assert_eq!(reclaimed, [Reclaim::Ended]);
+        }
+    }
+    let mut seen = Vec::new();
+    seen.extend(run(&mut cell, 200, |cell| gone(cell, 1, candidate)));
+    let reclaimed = kinds(&reclaims_of(&seen, candidate));
+    assert_eq!(
+        reclaimed,
+        [Reclaim::DetachRequested, Reclaim::Gone],
+        "the candidate's entry behind its end: {:?}",
+        entry_steps(&seen, candidate)
+    );
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    cell.clean();
+}
+
+/// The write-back ahead of a detach where two shards act on entries of one volume: the loop's kept confirmation
+/// of an ended entry serves the shard whose record was written back and no other. The scene is the exit's with
+/// the other shard's record naming the volume active as well, so the loop keeps that shard's confirmations of
+/// the volume's entries. Behind the exit's end of the candidate's entry the kept confirmation of that entry is
+/// put under the other shard alone, as it stands where that shard's own step ended the entry or wrote its record
+/// back for it and the loop keeps no confirmation of the acting shard's. The case plants it in the loop's field,
+/// by taking the acting shard's confirmation out and putting the other shard's in: with its record planted on
+/// the volume, each step of the other shard waits behind its refused designation, so no step of the fixture
+/// reaches it. The shard's detach of the entry then writes the shard's own record back, one commit of its key in
+/// the tick of the one detach request, and the confirmation stands under the shard again. A loop that asks only
+/// whether any shard confirmed the entry sends the request with no write-back.
+#[test]
+fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind_the_other_shard_s_confirmation()
+ {
+    let both = |cell: &Cell, _: Host| plant_shard(cell, 2, |record| record.active = volume(1));
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(both);
+    let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+    run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    let entry = cell.volume(1).latest(candidate).unwrap().0;
+    let (own, other) = ((shard(1), volume(1), entry), (shard(2), volume(1), entry));
+    assert!(cell.zone.confirmed.contains(&own));
+    cell.zone.confirmed.remove(&own);
+    cell.zone.confirmed.insert(other);
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        store.commit_count(&Key::Shard(shard(1)))
+    };
+    let mut written = None;
+    for _ in 0..20 {
+        let before = commits(&cell);
+        cell.tick();
+        if detach_requests(&cell, 1, candidate) == 1 {
+            written = Some(commits(&cell) - before);
+            break;
+        }
+    }
+    assert_eq!(
+        written,
+        Some(1),
+        "the shard's own write-back in the tick of its detach request"
+    );
+    assert!(cell.zone.confirmed.contains(&own));
+    cell.clean();
+}
+
+/// The plan's own pair test asks every entry of the host. The scene is the exit's with the candidate's entries
+/// changed before the name lands: its live entry holds no pair, and an earlier entry of it, ended with no
+/// instance, holds the pair the candidate enrolled. The fixture's owner drops the pair of an ended entry behind
+/// each tick, and the case holds that drop back, so the pair stands through its ten ticks. No step of the shard
+/// runs on the candidate's entry, the entry stays live and the provider takes no detach request for its
+/// instance. A plan that asks the pair of the latest entry alone plans the end, which the step refuses.
+#[test]
+fn the_exit_leaves_a_candidate_for_which_an_earlier_entry_of_the_volume_holds_a_pair() {
+    let pair_earlier = |cell: &Cell, candidate: Host| {
+        let bounds = *cell.bounds.bounds();
+        plant_volume(cell, 1, |held| {
+            let pair = Pair {
+                key: held.attach_key(candidate).unwrap(),
+                ..crate::failover::evidence_tests::pair(9, 9, 9)
+            };
+            *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+            let latest = held.latest(candidate).map(|(seq, event)| (seq, event.era));
+            let (earlier, era) = latest.unwrap();
+            let later = held.push(EventKind::Attach, candidate, era).unwrap();
+            for event in held
+                .events
+                .iter_mut()
+                .filter(|event| event.host == candidate)
+            {
+                event.instance = (event.seq == later).then(|| instance(candidate.get()));
+                if event.seq == earlier {
+                    event.kind = EventKind::Ended;
+                }
+            }
+        });
+    };
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(pair_earlier);
+    cell.drops = false;
+    let entry = cell.volume(1).live(candidate);
+    let earlier_paired = |cell: &Cell| {
+        let held = cell.volume(1);
+        let unpinned = |seq| held.pinned(candidate, seq).is_none();
+        (held.pairs.iter()).any(|recorded| recorded.host == candidate)
+            && held.live(candidate).is_some_and(unpinned)
+    };
+    assert!(earlier_paired(&cell));
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        assert!(earlier_paired(&cell), "the earlier entry's pair left");
+        seen.extend(outcomes.into_iter().map(|step| (at, step)));
+    }
+    assert_eq!(entry_steps(&seen, candidate), []);
+    assert_eq!(cell.volume(1).live(candidate), entry);
+    assert!(entry.is_some());
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    cell.clean();
+}
+
+/// The exit stays shut under the name of a shard that the directory lists and that has no record. The scene is
+/// the exit's, and the directory then lists a third shard, for which the store holds no record, and the volume's
+/// record takes that shard's name. Each of ten surveys lists the third shard with no record: none shows the
+/// exit, since no record says that the named shard names the candidate in no role. No step of the shard runs on
+/// the candidate's entry, the entry stays live and the provider takes no detach request for its instance. A plan
+/// that takes a named shard with no record for one that names the host in no role plans the end, which the
+/// step refuses.
+#[test]
+fn the_exit_stays_shut_under_the_name_of_a_listed_shard_that_has_no_record() {
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(|_, _| ());
+    super::actuate::relist(&mut cell, |shards| {
+        shards.push(super::directory::shard_entry(3));
+    });
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(3)));
+    let entry = cell.volume(1).live(candidate);
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let zone = survey.observation().zone.as_ref().unwrap();
+        let third = zone.shards.iter().find(|view| view.shard == shard(3));
+        assert!(
+            matches!(third.map(|view| &view.records), Some(Ok(None))),
+            "the survey lists the named shard with no record"
+        );
+        seen.extend(outcomes.into_iter().map(|step| (at, step)));
+    }
+    assert_eq!(entry_steps(&seen, candidate), []);
+    assert_eq!(cell.volume(1).live(candidate), entry);
+    assert!(entry.is_some());
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    assert_eq!(cell.volume(1).shard, Some(shard(3)));
+    cell.clean();
+}
+
+/// What keeps an entry from the exit under HOLD-UNDER-NAMED-SHARD, each in a row of the scene above with one
+/// thing changed before the name lands: the other shard's record names the candidate standby, or owner; the
+/// other shard's census slot stands on the candidate too; the candidate's entry holds an enrolled pair, as an
+/// owner's and a standby's attach does; the candidate's entry binds no instance, so its end would take one from
+/// the directory's row for the host, which the fixture's directory lists; the shard's own record names the
+/// candidate standby, an entry that no reclaim step of the shard takes. A row is judged through the ticks in
+/// which its change still stands at the tick's start and at its end, thirty at the most and the first at the
+/// least: the loop is free to move the other shard's slot or standby on, and the exit then opens. In those ticks
+/// no end, no detach and no gone mark of the candidate's entry runs, the entry stays live, and the provider takes
+/// no detach request for the candidate's instance on that volume. With `ends` set, each survey's plan takes an
+/// `End` of the candidate's entry before it runs, as a plan that asks the exit of no name would hold it: the
+/// planted control.
+///
+/// The three rows of the other shard's record and slot are judged behind the exit's own steps as well: the exit
+/// ends the candidate's entry, or ends it, detaches it and marks it gone and the instance is then attached to the
+/// volume again, and the change lands behind that. While it stands no `Detach` and no `ReleaseAttach` of the
+/// shard runs on the entry, the entry keeps its kind and the provider takes no further detach request.
+fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: bool) {
+    let standby = |cell: &Cell, candidate: Host| {
+        plant_shard(cell, 2, |record| record.standby = Some(candidate));
+    };
+    let owner = |cell: &Cell, candidate: Host| {
+        plant_shard(cell, 2, |record| record.owner = candidate);
+    };
+    let reslot = |cell: &Cell, candidate: Host| {
+        let mut census = reconciler_client(cell.store());
+        let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+        let moved = crate::failover::standbys::tests::rehosted(read.value(), shard(2), candidate);
+        census.replace(&read, moved.unwrap()).unwrap();
+    };
+    let enrolled = |cell: &Cell, candidate: Host| {
+        let bounds = *cell.bounds.bounds();
+        plant_volume(cell, 1, |held| {
+            let pair = Pair {
+                key: held.attach_key(candidate).unwrap(),
+                ..crate::failover::evidence_tests::pair(9, 9, 9)
+            };
+            *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+        });
+    };
+    type Change<'a> = &'a dyn Fn(&Cell, Host);
+    type Stands<'a> = &'a dyn Fn(&Cell, Host) -> bool;
+    let named = |cell: &Cell, candidate: Host| cell.shard(2).standby == Some(candidate);
+    let owned = |cell: &Cell, candidate: Host| cell.shard(2).owner == candidate;
+    let slotted =
+        |cell: &Cell, candidate: Host| slot(cell, 2).is_some_and(|slot| slot.host == candidate);
+    let paired = |cell: &Cell, candidate: Host| cell.volume(1).enrolled(candidate).is_some();
+    let unbind = |cell: &Cell, candidate: Host| {
+        plant_volume(cell, 1, |held| {
+            let entry = held
+                .events
+                .iter_mut()
+                .rfind(|event| event.host == candidate);
+            entry.unwrap().instance = None;
+        });
+    };
+    let unbound = |cell: &Cell, candidate: Host| {
+        let held = cell.volume(1);
+        held.latest(candidate)
+            .is_some_and(|(_, event)| event.instance.is_none())
+    };
+    let enlist = |cell: &Cell, candidate: Host| {
+        plant_shard(cell, 1, |record| record.standby = Some(candidate));
+    };
+    let enlisted = |cell: &Cell, candidate: Host| cell.shard(1).standby == Some(candidate);
+    let rows: [(&str, Change<'_>, Stands<'_>); 6] = [
+        (
+            "the other shard's record names it standby",
+            &standby,
+            &named,
+        ),
+        ("the other shard's record names it owner", &owner, &owned),
+        ("the other shard's slot stands on it", &reslot, &slotted),
+        ("the entry holds an enrolled pair", &enrolled, &paired),
+        ("the entry binds no instance", &unbind, &unbound),
+        (
+            "the shard's own record names it standby",
+            &enlist,
+            &enlisted,
+        ),
+    ];
+    for (row, change, stands) in rows {
+        let (mut cell, candidate, _) = candidate_under_another_shard_s_name(change);
+        let entry = cell.volume(1).live(candidate);
+        let end = Step::End {
+            shard: shard(1),
+            host: candidate,
+            fenced: false,
+        };
+        let mut seen = Vec::new();
+        let mut judged = 0;
+        for _ in 0..30 {
+            let at = cell.now_us;
+            let stood = stands(&cell, candidate);
+            let mut survey = cell.survey();
+            if ends {
+                survey.edit().plan.steps.push(end);
+            }
+            let outcomes = cell.actuate(&survey);
+            cell.after_actuate();
+            if !(stood && stands(&cell, candidate)) {
+                break;
+            }
+            judged += 1;
+            seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+        }
+        assert!(judged >= 1, "{row}: the change stood through no tick");
+        assert_eq!(
+            entry_steps(&seen, candidate),
+            [],
+            "{row}: a step of the shard ran on the candidate's entry"
+        );
+        assert_eq!(cell.volume(1).live(candidate), entry, "{row}");
+        assert!(entry.is_some(), "{row}");
+        assert_eq!(detach_requests(&cell, 1, candidate), 0, "{row}");
+        cell.clean();
+    }
+    for (row, change, stands) in &rows[..3] {
+        for reached in [EventKind::Ended, EventKind::Gone] {
+            let (mut cell, candidate, _) = candidate_under_another_shard_s_name(|_, _| ());
+            let kind =
+                |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+            run(&mut cell, 200, |cell| kind(cell) == Some(reached));
+            if reached == EventKind::Gone {
+                cell.fixture
+                    .world
+                    .attach(volume(1), instance(candidate.get()));
+            }
+            change(&cell, candidate);
+            let requests = detach_requests(&cell, 1, candidate);
+            let mut seen = Vec::new();
+            let mut judged = 0;
+            for _ in 0..30 {
+                let at = cell.now_us;
+                let stood = stands(&cell, candidate);
+                let (_, outcomes) = cell.tick();
+                if !(stood && stands(&cell, candidate)) {
+                    break;
+                }
+                judged += 1;
+                seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+            }
+            let state = format!("{row}, behind the {reached:?} entry");
+            assert!(judged >= 1, "{state}: the change stood through no tick");
+            assert_eq!(
+                entry_steps(&seen, candidate),
+                [],
+                "{state}: a step of the shard ran on the candidate's entry"
+            );
+            assert_eq!(kind(&cell), Some(reached), "{state}");
+            let sent = detach_requests(&cell, 1, candidate);
+            assert_eq!(sent, requests, "{state}");
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn the_exit_under_another_shard_s_name_leaves_an_entry_that_the_other_shard_names_or_that_holds_a_pair()
+ {
+    the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(false);
+}
+
+/// Negative control for the rows of the exit: a plan that holds the end of the candidate's entry under another
+/// shard's name whatever that shard's record names fails the first row, where the other shard's record names
+/// the candidate standby, at the row's list of the steps that ran on the entry.
+#[test]
+#[should_panic(
+    expected = "the other shard's record names it standby: a step of the shard ran on the candidate's entry"
+)]
+fn negative_control_a_plan_that_ends_the_candidate_s_entry_under_any_name_fails_the_row_of_the_other_shard_s_standby()
+ {
+    the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(true);
 }
 
 /// The end of the two tests above: the entry of [`unrequestable_slot_host`] is ended `attach_stuck_us` after its
@@ -2285,6 +3053,7 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let own = contradict(&mut cell, candidate);
+    drain_others(&mut cell, candidate);
     let owner = cell.shard(1).owner;
     let looked_up = |cell: &Cell| -> Vec<Peer> {
         let holder = poll::Holder {
@@ -2608,7 +3377,7 @@ fn reserve_beside(refused: Refused, writes: u32) {
             "{refused:?}: {:?}",
             survey.plan().shards
         );
-        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+        assert_eq!(recorded(&outcomes, 1), PARKED, "{refused:?}");
     }
     assert_eq!(cell.volume(1), before, "{refused:?}");
 }
@@ -2658,7 +3427,7 @@ fn one_survey_refuses_or_runs_an_end_and_a_first_record_of_one_volume() {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
         assert_eq!(survey.plan().refused, [end]);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         assert_eq!(named(&seen, at, end), REFUSED);
     }
@@ -2724,7 +3493,7 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
     }
     assert_eq!(
         (bound(&cell, 1, first), bound(&cell, 1, peer)),
@@ -3100,20 +3869,28 @@ fn a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), [Verdict::Alarm(Reason::Binding)]);
         assert_eq!(cell.volume(1), before);
     }
 }
 
 fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
+    stuck_beside_unnamed_shards(2)
+}
+
+/// Shard 1 holds a stuck entry that binds no instance, and each shard from 2 to `shards` names no standby and
+/// holds no census entry, under one write a tick.
+fn stuck_beside_unnamed_shards(shards: u32) -> (Cell, Host, Step) {
     let mut config = config_of(8);
     config.attach_stuck_us = 600 * S;
     config.writes_per_tick = 1;
-    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    let mut cell = Cell::with(8, shards, true, config.validate().unwrap());
     cell.run_until(200, |cell| hosts_of(&cell.volume(1)).len() == 2);
     let candidate = hosts_of(&cell.volume(1))[1];
     rebind(&cell, candidate, None);
-    cell.run_until(400, |cell| cell.shard(2).standby.is_some());
+    cell.run_until(600, |cell| {
+        (2..=shards).all(|number| cell.shard(number).standby.is_some())
+    });
     let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
     let stuck = |cell: &mut Cell| {
         let survey = cell.survey();
@@ -3130,7 +3907,9 @@ fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
     let mut census = reconciler_client(cell.store());
     let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
     census.replace(&read, Census::empty(ZONE)).unwrap();
-    plant_shard(&cell, 2, |record| record.standby = None);
+    for number in 2..=shards {
+        plant_shard(&cell, number, |record| record.standby = None);
+    }
     let end = Step::End {
         shard: shard(1),
         host: candidate,
@@ -3140,11 +3919,124 @@ fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
 }
 
 fn reserved_second(outcomes: &[Outcome]) -> Option<Verdict> {
-    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(2));
+    reserved(outcomes, 2)
+}
+
+fn reserved(outcomes: &[Outcome], number: u32) -> Option<Verdict> {
+    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(number));
     outcomes
         .iter()
         .find(reserving)
         .map(|outcome| outcome.verdict)
+}
+
+#[test]
+fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
+    let one_write = |cell: &mut Cell,
+                     survey: &Survey,
+                     end: Step,
+                     verdict: Verdict,
+                     order: [u32; 2]| {
+        let from = cell.fixture.world.events().len();
+        let outcomes = cell.actuate(survey);
+        assert_eq!(
+            writes(cell, from),
+            [Key::Standbys(ZONE)],
+            "{verdict:?}: the actuation's write requests at one write per tick, the census write of the \
+             reservation that takes the write the end returned: {outcomes:?}"
+        );
+        let found = outcomes.iter().find(|outcome| outcome.step == end);
+        let found = found.map(|outcome| (outcome.verdict, outcome.reclaim));
+        assert_eq!(found, Some((verdict, None)), "{outcomes:?}");
+        let reservations = order.map(|number| reserved(&outcomes, number));
+        assert_eq!(
+            reservations,
+            [Some(Verdict::Advance), Some(Verdict::Wait(Reason::Budget))],
+            "{verdict:?}: the reservations of the shards {order:?}, in the plan's order: {outcomes:?}"
+        );
+    };
+    let (mut unlisted, _, end) = stuck_beside_unnamed_shards(3);
+    let mut rows = unlisted.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume(1)).unwrap();
+    row.attachments.push(String::new());
+    let survey = unlisted.survey();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    one_write(
+        &mut unlisted,
+        &survey,
+        end,
+        Verdict::Wait(Reason::Unlisted),
+        [2, 3],
+    );
+
+    let (mut moved, candidate, end) = stuck_beside_unnamed_shards(3);
+    let roles = |number: u32| [Some(moved.shard(number).owner), moved.shard(number).standby];
+    let taken: Vec<Host> = (1..=3).flat_map(roles).flatten().collect();
+    let mut hosts = (1..=8).rev().map(host);
+    let third = hosts.find(|host| *host != candidate && !taken.contains(host));
+    let third = third.unwrap();
+    plant_volume(&moved, 1, |held| {
+        held.events.push(AttachmentEvent {
+            seq: held.next,
+            kind: EventKind::Ended,
+            host: third,
+            era: ERA,
+            instance: Some(instance(third.get())),
+        });
+        held.next += 1;
+    });
+    moved.fixture.world.attach(volume(1), instance(third.get()));
+    let survey = moved.survey();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    plant_volume(&moved, 1, |held| {
+        held.events.last_mut().unwrap().kind = EventKind::Gone;
+    });
+    one_write(
+        &mut moved,
+        &survey,
+        end,
+        Verdict::Alarm(Reason::Binding),
+        [2, 3],
+    );
+
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap();
+    let (silent_us, tick_us) = (bounds.silent_us(), bounds.config().tick_us);
+    let mut late = Cell::with(8, 3, true, bounds);
+    late.fixture.waiting = true;
+    late.run_until(600, |cell| {
+        (1..=3).all(|number| {
+            let named = cell.shard(number).standby;
+            named.is_some_and(|named| cell.volume(number).enrolled(named).is_some())
+        })
+    });
+    let (owner, standby) = (late.shard(1).owner, late.shard(1).standby.unwrap());
+    let mut census = reconciler_client(late.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    for number in 2..=3 {
+        plant_shard(&late, number, |record| record.standby = None);
+    }
+    let entry = super::takeover_fence::nomination(&late, Some(silent_us - tick_us / 2));
+    let survey = late.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let end = Step::End {
+        shard: shard(1),
+        host: owner,
+        fenced: true,
+    };
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    late.stall_us = Some(tick_us);
+    one_write(
+        &mut late,
+        &survey,
+        end,
+        Verdict::Wait(Reason::Overrun),
+        [3, 2],
+    );
 }
 
 #[test]
@@ -3205,7 +4097,7 @@ fn an_end_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_wr
 }
 
 #[test]
-fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the_end_is_admitted() {
+fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_at_its_bound() {
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
     config.enroll_inflight_max = 1;
@@ -3217,7 +4109,15 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
     let own = contradict(&mut cell, candidate);
     cell.restart();
     let restarted = cell.now_us;
-    let before = cell.volume(1);
+    let of_candidate = |held: &VolumeRecord| {
+        let entry = held
+            .live(candidate)
+            .and_then(|seq| held.event(seq).cloned());
+        let pair = held.pairs.iter().find(|pair| pair.host == candidate);
+        (entry, pair.cloned())
+    };
+    let before = of_candidate(&cell.volume(1));
+    assert!(before.0.is_some());
     let end = Step::End {
         shard: shard(1),
         host: candidate,
@@ -3230,26 +4130,31 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
     };
     while cell.now_us - restarted < stuck_us + 300 * S {
         let at = cell.now_us;
+        let kept = slot(&cell, 1).map(|slot| slot.host) == Some(candidate);
         let (survey, outcomes) = cell.tick();
         let plan = survey.plan();
         assert!(plan.inflight <= 1, "{at}: {:?}", plan.shards);
         if at - restarted >= stuck_us {
             assert_eq!(plan.refused, [end], "{at}");
-            assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
             assert!(!plan.steps.iter().any(attaching), "{at}: {:?}", plan.steps);
+            assert!(
+                !kept || unit(&survey) == Unit::Absent,
+                "{at}: {:?}",
+                plan.shards
+            );
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, REFUSED, "{at}");
         }
     }
     assert!(cell.shard(2).standby.is_some());
-    assert_eq!(cell.volume(1), before);
-    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+    let moved = slot(&cell, 1).map(|slot| slot.host);
+    assert!(moved.is_some_and(|host| host != candidate), "{moved:?}");
+    assert_eq!(of_candidate(&cell.volume(1)), before);
 
     cell.fixture.world.detach(volume(1), own);
     let (survey, outcomes) = cell.tick();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
-    assert_ne!(unit(&survey), Unit::Absent, "{:?}", survey.plan().shards);
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
@@ -3299,25 +4204,35 @@ fn waiting_end_holds_no_unit(third: bool) {
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
-            assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
-            assert!(!plan.steps.iter().any(reserving), "{at}: {:?}", plan.steps);
+            let moved = slot(&cell, 1).map(|slot| slot.host) != Some(candidate);
+            let held =
+                moved || (unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving));
+            assert!(held, "{at}: {:?} {:?}", plan.shards, plan.steps);
             waits += 1;
         }
     }
     assert!(waits > 20, "{waits}");
     assert!(cell.shard(2).standby.is_some(), "{third}");
-    assert_eq!(cell.volume(1), before);
-    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+    match third {
+        true => {
+            assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(host(7)));
+            assert_eq!(cell.shard(1).standby, Some(host(7)));
+        }
+        false => {
+            assert_eq!(cell.volume(1), before);
+            assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+        }
+    }
 
     let mut rows = cell.fixture.world.volumes.iter_mut();
     let row = rows.find(|row| row.volume == volume(1)).unwrap();
     row.attachments.retain(|id| !id.is_empty());
     let (survey, outcomes) = cell.tick();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
-    assert_ne!(unit(&survey), Unit::Absent, "{:?}", survey.plan().shards);
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
+    assert_eq!(cell.shard(1).standby, third.then(|| host(7)));
 }
 
 #[test]
@@ -3336,13 +4251,7 @@ fn a_slot_is_reserved_beside_an_end_that_the_listing_refuses() {
     reserve_beside(Refused::Contradicted, 8);
 }
 
-/// A stuck entry whose end is refused leaves the capacity end of its shard planned. In the scene of
-/// [`refused_end`] the volume record takes a third host's live attach, bound to its instance, so the volume
-/// holds `MAX_ATTACHED` live attaches and every candidate's attach is closed. The third host's entry is new
-/// to the loop and so not stuck, and its host is neither lost nor retiring: the `End` the tick plans and runs
-/// for it is the capacity end (`Zone::crowded`), in the tick that names the candidate by its `End` and
-/// `Alarm(Binding)` with no step.
-fn capacity_end_beside(refused: Refused) {
+fn no_capacity_end_beside(refused: Refused) {
     let (mut cell, _, end) = refused_end(refused, 8);
     let third = plant_entry(&cell, EventKind::Attach);
     assert_eq!(cell.volume(1).live_hosts().count(), MAX_ATTACHED);
@@ -3351,36 +4260,27 @@ fn capacity_end_beside(refused: Refused) {
     let plan = survey.plan().shards[0];
     let closed = (ShardState::Closed, Some(Blocker::AttachClosed));
     assert_eq!((plan.state, plan.blocker), closed, "{refused:?}");
-    let stuck = cell.zone.stuck(survey.observation(), at);
-    let live = cell.volume(1).event(cell.volume(1).next - 1).unwrap().seq;
-    assert!(!stuck.contains(&(volume(1), live)), "{refused:?}");
-    let freed = Step::End {
-        shard: shard(1),
-        host: third,
-        fenced: false,
-    };
     let ends = |step: &&Step| matches!(step, Step::End { .. });
     let planned: Vec<&Step> = survey.plan().steps.iter().filter(ends).collect();
-    assert_eq!(planned, [&freed], "{refused:?}");
+    assert!(planned.is_empty(), "{refused:?}: {planned:?}");
+    assert!(cell.volume(1).live(third).is_some(), "{refused:?}");
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
-    let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
-    assert_eq!(named(&seen, at, freed), ended, "{refused:?}");
     assert_eq!(named(&seen, at, end), REFUSED, "{refused:?}");
 }
 
 #[test]
-fn a_capacity_end_is_planned_beside_a_refused_end_of_a_host_the_directory_does_not_list() {
-    capacity_end_beside(Refused::Unlisted);
+fn no_capacity_end_is_planned_beside_a_refused_end_of_a_host_the_directory_does_not_list() {
+    no_capacity_end_beside(Refused::Unlisted);
 }
 
 #[test]
-fn a_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_binds() {
-    capacity_end_beside(Refused::Taken);
+fn no_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_binds() {
+    no_capacity_end_beside(Refused::Taken);
 }
 
 #[test]
-fn a_capacity_end_is_planned_beside_an_end_that_the_listing_refuses() {
-    capacity_end_beside(Refused::Contradicted);
+fn no_capacity_end_is_planned_beside_an_end_that_the_listing_refuses() {
+    no_capacity_end_beside(Refused::Contradicted);
 }
 
 /// `Plan::refused` names the stuck entries whose end has no instance to bind by rising shard number and, within
@@ -3431,7 +4331,8 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         stuck: &stuck,
         overdue: &none,
         silent: &BTreeSet::new(),
-        silenced: &BTreeSet::new(),
+        orphaned: &BTreeSet::new(),
+        slots: &Slots::default(),
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),
@@ -3669,6 +4570,7 @@ fn a_survey_with_no_zone_view_keeps_every_clock() {
     config.attach_stuck_us = 120 * S;
     let stuck_us = config.attach_stuck_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let third = record_third(&cell);
     let sighted = cell.now_us;
@@ -4381,8 +5283,9 @@ fn two_shards_whose_writes_return_unknown_every_tick_take_the_one_write_in_turn(
     cell.now_us += 10 * S;
     record_entry(&cell, third);
     let mut charged = Vec::new();
+    let keys = [1, 2].map(|number| Key::Volume(volume(number)));
+    cell.faults.borrow_mut().unwritten.extend(keys);
     for _ in 0..6 {
-        cell.fault_next(Arm::Timeout { commit: false });
         let (_, outcomes) = cell.tick();
         let unknown: Vec<_> = outcomes
             .iter()
@@ -4467,16 +5370,23 @@ fn release_through_others(cell: &mut Cell, host: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), host, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), host, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(cell, 1, host));
 }
@@ -4946,6 +5856,42 @@ fn a_witness_that_binds_another_instance_than_the_surveyed_entry_sends_no_detach
     assert_eq!(detaches(&cell), [first]);
 }
 
+/// DETACH-LISTED: a `Relisted` witness that binds another instance than the surveyed gone entry waits `Moved`.
+#[test]
+fn a_relisted_witness_that_binds_another_instance_than_the_surveyed_entry_sends_no_detach() {
+    let (mut cell, lost) = lost_standby(true);
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .push_back(DetachFault::Lingers);
+    let before = detaches(&cell).len();
+    let seen = run(&mut cell, 200, |cell| detaches(cell).len() > before);
+    let detached = reclaims_of(&seen, lost).last().unwrap().0;
+    assert!(cell.now_us < detached + cell.bounds.config().detach_settle_us);
+    let (seq, kind) = (cell.volume(1).latest(lost))
+        .map(|(seq, entry)| (seq, entry.kind))
+        .unwrap();
+    assert_eq!(kind, EventKind::Gone);
+    let (first, other) = (instance(lost.get()), instance(9));
+    let bind = |cell: &Cell, to: InstanceId| {
+        plant_volume(cell, 1, |held| {
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = Some(to);
+        });
+    };
+    cell.fixture.world.attach(volume(1), other);
+    bind(&cell, other);
+    let survey = cell.survey();
+    bind(&cell, first);
+    let outcome = outcome_of(&cell.actuate(&survey), detaching);
+    assert_eq!(
+        (outcome.verdict, outcome.reclaim),
+        (Verdict::Wait(Reason::Moved), None)
+    );
+    assert_eq!(detaches(&cell)[before..], [first]);
+}
+
 #[test]
 fn the_first_clean_listing_is_kept_at_the_settle_time_after_the_last_requests_tick_by_its_survey_time()
  {
@@ -5081,6 +6027,7 @@ fn an_unlisted_entry_of_a_host_without_the_slot_ends_at_the_stuck_bound_after_it
     config.attach_stuck_us = 120 * S;
     let stuck_us = config.attach_stuck_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
     let third = record_third(&cell);
@@ -5367,7 +6314,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(number), volume(number), standby, &[])
+        .detachable(ZONE, &cell.shard(number), volume(number), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -5381,10 +6328,13 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
             &two,
             timing,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
     assert!(gone(cell, number, standby));
+    let rested = instance(standby.get());
+    cell.zone.rest(shard(number), rested, seq);
 }
 
 #[test]
@@ -6098,16 +7048,23 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6643,16 +7600,23 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6791,6 +7755,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     instance: instance(n),
                     unbound: &peers,
                     listing: Some(&listed),
+                    stated: &[],
                 };
                 let live = held.live(drawn).is_some();
                 let at_cap = Closed::of(&held, drawn, &bounds) == Some(Closed::PairCap);
@@ -6832,7 +7797,9 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
             }
             16..=18 => {
                 let mut releaser = Reconciler::new(reconciler_client(cell.store()));
-                if let Ok(witness) = releaser.detachable(&cell.shard(1), volume(1), drawn, &peers) {
+                if let Ok(witness) =
+                    releaser.detachable(ZONE, &cell.shard(1), volume(1), drawn, &peers, &[])
+                {
                     let reply = cell.fixture.world.detached(volume(1), instance(n));
                     assert_eq!(reply, DetachReply::Accepted);
                     let listed = cell.listed(1);
@@ -6853,6 +7820,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                             &two,
                             timing,
                             &peers,
+                            &[],
                             || Err(crate::failover::attachments::Unlisted),
                         )
                         .unwrap();
@@ -6959,4 +7927,125 @@ fn the_record_writers_under_a_lowered_pair_cap_reach_it() {
     let reads = "a live attach that awaits enrollment reads PairCap";
     assert!(seen.closed > 0, "{reads}: {seen:?}");
     assert!(seen.crowded > 0, "{reads} on a full volume: {seen:?}");
+}
+
+#[test]
+fn a_first_record_reads_the_listing_a_step_of_its_tick_read_behind_the_survey() {
+    for garbled in [false, true] {
+        let mut cell = Cell::new(6, 2);
+        let unlanded = [AttachFault::Unlanded; 64];
+        cell.fixture.world.faults.attach.extend(unlanded);
+        let stray = run_stray(&mut cell);
+        cell.fixture.world.attach(volume(2), stray);
+        let attaching =
+            |step: &Step| matches!(*step, Step::Attach { shard: of, .. } if of == shard(1));
+        let recording =
+            |step: &Step| matches!(*step, Step::RecordAttach { shard: of, .. } if of == shard(2));
+        cell.planned(attaching);
+        assert!(parked(&cell.survey(), 2));
+        let owner = cell.shard(2).owner;
+        let taken: Vec<Host> = [1, 2]
+            .iter()
+            .flat_map(|&n| hosts_of(&cell.volume(n)))
+            .collect();
+        let third = (1..=6).map(host).find(|at| !taken.contains(at)).unwrap();
+        cell.fixture.world.detach(volume(2), stray);
+        plant_volume(&cell, 2, |held| {
+            held.events.push(AttachmentEvent {
+                seq: held.next,
+                kind: EventKind::Ended,
+                host: third,
+                era: ERA,
+                instance: Some(instance(third.get())),
+            });
+            held.next += 1;
+        });
+        cell.fixture.world.attach(volume(2), instance(third.get()));
+        let survey = cell.survey();
+        let steps = &survey.plan().steps;
+        let detaching =
+            |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard(2));
+        let found = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted);
+        assert!(found(&attaching) < found(&recording), "{steps:?}");
+        assert!(
+            found(&attaching).is_some() && found(&detaching).is_some(),
+            "{steps:?}"
+        );
+        let waits = match garbled {
+            false => {
+                cell.fixture.world.attach(volume(2), stray);
+                Verdict::Wait(Reason::RowUnlisted)
+            }
+            true => {
+                let mut rows = cell.fixture.world.volumes.iter_mut();
+                let row = rows.find(|row| row.volume == volume(2)).unwrap();
+                row.attachments.push("no instance".to_owned());
+                Verdict::Wait(Reason::Unlisted)
+            }
+        };
+        let before = cell.volume(2);
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(recorded(&outcomes, 2), [waits], "{outcomes:?}");
+        assert_eq!(cell.volume(2), before);
+        assert_eq!(bound(&cell, 2, owner), None);
+    }
+}
+
+#[test]
+fn an_end_of_an_unbound_entry_reads_the_listing_a_step_of_its_tick_read_behind_the_survey() {
+    let mut config = config_of(8);
+    (config.attach_stuck_us, config.enroll_inflight_max) = (120 * S, 1);
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    let unlanded = [AttachFault::Unlanded; 64];
+    cell.fixture.world.faults.attach.extend(unlanded);
+    let owners = [cell.shard(1).owner, cell.shard(2).owner];
+    let mut others = (1..=6).map(host).filter(|at| !owners.contains(at));
+    let (stuck, third) = (others.next().unwrap(), others.next().unwrap());
+    cell.drain(stuck);
+    cell.drain(third);
+    let entry = |kind: EventKind, of: Host, instance: Option<InstanceId>| {
+        move |held: &mut VolumeRecord| {
+            let seq = held.next;
+            held.events.push(AttachmentEvent {
+                seq,
+                kind,
+                host: of,
+                era: ERA,
+                instance,
+            });
+            held.next += 1;
+        }
+    };
+    plant_volume(&cell, 2, entry(EventKind::Attach, stuck, None));
+    let seq = cell.volume(2).live(stuck).unwrap();
+    let sighted_us = cell.now_us;
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    while cell.now_us < sighted_us + stuck_us {
+        cell.tick();
+    }
+    let ended = Some(instance(third.get()));
+    plant_volume(&cell, 2, entry(EventKind::Ended, third, ended));
+    cell.fixture.world.attach(volume(2), instance(third.get()));
+    let end = Step::End {
+        shard: shard(2),
+        host: stuck,
+        fenced: false,
+    };
+    let survey = cell.survey();
+    let steps = &survey.plan().steps;
+    let attaching = |step: &Step| matches!(*step, Step::Attach { shard: of, .. } if of == shard(1));
+    let detaching = |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard(2));
+    let ending = |step: &Step| *step == end;
+    let found = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted);
+    assert!(found(&attaching) < found(&ending), "{steps:?}");
+    assert!(found(&ending) < found(&detaching), "{steps:?}");
+    assert!(found(&attaching).is_some(), "{steps:?}");
+    let stray = run_stray(&mut cell);
+    cell.fixture.world.attach(volume(2), stray);
+    let before = cell.volume(2);
+    let outcomes = cell.actuate(&survey);
+    let refused = outcomes.iter().find(|outcome| outcome.step == end);
+    let refused = refused.map(|outcome| (outcome.verdict, outcome.reclaim));
+    assert_eq!(refused, REFUSED, "{outcomes:?}");
+    assert_eq!(cell.volume(2).event(seq), before.event(seq));
 }

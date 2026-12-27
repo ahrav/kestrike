@@ -9,9 +9,10 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::contract::{
-    Change, UNCOMPARED, base_contract, contract_command, contract_judgment, names_record,
+    Change, Compared, UNCOMPARED, base_contract, contract_judgment, names_record,
 };
-use super::register::Files;
+use super::fault::Fault;
+use super::register::{Files, register_rows};
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
@@ -53,6 +54,17 @@ fn files(rows: &[(&str, &str)]) -> Files {
     rows.iter()
         .map(|(name, row)| (Text::from(*name), object(row)))
         .collect()
+}
+
+fn contract_command(
+    top: &Path,
+    catalog: &Value,
+    base: Option<&OsStr>,
+    environ: &Environ,
+    fuzz: &[Text],
+) -> Result<Compared, Fault> {
+    let (rows, _) = register_rows(&top.join("verification/intake"), &mut |_, _| {})?;
+    super::contract::contract_command(top, catalog, base, environ, fuzz, &rows)
 }
 
 fn records(refusals: &[Refusal]) -> Vec<String> {
@@ -116,11 +128,25 @@ pub(super) fn blob_id(top: &Path, commit: &str, name: &str) -> String {
 #[test]
 fn a_row_names_a_record_by_its_reference_or_its_whole_id() {
     let names = |row: &str| names_record(&object(row), &"cold-read".into());
-    assert!(names(r#"{"property_action": {"reference": "cold-read"}}"#));
+    let referred = |changed: &str| {
+        names(&format!(
+            r#"{{"changed": {changed}, "property_action": {{"reference": "cold-read"}}}}"#
+        ))
+    };
+    assert!(referred(r#""a clause is added""#));
+    assert!(!names(r#"{"property_action": {"reference": "cold-read"}}"#));
+    for changed in ["\"\"", "\" \\t\"", r#"["cold-read"]"#, "null", "7"] {
+        assert!(
+            !referred(changed),
+            "a reference beside the changed member {changed} names no record"
+        );
+    }
     assert!(!names(
-        r#"{"property_action": {"reference": "cold-read-twice"}}"#
+        r#"{"changed": "reworded", "property_action": {"reference": "cold-read-twice"}}"#
     ));
-    assert!(!names(r#"{"property_action": "cold-read"}"#));
+    assert!(!names(
+        r#"{"changed": "reworded", "property_action": "cold-read"}"#
+    ));
     assert!(!names(r#"{"changed": ["cold-read"]}"#));
     for changed in [
         "cold-read",
@@ -157,6 +183,7 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("same", "one"),
         ("named", "NEW"),
         ("unnamed", "NEW"),
+        ("unstated", "NEW"),
         ("fresh", "new"),
     ]))
     .unwrap();
@@ -164,6 +191,7 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("same", Value::String("one".into())),
         ("named", Value::String("old".into())),
         ("unnamed", Value::String("old".into())),
+        ("unstated", Value::String("old".into())),
     ]
     .into_iter()
     .map(|(id, invariant)| (Text::from(id), invariant))
@@ -172,7 +200,15 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("zeta", r#"{"kind": "contract-change", "changed": "named"}"#),
         (
             "alpha",
-            r#"{"kind": "contract-change", "property_action": {"reference": "named"}}"#,
+            r#"{"kind": "contract-change", "changed": "a clause is added", "property_action": {"reference": "named"}}"#,
+        ),
+        (
+            "bare",
+            r#"{"kind": "contract-change", "property_action": {"reference": "unstated"}}"#,
+        ),
+        (
+            "blank",
+            r#"{"kind": "contract-change", "changed": " ", "property_action": {"reference": "unstated"}}"#,
         ),
         (
             "held",
@@ -188,9 +224,14 @@ fn each_changed_record_needs_a_row_that_names_it() {
     };
     assert_eq!(
         changes,
-        [change("named", &["alpha", "zeta"]), change("unnamed", &[])]
+        [
+            change("named", &["alpha", "zeta"]),
+            change("unnamed", &[]),
+            change("unstated", &[])
+        ],
+        "a row that states nothing in changed is credited to no record, its reference included"
     );
-    assert_eq!(records(&refusals), [r#""unnamed""#]);
+    assert_eq!(records(&refusals), [r#""unnamed""#, r#""unstated""#]);
     assert_eq!(
         refusals[0].reason.to_string(),
         "the invariant of unnamed differs from the base's, and no contract-change row that the base lacks names the record: add one under verification/intake/ whose property_action holds the record's id as its reference or whose changed text holds it"
@@ -307,6 +348,52 @@ fn no_base_compares_nothing_and_says_so() {
         r#"{"contract_base": null, "contract_changes": null}"#
     );
     assert_eq!(compared.notice, Some(UNCOMPARED));
+}
+
+#[test]
+fn the_comparison_credits_the_rows_it_is_given_and_reads_no_register_file() {
+    let first = catalog(&[("moved", "two")]);
+    let scratch = repository("contract-one-read", &[(CATALOG, first.as_bytes())]);
+    let top = &scratch.0;
+    commit(top, "base");
+    git(top, &["branch", "--quiet", "side"]);
+    let now = catalog(&[("moved", "TWO")]);
+    let named = r#"{"id": "named", "kind": "contract-change", "changed": "moved"}"#;
+    write(top, CATALOG, &now);
+    write(top, "verification/intake/named.json", named);
+    commit(top, "head");
+    let head = json::parse(&now).unwrap();
+    let compare = |rows: &Files| {
+        let base = Some(OsStr::new("side"));
+        let compared =
+            super::contract::contract_command(top, &head, base, &environ(), &[], rows).unwrap();
+        (
+            records(&compared.refusals),
+            json::line(compared.extra.get("contract_changes").unwrap()),
+        )
+    };
+    assert_eq!(
+        compare(&files(&[])),
+        (
+            vec![r#""moved""#.to_owned()],
+            r#"[{"record": "moved", "rows": []}]"#.to_owned()
+        ),
+        "a comparison handed no row credits none, though the register's directory holds one that names the record"
+    );
+    assert_eq!(
+        compare(&files(&[("given", named)])),
+        (
+            Vec::new(),
+            r#"[{"record": "moved", "rows": ["given"]}]"#.to_owned()
+        ),
+        "a comparison credits the row it is handed, under the name it is handed"
+    );
+    fs::remove_dir_all(top.join("verification/intake")).unwrap();
+    assert_eq!(
+        compare(&files(&[("given", named)])).0,
+        Vec::<String>::new(),
+        "a comparison handed its rows reads no register directory"
+    );
 }
 
 #[test]

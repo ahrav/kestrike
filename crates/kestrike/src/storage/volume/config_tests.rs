@@ -48,6 +48,7 @@ fn below_floor_refuses_and_retires() {
     let retired = |target| {
         Verdict::Retire(
             Retirement::new(
+                record().shard,
                 holder.volume,
                 Role::Active,
                 target,
@@ -81,7 +82,7 @@ fn below_floor_refuses_and_retires() {
     assert_eq!(
         poll(
             &holder,
-            target,
+            (serving_record.shard, target),
             own_pair(),
             crate::failover::records::attachment_seq(own_pair().key),
             Ok(&held),
@@ -93,7 +94,7 @@ fn below_floor_refuses_and_retires() {
     assert_eq!(
         poll(
             &holder,
-            target,
+            (serving_record.shard, target),
             own_pair(),
             crate::failover::records::attachment_seq(own_pair().key),
             Ok(&held),

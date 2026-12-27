@@ -3246,6 +3246,7 @@ fn mixed_run(
         } else {
             OWNER.maintain_work
         },
+        caller_maintains: plan.manual_maintenance,
         batch: plan.owner_batch(),
         put: super::put::PutConfig {
             commands: plan.put_commands.unwrap_or(OWNER.put.commands),

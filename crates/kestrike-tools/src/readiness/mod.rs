@@ -736,7 +736,7 @@ pub(crate) mod verdict_support;
 
 pub use adapters::{FIS_ENVELOPE, Hardware, OwningJudges, Registry, fis_episode};
 pub use check::{check, check_gates, contradictions};
-pub use checkout::{checkout_commit, modified_files};
+pub use checkout::{checkout_commit, modified_files, stored_bytes};
 pub use citations::{
     Citations, cited_readings, cited_sources, linked_source, named, named_sources, production,
     source_citations, source_files, source_readings, untagged,

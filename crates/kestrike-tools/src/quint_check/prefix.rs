@@ -393,6 +393,6 @@ pub(super) const FAMILY: Family = Family {
     inputs,
     argv,
     binds_traces: Traces::Bound(|_| {
-        forms::traced((FIXTURES, "prefix"), "prefix.qnt", &REPLAY_TRACES)
+        forms::recipe_traces((FIXTURES, "prefix", "prefix.qnt"), REPLAY_TRACES)
     }),
 };

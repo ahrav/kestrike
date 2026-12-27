@@ -8,11 +8,7 @@
 //!   path of the supplied `state_dir`, which [`OwnerLock::acquire`] resolves
 //!   after taking the lock, and `acquire` returns the lock when that path and
 //!   the supplied path each name the held directory by device and inode at
-//!   their respective lookups. The lock excludes another holder while the
-//!   directory's `bind.lock` entry stays bound to one file: the caller keeps
-//!   it so from an acquisition's open until no guard is held, including under
-//!   maintenance that runs as the directory's owner. `acquire` compares the
-//!   entry with the file it locked once, as its last lookup.
+//!   their respective lookups.
 //! - LOCK-FILE: the `bind.lock` file is its directory's owner's, with mode
 //!   `0o600`, so no other user can open it and hold the lock against the
 //!   directory's owner. `acquire` makes no entry where one stands: it
@@ -110,44 +106,83 @@
 //!   once the second reads the first one's routes and appends beside
 //!   them, where its read lists them (`HostRoutes` in `eni.rs` states what
 //!   a read can leave out).
-//!   The lock is taken last, behind the owner lock and each device lock
-//!   that its release or bind holds, and no lock is acquired under it, so
-//!   it closes no cycle. Its entry is held to one name ahead of the lock
+//!   A bind of an ENI holds the lock from ahead of its last capture of the
+//!   interface to the end of the interface's move to `vfio-pci`
+//!   (`Binder::move_recorded`), so no replay of another owner runs its
+//!   route step in between: the detach takes the interface's addresses off
+//!   the host, and where no other interface of the host holds an address
+//!   the kernel removes with it each main-table route whose preferred
+//!   source is that address, on whatever device, and refuses such a route
+//!   from then on. A route of another owner's replay that names such a
+//!   source therefore stands at that capture, which refuses the bind
+//!   where its listing shows the route (`HostRoutes` in `eni.rs` states
+//!   what a listing can leave out), or is asked of the kernel behind the
+//!   detach, which refuses it, and the replay then fails with its record
+//!   kept. The lock orders the replays and the binds that take it and is
+//!   no snapshot of the host's routes.
+//!   Each of the three, a release's replay, a rollback's replay and a
+//!   bind's capture and move, takes the lock last, behind its owner lock
+//!   and each device lock that its release or bind holds, and acquires no
+//!   lock under it. It alone of this module's locks waits, so its holder
+//!   waits for no lock and a waiter holds only locks that refuse at once:
+//!   it closes no cycle. A bind lets its hold go ahead of its own
+//!   rollback, whose replay takes the lock on another open file. Its
+//!   entry is held to one name ahead of the lock
 //!   request: a second name of it can be the entry of a device lock the
 //!   caller holds, and a request on that file would wait for the caller
 //!   itself. A file mounted at the entry is the caller's to keep out, as
 //!   the directory's entries are: where a mount makes the entry one file
 //!   with a lock the caller holds, the request ends at the wait's bound
-//!   with the `network` step failed and the record kept, and does not
-//!   wait without end. It waits, where every other lock of
+//!   with the `network` step failed, a replay's with its record kept, and
+//!   does not wait without end. It waits, where every other lock of
 //!   this module refuses at once: a refusal would come behind the driver
 //!   restores, and would fail all releases but one where every owner of a
 //!   host is stopped at once. The wait ends at 180 seconds
 //!   ([`ROUTE_STEP_WAIT`]) with `TimedOut`, which fails the replay's
-//!   `network` step with its record kept. That bounds the wait and not
+//!   `network` step with its record kept, and a bind's ahead of its last
+//!   capture, with the interface unmoved. That bounds the wait and not
 //!   the hold. The request that waits runs on a thread of its own, so a
 //!   wait that ran out leaves one thread parked in its request until the
 //!   lock frees or the process ends.
 //!   `Binder::restore_net` stops on any [`RouteStepRefusal`] because
 //!   every device name maps to the same host lock.
-//!   A holder keeps the lock for one route read and the route commands
+//!   A replay keeps the lock for one route read and the route commands
 //!   behind it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
-//!   device's state. A holder that is stopped and not ended keeps the
-//!   lock: while it does, each other owner's replay waits its 180
-//!   seconds and then fails its `network` step with its record kept.
+//!   device's state. A bind keeps it for the ENI's second check, which is
+//!   one whole resolution of the ENI: its rounds of metadata requests and
+//!   its `ip` listings, inside the resolution's own deadline and one
+//!   round behind it (`Host::resolve_eni_while` in `eni.rs` states the
+//!   sequence and `DISCOVERY_LIMIT` the deadline), and, on a refusal
+//!   ahead of the listings' end, the reap of each `ip` it then kills,
+//!   which has no bound. It keeps it through the read of the loaded
+//!   modules and the three driver writes of the move, which the kernel
+//!   alone bounds: a bind whose unbind does not return keeps the lock. A
+//!   holder that is stopped and not ended keeps the lock: while it does,
+//!   each other owner's replay waits its
+//!   180 seconds and then fails its `network` step with its record kept,
+//!   and each other owner's bind of an ENI fails that step with the
+//!   interface unmoved.
 //!   Each `ip` that
 //!   writes a replay's routes is started holding the lock's open file
-//!   (`Kernel::run_holding`) and keeps it to its exit. So the lock stands
+//!   (`Kernel::run_holding`; an implementation of `Kernel` that does not
+//!   override that method is refused there and starts no `ip`) and keeps
+//!   it to its exit. So the lock stands
 //!   until the replay has returned and every such `ip` has exited, also
 //!   where the replay's process ended first or its tool runner gave the
-//!   `ip` up unreaped: no other replay makes its route read while one of
-//!   them can still write. An `ip` that does not exit keeps the lock, and
-//!   each waiter then ends at its bound. The guard ends its hold by
-//!   closing its descriptor, and no path of the lock unlocks: an unlock
-//!   through one descriptor of the open file would end the lock for the
-//!   `ip` that holds another. The kernel frees the lock when the last
-//!   descriptor of that open file closes. The acquisition holds the directory
+//!   `ip` up unreaped: no other replay makes its route read, and no bind
+//!   its last capture of an ENI, while one of them can still write. An
+//!   `ip` that does not exit keeps the lock, and
+//!   each waiter then ends at its bound. A replay's guard ends its hold by
+//!   closing its descriptor and never unlocks: an unlock through one
+//!   descriptor of the open file would end the lock for the `ip` that
+//!   holds another. The kernel frees the lock when the last descriptor of
+//!   that open file closes. A bind's hold ([`RouteStepHold`]) hands its
+//!   file to no program and unlocks as it drops, so a copy of its open
+//!   file in another process, as a child that an embedding process forks
+//!   holds one until its exec, keeps no lock behind the hold: the bind's
+//!   own rollback takes the lock on another open file and would wait for
+//!   such a copy. The acquisition holds the directory
 //!   to the device locks' checks and opens its entry through the checked
 //!   descriptor, as [`DeviceLock::acquire`] does: an entry that stands is
 //!   pinned, its type is read on the pin and a regular file is opened for
@@ -156,19 +191,19 @@
 //!   one lock only where they share the device lock directory.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use kept_threads::{Kept, forget_payload};
 
 use super::behind_open::Opened;
-use super::held_directory::{HeldDirectory, opened_path, reopened_write_only};
+use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
 };
@@ -184,6 +219,10 @@ pub(super) const OWNER_RECORDS: [Family<'static>; 2] = [
         whole: &whole_authority,
     },
 ];
+
+pub(super) fn owner_record(name: &[u8]) -> bool {
+    OWNER_RECORDS.iter().any(|family| (family.names)(name))
+}
 
 fn authority_record(name: &[u8]) -> bool {
     let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
@@ -212,12 +251,12 @@ fn whole_authority(stem: &[u8], file: &File) -> io::Result<bool> {
         || stem == super::authority::unconfirmed_name(binding, incarnation).as_bytes())
 }
 
-pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
+pub const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
 /// ROUTE-STEP: the route-step lock's entry in the device lock directory. A device lock's entry is a canonical PCI address and `.lock`, which this name is not.
 pub(super) const ROUTE_STEP_LOCK: &str = "route-step.lock";
 
-/// ROUTE-STEP: how long an acquisition of the route-step lock waits for the lock. It bounds the wait and not the hold: a holder keeps the lock as long as its route step and the route-writing programs it started last.
+/// ROUTE-STEP: how long an acquisition of the route-step lock waits for the lock. It bounds the wait and not the hold: a replay keeps the lock as long as its route step and the route-writing programs it started last, and a bind as long as its last capture and its move of an ENI.
 pub(super) const ROUTE_STEP_WAIT: Duration = Duration::from_secs(180);
 
 /// ROUTE-STEP: the handles of the threads whose lock request was still waiting when its caller's bound ran out. A later wait that runs out joins the ones that have finished.
@@ -225,10 +264,31 @@ static OUTLASTED: Kept<()> = Kept::new();
 
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
-pub(crate) const LOCK_NAME: &str = "bind.lock";
+pub const LOCK_NAME: &str = "bind.lock";
 
 /// LOCK-FILE: the mode of an owner lock's file.
 const LOCK_MODE: u32 = 0o600;
+
+pub(super) const LOCK_TRIES: u32 = 4;
+
+pub(super) const DIRECTORY_BYTE: libc::off_t = 1;
+
+/// `path_still_names` returns `true` when the entry at `path` has the same device and inode as `held`. It
+/// reads the entry without following a final symbolic link, so a link at `path` to the held file returns
+/// `false`. If `path` names a different inode, the holder's lock still applies to the inode of `held`.
+///
+/// # Errors
+///
+/// `path_still_names` propagates the metadata error of `held` and each lookup error of `path` except
+/// `NotFound`: a path that names no entry returns `false`.
+pub fn path_still_names(held: &File, path: &Path) -> io::Result<bool> {
+    let own = File::metadata(held)?;
+    match fs::symlink_metadata(path) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (own.dev(), own.ino())),
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// The flags of the create that makes a lock's file: the open is for writing alone, follows no final link and
 /// waits on no FIFO.
@@ -298,6 +358,53 @@ fn locked(file: File) -> io::Result<File> {
     Ok(file)
 }
 
+/// `alone_on` places an open-file-description read lock on `byte` of `held`, which `held` keeps until its last
+/// copy closes. It returns `false` when `F_OFD_GETLK` for a write lock on that byte names a lock of another
+/// open file description.
+pub(super) fn alone_on(held: &File, byte: libc::off_t) -> io::Result<bool> {
+    let mut mark = libc::flock {
+        l_type: libc::F_RDLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: byte,
+        l_len: 1,
+        l_pid: 0,
+    };
+    let fd = held.as_raw_fd();
+    // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const mark) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    mark.l_type = libc::F_WRLCK as libc::c_short;
+    // SAFETY: `F_OFD_GETLK` reads and writes one `flock` record, and `mark` is writable through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &raw mut mark) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(libc::c_int::from(mark.l_type) == libc::F_UNLCK)
+}
+
+/// `DirectoryHold` owns the descriptor that carries an owner lock's read lock on [`DIRECTORY_BYTE`]. An
+/// [`OwnerLock`] and its [`OwnerLockShare`]s share one `DirectoryHold` through an `Arc`, and its `Drop` runs
+/// when the last of them drops.
+#[derive(Debug)]
+struct DirectoryHold(File);
+
+impl Drop for DirectoryHold {
+    fn drop(&mut self) {
+        let mark = libc::flock {
+            l_type: libc::F_UNLCK as libc::c_short,
+            l_whence: libc::SEEK_SET as libc::c_short,
+            l_start: DIRECTORY_BYTE,
+            l_len: 1,
+            l_pid: 0,
+        };
+        // A successful unlock releases the read lock on `DIRECTORY_BYTE` for every descriptor sharing the open
+        // file description, including copies inherited across `fork`. If the unlock fails, the kernel releases
+        // the lock when the last descriptor closes.
+        // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
+        let _ = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_OFD_SETLK, &raw const mark) };
+    }
+}
+
 /// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits for it, up to `bound`, while another open file
 /// holds it. Ahead of the request it holds the entry to one name: a second name of the file can be the entry of a
 /// device lock this caller holds, and a request on that file would wait for the caller itself.
@@ -356,6 +463,12 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
 ///
 /// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
+/// ONE-STATE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
+/// file. LOCK-NAME: After locking, `acquire` checks whether the entry still names the locked file.
+/// Operators must keep `bind.lock` in place and pointing to the locked
+/// file while a holder may run. If the entry disappears or names another file, the next `acquire` can lock a
+/// different file.
+///
 /// The file lock excludes other processes. Within the process the lock stays on one thread: it is not `Sync`, so
 /// readers and the one records writer that borrow it shared, such as the fresh path's local records beside the driver
 /// its connect attaches, run on the thread that holds it and never at once.
@@ -367,6 +480,7 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
+    _held: Arc<DirectoryHold>,
     directory: HeldDirectory,
     state_dir: PathBuf,
     named: PathBuf,
@@ -424,9 +538,6 @@ impl OwnerLock {
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
     ///   from the held directory, as after a rename of the state directory during the call.
-    /// - The lookup error of the `bind.lock` entry itself, `NotFound` for an entry removed by then.
-    /// - `Other` when that lookup, the last of the call, finds a file other than the one whose lock the call
-    ///   took, as after a replacement of the entry during the call.
     ///
     /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
     /// check's error. The mode's change precedes the lock, so a call that the lock's holder refuses with
@@ -438,19 +549,30 @@ impl OwnerLock {
     /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
     /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
-        Self::acquire_for(state_dir, None)
+        Self::acquire_for(state_dir, None, true)
+    }
+
+    pub(crate) fn acquire_unswept(state_dir: &Path) -> io::Result<Self> {
+        Self::acquire_for(state_dir, None, false)
+    }
+
+    pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
     }
 
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
     /// exercise the refusal of another owner's lock file in a directory of its own.
     #[cfg(test)]
     pub(super) fn acquire_expecting_owner(state_dir: &Path, owner: u32) -> io::Result<Self> {
-        Self::acquire_for(state_dir, Some(owner))
+        Self::acquire_for(state_dir, Some(owner), true)
     }
 
     /// [`acquire`](Self::acquire), with the opened directory's owner as the lock file's expected owner where
-    /// `owner` is `None`.
-    fn acquire_for(state_dir: &Path, owner: Option<u32>) -> io::Result<Self> {
+    /// `owner` is `None`. If the lock file is absent, `make = true` creates it; `make = false` returns a
+    /// `NotFound` error that names the lock file. With `make = false`, a successful acquisition leaves the
+    /// staging entries untouched.
+    fn acquire_for(state_dir: &Path, owner: Option<u32>, make: bool) -> io::Result<Self> {
         // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
         // the current directory in that case.
         let given = if state_dir.as_os_str().is_empty() {
@@ -462,6 +584,18 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
+        Self::acquire_in(directory, given, named, owner, make)
+    }
+
+    /// `acquire_in` locks `directory` and applies each check that [`acquire`](Self::acquire) makes after its
+    /// open, with `given` as the state path and `named` as its absolute form.
+    fn acquire_in(
+        directory: HeldDirectory,
+        given: &Path,
+        named: PathBuf,
+        owner: Option<u32>,
+        make: bool,
+    ) -> io::Result<Self> {
         if !directory.is_local() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -482,44 +616,82 @@ impl OwnerLock {
                 ),
             ));
         }
-        // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner.
         let name = OsStr::new(LOCK_NAME);
-        let file = match directory.entry(name, LOCK_PIN, 0) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
-                Self::made(&directory, owner)?
-            }
-            pinned => standing(name, &pinned?)?,
-        };
-        // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
-        let found = file.metadata()?;
-        if found.is_file() && found.uid() != owner {
-            let refusal = LockOwnerRefusal {
-                owner: found.uid(),
-                directory: owner,
+        let mut tries = 0;
+        let (file, canonical) = loop {
+            tries += 1;
+            // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner.
+            let file = match directory.entry(name, LOCK_PIN, 0) {
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound && make => {
+                    Self::made(&directory, owner)?
+                }
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                    let unlocked = format!(
+                        "the directory holds no lock file {LOCK_NAME}, so no bind, release, client or owner has taken its lock"
+                    );
+                    return Err(io::Error::new(io::ErrorKind::NotFound, unlocked));
+                }
+                pinned => standing(name, &pinned?)?,
             };
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
-        }
-        // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
-        if found.is_file() {
-            // LOCK-FILE: the change of mode reaches the inode the entry names, so the entry is held to an inode of its own first: a second name of a record would have that record's mode changed.
-            Self::sole(found.nlink(), directory.shares_mount(&file)?)?;
-            #[cfg(test)]
-            super::replay_control::act_ahead_of("ownerLockMode");
-            Self::tightened(&file, found.mode())?;
-        }
-        let file = locked(file)?;
-        let canonical = match Self::checked(given, &directory, &file) {
-            Ok(canonical) => canonical,
+            // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
+            let found = file.metadata()?;
+            if found.is_file() && found.uid() != owner {
+                let refusal = LockOwnerRefusal {
+                    owner: found.uid(),
+                    directory: owner,
+                };
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+            }
+            // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
+            if found.is_file() {
+                // LOCK-FILE: the change of mode reaches the inode the entry names, so the entry is held to an inode of its own first: a second name of a record would have that record's mode changed.
+                Self::sole(found.nlink(), directory.shares_mount(&file)?)?;
+                #[cfg(test)]
+                super::replay_control::act_ahead_of("ownerLockMode");
+                Self::tightened(&file, found.mode())?;
+            }
+            let file = locked(file)?;
+            let refused = match Self::checked(given, &directory, &file) {
+                Ok(Some(canonical)) => break (file, canonical),
+                Ok(None) => None,
+                Err(error) => Some(error),
+            };
+            let _ = file.unlock();
+            match refused {
+                Some(error) => return Err(error),
+                None if tries == LOCK_TRIES => {
+                    return Err(io::Error::other(LockNameRefusal { tries }));
+                }
+                None => {}
+            }
+        };
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockDirectory");
+        let held = match Self::held(&directory) {
+            Ok(held) => held,
             Err(error) => {
-                // A successful `unlock` releases the lock for all descriptors that share the open file
-                // description.
                 let _ = file.unlock();
                 return Err(error);
             }
         };
-        let kept = sweep(&directory, &OWNER_RECORDS);
+        let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
+        let [mappings, authority] = OWNER_RECORDS;
+        let kept = match make {
+            true => sweep(
+                &directory,
+                &[
+                    Family {
+                        whole: &own,
+                        ..mappings
+                    },
+                    authority,
+                ],
+            ),
+            false => Vec::new(),
+        };
         Ok(Self {
             _file: file,
+            _held: held,
             directory,
             state_dir: canonical,
             named,
@@ -607,7 +779,11 @@ impl OwnerLock {
     /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
     /// when `file` reads a mode no other user can open it by, that path and `given` each name `directory`
     /// and the `bind.lock` entry of `directory` is `file`.
-    fn checked(given: &Path, directory: &HeldDirectory, file: &File) -> io::Result<PathBuf> {
+    fn checked(
+        given: &Path,
+        directory: &HeldDirectory,
+        file: &File,
+    ) -> io::Result<Option<PathBuf>> {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockHeld");
         // LOCK-FILE: the mode is read back on the locked descriptor, since the change's return is no proof of it.
@@ -615,21 +791,30 @@ impl OwnerLock {
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
-        let labelled = fs::symlink_metadata(&canonical).and_then(|entry| directory.is(&entry))?;
-        let reached = fs::metadata(given).and_then(|entry| directory.is(&entry))?;
-        if !(labelled && reached) {
-            return Err(io::Error::other(
-                "the state path names another directory than the one its lock holds",
-            ));
+        let labelled = opened_path(&canonical, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        let reached = opened_path(given, libc::O_PATH, 0)?;
+        OtherDirectory::unless_same(directory, &reached)?;
+        if OtherDirectory::unless_same(directory, &labelled).is_err() {
+            return Err(io::Error::other(OTHER_DIRECTORY));
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockLook");
-        if !directory.links(OsStr::new(LOCK_NAME), file)? {
-            return Err(io::Error::other(
-                "the lock entry was replaced while its lock was taken",
-            ));
+        let named = match directory.links(OsStr::new(LOCK_NAME), file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => false,
+            named => named?,
+        };
+        Ok(named.then_some(canonical))
+    }
+
+    fn held(directory: &HeldDirectory) -> io::Result<Arc<DirectoryHold>> {
+        let held = directory.readable()?;
+        match alone_on(&held, DIRECTORY_BYTE)? {
+            true => Ok(Arc::new(DirectoryHold(held))),
+            false => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                DirectoryLockRefusal,
+            )),
         }
-        Ok(canonical)
     }
 
     /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
@@ -658,15 +843,34 @@ impl OwnerLock {
         &self.directory
     }
 
+    /// `is_at` checks that `path` resolves to the directory this lock holds.
+    ///
+    /// # Errors
+    ///
+    /// `is_at` returns the lookup error of `path` or of the held directory, and an `Other` error
+    /// carrying [`OtherDirectory`] when `path` resolves to another entry.
+    pub(crate) fn is_at(&self, path: &Path) -> io::Result<()> {
+        let named = opened_path(path, libc::O_PATH, 0)?;
+        OtherDirectory::unless_same(&self.directory, &named)
+    }
+
     /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
     pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
-        self._file
-            .try_clone()
-            .map(|file| OwnerLockShare { _file: file })
+        Ok(OwnerLockShare {
+            _file: self._file.try_clone()?,
+            _held: Arc::clone(&self._held),
+        })
+    }
+
+    /// `held_copy` duplicates the descriptor that carries the read lock on [`DIRECTORY_BYTE`]. The duplicate
+    /// shares that descriptor's open file description, as a copy inherited across `fork` does.
+    #[cfg(test)]
+    pub(super) fn held_copy(&self) -> io::Result<File> {
+        self._held.0.try_clone()
     }
 
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
-    pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
+    pub fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
     }
 
@@ -695,6 +899,19 @@ impl OwnerLock {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
 
+    pub(crate) fn mappings_pin(&self) -> io::Result<(File, io::Result<super::local_fs::Magic>)> {
+        let pin = self.directory.pinned(OsStr::new(MAPPINGS_NAME))?;
+        let kind = super::binder::file_system_type(pin.as_fd());
+        Ok((pin, kind))
+    }
+
+    pub(crate) fn mappings_of(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Mappings, MappingsError> {
+        Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
+    }
+
     /// [`mappings`](Self::mappings) with the SHA-256 of the bytes that read decoded, taken in the call that
     /// decoded them. A release reads its record through this call, so the digest it reports is of the bytes
     /// it decoded under this lock, and of no earlier and no later read (THE RELEASE'S RECORD).
@@ -710,7 +927,99 @@ impl OwnerLock {
 #[derive(Debug)]
 pub(crate) struct OwnerLockShare {
     _file: File,
+    _held: Arc<DirectoryHold>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryLockRefusal;
+
+impl DirectoryLockRefusal {
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for DirectoryLockRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "another open of the state directory holds the owner lock's byte of the directory: \
+             a holder lives, or two acquisitions read each other and both gave way, so try again",
+        )
+    }
+}
+
+impl std::error::Error for DirectoryLockRefusal {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockNameRefusal {
+    pub tries: u32,
+}
+
+impl LockNameRefusal {
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for LockNameRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { tries } = self;
+        write!(
+            f,
+            "the lock file {LOCK_NAME} was removed, moved aside or replaced under each of {tries} tries at its lock"
+        )
+    }
+}
+
+impl std::error::Error for LockNameRefusal {}
+
+/// [`OwnerLock::acquire`] returns it inside an error of kind `Other`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OtherDirectory {
+    /// The device and inode of the held directory.
+    pub(crate) held: (u64, u64),
+    /// The device and inode of the checked entry.
+    pub(crate) named: (u64, u64),
+    /// The mount IDs of the held directory and of the checked entry, where the two are one inode on two mounts.
+    pub(crate) mounts: Option<(u64, u64)>,
+}
+
+impl OtherDirectory {
+    /// `of` returns a copy of `OtherDirectory` when `error` carries it as its immediate payload.
+    pub(crate) fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    fn unless_same(directory: &HeldDirectory, named: &File) -> io::Result<()> {
+        let mounts = match directory.alias(named)? {
+            Alias::Same => return Ok(()),
+            Alias::Other => None,
+            Alias::Mounts(held, named) => Some((held, named)),
+        };
+        let place = |entry: fs::Metadata| (entry.dev(), entry.ino());
+        Err(io::Error::other(Self {
+            held: place(directory.metadata()?),
+            named: place(named.metadata()?),
+            mounts,
+        }))
+    }
+}
+
+const OTHER_DIRECTORY: &str = "the state path names another directory than the one its lock holds";
+
+impl std::fmt::Display for OtherDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(OTHER_DIRECTORY)
+    }
+}
+
+impl std::fmt::Debug for OtherDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(OTHER_DIRECTORY, f)
+    }
+}
+
+impl std::error::Error for OtherDirectory {}
 
 /// The refusal of an owner lock whose file another user owns than the directory it stands in, which
 /// [`OwnerLock::acquire`] returns inside an error of kind `PermissionDenied`.
@@ -903,8 +1212,8 @@ impl RouteStepLock {
     }
 
     /// Takes the route-step lock in `dir`, the device lock directory, and waits for it for `bound` at the most
-    /// while another holder has it: another replay's guard, or a program that a replay started holding the lock's
-    /// file and that has not exited.
+    /// while another holder has it: another replay's guard, a bind's guard over its last capture and move of an
+    /// ENI, or a program that a replay started holding the lock's file and that has not exited.
     ///
     /// `acquire_within` opens its entry, [`ROUTE_STEP_LOCK`], as [`DeviceLock::acquire`] opens a device's: in a
     /// directory held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, and
@@ -916,7 +1225,8 @@ impl RouteStepLock {
     /// wait on it.
     ///
     /// The guard ends its hold by closing its descriptor and by no unlock: an unlock through one descriptor of the
-    /// open file would end the lock for a program that holds another.
+    /// open file would end the lock for a program that holds another. A bind, which hands the file to no program,
+    /// turns the guard into a hold that unlocks ([`unlocked_at_drop`](Self::unlocked_at_drop)).
     ///
     /// # Errors
     ///
@@ -928,6 +1238,29 @@ impl RouteStepLock {
         let owner = fs::metadata("/proc/thread-self")?.uid();
         let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?;
         Ok(Self { _file: file })
+    }
+
+    /// ROUTE-STEP: turns the guard into a bind's hold of the lock, which unlocks as it drops ([`RouteStepHold`]).
+    /// It is only for a guard whose file no program was started holding: a replay's guard, whose file its `ip`
+    /// holds, is never turned into a hold.
+    pub(super) fn unlocked_at_drop(self) -> RouteStepHold {
+        RouteStepHold(self)
+    }
+}
+
+/// ROUTE-STEP: a bind's hold of the route-step lock, from ahead of its last capture of an ENI to the end of that
+/// ENI's move. It unlocks as it drops, ahead of the close of its descriptor. A bind hands the lock's file to no
+/// program, so no other descriptor of that open file is meant to keep the lock: the unlock ends the lock for each
+/// of them, as for the copy a child forked from an embedding process holds until its exec. The bind's own
+/// rollback then takes the lock on another open file with no wait for such a copy. A replay's guard
+/// ([`RouteStepLock`]) never unlocks, since the `ip` that writes its routes holds a copy to its exit.
+#[derive(Debug)]
+pub(super) struct RouteStepHold(RouteStepLock);
+
+impl Drop for RouteStepHold {
+    fn drop(&mut self) {
+        // An unlock that fails leaves the lock to the close that follows, which ends it once no copy stands.
+        let _ = self.0._file.unlock();
     }
 }
 
@@ -1033,6 +1366,7 @@ impl OverflowUserCause {
     }
 }
 
+/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. A failed overflow UID read preserves the underlying `io::ErrorKind`. Malformed overflow UID data yields `InvalidData`. A lock owner check yields `PermissionDenied` when the expected owner equals the overflow UID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -1040,6 +1374,7 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
+    /// `of` returns the refusal carried by `error`, or `None` for other errors. `prepare_state_dir` preserves the refusal by propagating the `Trusted::read` error unchanged.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())
@@ -1088,12 +1423,8 @@ impl std::fmt::Display for Carried {
 impl std::error::Error for Carried {}
 
 /// Opens `dir` as a path descriptor of a directory: a symlink as the final component of `dir` fails with `ENOTDIR`
-/// or `ELOOP`, and
-/// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`. `read(true)`
-/// meets the access mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
+/// or `ELOOP`. `O_PATH` requires no read permission on `dir`, so it permits mode `0o300`.
 pub(crate) fn open_directory(dir: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    opened_path(dir, flags, 0)
 }

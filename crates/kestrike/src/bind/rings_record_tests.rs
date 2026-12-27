@@ -1,20 +1,25 @@
 //! A ring reading's read of one ring's `fdinfo`: what a reader holds for a
 //! record of any length, and which records read as no table. Each case
-//! reads files of a fixture through the reader a bind runs, and three also
-//! feed a scan a record in two pieces, cut at each of its bytes. The byte
-//! counts are those of the test allocator on the reading thread, taken
-//! from before the read, so the fixture's own text stands outside them.
+//! but one reads files of a fixture through the reader a bind runs, and
+//! three also feed a scan a record in two pieces, cut at each of its
+//! bytes; the one reads the record the kernel prints for a ring of this
+//! process. The byte counts are those of the test allocator on the reading
+//! thread, taken from before the read, so the fixture's own text stands
+//! outside them.
 
+use std::cell::RefCell;
 use std::fmt::Write;
-use std::fs;
-use std::os::fd::AsRawFd;
+use std::fs::{self, File};
+use std::iter;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::thread_listing_tests::{register, ring, unregister};
 use super::{CARRY, Kernel, Reader, SCRATCH, Scan, Table, record, registered_files};
 use crate::bind::fixture::{
     Fixture, RELEASE, Slots, hold_ring, make_fifo, ring_info, ring_info_listing,
@@ -23,6 +28,7 @@ use crate::bind::host::CHUNK;
 use crate::bind::identity::ring_label;
 use crate::bind::reading_label_tests::printed;
 use crate::bind::walk::{RECORDS, Unanswered};
+use crate::exact_child;
 use crate::instrument::{live_bytes, peak_bytes, reset_peak};
 
 /// How long a case waits for a reading that must not wait at its record.
@@ -742,5 +748,152 @@ fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
         (Table::Unread, Vec::new()),
         "a component of {} bytes under a root",
         CARRY + 1
+    );
+}
+
+/// Bounds the fresh child of the real ring's case, which registers two
+/// tables with a ring, one after the other, and reads the record of each.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+/// The slots of a real ring's table in the case below. The kernel refuses
+/// a table of more slots than the caller may hold open files, 1,024 on a
+/// host that sets no limit of its own.
+const SLOTS: usize = 1000;
+/// The files the slots of that table are registered over, in turn.
+const FILES: usize = 100;
+/// The bytes of a slot's name that stand ahead of the end of the reader's
+/// first piece in that case.
+const AHEAD: usize = 9;
+/// The reads that case makes again of the real ring's record while a read
+/// of it is no longer than one piece, and the readings it makes again
+/// while its reading answers [`Unanswered::Reads`].
+const AGAIN: usize = 8;
+/// The pause ahead of each such read and each such reading. Another
+/// reader of the record holds the ring's lock while the kernel prints the
+/// record for it, and a read made again at once falls inside the same
+/// hold.
+const PAUSE: Duration = Duration::from_millis(1);
+
+/// The name of file `file` of a real ring's table, of one length for each
+/// file but the first slot's.
+fn registered_name(file: usize) -> String {
+    format!("registered-file-{file:03}")
+}
+
+/// Registers with `ring`, a ring of this process with no table, a table
+/// of [`SLOTS`] slots over [`FILES`] files under `dir`: the first slot
+/// over a file whose name is `lead` bytes long, and each later slot over
+/// the next of the other files, in turn. Returns the name each slot was
+/// registered under and the ring's record as a read of this process's own
+/// `fdinfo` returns it. The kernel lists the table only where it takes
+/// the ring's lock without waiting, and it holds that lock while it
+/// prints the record, so a read that meets another reader of the record
+/// lists no slot and is no longer than one piece: such a read is made
+/// again behind [`PAUSE`], up to [`AGAIN`] times.
+fn real_table(ring: &OwnedFd, dir: &Path, lead: usize) -> (Vec<String>, Vec<u8>) {
+    let names: Vec<String> = iter::once("l".repeat(lead))
+        .chain((1..FILES).map(registered_name))
+        .collect();
+    let files: Vec<File> = (names.iter())
+        .map(|name| File::create(dir.join(name)).unwrap())
+        .collect();
+    let file_of = |slot: usize| {
+        if slot == 0 {
+            0
+        } else {
+            1 + (slot - 1) % (FILES - 1)
+        }
+    };
+    let table: Vec<&File> = (0..SLOTS).map(|slot| &files[file_of(slot)]).collect();
+    register(ring, &table);
+    let info = format!("/proc/self/fdinfo/{}", ring.as_raw_fd());
+    let mut record = fs::read(&info).unwrap();
+    for _ in 0..AGAIN {
+        if record.len() > CHUNK {
+            break;
+        }
+        thread::sleep(PAUSE);
+        record = fs::read(&info).unwrap();
+    }
+    let registered = (0..SLOTS).map(|slot| names[file_of(slot)].clone());
+    (registered.collect(), record)
+}
+
+/// A record the kernel hands over in more than one piece costs no slot
+/// its name. The ring here is a real ring of this process whose table
+/// holds a thousand slots, so its record is longer than one piece of the
+/// read, and the first slot's file has a name of the length that puts the
+/// end of the reader's first piece inside a later slot's name: a first
+/// table of the same ring, whose first slot's name is one byte long,
+/// shows where that end falls, and each byte added to that name moves it
+/// one byte back in its line. The reader a bind runs reads the record
+/// under this process's own `/proc`, and the scan hands over, slot by
+/// slot, the name each slot was registered under: the kernel prints a
+/// registered file's name where it fits the inline buffer of the file's
+/// directory entry, as each name here does, or from Linux 6.14 the file's
+/// path, whose last component is that name. A reading whose every read
+/// met another reader of the record answers [`Unanswered::Reads`], with
+/// no name handed over, and the case makes it again.
+#[test]
+fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
+    exact_child::run(
+        "bind::rings::record_tests::a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let dir = fixture.root.join("registered");
+            fs::create_dir(&dir).unwrap();
+            let name = registered_name(0).len();
+            let held = ring();
+            let (_, shown) = real_table(&held, &dir, 1);
+            unregister(&held);
+            assert!(
+                shown.len() > CHUNK,
+                "premise: the kernel's record of {SLOTS} slots, {} bytes, is longer than one \
+                 piece of the read",
+                shown.len()
+            );
+            // The line that holds the first piece's end, a slot's: its
+            // name is the last bytes ahead of its line end.
+            let ends = |at: &u8| *at == b'\n';
+            let start = shown[..CHUNK].iter().rposition(ends).unwrap() + 1;
+            let end = CHUNK + shown[CHUNK..].iter().position(ends).unwrap();
+            let line = end + 1 - start;
+            let lead = 1 + (CHUNK + 2 * line - (end - name) - AHEAD) % line;
+            let (names, record) = real_table(&held, &dir, lead);
+            let cut = &record[CHUNK - AHEAD..CHUNK - AHEAD + name + 1];
+            assert!(
+                cut.starts_with(b"registered-file-") && cut.ends_with(b"\n"),
+                "premise: the reader's first piece ends {AHEAD} bytes into a slot's name, with \
+                 a first slot's name of {lead} bytes: {:?}",
+                String::from_utf8_lossy(cut)
+            );
+            let handed = RefCell::new(Vec::with_capacity(SLOTS));
+            let matches = |name: &str| {
+                handed.borrow_mut().push(name.to_owned());
+                false
+            };
+            let mut reader = Reader::new(Kernel::read(Path::new("/proc")), &matches);
+            let info = PathBuf::from(format!("/proc/self/fdinfo/{}", held.as_raw_fd()));
+            let mut read = reader.ring_names(Path::new("/proc/self"), &info);
+            for _ in 0..AGAIN {
+                if read != Err(Unanswered::Reads) {
+                    break;
+                }
+                thread::sleep(PAUSE);
+                read = reader.ring_names(Path::new("/proc/self"), &info);
+            }
+            println!(
+                "a real ring's record of {SLOTS} slots, {} bytes, a first slot's name of {lead} \
+                 bytes: the reading answered {read:?}",
+                record.len()
+            );
+            assert_eq!(read, Ok(Some(())), "the reading of the real ring's record");
+            assert_eq!(
+                handed.into_inner(),
+                names,
+                "the name the scan handed over for each slot, against the name the slot was \
+                 registered under"
+            );
+        },
     );
 }

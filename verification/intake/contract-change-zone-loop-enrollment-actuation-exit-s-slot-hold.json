@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-enrollment-actuation-exit-s-slot-hold",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-enrollment-actuation changes at its two clauses on the release of a stale census slot. The first said that the plan releases such a slot when its host is the owner, reads Lost, or meets standbys::own_entry_closed on the active volume, and keeps it in every other case. The second listed the same three states as those in which Zone::releasing drops an entry. Both now leave one host out: the host whose entry of an active volume under another shard's name is on the exit of the shard's own candidate. The plan keeps that host's slot from the plan that ends the entry until the entry reads gone, also where the host reads Lost or its entry reads ended, because the exit's detach and its gone mark prove the entry by that slot (Zone::releasing, Zone::exits). A survey whose read of the named shard's record failed plans no step of the entry and keeps the slot as well. Every other slot is released and kept as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-shard-ends-its-own-candidate-s-entry-on-a-volume-whose-record-names-another-shard",
+    "reason": "That record states the exit and its hold whole, and the two changed clauses of zone-loop-enrollment-actuation name it for their one exception. failover::zone_loop::tests::reclaim::the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_candidate_s_entry_reads_gone holds the slot from the end to the gone mark over a slot reserved for a target the record left, and fails where the plan releases the slot of the ended entry. the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_its_live_entry holds it from the plan that ends a live entry whose host reads lost, and the release of that slot behind the gone mark, the_exit_s_hold_of_the_census_slot_ends_where_the_other_shard_s_record_comes_to_name_the_candidate holds the release of the ended entry's slot at the survey that refutes the exit, and a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_under_way through a survey that could not read the named shard, over the live entry, which takes no step there, and over the ended one."
+  }
+}

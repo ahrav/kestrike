@@ -11,6 +11,7 @@ use super::super::*;
 use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, object, text};
 use crate::quint_check::{CaseFields, DISPATCH, Settings, recorded_tests};
@@ -823,10 +824,12 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     // well: a runner whose wait reads no signal then returns no sooner than the hour, far past
     // the bound on the return behind the record, where under seconds within that bound it would
     // end the case at them with the signal's code.
-    let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
-        args.display()
-    );
+    // The mark's path and the path it is staged at each stand in the stand-in's text as one shell
+    // word, so the stand-in writes the file the case reads under a scratch root whose path holds
+    // a space or another character that the shell reads.
+    let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
+    let quint =
+        format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
     let case = listed("progress");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -877,6 +880,17 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
 }
 
 #[test]
+fn an_interrupt_of_a_running_case_ends_it_with_130() {
+    let interrupt = Interrupt::new();
+    let case = typecheck("interrupted", None);
+    let quint = "#!/bin/sh\nexec sleep 3600\n";
+    let ran = own_behind(&case, quint, 3600, &interrupt, &|_| {
+        interrupt.record(libc::SIGINT);
+    });
+    assert_eq!(ran.end, End::Stopped(130));
+}
+
+#[test]
 fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
     let ran = own(
         &typecheck("plain", None),
@@ -923,6 +937,16 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
     let sentence = format!("{}: is a symbolic link", path.display());
+    assert_eq!(ran.end, End::Failed(sentence));
+}
+
+#[test]
+fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
+    let case = typecheck("removed", None);
+    let quint = "#!/bin/sh\nrm session.qnt\n";
+    let ran = own(&case, quint, 600, &Interrupt::new());
+    let path = ran.output.0.join("removed/session.qnt");
+    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -998,4 +1022,32 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
         let log = fs::read(ran.output.0.join(name).join("quint.log")).unwrap();
         assert!(!log.is_empty() && !log.contains(&0x1b), "{name}");
     }
+}
+
+/// The runner's own record of the suffix replay, which `results.json` keeps, states what each trace ran under and the
+/// steps driven of it. A runner that writes the case's constants there, whose limit is 4, fails here: `uncertifiedCap`
+/// ran under 2.
+#[test]
+fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
+    let bin = Scratch::new("quint-cargo");
+    let report = "core replay: traces=30 actions=130 agreement=all\ntest result: ok. 1 passed;";
+    script(
+        &bin.0.join("cargo"),
+        &format!("#!/bin/sh\necho '{report}'\n"),
+    );
+    let mut path = bin.0.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let inherited = std::env::vars_os().filter(|(name, _)| name != "PATH");
+    let environ: Environ = inherited.chain([("PATH".into(), path)]).collect();
+    let replay = listed("suffix-replay");
+    let ran = own_under(&replay, SLEEPER, 600, &Interrupt::new(), environ);
+    let End::Passed(result) = &ran.end else {
+        panic!("{:?}", ran.end)
+    };
+    let result = object(result);
+    assert_eq!(result.get("constants"), None);
+    let bounds = object(result.get("trace_bounds").unwrap());
+    let own = json::line_sorted(bounds.get("uncertifiedCap").unwrap());
+    assert_eq!(own, r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#);
 }

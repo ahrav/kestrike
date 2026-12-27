@@ -27,6 +27,29 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
     );
 }
 
+/// The committed traces under `directory`, recorded under `key` of their `#meta`: one trace of `model` for each name and
+/// recipe, which binds by the recipe, its count of steps and the model's digest.
+pub(super) fn recipe_traces<'n, R: AsRef<str>>(
+    (directory, key, model): (&str, &str, &str),
+    recipes: impl IntoIterator<Item = (&'n str, impl AsRef<[R]>)>,
+) -> Result<Declaration, Refusal> {
+    let trace = |(name, recipe): (&'n str, _)| {
+        let recipe: &[R] = AsRef::as_ref(&recipe);
+        let actions = recipe
+            .iter()
+            .map(|action| Value::String(action.as_ref().into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        Trace::new(name, model, metadata)
+    };
+    let traces = recipes
+        .into_iter()
+        .map(trace)
+        .collect::<Result<Vec<_>, _>>()?;
+    Declaration::new(directory, key, traces)
+}
+
 pub(super) fn declaration(family: &str, name: String) -> CaseFields {
     CaseFields {
         family: family.into(),
@@ -179,24 +202,6 @@ pub fn replay_argv(test: &str) -> Vec<OsString> {
     .into_iter()
     .map(Into::into)
     .collect()
-}
-
-/// The committed traces of a replay whose traces are recipes of one model alone: each of `traces` stands under
-/// `directory` with its record at `key`, and binds by its recipe, its count of steps and the digest of `model`.
-pub(super) fn traced(
-    (directory, key): (&str, &str),
-    model: &str,
-    traces: &[(&str, &[&str])],
-) -> Result<Declaration, Refusal> {
-    let trace = |&(name, recipe): &(&str, &[&str])| {
-        let actions = recipe.iter().map(|&action| Value::String(action.into()));
-        let mut metadata = Object::new();
-        metadata.insert("recipe", Value::Array(actions.collect()));
-        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
-        Trace::new(name, model, metadata)
-    };
-    let traces = traces.iter().map(trace).collect::<Result<_, _>>()?;
-    Declaration::new(directory, key, traces)
 }
 
 /// A fixture row's name and recipe, paired with the outcome that holds at the recipe's last turn.
