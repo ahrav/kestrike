@@ -856,7 +856,8 @@ fn leading(name: &str, own: &[&str]) -> usize {
 /// The declared counts of driven steps are those the committed traces give, 221 of their 369 steps: a declaration
 /// whose driven count departs from its trace's leading steps of the replay's own actions, by one or by more, fails
 /// here under the trace's name. A `land` behind the front pending block is no such step. The judge takes the replay's
-/// report of those 221 steps and no report of another count.
+/// report of those 221 steps and no report of another count: of one step more, of every recorded step, or of the 130
+/// that the log's own actions give.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -884,7 +885,7 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
     assert_eq!(Integer::sum(&steps), Some(Integer::from(221usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(221, true), (222, false), (369, false)] {
+    for (actions, held) in [(221, true), (222, false), (369, false), (130, false)] {
         let log = format!(
             "core replay: traces=30 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );
