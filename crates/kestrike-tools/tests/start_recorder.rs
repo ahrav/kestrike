@@ -12,14 +12,10 @@
 //! line per `closed_at_start` that follows `fn`. For a source that holds a `link_section`
 //! identifier, it also emits one line per parenthesis group that follows the identifier `fcntl`
 //! in the same group and names `F_GETFD`, with that group's operand tokens, and one line per
-//! `F_GETFD` outside every such group. The first test compares the report for the package with
-//! [`RECORDED`]: one `extern "C" fn()` static initialized to `record`, one definition of
-//! `closed_at_start`, and one call whose third operand is spelled `0 as libc::c_ulong`, the type
-//! that musl's variadic `fcntl` reads. [`report`] emits a diagnostic line for each selected
-//! source that fails to lex and each malformed `link_section = "..."` assignment. Either
-//! diagnostic makes the output differ from [`RECORDED`].
+//! `F_GETFD` outside every such group. [`report`] emits a diagnostic line for each selected
+//! source that fails to lex and each malformed `link_section = "..."` assignment.
 //!
-//! The comparison checks source tokens, so it covers the registrations spelled in the selected
+//! The first test compares source tokens, so it covers the registrations spelled in the selected
 //! sources. Two runtime tests start the harness: one checks that the harness writes help to
 //! standard error when standard output starts closed, the other that it writes the usage to
 //! standard output when standard error starts closed.

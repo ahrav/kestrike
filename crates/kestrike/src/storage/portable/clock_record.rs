@@ -1,10 +1,10 @@
 //! `inspect_writer` produces the [`WriterRecord`] of one running clock daemon for `kestrike-inspect clock-writer`.
 //!
-//! `inspect_writer` reads `maps`, `fdinfo`, `stat`, `status` and `exe` through one process directory descriptor, keeping those reads bound to the original process across PID reuse. A record requires both a shared writable mapping of the segment file and an exclusive `flock` lock on the same device and inode through one of the process's descriptors.
+//! `inspect_writer` reads `maps`, `fdinfo`, `fd`, `stat`, `status` and `exe` through one process directory descriptor, binding those reads to the original process across PID reuse. A record requires a shared writable mapping of the segment and an exclusive `flock` on a process descriptor whose device and inode match the mapping.
 //!
-//! The kernel reports locks for each open file description in the corresponding descriptor's `fdinfo`. `inspect_writer` checks those entries for an exclusive lock on the mapped segment.
+//! The kernel lists an open file's locks in its descriptor's `fdinfo`, ahead of the text its file type adds. `inspect_writer` accepts a lock line from a descriptor whose `fd` entry names the mapped segment's device and inode.
 //!
-//! `inspect_writer` waits up to [`MAPPING_WAIT`] for the mapping and the lock. After reading the effective user and executable digest, it rejects the record if the start time differs from the initial reading or the mapping is missing.
+//! `inspect_writer` opens the segment's path with `O_NOFOLLOW`, so the open fails on a symbolic link there. It waits up to [`MAPPING_WAIT`] for the mapping and the lock. After reading the effective user and executable digest, it rereads the start time, the mapping and the lock, and returns the record only if the start time is unchanged and the mapping and the lock still stand.
 
 use std::fmt::Write;
 use std::fs::File;
@@ -63,15 +63,15 @@ fn gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
-/// A `FLOCK` entry marked `WRITE` identifies an exclusive `flock`; its device and inode identify the locked file.
+/// `holds_lock` matches a line-feed-terminated, whole-file exclusive `flock` line by device and inode. It treats the lock id and the process id fields as opaque.
 pub(crate) fn holds_lock(fdinfo: &[u8], dev: u64, ino: u64) -> bool {
     let (major, minor) = device(dev);
     fdinfo
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| line.strip_prefix(b"lock:\t"))
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_suffix(b"\n")?.strip_prefix(b"lock:\t"))
         .any(|lock| {
             let stated: Vec<&[u8]> = fields(lock).collect();
-            let [_, b"FLOCK", _, b"WRITE", _, file, _, _] = stated[..] else {
+            let [_, b"FLOCK", b"ADVISORY", b"WRITE", _, file, b"0", b"EOF"] = stated[..] else {
                 return false;
             };
             let mut numbers = file.split(|byte| *byte == b':');
@@ -85,7 +85,7 @@ pub(crate) fn holds_lock(fdinfo: &[u8], dev: u64, ino: u64) -> bool {
         })
 }
 
-/// `locked` skips `fdinfo` entries that disappear between listing and reading. A matching lock yields `Ok(true)` even after an earlier entry read fails. If the scan finishes without a match, `locked` reports the path and I/O error from the first read failure other than disappearance, or returns `Ok(false)` if none occurred.
+/// `locked` skips `fdinfo` entries that disappear between listing and reading. It accepts a lock line from a descriptor whose `fd` entry names device `dev` and inode `ino`. A matching lock yields `Ok(true)` even after an earlier entry read fails. If the scan finishes without a match, `locked` reports the path and I/O error from the first read failure other than disappearance, or returns `Ok(false)` if none occurred.
 fn locked(process: &File, dev: u64, ino: u64) -> Result<bool, String> {
     let unread = |what: &Path, error: io::Error| format!("{} is not read: {error}", what.display());
     let descriptors = within(process, "fdinfo");
@@ -94,11 +94,19 @@ fn locked(process: &File, dev: u64, ino: u64) -> Result<bool, String> {
     for descriptor in listed {
         let descriptor = descriptor.map_err(|error| unread(&descriptors, error))?;
         let fdinfo = descriptor.path();
-        match std::fs::read(&fdinfo) {
-            Ok(text) if holds_lock(&text, dev, ino) => return Ok(true),
-            Ok(_) => {}
-            Err(error) if gone(&error) => {}
-            Err(error) => failed = failed.or(Some(unread(&fdinfo, error))),
+        let own = within(process, "fd").join(descriptor.file_name());
+        let held = match std::fs::read(&fdinfo) {
+            Ok(text) if holds_lock(&text, dev, ino) => std::fs::metadata(&own)
+                .map(|file| (file.dev(), file.ino()) == (dev, ino))
+                .map_err(|error| (own, error)),
+            Ok(_) => Ok(false),
+            Err(error) => Err((fdinfo, error)),
+        };
+        match held {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err((_, error)) if gone(&error) => {}
+            Err((what, error)) => failed = failed.or(Some(unread(&what, error))),
         }
     }
     failed.map_or(Ok(false), Err)
@@ -159,7 +167,7 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
     let mapped = |process: &File| -> Result<(u64, u64), Unmet> {
         let maps = std::fs::read(within(process, "maps"))
             .map_err(|error| retry(format!("the process's mappings are not read: {error}")))?;
-        match open_input(segment, 0, false).and_then(|file| file.metadata()) {
+        match open_input(segment, libc::O_NOFOLLOW, false).and_then(|file| file.metadata()) {
             Ok(meta) if maps_writable(&maps, meta.dev(), meta.ino()) => {
                 Ok((meta.dev(), meta.ino()))
             }
@@ -171,13 +179,17 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
             ))),
         }
     };
+    let held = |process: &File, dev: u64, ino: u64| -> Result<(), Unmet> {
+        if locked(process, dev, ino).map_err(retry)? {
+            return Ok(());
+        }
+        Err(retry(format!(
+            "process {pid} holds no exclusive lock on the segment file it maps"
+        )))
+    };
     let start = start_of(process)?;
     let (dev, ino) = mapped(process)?;
-    if !locked(process, dev, ino).map_err(retry)? {
-        return Err(retry(format!(
-            "process {pid} holds no exclusive lock on the segment file it maps"
-        )));
-    }
+    held(process, dev, ino)?;
     let status = std::fs::read(within(process, "status"))
         .map_err(|error| retry(format!("the process's status is not read: {error}")))?;
     let euid = effective_user(&status)
@@ -189,6 +201,7 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
             "the process or the segment changed while the executable was read".to_owned(),
         ));
     }
+    held(process, dev, ino)?;
     let boot = std::fs::read(proc.join("sys/kernel/random/boot_id"))
         .map_err(|error| retry(format!("the boot id is not read: {error}")))?;
     let boot = boot

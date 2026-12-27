@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-bind-stated-second",
+  "kind": "contract-change",
+  "changed": "One half-clause of the passage FLIP-MARK of the invariant of the obligation record zone-loop-volume-replacement-actuation changes, and no clause leaves it. It read \"a witness whose looked-up row a fresh report contradicts being refused RowMismatch ahead of every detach and every write of the fence (BIND-STATED, which the record standby-attach-binds-instance states with its cases),\". It now reads \"a witness that a fresh report contradicts in the looked-up row of a live attach, whose instance the mark would write, being refused RowMismatch ahead of every detach of the fence and every write of the flip while the barrier's write-backs of the shard record and the receipt still run, and a contradicted row of any other entry binding no instance in the witness and refusing the fence RowMismatch only while a listing of the displaced volume shows its instance (BIND-STATED, which the record standby-attach-binds-instance states with its cases),\". The old words refused for every contradicted row and named every write of the fence, which the barrier's write-backs under the refusal contradicted. The new words name the two cases in which the fence refuses, the writes that the refusal stops and the write-backs that still run.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "Its invariant states the half-clause, and the record standby-attach-binds-instance lists the cases that witness it: failover::zone_loop::tests::replace::barrier::a_displacement_refuses_a_contradicted_row_of_a_live_attach_and_binds_no_other_contradicted_row for the witness and the flip's refusal, failover::zone_loop::tests::replace::barrier::the_loss_fence_refuses_a_contradicted_row_that_its_listing_shows_and_passes_one_that_no_listing_shows for the row of an ended entry, and failover::zone_loop::tests::replace::barrier::a_refused_loss_fence_reads_its_point_listing_and_bars_a_relisting_behind_the_survey for the write-back that runs under the refusal."
+  }
+}

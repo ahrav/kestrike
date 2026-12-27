@@ -613,7 +613,7 @@ fn captured_on(events: &[Event], (n, label, cut): (u8, Label, CutId), unit: u32)
     events.iter().any(|event| {
         matches!(
             event,
-            Event::Captured { n: of, label: under, units: (row, _), cut: from }
+            Event::Captured { n: of, label: under, units: (row, _), cut: from, .. }
                 if (*of, *under, *from, *row) == (n, label, cut, unit)
         )
     })
@@ -1594,6 +1594,7 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         label,
         units: (row, 40),
         cut,
+        version: 0,
     };
     let restore = |n, label, tenure, cut| Event::Restore {
         n,
@@ -2580,6 +2581,7 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
                 label: first(1),
                 units: (10, 40),
                 cut: CUT,
+                version: 0,
             },
             Event::Cut { cut: CUT },
             Event::Damaged { unit },

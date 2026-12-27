@@ -247,6 +247,79 @@ fn identity_follows_includes_and_records_each_digest() {
 }
 
 #[test]
+fn identity_refuses_a_closure_file_whose_include_stands_outside_the_form_it_reads() {
+    let top = Top::new("rc11-include");
+    let libdir = top.evidence.join("lib");
+    fs::create_dir(&libdir).expect("makes");
+    fs::write(libdir.join("stdlib.cat"), "let y = 0\n").expect("writes");
+    fs::write(libdir.join("cross.cat"), "let x = 0\n").expect("writes");
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
+    let written = top.evidence.join("identity");
+    let (herd_text, lib_text, out_text) = (
+        herd.display().to_string(),
+        libdir.display().to_string(),
+        written.display().to_string(),
+    );
+    let args = [
+        "identity",
+        "--herd7",
+        &herd_text,
+        "--libdir",
+        &lib_text,
+        "--evidence",
+        &out_text,
+    ];
+    let environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    for (model, line) in [
+        ("let a = 0 include \"cross.cat\"\n", 1),
+        ("C RC11\ninclude (* held *) \"cross.cat\"\n", 2),
+        ("C RC11\n\ninclude \"\"\n", 3),
+        ("include \"cross.cat\" include \"stdlib.cat\"\n", 1),
+        ("include \"cross.cat\"\n(* include \"stdlib.cat\" *)\n", 2),
+        ("let a = 0include \"cross.cat\"\n", 1),
+        ("C RC11\nlet b = po^-1include \"cross.cat\"\n", 2),
+    ] {
+        fs::write(libdir.join("rc11.cat"), model).expect("writes");
+        let (code, out, err) = ran(&top.path, &args, &environ);
+        assert_eq!((code, out.as_str()), (2, ""), "{model:?}: {err}");
+        assert_eq!(
+            err,
+            format!(
+                "judge-rc11: the closure file rc11.cat holds the word include at line {line} \
+                 outside an `include \"NAME\"` at a line's start\n"
+            ),
+            "{model:?}"
+        );
+        assert!(!written.exists(), "{model:?}");
+    }
+    fs::write(libdir.join("rc11.cat"), "include \"cross.cat\"\n").expect("writes");
+    fs::write(
+        libdir.join("cross.cat"),
+        "let x = 0\nlet y = 0 include \"stdlib.cat\"\n",
+    )
+    .expect("writes");
+    let (code, out, err) = ran(&top.path, &args, &environ);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert_eq!(
+        err,
+        "judge-rc11: the closure file cross.cat holds the word include at line 2 outside an \
+         `include \"NAME\"` at a line's start\n"
+    );
+    assert!(!written.exists());
+    fs::write(libdir.join("cross.cat"), "let x = 0\n").expect("writes");
+    let read = "C RC11\n  include \"cross.cat\"\nlet included = 0\ninclude\n  \"include.cat\"\n";
+    fs::write(libdir.join("rc11.cat"), read).expect("writes");
+    fs::write(libdir.join("include.cat"), "let z = 0\n").expect("writes");
+    let (code, _, err) = ran(&top.path, &args, &environ);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let identity = fs::read_to_string(written.join("identity.json")).expect("reads");
+    for name in ["cross.cat", "include.cat", "rc11.cat", "stdlib.cat"] {
+        assert!(identity.contains(&format!("\"{name}\": ")), "{name}");
+    }
+}
+
+#[test]
 fn a_set_herdlib_is_refused_before_herd7_starts_and_an_empty_one_is_read_as_unset() {
     let top = Top::new("rc11-herdlib");
     let libdir = top.evidence.join("lib");
@@ -412,7 +485,7 @@ fn identity_without_a_declared_model_exits_1() {
 }
 
 #[test]
-fn identity_on_a_litmus_directory_it_cannot_look_up_exits_2_and_writes_nothing() {
+fn identity_on_a_litmus_directory_it_cannot_look_up_or_list_exits_2_and_writes_nothing() {
     // SAFETY: `geteuid` takes no argument, reads no memory of the caller and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("a directory of mode 0 is searchable to root; the case is left out");
@@ -451,24 +524,21 @@ fn identity_on_a_litmus_directory_it_cannot_look_up_exits_2_and_writes_nothing()
     let looked_up = ran(&top.path, &args, &Environ::new());
     let held = written.exists();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("sets");
-    assert_eq!(
-        looked_up,
-        (
-            2,
-            String::new(),
-            format!(
-                "judge-rc11: [Errno 13] Permission denied: '{}'\n",
-                litmus.display()
-            )
-        )
+    let refused = (
+        2,
+        String::new(),
+        format!(
+            "judge-rc11: [Errno 13] Permission denied: '{}'\n",
+            litmus.display()
+        ),
     );
+    assert_eq!(looked_up, refused);
     assert!(!held);
     fs::set_permissions(&moved, fs::Permissions::from_mode(0o0)).expect("sets");
     let scanned = ran(&top.path, &args, &Environ::new());
     fs::set_permissions(&moved, fs::Permissions::from_mode(0o700)).expect("sets");
-    assert_eq!((scanned.0, scanned.2.as_str()), (0, ""));
-    let identity = fs::read_to_string(written.join("identity.json")).expect("reads");
-    assert!(identity.contains("\"tests\": {}"), "{identity}");
+    assert_eq!(scanned, refused);
+    assert!(!written.exists());
 }
 
 #[test]

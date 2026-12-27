@@ -100,9 +100,13 @@ impl Stopped {
         }
         prepare(&mut fixture);
         let reporting = |number: &u64| !lost.contains(number) && !silent.contains(number);
+        let waiting = VolumeEntry {
+            named: Some(true),
+            ..at_tenure(&record, RecordedRole::Standby, Phase::Standby)
+        };
         Self {
             before,
-            standby: at_tenure(&record, RecordedRole::Standby, Phase::Standby),
+            standby: waiting,
             reporting: (1..=fixture.hosts).filter(reporting).collect(),
             ticks: 0,
             fixture,
@@ -176,6 +180,20 @@ fn a_lost_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreacha
         controls::quorum_unreachable(),
         "quorum-unreachable"
     );
+}
+
+#[test]
+fn a_foreign_name_on_the_volume_leaves_the_page_of_an_unreachable_quorum() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    for named in [None, Some(id(9))] {
+        let run = stop_after(&[2, 6], &[], &[], |fixture| {
+            super::actuate::plant_stored(&fixture.store, volume(1), |held| held.shard = named);
+        });
+        let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
+        assert_eq!(row(&run), unreachable, "{named:?}");
+        let fired = fired_on_parts("quorum-unreachable", &[run.tick.part]);
+        assert_eq!(fired, 1, "{named:?}");
+    }
 }
 
 #[test]

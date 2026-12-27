@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the field set of [`SCHEMA`] and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -42,16 +42,16 @@
 //!   within the shard; the recovery attempt count and the detector's nomination count restart under a new
 //!   `WriterId::boot`. The contract's `resets` map names each count's reset identity, and its `reset_identities`
 //!   map gives the report fields that key each identity.
-//! - A restart held after a bump whose reply is unknown reports one diagnostic entry ([`VolumeEntry::held_restart`]):
-//!   its tenure is the `(g, 2E)` of the `(g, owner, E)` the restart read, which names no session of the held
-//!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
-//!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
-//!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
+//! - HELD-SHAPE: a restart that ended held at a named check reports one diagnostic entry, whose shape
+//!   [`VolumeEntry::held_shape`] names: role `Owner`, phase `Held`, the exit label `held`, its recovery part, and as
+//!   its tenure the `(g, 2E)` of the `(g, owner, E)` its refusal names ([`held_tenure`]), a record the restart read
+//!   or the one its acknowledged bump wrote. The tenure identifies that record and can equal the tenure of the
+//!   earlier session that set `E`. Every other field reads null or unavailable, so the entry starts a series of
+//!   its recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery
+//!   part whose next step is `hold` only in one of the held shapes.
 //! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
 //!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
 //!   predecessor's, the session the takeover would preempt.
-//! - A restart held on a bump that returned `Refusal::Unsent` reports a diagnostic entry with store class
-//!   `refused` ([`VolumeEntry::held_unsent`]), and the decoder applies HELD-RESTART-SHAPE to it.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
 //!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
 //!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
@@ -71,10 +71,9 @@
 //!   the body, which the `sha256` submodule computes. [`ReportKey::derive`] computes that key from the host key
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
-//! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `306 + 509·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold; `MAX_LEN` is 65,458 bytes, within 65,536 bytes and one sixth of the
-//!   store's item limit, as compile-time assertions check. A [`Writer`]
+//! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is at most [`MAX_LEN`]
+//!   bytes. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
+//!   report covers every volume a host can hold. A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
 //!   header's host before the tag verifies, and [`Reader::accept`] requires it to be a bounded local lookup that
@@ -102,9 +101,9 @@
 //!   encodes without loss, so an encoding the decoder accepts decodes to the value encoded, and [`Writer::seal`]
 //!   refuses with [`SealError::Field`] exactly the encodings the decoder refuses, which keeps their bytes off the
 //!   wire.
-//! - NO-KEY-MATERIAL: a report holds no key, reservation key, host attachment identifier, request identifier or
-//!   instance identifier, and the writer's `Debug` omits its key. The volume name and the exit's operation identity
-//!   are fields, never labels.
+//! - NO-KEY-MATERIAL: report producers withhold keys, reservation keys, host attachment identifiers and request identifiers from report consumers.
+//!   [`HostState::instance`] is the one instance identifier a report carries.
+//!   The writer keeps its key private in `Debug` output.
 //! - NO-INVENTED-VALUES: a field the producer has no source for is [`Gauge::Unavailable`],
 //!   [`Enumeration::Unavailable`], [`Watermark::Unavailable`] or `None`, and no report type implements `Default`.
 //! - WRITER-SEQUENCE: a writer is a fleet host and a boot nonce, its sequence rises by one per sealed report from
@@ -135,6 +134,7 @@ use subtle::ConstantTimeEq;
 
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::assignment::hmac;
+use crate::failover::attachments::{INSTANCE_FIELD, InstanceId};
 use crate::failover::evidence::NotSole;
 use crate::failover::records::{
     self, CHECKPOINT, CodecError, Host, NamedCheckpoint, Reader as Bytes, STATES, ShardRecord,
@@ -154,17 +154,20 @@ mod observed;
 mod recovery;
 pub use headroom::{
     DeviceCounts, DeviceSample, HeadroomInputs, attached, host_recovery_io, producer_missing,
-    recovering,
+    recovering, shown_instance,
 };
-pub use observed::{Observed, read_defects};
-pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
+pub use observed::{Observed, absent_pairs, read_defects};
+pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-/// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 10;
+pub const READS: (u16, u16) = (9, 10);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
-pub const ENTRY_LEN: usize = AUTHORITY_LEN + RECOVERY_LEN;
+pub const ENTRY_9: usize = AUTHORITY_LEN + RECOVERY_LEN;
+pub const ENTRY_10: usize = ENTRY_9 + ENDED_EXIT;
+pub const ENTRY_LEN: usize = entry_len(SCHEMA);
+const ENDED_EXIT: usize = 1 + 16 + 8 + 1;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -173,39 +176,51 @@ const AUTHORITY_LEN: usize =
 /// Twelve label bytes, the second flags byte, the flagged attempt count (5) and age (9), five flagged recovery
 /// times, the retention account, the suffix backlog gauge and flagged lag, the recovery I/O gauge and flagged
 /// saturated windows, the attach gauge, four flagged store outcome counts, the two coverage gauges, the
-/// invalidation gauge and the flagged read-defect and served counts.
+/// invalidation gauge and the flagged read-defect, served and absent-pair counts.
 const RECOVERY_LEN: usize =
-    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 2 * 9;
+    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9;
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
 const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
 /// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), zero byte (1).
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
-/// two flagged values, the producer gauge and the host recovery I/O gauge.
-const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE;
+/// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
+const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
-/// The length of a report holding [`MAX_ENTRIES`] entries.
-pub const MAX_LEN: usize = report_len(MAX_ENTRIES);
+pub const MAX_LEN: usize = report_len(MAX_ENTRIES, ENTRY_10);
 /// The boots per host a [`Reader`] keeps a high-water for.
 pub const BOOTS: usize = 4;
 const MAGIC: &[u8; 4] = b"HRPT";
 const DOMAIN: &[u8; 16] = b"ebs-host-report1";
 const KEY_DOMAIN: &[u8] = b"ebs-host-report-key";
 
-/// The length of a report holding `entries` entries.
-const fn report_len(entries: usize) -> usize {
-    HEADER_LEN + HOST_LEN + entries * ENTRY_LEN + TAG_LEN
+const fn report_len(entries: usize, entry: usize) -> usize {
+    HEADER_LEN + HOST_LEN + entries * entry + TAG_LEN
 }
 
-const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 509 && HOST_LEN == 226 && MAX_LEN == 65_458);
+const fn entry_len(schema: u16) -> usize {
+    match schema {
+        9 => ENTRY_9,
+        _ => ENTRY_10,
+    }
+}
+
 const _: () = assert!(
-    MAX_LEN <= 65_536
-        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6
+    AUTHORITY_LEN == 189
+        && ENTRY_9 == 518
+        && ENTRY_10 == 544
+        && HOST_LEN == 256
+        && MAX_LEN == 69_968
+);
+const _: () = assert!(
+    MAX_LEN <= 73_728
+        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 5
         && MAX_ENTRIES <= u8::MAX as usize
+        && READS.0 <= SCHEMA
+        && SCHEMA <= READS.1
 );
 
 /// The key that authenticates one host's reports. It has no `Debug`, so no format string prints it.
@@ -229,6 +244,7 @@ pub struct WriterId {
 /// One decoded report: its writer metadata, the host part and one entry per volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostReport {
+    pub schema: u16,
     pub writer: WriterId,
     pub sequence: u64,
     /// The writer's wall-clock stamp in microseconds since the Unix epoch at the seal, or the boot's previous stamp
@@ -257,6 +273,9 @@ pub struct HostState {
     /// no fresh entry, and when the host share gives an owner no usable part: a zero interval, no owners, more than
     /// 128 owners, or bytes per owner below one delta block.
     pub recovery_io: Gauge,
+    pub instance: Option<InstanceId>,
+    /// The number of entries refused at this seal.
+    pub entries_refused: Option<u64>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -271,6 +290,7 @@ pub struct Detector {
     pub self_suspect_us: Option<u64>,
     /// Nominations the detector published since the writer's boot.
     pub nominations: Option<u64>,
+    pub clock: Option<ClockTrust>,
 }
 
 /// The binary era this build records in attachment events, [`records::ERA`], and the SHA-256 of its executable,
@@ -471,6 +491,8 @@ labels! {
     /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
     /// ([`NotSole::Unreadable`]). Any other refusal inside the arm, a Report #2 refused on what it shows included,
     /// reads as a same-host restart.
+    /// An incarnation that refuses a single-reach record ahead of its sequence labels the attempt `Restart` or `Fresh`
+    /// by its role.
     RecoveryKind, KINDS, [Restart, Takeover, Fresh, Lineage]
 }
 
@@ -491,7 +513,7 @@ labels! {
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
         Restart, Predecessor, TakeOver, Unparsed, Holder, Register, SecondUnparsed, Superseded, Origin, Persist,
         EnrollWrite, EnrollRefused, Acquire, Report, Hold, Write, Read, Activation, Confirm, Named, Fencing,
-        Fence, UnresolvedPage, Release, Retention, Unfenced,
+        Fence, UnresolvedPage, Release, Retention, Unfenced, Window,
     ]
 }
 
@@ -518,7 +540,7 @@ labels! {
 
 labels! {
     /// The kind of the one exit that ended the owner process's last incarnation.
-    Ended, ENDINGS, [Stopped, Rerun, Held, Deposed, Retire, Refused, Retired, Fault]
+    Ended, ENDINGS, [Stopped, Rerun, Held, Deposed, Retire, Refused, Retired, Fault, RoleChanged, Takeover]
 }
 
 labels! {
@@ -530,6 +552,11 @@ labels! {
 labels! {
     /// The host-wide health bit a heartbeat carries.
     Health, HEALTH, [Healthy, Unhealthy]
+}
+
+labels! {
+    /// The detector's clock trust status at the seal.
+    ClockTrust, CLOCK_TRUST, [Trusted, Untrusted]
 }
 
 /// Capture refusals and abandonments in the entry's tenure, each `None` without a counter.
@@ -658,6 +685,7 @@ pub enum ExitStatus {
     Exited,
     Resumed(Resume),
     Restarting(Restart),
+    Overtaken,
 }
 
 /// The last exit request the producer tracks and its status.
@@ -665,6 +693,13 @@ pub enum ExitStatus {
 pub struct Exit {
     pub operation: ExitOperation,
     pub status: ExitStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndedExit {
+    pub exit: Exit,
+    pub tenure: (ShardGeneration, ActivatedEpoch),
+    pub withdrawal: Option<Withdrawal>,
 }
 
 /// One volume the host holds.
@@ -675,14 +710,16 @@ pub struct VolumeEntry {
     /// `None` without an accepted shard record, and without an own-volume read when the shard record names neither
     /// the owner nor the replacement role.
     pub role: Option<RecordedRole>,
-    /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_restart`]),
-    /// the [`held_tenure`] of the record the restart read; for a waiting standby's takeover entry
+    /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_shape`]),
+    /// the [`held_tenure`] of the record its refusal names; for a waiting standby's takeover entry
     /// ([`VolumeEntry::waiting_takeover`]), the [`held_tenure`] of its takeover's target.
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
     /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
     /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
+    /// Under the phase `Parked` the state is the one the ended tenure's last turn left: it tells what that tenure
+    /// did, and a reader that asks for present service reads [`VolumeEntry::in_service`] and not this field alone.
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -711,6 +748,8 @@ pub struct VolumeEntry {
     /// The last exit request the producer tracks, `None` when it tracks none, either because it has received no
     /// request or because it has no exit source.
     pub exit: Option<Exit>,
+    pub ended_exit: Option<EndedExit>,
+    pub witness: Option<bool>,
     pub pressure: Pressure,
     /// The last evaluated Report's registrant judgment.
     pub registrants: Option<Registrants>,
@@ -741,8 +780,9 @@ pub struct VolumeEntry {
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
-    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, or its suffix
-    /// reservation was refused and its log stays closed until one commits; bit 3.
+    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
+    /// reservation was refused and its log stays closed until one commits, or it opened cold, over a record that
+    /// names no checkpoint, and owes its first; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
@@ -763,6 +803,8 @@ pub struct VolumeEntry {
     pub read_defects: Option<u64>,
     /// Reads of the tenure that completed.
     pub served: Option<u64>,
+    /// The volume's clock report supplies the tenure's absent-pair count.
+    pub absent_pairs: Option<u64>,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -806,8 +848,9 @@ pub struct RecoveryTimes {
 pub struct Retention {
     pub first_damage: Option<Damage>,
     /// Entries installed at the commit, and entries the conversion omitted.
-    pub installed: u64,
-    pub omitted: u64,
+    pub installed: Option<u64>,
+    pub omitted: Option<u64>,
+    pub expired: Option<u64>,
     /// Units the warm bootstrap's allocator holds restored.
     pub held_units: u64,
     /// Slot units that failed a check, and slot units the device could not read.
@@ -906,6 +949,21 @@ impl Recovery {
             )
     }
 
+    pub fn held(&self) -> Option<HeldShape> {
+        let hold =
+            (self.outcome, self.next) == (Some(RecoveryOutcome::Refused), Some(RecoveryNext::Hold));
+        match (self.kind, self.check) {
+            _ if !hold => None,
+            _ if self.unknown_bump_hold() => Some(HeldShape::BumpUnknown),
+            _ if self.refused_bump_hold() => Some(HeldShape::BumpUnsent),
+            (Some(RecoveryKind::Lineage), Some(RecoveryCheck::RecordedHolder)) => {
+                Some(HeldShape::Lineage)
+            }
+            (Some(RecoveryKind::Restart), Some(_)) => Some(HeldShape::Refusal),
+            _ => None,
+        }
+    }
+
     pub const UNAVAILABLE: Self = Self {
         kind: None,
         outcome: None,
@@ -914,6 +972,15 @@ impl Recovery {
         store: None,
         attempts: None,
         age_us: None,
+    };
+
+    /// The recovery part of the entry a waiting process publishes while its check of the host-local record refuses.
+    pub const LOCAL_REFUSED: Self = Self {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Local),
+        next: Some(RecoveryNext::Stop),
+        ..Self::UNAVAILABLE
     };
 }
 
@@ -962,6 +1029,7 @@ impl Detector {
         peers: Members::Unavailable,
         self_suspect_us: None,
         nominations: None,
+        clock: None,
     };
 }
 
@@ -1009,7 +1077,7 @@ impl From<CodecError> for ReportError {
             CodecError::Length => Self::Length,
             CodecError::Magic => Self::Magic,
             CodecError::Flag | CodecError::Version => Self::Flag,
-            CodecError::Field | CodecError::Checksum => Self::Field,
+            CodecError::Field | CodecError::Checksum | CodecError::Coverage { .. } => Self::Field,
         }
     }
 }
@@ -1110,7 +1178,7 @@ impl From<&StoreError> for StoreClass {
         match error {
             StoreError::Unavailable => Self::Unavailable,
             StoreError::Refused(_) => Self::Refused,
-            StoreError::Unknown => Self::Unknown,
+            StoreError::Unknown | StoreError::Throttled => Self::Unknown,
             StoreError::Absent => Self::Absent,
             StoreError::Codec(_) => Self::Codec,
             StoreError::Successor(_) => Self::Successor,
@@ -1155,19 +1223,8 @@ impl Headroom {
 
 /// Bytes in use, `MemTotal - MemAvailable`, out of `MemTotal`.
 fn ram(meminfo: &str) -> Gauge {
-    let kib = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            let value = line.strip_prefix(name)?.strip_prefix(':')?;
-            value
-                .trim()
-                .strip_suffix("kB")?
-                .trim()
-                .parse::<u64>()
-                .ok()?
-                .checked_mul(1024)
-        })
-    };
-    match (kib("MemTotal"), kib("MemAvailable")) {
+    let bytes = |name| crate::bind::Host::meminfo_bytes(meminfo, name);
+    match (bytes("MemTotal"), bytes("MemAvailable")) {
         (Some(total), Some(available)) if available <= total => {
             Gauge::known(total - available, total)
         }
@@ -1245,7 +1302,10 @@ const EXITS: &[ExitStatus] = &[
     ExitStatus::Restarting(Restart::Planned),
     ExitStatus::Restarting(Restart::TransferRefused),
     ExitStatus::Restarting(Restart::TransferUnknown),
+    ExitStatus::Overtaken,
 ];
+const EXITS_6: usize = 15;
+const ENDINGS_6: usize = 8;
 /// The position of `status` in [`EXITS`]. The match names every status with no wildcard arm, so a new status, a
 /// nested one included, compiles only once it has a position, and the assertion below holds each listed status at
 /// its position.
@@ -1266,6 +1326,7 @@ const fn exit_at(status: ExitStatus) -> usize {
         ExitStatus::Restarting(Restart::Planned) => 12,
         ExitStatus::Restarting(Restart::TransferRefused) => 13,
         ExitStatus::Restarting(Restart::TransferUnknown) => 14,
+        ExitStatus::Overtaken => 15,
     }
 }
 
@@ -1395,10 +1456,20 @@ impl<const N: usize> Wire<'_, N> {
 
 /// The entry count in the header of `bytes`, which hold that many entries and `trailer` more bytes.
 fn layout(bytes: &[u8], trailer: usize) -> Result<usize, ReportError> {
+    let entry = entry_len(schema_of(bytes)?);
     let count = usize::from(*bytes.get(HEADER_LEN - 2).ok_or(ReportError::Length)?);
-    (count <= MAX_ENTRIES && bytes.len() == report_len(count) - TAG_LEN + trailer)
+    (count <= MAX_ENTRIES && bytes.len() == report_len(count, entry) - TAG_LEN + trailer)
         .then_some(count)
         .ok_or(ReportError::Length)
+}
+
+fn schema_of(bytes: &[u8]) -> Result<u16, ReportError> {
+    let found = bytes.get(4..6).ok_or(ReportError::Length)?;
+    let found = u16::from_be_bytes([found[0], found[1]]);
+    (READS.0..=READS.1)
+        .contains(&found)
+        .then_some(found)
+        .ok_or(ReportError::Schema { found })
 }
 
 /// The tenure `(g, 2E)` a held restart's diagnostic entry carries for the `(g, owner, E)` its restart read, `None`
@@ -1408,12 +1479,24 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
     epoch.is_activated().then_some((read.generation, epoch))
 }
 
-/// What a tenure whose warm load ended refused reports of it: the refusal, the retention account when the load's
-/// stage recorded one, and the tenure's completed reads. The owner's entry and the final entry of a bring-up held on
-/// the refusal ([`VolumeEntry::held_load`]) both read it.
+/// [`VolumeEntry::held_shape`] classifies the final entry of an incarnation that ended held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldShape {
+    BumpUnknown,
+    BumpUnsent,
+    Lineage,
+    Load,
+    Refusal,
+}
+
+/// What a tenure whose warm load ended `unloadable`, `collided` or `metadata-failed` reports of it: the ending's
+/// label, the refusal, which an unloadable load alone has, and its cause where the warm report names one, the
+/// retention account when the load's stage recorded one, and the tenure's completed reads. The owner's entry and
+/// the final entry of a bring-up held on the load ([`VolumeEntry::held_load`]) both read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusedLoad {
-    pub refusal: LoadRefusal,
+    pub metadata: Metadata,
+    pub refusal: Option<LoadRefusal>,
     pub cause: Option<LoadCause>,
     /// The class of the reason the load recorded beside the cause `Clock`; `None` beside every other cause.
     pub class: Option<ClockClass>,
@@ -1451,6 +1534,8 @@ impl VolumeEntry {
                 side_list: false,
             },
             exit: None,
+            ended_exit: None,
+            witness: None,
             pressure: Pressure {
                 frontier: Gauge::Unavailable,
                 ancestry: Gauge::Unavailable,
@@ -1481,7 +1566,39 @@ impl VolumeEntry {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            absent_pairs: None,
         }
+    }
+
+    pub fn held_shape(&self) -> Option<HeldShape> {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let diagnostic = Self {
+            role: Some(RecordedRole::Owner),
+            tenure: self.tenure,
+            phase: Some(Phase::Held),
+            ended: Some(Ended::Held),
+            recovery: self.recovery,
+            ended_exit: self.ended_exit,
+            ..Self::unobserved(self.volume, self.shard)
+        };
+        match () {
+            () if !activated => None,
+            () if *self == diagnostic => self.recovery.held(),
+            () if self.held_load() => Some(HeldShape::Load),
+            () => None,
+        }
+    }
+
+    /// Whether the entry states present service: the serving state `Serving` under no phase, or under a phase other
+    /// than `Held` and `Parked`. The phase is read ahead of the serving state, as `entry_class` of `status::build`
+    /// reads it for the shard's class: a parked status keeps the entry of the tenure that ended, with the serving
+    /// state that tenure's last turn left, and a held process serves nothing whatever state its entry carries. An
+    /// entry that reports no phase reads by its serving state alone. The withheld flag, a refusal and every other
+    /// field stay with the caller. This is the question an admission and a release ask. A reader that asks what the
+    /// entry's tenure did, as the grader's reading of a takeover does, reads the serving state itself.
+    pub fn in_service(&self) -> bool {
+        !matches!(self.phase, Some(Phase::Held | Phase::Parked))
+            && self.serving == Some(serving::State::Serving)
     }
 
     /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
@@ -1494,31 +1611,13 @@ impl VolumeEntry {
     /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and
     /// tenure in any other shape.
     pub fn held_restart(&self) -> bool {
-        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
-        let diagnostic = Self {
-            role: Some(RecordedRole::Owner),
-            tenure: self.tenure,
-            phase: Some(Phase::Held),
-            ended: Some(Ended::Held),
-            recovery: self.recovery,
-            ..Self::unobserved(self.volume, self.shard)
-        };
-        activated && self.recovery.unknown_bump_hold() && *self == diagnostic
+        self.held_shape() == Some(HeldShape::BumpUnknown)
     }
 
     /// Whether this is the diagnostic entry of a restart held on a bump that was not sent (`Refusal::Unsent`).
     /// It has the shape of [`VolumeEntry::held_restart`] with the recovery part of [`Recovery::refused_bump_hold`].
     pub fn held_unsent(&self) -> bool {
-        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
-        let diagnostic = Self {
-            role: Some(RecordedRole::Owner),
-            tenure: self.tenure,
-            phase: Some(Phase::Held),
-            ended: Some(Ended::Held),
-            recovery: self.recovery,
-            ..Self::unobserved(self.volume, self.shard)
-        };
-        activated && self.recovery.refused_bump_hold() && *self == diagnostic
+        self.held_shape() == Some(HeldShape::BumpUnsent)
     }
 
     /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops
@@ -1536,6 +1635,16 @@ impl VolumeEntry {
         (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
     }
 
+    /// Whether this is the entry a waiting process publishes while its check of the host-local record refuses
+    /// (`standing` in `host::recover`): role `Unrecorded`, unset tenure and serving state, and
+    /// [`Recovery::LOCAL_REFUSED`].
+    pub fn local_refused(&self) -> bool {
+        self.role == Some(RecordedRole::Unrecorded)
+            && self.tenure.is_none()
+            && self.serving.is_none()
+            && self.recovery == Recovery::LOCAL_REFUSED
+    }
+
     /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
     pub fn waiting_takeover(&self) -> bool {
         let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
@@ -1549,11 +1658,17 @@ impl VolumeEntry {
             && self.recovery.kind == Some(RecoveryKind::Takeover)
     }
 
-    /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
-    /// at an activated epoch, phase `Held`, the exit label `held`, metadata `unloadable` with the load's refusal, a
-    /// served count of zero, the retention account when the load's stage recorded one, a recovery part other than
-    /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flag or
-    /// duration. Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
+    /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
+    /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
+    /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
+    /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
+    /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
+    /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
+    /// and the recovery part of a sequence that ended: its outcome is `completed` or absent, and it names no check,
+    /// no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of
+    /// the sequence that acquired the tenure, which completed, so an entry of either label beside a recovery that
+    /// reads `refused` or `running` is none of its entries and reads by each reader's standing rule.
+    /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
     pub fn held_load(&self) -> bool {
@@ -1563,7 +1678,7 @@ impl VolumeEntry {
             tenure: self.tenure,
             phase: Some(Phase::Held),
             ended: Some(Ended::Held),
-            metadata: Some(Metadata::Unloadable),
+            metadata: self.metadata,
             load_refusal: self.load_refusal,
             load_cause: self.load_cause,
             clock_class: self.clock_class,
@@ -1573,8 +1688,38 @@ impl VolumeEntry {
             ..Self::unobserved(self.volume, self.shard)
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
-        let refused = self.load_refusal.is_some() && !bump;
-        activated && refused && self.classed() && *self == held
+        let ending = match self.metadata {
+            Some(Metadata::Unloadable) => self.load_refusal.is_some(),
+            Some(Metadata::Collided | Metadata::MetadataFailed) => {
+                let recovery = &self.recovery;
+                let ended = matches!(recovery.outcome, None | Some(RecoveryOutcome::Completed))
+                    && (recovery.check, recovery.next, recovery.store) == (None, None, None);
+                self.load_refusal.is_none()
+                    && self.load_cause.is_none()
+                    && self.retention.is_some()
+                    && ended
+            }
+            _ => false,
+        };
+        activated && ending && !bump && self.classed() && *self == held
+    }
+
+    /// Whether this is a held load's final entry ([`VolumeEntry::held_load`]) whose load ended `collided` or
+    /// `metadata-failed`: it carries the account and no refusal. The host agent's status table, the zone loop's
+    /// device hold and the rollout grade each read such an entry as they read no entry of its process, by this
+    /// predicate. The entry carries the load's account into a report; when its host reads unhealthy and what a
+    /// rollout grades or halts on are decisions of their own, which the entry does not take (`docs/DECISIONS.md`,
+    /// under checkpoint and recovery correctness).
+    pub fn held_unrefused_load(&self) -> bool {
+        use Metadata::{Collided, MetadataFailed};
+        matches!(self.metadata, Some(Collided | MetadataFailed)) && self.held_load()
+    }
+
+    fn fits_6(&self) -> bool {
+        let counted = |kept: Retention| {
+            kept.installed.is_some() && kept.omitted.is_some() && kept.expired.is_none()
+        };
+        self.ended_exit.is_none() && self.witness.is_none() && self.retention.is_none_or(counted)
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts
@@ -1584,8 +1729,14 @@ impl VolumeEntry {
     ///
     /// [`ReportError::Field`] or [`ReportError::Flag`], the error [`VolumeEntry::decode`] returns for the bytes.
     pub fn encode(&self) -> Result<[u8; ENTRY_LEN], ReportError> {
+        self.encode_as()
+    }
+
+    pub fn encode_as<const N: usize>(&self) -> Result<[u8; N], ReportError> {
+        field(self.witness.is_none() || self.retention.is_some())?;
+        field(self.witness != Some(false) && (N == ENTRY_10 || self.fits_6()))?;
         let bytes = entry_bytes(self);
-        Self::decode(&bytes).map(|_| bytes)
+        Self::decode_as(&bytes).map(|_| bytes)
     }
 
     /// Decodes one entry of a schema-[`SCHEMA`] report; it accepts every encoding [`VolumeEntry::encode`] returns.
@@ -1598,6 +1749,11 @@ impl VolumeEntry {
     /// [`Reader::accept`] reports it for an entry of a report.
     #[inline(always)]
     pub fn decode(bytes: &[u8; ENTRY_LEN]) -> Result<Self, ReportError> {
+        Self::decode_as(bytes)
+    }
+
+    #[inline(always)]
+    pub fn decode_as<const N: usize>(bytes: &[u8; N]) -> Result<Self, ReportError> {
         let mut entry = take_identity(bytes)?;
         take_fields(bytes, &mut entry)?;
         Ok(entry)
@@ -1605,15 +1761,16 @@ impl VolumeEntry {
 }
 
 /// The bytes of entry `e`.
-fn entry_bytes(e: &VolumeEntry) -> [u8; ENTRY_LEN] {
-    let mut out = [0; ENTRY_LEN];
+fn entry_bytes<const N: usize>(e: &VolumeEntry) -> [u8; N] {
+    let mut out = [0; N];
     put_entry(e, &mut out);
     out
 }
 
 /// Writes the bytes of entry `e` over `out`, every byte of it.
 #[inline(always)]
-fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
+fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
+    const { assert!(N == ENTRY_9 || N == ENTRY_10) };
     let mut w = Wire { bytes: out, at: 0 };
     w.put(e.volume.field());
     w.u32(e.shard.get());
@@ -1681,7 +1838,7 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     ] {
         w.count(time);
     }
-    w.put(retention_bytes(e.retention.as_ref()));
+    w.put(retention_bytes::<N>(e.retention.as_ref(), e.witness));
     w.gauge(e.suffix.blocks);
     w.count(e.suffix.flush_lag_us);
     w.gauge(e.recovery_io.peak);
@@ -1696,7 +1853,19 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     }
     w.count(e.read_defects);
     w.count(e.served);
-    debug_assert!(w.at == ENTRY_LEN, "the fields cover the entry");
+    w.count(e.absent_pairs);
+    if N == ENTRY_10 {
+        let ended = e.ended_exit;
+        w.label(EXITS, ended.map(|ended| ended.exit.status));
+        w.put(ended.map_or([0; 16], |ended| ended.exit.operation.bytes()));
+        let (g, a) = ended.map_or((0, 0), |ended| {
+            (ended.tenure.0.get() as u32, ended.tenure.1.get())
+        });
+        w.u32(g);
+        w.u32(a);
+        w.label(WITHDRAWALS, ended.and_then(|ended| ended.withdrawal));
+    }
+    debug_assert!(w.at == N, "the fields cover the entry");
 }
 
 /// Bits 3, 4 and 7 of the flags byte: the three-bit code of `cause` and `class`, its low two bits in bits 3 and 4
@@ -1728,7 +1897,10 @@ fn known_flags(flags: [Option<bool>; 4]) -> u8 {
 /// `Some(r)` starts with byte `1`, followed by the `first_damage` code and the big-endian counts; `None` is
 /// [`RETENTION`] zero bytes.
 #[inline(always)]
-fn retention_bytes(retention: Option<&Retention>) -> [u8; RETENTION] {
+fn retention_bytes<const N: usize>(
+    retention: Option<&Retention>,
+    witness: Option<bool>,
+) -> [u8; RETENTION] {
     let mut out = [0; RETENTION];
     let Some(r) = retention else {
         return out;
@@ -1737,11 +1909,20 @@ fn retention_bytes(retention: Option<&Retention>) -> [u8; RETENTION] {
         bytes: &mut out,
         at: 0,
     };
-    w.u8(1);
+    w.u8(1 | u8::from(N == ENTRY_10 && witness == Some(true)) << 1);
     w.label(DAMAGES, r.first_damage);
-    for count in [r.installed, r.omitted, r.held_units] {
-        w.u64(count);
+    if N == ENTRY_10 {
+        for count in [r.installed, r.omitted, r.expired] {
+            let known = count.and_then(|count| u32::try_from(count).ok());
+            w.u32(known.unwrap_or(u32::MAX));
+        }
+        w.u32(0);
+    } else {
+        for count in [r.installed, r.omitted] {
+            w.u64(count.unwrap_or(0));
+        }
     }
+    w.u64(r.held_units);
     for count in [
         r.failed_units,
         r.unread_units,
@@ -1797,13 +1978,13 @@ trait Entries {
     /// # Errors
     ///
     /// The entry's first failing check in wire order.
-    fn take(&mut self, bytes: &[u8; ENTRY_LEN]) -> Result<(), ReportError>;
+    fn take<const N: usize>(&mut self, bytes: &[u8; N]) -> Result<(), ReportError>;
 }
 
 /// Keeps every entry, in order. An entry whose fields refuse stays, partly decoded, as the last one.
 impl Entries for Vec<VolumeEntry> {
     #[inline(always)]
-    fn take(&mut self, bytes: &[u8; ENTRY_LEN]) -> Result<(), ReportError> {
+    fn take<const N: usize>(&mut self, bytes: &[u8; N]) -> Result<(), ReportError> {
         let at = self.len();
         self.push(take_identity(bytes)?);
         take_fields(bytes, &mut self[at])
@@ -1815,8 +1996,8 @@ struct Discard;
 
 impl Entries for Discard {
     #[inline(always)]
-    fn take(&mut self, bytes: &[u8; ENTRY_LEN]) -> Result<(), ReportError> {
-        VolumeEntry::decode(bytes).map(drop)
+    fn take<const N: usize>(&mut self, bytes: &[u8; N]) -> Result<(), ReportError> {
+        VolumeEntry::decode_as(bytes).map(drop)
     }
 }
 
@@ -1826,7 +2007,7 @@ impl Entries for Discard {
 ///
 /// The first failing check in layout order.
 fn decode_body(body: &[u8]) -> Result<HostReport, ReportError> {
-    let mut entries = Vec::with_capacity(MAX_ENTRIES.min(body.len() / ENTRY_LEN));
+    let mut entries = Vec::with_capacity(MAX_ENTRIES.min(body.len() / ENTRY_9));
     let report = decode(body, &mut entries)?;
     Ok(HostReport { entries, ..report })
 }
@@ -1844,15 +2025,22 @@ const WRITER_END: usize = 4 + 2 + 8 + 16;
 /// The first failing check in layout order.
 fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportError> {
     layout(body, 0)?;
-    let mut r = Bytes::open(body, MAGIC, SCHEMA)?;
+    let schema = schema_of(body)?;
+    let mut r = Bytes::open(body, MAGIC, schema)?;
     let writer = take_writer(&mut r)?;
     // The layout check fixed the bytes after the writer at the rest of the header, the host part and the header's
     // entry count of entries.
     let (sealed, rest) =
         r.0.split_first_chunk::<SEALED_LEN>()
             .ok_or(ReportError::Length)?;
-    let report = take_host(writer, sealed)?;
-    take_entries(rest.as_chunks().0, entries)?;
+    let report = HostReport {
+        schema,
+        ..take_host(writer, sealed)?
+    };
+    match schema {
+        9 => take_entries::<ENTRY_9>(rest.as_chunks().0, entries)?,
+        _ => take_entries::<ENTRY_10>(rest.as_chunks().0, entries)?,
+    }
     Ok(report)
 }
 
@@ -1885,15 +2073,22 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
         recovery: f.gauge()?,
     };
     let health = f.label(HEALTH)?;
-    let detector = Detector {
-        peers: f.members()?,
-        self_suspect_us: f.count()?,
-        nominations: f.count()?,
-    };
+    let (peers, self_suspect_us, nominations) = (f.members()?, f.count()?, f.count()?);
     let producer_missing = f.members()?;
     let recovery_io = f.gauge()?;
+    let stated = f.bytes::<INSTANCE_FIELD>();
+    let instance = InstanceId::from_field(&stated);
+    field(instance.is_some() || stated == [0; INSTANCE_FIELD])?;
+    let detector = Detector {
+        peers,
+        self_suspect_us,
+        nominations,
+        clock: f.label(CLOCK_TRUST)?,
+    };
+    let entries_refused = f.count()?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
     Ok(HostReport {
+        schema: SCHEMA,
         writer,
         sequence,
         sealed_at_us,
@@ -1904,6 +2099,8 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
             detector,
             producer_missing,
             recovery_io,
+            instance,
+            entries_refused,
         },
         entries: Vec::new(),
     })
@@ -1917,7 +2114,10 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
 /// The first failing check in layout order; an entry that names the volume of an earlier one refuses after its own
 /// fields.
 #[inline(never)]
-fn take_entries(chunks: &[[u8; ENTRY_LEN]], entries: &mut impl Entries) -> Result<(), ReportError> {
+fn take_entries<const N: usize>(
+    chunks: &[[u8; N]],
+    entries: &mut impl Entries,
+) -> Result<(), ReportError> {
     let mut slots = [0; 8 * MAX_ENTRIES];
     for at in 0..chunks.len() {
         entries.take(&chunks[at])?;
@@ -1934,7 +2134,11 @@ fn take_entries(chunks: &[[u8; ENTRY_LEN]], entries: &mut impl Entries) -> Resul
 /// probe sequence always reaches an empty slot. A decoded volume field is canonical, so two entries name one volume
 /// exactly when their fields are equal.
 #[inline(always)]
-fn first_volume(slots: &mut [u8; 8 * MAX_ENTRIES], entries: &[[u8; ENTRY_LEN]], at: usize) -> bool {
+fn first_volume<const N: usize>(
+    slots: &mut [u8; 8 * MAX_ENTRIES],
+    entries: &[[u8; N]],
+    at: usize,
+) -> bool {
     let field = &entries[at][..VOLUME];
     let word = |from: usize| u64::from_le_bytes(field_at(field, from));
     let mixed = (word(0) ^ word(7).rotate_left(21) ^ word(VOLUME - 8).rotate_left(42))
@@ -2072,7 +2276,7 @@ impl<const N: usize> Fields<'_, N> {
 /// The entry that `e` names by its volume and shard, with every other field absent or unavailable until
 /// [`take_fields`] decodes it.
 #[inline(always)]
-fn take_identity(e: &[u8; ENTRY_LEN]) -> Result<VolumeEntry, ReportError> {
+fn take_identity<const N: usize>(e: &[u8; N]) -> Result<VolumeEntry, ReportError> {
     let field = e
         .first_chunk()
         .expect("an entry begins with its volume field");
@@ -2085,7 +2289,12 @@ fn take_identity(e: &[u8; ENTRY_LEN]) -> Result<VolumeEntry, ReportError> {
 /// field is written into `out` once its bytes are read, the recovery status once its last part is, and a refusal
 /// returns at the first failing check, which leaves the fields after it as they were.
 #[inline(always)]
-fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportError> {
+fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(), ReportError> {
+    const { assert!(N == ENTRY_9 || N == ENTRY_10) };
+    let (exits, endings) = match N {
+        ENTRY_9 => (&EXITS[..EXITS_6], &ENDINGS[..ENDINGS_6]),
+        _ => (EXITS, ENDINGS),
+    };
     let mut f = Fields {
         bytes: e,
         at: VOLUME + 4,
@@ -2146,7 +2355,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
         abandoned,
         side_list,
     };
-    let status = f.label(EXITS)?;
+    let status = f.label(exits)?;
     let operation: [u8; 16] = f.bytes();
     flag(status.is_some() | (operation == [0; 16]))?;
     let exit = status
@@ -2180,7 +2389,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     field(refusing | ((check, next, store) == (None, None, None)))?;
     field(store.is_none() | check.is_some())?;
     out.phase = f.label(PHASES)?;
-    out.ended = f.label(ENDINGS)?;
+    out.ended = f.label(endings)?;
     let more = f.u8();
     let (values, known) = (more & 0x0F, more >> 4);
     flag(values & !known == 0)?;
@@ -2220,7 +2429,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
             & (times.live_us.zip(times.retained_us))
                 .is_none_or(|(live, retained)| live == retained),
     )?;
-    out.retention = take_retention(&f.bytes())?;
+    (out.retention, out.witness) = take_retention::<N>(&f.bytes())?;
     let suffix = Backlog {
         blocks: f.gauge()?,
         flush_lag_us: f.count()?,
@@ -2246,24 +2455,62 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.invalidations = f.gauge()?;
     out.read_defects = f.count()?;
     out.served = f.count()?;
-    debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
-    // HELD-RESTART-SHAPE: phase held beside the unknown-bump hold and a tenure is the held restart's diagnostic entry
-    // alone.
-    let bump = out.recovery.unknown_bump_hold() || out.recovery.refused_bump_hold();
-    let reserved = out.phase == Some(Phase::Held) && out.tenure.is_some() && bump;
-    field(!reserved || out.held_restart() || out.held_unsent())
+    out.absent_pairs = f.count()?;
+    if N == ENTRY_10 {
+        let status = f.label(EXITS)?;
+        let operation: [u8; 16] = f.bytes();
+        let (g, a) = (f.u32(), f.u32());
+        let withdrawal = f.label(WITHDRAWALS)?;
+        let rest = (operation == [0; 16]) & ((g, a) == (0, 0)) & withdrawal.is_none();
+        flag(status.is_some() | rest)?;
+        let tenure = ShardGeneration::new(g.into()).zip(ActivatedEpoch::new(a));
+        let ended = (status.zip(ExitOperation::new(operation)).zip(tenure)).map(
+            |((status, operation), tenure)| EndedExit {
+                exit: Exit { operation, status },
+                tenure,
+                withdrawal,
+            },
+        );
+        out.ended_exit = ended;
+        field(status.is_none() | ended.is_some())?;
+        field(status.is_none_or(withdrew))?;
+    }
+    debug_assert!(f.at == N, "the fields cover the entry");
+    let hold = (out.recovery.outcome, out.recovery.next)
+        == (Some(RecoveryOutcome::Refused), Some(RecoveryNext::Hold));
+    let reserved = out.phase == Some(Phase::Held) && out.tenure.is_some() && hold;
+    field(!reserved || out.held_shape().is_some())
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage
 /// matches its unit counts: no damage with no failed or unread unit, `Unread` with unread units and no failed one,
 /// `Header`, `Chunk` and `Units` with a failed unit, and `Content` with any counts.
 #[inline(always)]
-fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportError> {
+fn take_retention<const N: usize>(
+    bytes: &[u8; RETENTION],
+) -> Result<(Option<Retention>, Option<bool>), ReportError> {
     let mut f = Fields { bytes, at: 0 };
-    let present = f.u8();
-    flag(present == 1 || (present == 0 && bytes[1..] == [0; RETENTION - 1]))?;
+    let first = f.u8();
+    let witness = (N == ENTRY_10 && first == 3).then_some(true);
+    let present = u8::from(first == 1 || witness.is_some());
+    flag(present == 1 || (first == 0 && bytes[1..] == [0; RETENTION - 1]))?;
     let first_damage = f.label(DAMAGES)?;
-    let (installed, omitted, held_units) = (f.u64(), f.u64(), f.u64());
+    let (installed, omitted, expired) = match N {
+        ENTRY_9 => (Some(f.u64()), Some(f.u64()), None),
+        _ => {
+            let counts = [f.u32(), f.u32(), f.u32()];
+            flag(f.u32() == 0)?;
+            let [installed, omitted, expired] =
+                counts.map(|count| (count != u32::MAX).then_some(u64::from(count)));
+            (installed, omitted, expired)
+        }
+    };
+    field(
+        omitted
+            .zip(expired)
+            .is_none_or(|(omitted, expired)| expired <= omitted),
+    )?;
+    let held_units = f.u64();
     let (failed_units, unread_units) = (f.u32(), f.u32());
     field(match first_damage {
         None => (failed_units | unread_units) == 0,
@@ -2275,6 +2522,7 @@ fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportEr
         first_damage,
         installed,
         omitted,
+        expired,
         held_units,
         failed_units,
         unread_units,
@@ -2286,7 +2534,7 @@ fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportEr
         slot_withheld: f.u64(),
     };
     debug_assert!(f.at == RETENTION, "the fields cover the account");
-    Ok((present == 1).then_some(retention))
+    Ok(((present == 1).then_some(retention), witness))
 }
 
 /// The sequence and pacing of one writer's sealed records, and the header and tag they share: a magic, a schema, the
@@ -2470,9 +2718,19 @@ impl Writer {
     /// The body of this writer's report of `host` and `entries` in `slot`: every byte before the tag, in a buffer
     /// with room for the tag.
     fn encode(&self, host: &HostState, entries: &[VolumeEntry], slot: Slot) -> Vec<u8> {
-        let len = report_len(entries.len());
+        self.encode_as::<ENTRY_LEN>(SCHEMA, host, entries, slot)
+    }
+
+    fn encode_as<const N: usize>(
+        &self,
+        schema: u16,
+        host: &HostState,
+        entries: &[VolumeEntry],
+        slot: Slot,
+    ) -> Vec<u8> {
+        let len = report_len(entries.len(), N);
         let mut out = Vec::with_capacity(len);
-        out.extend_from_slice(&self.envelope.header(MAGIC, SCHEMA, slot, entries.len()));
+        out.extend_from_slice(&self.envelope.header(MAGIC, schema, slot, entries.len()));
         out.resize(len - TAG_LEN, 0);
         let (head, rest) = out
             .split_first_chunk_mut::<{ HEADER_LEN + HOST_LEN }>()
@@ -2503,12 +2761,15 @@ impl Writer {
         w.count(d.nominations);
         w.members(host.producer_missing);
         w.gauge(host.recovery_io);
+        w.put(host.instance.map_or([0; INSTANCE_FIELD], |id| id.field()));
+        w.label(CLOCK_TRUST, d.clock);
+        w.count(host.entries_refused);
         debug_assert!(
             w.at == HEADER_LEN + HOST_LEN,
             "the fields cover the host part"
         );
         // The buffer holds one entry's bytes for each entry after the host part.
-        for (bytes, entry) in rest.as_chunks_mut().0.iter_mut().zip(entries) {
+        for (bytes, entry) in (rest.as_chunks_mut::<N>().0.iter_mut()).zip(entries) {
             put_entry(entry, bytes);
         }
         out
@@ -2537,6 +2798,10 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
+        let carried = ENTRY_LEN == ENTRY_10 || entries.iter().all(VolumeEntry::fits_6);
+        let stated = (entries.iter())
+            .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
+        field(carried && stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
         self.carried = (entries.iter())
             .filter_map(|entry| Carried::of(host, entry))
@@ -2607,7 +2872,7 @@ impl Reader {
     ) -> Result<(HostReport, BootAdmission), ReportError> {
         let layout = |bytes: &[u8]| layout(bytes, TAG_LEN).map(drop);
         let key = |host| key(host).map(|key| key.0);
-        let body = authenticated(bytes, (MAGIC, SCHEMA, DOMAIN), layout, key)?;
+        let body = authenticated(bytes, (MAGIC, READS, DOMAIN), layout, key)?;
         let report = decode_body(body)?;
         let admission = admit(
             &mut self.seen,
@@ -2631,7 +2896,7 @@ impl Reader {
 /// [`ReportError::Writer`] for a zero writer or a host without a key, and [`ReportError::Tag`].
 pub(crate) fn authenticated<'a>(
     bytes: &'a [u8],
-    (magic, schema, domain): (&[u8; 4], u16, &[u8; 16]),
+    (magic, schemas, domain): (&[u8; 4], (u16, u16), &[u8; 16]),
     layout: impl FnOnce(&[u8]) -> Result<(), ReportError>,
     key: impl FnOnce(Host) -> Option<[u8; 32]>,
 ) -> Result<&'a [u8], ReportError> {
@@ -2642,7 +2907,7 @@ pub(crate) fn authenticated<'a>(
         return Err(ReportError::Magic);
     }
     let found = u16::from_be_bytes([bytes[4], bytes[5]]);
-    if found != schema {
+    if !(schemas.0..=schemas.1).contains(&found) {
         return Err(ReportError::Schema { found });
     }
     layout(bytes)?;
@@ -2722,6 +2987,7 @@ pub struct ExitTracker {
     host: Host,
     /// The request, and the shard generation and attempt counter `E` it was received at.
     last: Option<(Exit, (ShardGeneration, u32))>,
+    refused: Option<bool>,
 }
 
 impl ExitTracker {
@@ -2731,6 +2997,7 @@ impl ExitTracker {
             shard,
             host,
             last: None,
+            refused: None,
         }
     }
 
@@ -2747,7 +3014,12 @@ impl ExitTracker {
             };
             let (g, a) = authority.tenure;
             self.last = Some((exit, (g, a.get() / 2)));
+            self.refused = None;
         }
+    }
+
+    pub fn transfer_answered(&mut self, refused: bool) {
+        self.refused.get_or_insert(refused);
     }
 
     /// Records that retirement admission refused `operation`, while it is the last request and not ended.
@@ -2797,14 +3069,22 @@ impl ExitTracker {
     /// stays until a successor record exits it or [`ExitTracker::restarting`] or [`ExitTracker::refused`] restarts
     /// it.
     pub fn observe(&mut self, authority: &AuthorityReport, shard: Option<&ShardRecord>) {
-        self.observe_with(authority, shard, false);
+        self.observe_with(authority, shard, false, false);
     }
 
     /// [`ExitTracker::observe`] while the owner's planned transfer is outstanding or committed: every record of the
     /// tracked shard at a later `(g, E)` than the receipt's is a successor, whatever host it names, and only a record
     /// at the receipt's `(g, owner, E)` sets a withdrawn request waiting.
     pub fn observe_handoff(&mut self, authority: &AuthorityReport, shard: Option<&ShardRecord>) {
-        self.observe_with(authority, shard, true);
+        self.observe_with(authority, shard, true, false);
+    }
+
+    pub fn observe_outstanding(
+        &mut self,
+        authority: &AuthorityReport,
+        shard: Option<&ShardRecord>,
+    ) {
+        self.observe_with(authority, shard, true, self.refused.is_none());
     }
 
     fn observe_with(
@@ -2812,7 +3092,9 @@ impl ExitTracker {
         authority: &AuthorityReport,
         shard: Option<&ShardRecord>,
         handoff: bool,
+        unanswered: bool,
     ) {
+        let overtaken = unanswered || self.refused == Some(true);
         let Some((exit, (generation, attempts))) =
             self.last.as_mut().filter(|(exit, ..)| !ended(exit))
         else {
@@ -2836,6 +3118,7 @@ impl ExitTracker {
             serving::State::Withdrawn | serving::State::Closed
         );
         exit.status = match exit.status {
+            _ if successor && withdrawn && overtaken => ExitStatus::Overtaken,
             _ if successor && withdrawn => ExitStatus::Exited,
             status if withdrawn && pending(status) => ExitStatus::Withdrawn,
             ExitStatus::Withdrawn if at_receipt => ExitStatus::Waiting,
@@ -2849,20 +3132,29 @@ impl ExitTracker {
 }
 
 /// Whether the request precedes the withdrawal: received, or draining in place.
-fn pending(status: ExitStatus) -> bool {
+pub(crate) fn pending(status: ExitStatus) -> bool {
     matches!(status, ExitStatus::Received | ExitStatus::Draining)
 }
 
+pub(crate) fn withdrew(status: ExitStatus) -> bool {
+    !pending(status) && !matches!(status, ExitStatus::Resumed(_))
+}
+
 /// Whether the request ended: it exited, resumed in place or restarts.
-fn ended(exit: &Exit) -> bool {
+pub(crate) fn ended(exit: &Exit) -> bool {
     matches!(
         exit.status,
-        ExitStatus::Exited | ExitStatus::Resumed(_) | ExitStatus::Restarting(_)
+        ExitStatus::Exited
+            | ExitStatus::Overtaken
+            | ExitStatus::Resumed(_)
+            | ExitStatus::Restarting(_)
     )
 }
 
 #[cfg(test)]
 pub(crate) mod alarm_tests;
+#[cfg(test)]
+pub(crate) mod form_tests;
 mod sha256;
 #[cfg(test)]
 mod sha256_tests;

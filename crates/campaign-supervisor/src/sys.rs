@@ -2872,7 +2872,9 @@ pub(crate) mod tests {
     pub(crate) const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
     /// The kernel admits one listener among a thread's filters, so one
-    /// filter reports every system call of `calls` to `answer`. Returns
+    /// filter reports every system call of `calls` to `answer`. The
+    /// listener serves until the filter's last task exits. `calls` leaves
+    /// out `futex`, by which the caller hands the listener over. Returns
     /// the listener's descriptor number.
     pub(crate) fn answered_each(
         calls: &[libc::c_long],
@@ -2880,11 +2882,33 @@ pub(crate) mod tests {
     ) -> libc::c_int {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
+        // The C library's `fork` holds the allocator's locks through its
+        // `clone`. The listener's own allocations end ahead of this
+        // barrier, so it can answer that call where `answer` allocates
+        // nothing.
+        let serving = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let served = std::sync::Arc::clone(&serving);
         std::thread::spawn(move || {
             let Ok(listener) = taken.recv() else {
                 return;
             };
+            serving.wait();
             loop {
+                // On Linux 6.1 a receive waits on once no task holds the
+                // filter. The poll reports that end on every kernel.
+                let mut ready = libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `ready` is writable storage for one `pollfd`.
+                let polled = unsafe { libc::poll(&raw mut ready, 1, -1) };
+                if polled < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if ready.revents & libc::POLLIN == 0 {
+                    return;
+                }
                 // SAFETY: every field of `seccomp_notif` admits an
                 // all-zero bit pattern.
                 let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
@@ -2892,7 +2916,7 @@ pub(crate) mod tests {
                 // SAFETY: `notice` is writable storage for one
                 // `seccomp_notif`.
                 if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
-                    return;
+                    continue;
                 }
                 let value = answer(&notice.data);
                 let mut response = libc::seccomp_notif_resp {
@@ -2905,10 +2929,9 @@ pub(crate) mod tests {
                     },
                 };
                 let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
+                // The send fails where a kill ended the reported call first.
                 // SAFETY: `response` lives through the call, which reads it.
-                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
-                    return;
-                }
+                unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) };
             }
         });
         let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
@@ -2939,6 +2962,7 @@ pub(crate) mod tests {
         let listener = unsafe { OwnedFd::from_raw_fd(listener) };
         let number = listener.as_raw_fd();
         given.send(listener).expect("premise: the thread waits");
+        served.wait();
         number
     }
 
@@ -4448,11 +4472,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// When `refusal` selects a child call, the listener holds the call
-    /// while a signal handler on the spawning thread closes the spawner's
-    /// descriptors above standard error, keeping the listener open,
+    /// The listener closes the spawner's descriptors above standard
+    /// error, except its own, before it refuses the selected child call,
     /// as the spawner's exit closes them ahead of the child's change of
-    /// parent. The handler waits for the child and keeps the spawning
+    /// parent.
+    /// The parent fork callback reaps the child and keeps the spawning
     /// thread alive, so the child's parent stays the spawner and its
     /// parent-death signal stays unsent.
     fn ended_behind_closed_descriptors(
@@ -4462,30 +4486,19 @@ pub(crate) mod tests {
     ) -> std::process::ExitStatus {
         use std::os::unix::process::ExitStatusExt;
         use std::sync::atomic::{AtomicI32, Ordering};
-        static SPAWNER: AtomicI32 = AtomicI32::new(0);
         static LISTENER: AtomicI32 = AtomicI32::new(-1);
         static CLOSED: AtomicI32 = AtomicI32::new(0);
         static REAPED: AtomicI32 = AtomicI32::new(0);
         static STATUS: AtomicI32 = AtomicI32::new(0);
-        extern "C" fn lose_descriptors(_signal: libc::c_int) {
-            let listener = super::Word::from(LISTENER.load(Ordering::SeqCst));
-            let mut closed = 1;
-            for (first, last) in [(3, listener - 1), (listener + 1, u32::MAX.into())] {
-                // SAFETY: `close_range` takes its arguments by value. The
-                // case runs alone in its process, and the thread this
-                // handler interrupted, the one user of the descriptors
-                // it closes, stays inside the handler.
-                let failed = first <= last
-                    && unsafe { super::raw(libc::SYS_close_range, [first, last, 0, 0, 0, 0]) } != 0;
-                if failed {
-                    closed = -1;
-                }
-            }
-            CLOSED.store(closed, Ordering::SeqCst);
-            let mut status = 0;
-            // SAFETY: `waitpid` writes the status through the pointer to
-            // `status`, which outlives the call.
-            let reaped = unsafe { libc::waitpid(-1, &raw mut status, 0) };
+        extern "C" fn keep_spawner() {
+            let (reaped, status) = match any_child(0) {
+                Ok(ended) => ended,
+                // A failed fork also calls this callback. With no child,
+                // the listener leaves the descriptors open and spawn can
+                // return the fork error.
+                Err(Some(libc::ECHILD)) => return,
+                Err(_) => (-1, 0),
+            };
             STATUS.store(status, Ordering::SeqCst);
             REAPED.store(reaped, Ordering::SeqCst);
             loop {
@@ -4494,27 +4507,37 @@ pub(crate) mod tests {
             }
         }
         let spawner = std::thread::spawn(move || {
-            SPAWNER.store(super::this_thread(), Ordering::SeqCst);
-            // SAFETY: an all-zero `sigaction` is valid, and the handler
-            // calls `close_range`, `waitpid` and `pause` and stores to
-            // atomics, which are async-signal-safe.
-            let installed = unsafe {
-                let mut action: libc::sigaction = std::mem::zeroed();
-                action.sa_sigaction = lose_descriptors as extern "C" fn(libc::c_int) as usize;
-                libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut())
-            };
-            assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+            // The child can report while `fork` still holds C library
+            // locks. The parent callback runs with the allocator's and the
+            // streams' locks released. glibc 2.36 and later, and Amazon
+            // Linux 2023's 2.34, release the lock on the fork handlers
+            // around the callback as well. A glibc that holds it there
+            // keeps this process from its exit, and the case fails at the
+            // deadline of the process that started it.
+            // An inherited `SIG_IGN` would discard the child's status and
+            // end the callback's wait with the error of a failed fork.
+            super::child_exits().unwrap();
+            // SAFETY: the callback lives for this isolated process, which
+            // forks only the child this case tests and has no other waiter.
+            let registered = unsafe { libc::pthread_atfork(None, Some(keep_spawner), None) };
+            assert_eq!(registered, 0, "premise: registering the parent callback");
             let listener = answered_each(&[call], move |data| {
                 let refusal = refusal(data)?;
-                let spawner = SPAWNER.load(Ordering::SeqCst);
-                let sent = super::interrupt_thread(spawner, libc::SIGUSR1);
-                let deadline = Instant::now() + CHILD_DEADLINE;
-                while sent.is_ok()
-                    && CLOSED.load(Ordering::SeqCst) == 0
-                    && Instant::now() < deadline
-                {
-                    std::thread::sleep(Duration::from_millis(1));
+                let listener = super::Word::from(LISTENER.load(Ordering::SeqCst));
+                let mut closed = 1;
+                for (first, last) in [(3, listener - 1), (listener + 1, u32::MAX.into())] {
+                    // SAFETY: `close_range` takes its arguments by value.
+                    // The spawner shares the listener's descriptor table.
+                    // Its callback never returns to the spawn that owns
+                    // the closed descriptors after the fork succeeds.
+                    let failed = first <= last
+                        && unsafe { super::raw(libc::SYS_close_range, [first, last, 0, 0, 0, 0]) }
+                            != 0;
+                    if failed {
+                        closed = -1;
+                    }
                 }
+                CLOSED.store(closed, Ordering::SeqCst);
                 Some(refusal)
             });
             LISTENER.store(listener, Ordering::SeqCst);
@@ -4531,7 +4554,7 @@ pub(crate) mod tests {
         }
         assert!(
             !spawner.is_finished(),
-            "premise: the handler keeps the spawning thread: the spawn returned {:?}",
+            "premise: the callback keeps the spawning thread: the spawn returned {:?}",
             spawner.join()
         );
         let closed = CLOSED.load(Ordering::SeqCst);
@@ -4894,10 +4917,17 @@ pub(crate) mod tests {
             Some(-i64::from(if waits { libc::EINTR } else { libc::EIO }))
         });
         let mut leader = quiet("/bin/sh");
-        leader.arg("-c").arg(format!(
-            "sleep 600 & echo $$ $! > '{0}.part' && mv '{0}.part' '{0}'; wait",
-            noted.display()
-        ));
+        // The leader ends as `sleep`, which waits on no child. In the shell's
+        // `wait` it can reap the killed helper before its own kill ends it.
+        leader
+            .args([
+                "-c",
+                "/bin/sh -c 'echo $PPID $$ > \"$1.part\" && mv \"$1.part\" \"$1\"
+                    exec sleep 600' sh \"$1\" &
+                exec sleep 600",
+                "sh",
+            ])
+            .arg(&noted);
         let refused = super::spawn_leader(hooked(leader), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
         handed_back(&refused);
@@ -5018,10 +5048,10 @@ pub(crate) mod tests {
         let number = note.as_raw_fd();
         let mut command = exits_7();
         // SAFETY: the hook runs in the forked child, which holds one
-        // thread, and this test binary registers no fork handler, so its
-        // `fork` runs no code of another thread. `note` outlives the
-        // spawn, so `number` names its descriptor in the child, and
-        // `report` is a number the child holds open.
+        // thread, and this process runs the case alone and registers no
+        // fork handler, so its `fork` runs no code of another thread.
+        // `note` outlives the spawn, so `number` names its descriptor in
+        // the child, and `report` is a number the child holds open.
         unsafe {
             command.command.pre_exec(move || match libc::fork() {
                 -1 => Err(io::Error::last_os_error()),

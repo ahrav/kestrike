@@ -1,8 +1,9 @@
 //! The JSON parse of a file's bytes: one UTF-8 byte order mark dropped, then UTF-8, then one JSON value as
 //! [`json::parse`] reads it, with `NaN` and the infinities taken and a repeated key's last value kept.
+//! [`parse_unique`] and [`parse_command_unique`] refuse an object that repeats a key, at every depth.
 
 use super::refusal::Refusal;
-use crate::json::{self, Value};
+use crate::json::{self, UniqueError, Value};
 use crate::text::{Text, text};
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
@@ -50,14 +51,50 @@ pub(super) fn parse_command(data: &[u8], what: &Text) -> Result<Value, Refusal> 
 }
 
 fn parse_text(skipped: usize, decoded: &str, what: &Text) -> Result<Value, Refusal> {
-    json::try_parse(decoded)?.map_err(|error| {
-        Refusal::refused(text!(
-            what,
-            " is not JSON: ",
-            error.reason(),
-            " at byte ",
-            skipped + error.offset()
-        ))
+    json::try_parse(decoded)?.map_err(|error| syntax(skipped, &error, what))
+}
+
+fn syntax(skipped: usize, error: &json::Error, what: &Text) -> Refusal {
+    Refusal::refused(text!(
+        what,
+        " is not JSON: ",
+        error.reason(),
+        " at byte ",
+        skipped + error.offset()
+    ))
+}
+
+/// `parse_unique` decodes `data` as [`parse`] does and refuses an object that repeats a key.
+///
+/// # Errors
+///
+/// The errors of [`parse`], and a [`Refusal::refused`] `<what> repeats the object key <key>` with
+/// the key written as [`Text::repr`] writes it.
+pub fn parse_unique(data: &[u8], what: &Text) -> Result<Value, Refusal> {
+    let (skipped, decoded) = decoded(data, what)?;
+    unique_text(skipped, decoded, what)
+}
+
+/// `parse_command_unique` decodes `data` as [`parse_unique`] does and applies the limits of
+/// [`parse_command`] before checking for repeated keys.
+///
+/// # Errors
+///
+/// The errors of [`parse_command`] and of [`parse_unique`].
+pub(super) fn parse_command_unique(data: &[u8], what: &Text) -> Result<Value, Refusal> {
+    let (skipped, decoded) = decoded(data, what)?;
+    if decoded.len() > COMMAND_NUMBER_BYTES.min(COMMAND_DEPTH) {
+        command_limits(decoded, what)?;
+    }
+    unique_text(skipped, decoded, what)
+}
+
+fn unique_text(skipped: usize, decoded: &str, what: &Text) -> Result<Value, Refusal> {
+    json::try_parse_unique(decoded)?.map_err(|error| match error {
+        UniqueError::Syntax(error) => syntax(skipped, &error, what),
+        UniqueError::Repeated(key, _) => {
+            Refusal::refused(text!(what, " repeats the object key ", key.repr()))
+        }
     })
 }
 

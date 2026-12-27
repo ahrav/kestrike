@@ -4,7 +4,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::num::{NonZeroU16, NonZeroU32};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -18,19 +17,19 @@ mod local_fs;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+#[path = "support/written.rs"]
+mod written;
+
 use file_size_limit::capped;
-use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::evidence::Pair;
-use kestrike::failover::identity::{Exhid, Incarnation, Key};
-use kestrike::failover::loss::{Phase, Receipt, Request};
 use kestrike::failover::records::{
-    Ancestry, AttachmentEvent, CoveragePage, CreationSource, EventKind, Execution, Host, LABEL_ID,
-    Label, LabelState, Layout, Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair,
-    SHARD_MAX, ShardRecord, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Ancestry, CoveragePage, Execution, LABEL_ID, Label, LabelState, Reach, Record, SHARD_MAX,
+    ShardRecord, Suffix, TenureBinding, VolumeRecord,
 };
-use kestrike::failover::standbys::{Census, Zone};
-use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::ITEM_LIMIT;
+use written::{
+    Written, census_value, instance, judged_receipt, page, receipt, shard_record, standby_record,
+    volume_record,
+};
 
 const USAGE: &str = "usage: kestrike-record <key> < value, where <key> is shard#<shard>";
 const NAMESPACE: &str = "07070707070707070707070707070707";
@@ -57,82 +56,6 @@ fn fed(command: &mut Command, input: &[u8]) -> (std::io::Result<()>, Output) {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn shard() -> Shard {
-    Shard::new(7).unwrap()
-}
-
-fn volume(name: &str) -> VolumeId {
-    VolumeId::new(name).unwrap()
-}
-
-fn host(number: u64) -> Host {
-    Host::new(number).unwrap()
-}
-
-fn instance() -> InstanceId {
-    InstanceId::new("i-0123456789abcdef0").unwrap()
-}
-
-fn layout() -> Layout {
-    Layout {
-        units: 64,
-        slots: 4,
-        slot_units: 3,
-        entries: 65,
-    }
-}
-
-fn shard_record() -> ShardRecord {
-    ShardRecord {
-        shard: shard(),
-        generation: ShardGeneration::new(3).unwrap(),
-        active: volume("vol-0a"),
-        owner: host(11),
-        attempts: 4,
-        spare: Some((volume("vol-0b"), host(12))),
-        checkpoint: None,
-        cut: 0,
-        pages: NonZeroU16::new(2).unwrap(),
-        page_cap: NonZeroU32::new(4096).unwrap(),
-        namespace: Namespace::new([7; 16]).unwrap(),
-        ancestry: Ancestry::default(),
-        standby: None,
-        reach: Reach::Shared,
-        label: None,
-        binding: None,
-    }
-}
-
-fn standby_record() -> ShardRecord {
-    let session = |epoch: u64| (3 << 32) | epoch;
-    ShardRecord {
-        checkpoint: Some(NamedCheckpoint {
-            slot: 1,
-            session: session(6),
-            capture: 2,
-            units: 5,
-        }),
-        cut: 100,
-        ancestry: Ancestry::new(&[
-            Suffix {
-                session: session(6),
-                start: 100,
-                certified: 150,
-                end: 200,
-            },
-            Suffix {
-                session: session(8),
-                start: 200,
-                certified: 250,
-                end: 300,
-            },
-        ])
-        .unwrap(),
-        standby: Some(host(13)),
-        ..shard_record()
-    }
 }
 
 const FORMAT_ID: [u8; 16] = [
@@ -164,95 +87,6 @@ fn single_reach_value() -> Vec<u8> {
         .map(|label: Label| (label.state, label.id.bytes()));
     assert_eq!(id, Some((LabelState::Pending, FORMAT_ID)));
     assert_eq!(decoded.binding, record.binding);
-    value
-}
-
-fn volume_record() -> VolumeRecord {
-    let event = |seq, kind, number, instance| AttachmentEvent {
-        seq,
-        kind,
-        host: host(number),
-        era: 2,
-        instance,
-    };
-    VolumeRecord {
-        volume: volume("vol-0a"),
-        state: VolumeState::Active,
-        source: CreationSource::Provisioned,
-        lineage: Lineage::None,
-        modification: None,
-        layout: layout(),
-        next: 3,
-        forced: false,
-        fence: 0,
-        pairs: vec![
-            RecordedPair {
-                host: host(11),
-                pair: Pair {
-                    exhid: Exhid::new([0xab; 16]).unwrap(),
-                    key: Key::attachment(Incarnation::new(2).unwrap()),
-                },
-                attach: 1,
-            },
-            RecordedPair {
-                host: host(12),
-                pair: Pair {
-                    exhid: Exhid::new([0xcd; 16]).unwrap(),
-                    key: Key::attachment(Incarnation::new(3).unwrap()),
-                },
-                attach: 2,
-            },
-        ],
-        events: vec![
-            event(1, EventKind::Attach, 11, Some(instance())),
-            event(2, EventKind::Ended, 12, InstanceId::new("i-0a1b2c3d")),
-        ],
-        shard: Some(shard()),
-    }
-}
-
-fn receipt() -> Receipt {
-    Receipt {
-        request: Request {
-            namespace: Namespace::new([7; 16]).unwrap(),
-            shard: shard(),
-            generation: ShardGeneration::new(4).unwrap(),
-        },
-        layout: layout(),
-        attempt: 2,
-        phase: Phase::Created(volume("vol-0c")),
-        held: true,
-        released: false,
-        fence: None,
-    }
-}
-
-fn page() -> CoveragePage {
-    CoveragePage {
-        fence: 9,
-        saturated: false,
-        entries: (0..40).collect(),
-    }
-}
-
-fn census_value() -> Vec<u8> {
-    let (version, zone, count) = (1u16, 3u16, 2u16);
-    let mut value = b"STBY".to_vec();
-    for half in [version, zone, count] {
-        value.extend(half.to_be_bytes());
-    }
-    for (shard, generation, owner, attempts, host) in
-        [(7u32, 3u32, 11u64, 4u32, 12u64), (9, 5, 21, 2, 22)]
-    {
-        value.extend(shard.to_be_bytes());
-        value.extend(generation.to_be_bytes());
-        value.extend(owner.to_be_bytes());
-        value.extend(attempts.to_be_bytes());
-        value.extend(host.to_be_bytes());
-    }
-    let census = Census::decode(&value).unwrap();
-    assert_eq!(census.zone(), Zone(3));
-    assert_eq!(census.len(), 2);
     value
 }
 
@@ -302,13 +136,18 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          slot: shard 7 generation 3 owner 11 attempts 4 host 12\n\
          slot: shard 9 generation 5 owner 21 attempts 2 host 22\n";
     assert_prints("standbys#3", &census_value(), census_lines);
-    let receipt_lines = format!(
-        "key: replacement#7\nformat: 1\nshard: 7\ngeneration: 4\nnamespace: {NAMESPACE}\n\
-         layout: units 64 slots 4 slot_units 3 entries 65\nattempt: 2\nphase: created vol-0c\n\
-         held: true\nreleased: false\nfence: none\ntoken: {}\n",
-        receipt().token()
-    );
-    assert_prints("replacement#7", &receipt().encode(), &receipt_lines);
+    let receipt_lines = |format: u16, judged: &str| {
+        format!(
+            "key: replacement#7\nformat: {format}\nshard: 7\ngeneration: 4\nnamespace: {NAMESPACE}\n\
+             layout: units 64 slots 4 slot_units 3 entries 65\nattempt: 2\nphase: created vol-0c\n\
+             held: true\nreleased: false\nfence: none\njudged: {judged}\ncause: loss\ntoken: {}\n",
+            receipt().token()
+        )
+    };
+    let unjudged = receipt_lines(1, "none");
+    assert_prints("replacement#7", &receipt().encode(), &unjudged);
+    let judged = receipt_lines(3, "owner 11 attempts 4 label committed");
+    assert_prints("replacement#7", &judged_receipt().encode(), &judged);
 }
 
 #[test]
@@ -778,6 +617,52 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
 )]
 mod version;
 
+fn takes(sample: &Written) -> bool {
+    let output = decode(&[sample.key], &sample.value);
+    let stderr = text(&output.stderr);
+    match output.status.code() {
+        Some(0) => true,
+        Some(1) if stderr.contains("do not decode as the record of") => false,
+        other => panic!("{}: exit {other:?}: {stderr}", sample.key),
+    }
+}
+
+#[test]
+fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version_prints() {
+    use kestrike::failover::rollout::Family;
+    let printed = text(&decode(&["--version"], b"").stdout);
+    let mut written = Vec::new();
+    for line in printed.lines().skip(1) {
+        let (family, (low, high)) =
+            version::read_range(line).unwrap_or_else(|| panic!("{line} names no read range"));
+        let samples = written::written(family).unwrap_or_else(|| panic!("{line} has no samples"));
+        let versions: Vec<u32> = samples.iter().map(|sample| sample.version).collect();
+        let taken: Vec<u32> = (samples.iter().filter(|sample| takes(sample)))
+            .map(|sample| sample.version)
+            .collect();
+        let ranged: Vec<u32> = (versions.iter().copied())
+            .filter(|version| (low..=high).contains(version))
+            .collect();
+        assert_eq!(
+            taken, ranged,
+            "{line}: of the written versions {versions:?} the decoder takes the first list and the printed \
+             range holds the second"
+        );
+        written.push((family, versions));
+    }
+    assert_eq!(
+        written,
+        [
+            (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
+            (Family::VolumeRecord, vec![2, 3, 4]),
+            (Family::CoveragePage, vec![1]),
+            (Family::Census, vec![1]),
+            (Family::Receipt, vec![1, 3]),
+            (Family::AttachmentEra, vec![1, 2, 3, u32::MAX]),
+        ]
+    );
+}
+
 #[test]
 fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the_key() {
     use kestrike::failover::rollout::Family;
@@ -1158,6 +1043,11 @@ fn asked(stderr: &str) -> String {
         .collect()
 }
 
+/// The decoder writes this line to `stderr` when it rejects `pk` as a store record key.
+fn no_key(pk: &str) -> String {
+    format!("kestrike-record: {pk:?} is no key of a store record")
+}
+
 /// The count of decoder runs the example traced in `dir`. The trace is removed behind the count.
 fn decodes(dir: &Path) -> usize {
     let traced = fs::read_to_string(dir.join("trace")).unwrap_or_default();
@@ -1377,8 +1267,27 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
         };
         assert_eq!(text(&output.stdout), printed, "{case}");
-        assert!(!stderr.contains("pasted"), "{case}: {stderr}");
+        assert!(
+            !stderr.lines().any(|line| line == "pasted"),
+            "{case}: {stderr}"
+        );
         assert_eq!(asked(&stderr), read, "{case}");
+        if unasked {
+            let lines: Vec<&str> = stderr.lines().collect();
+            let [line] = lines[..] else {
+                panic!("{case}: {stderr}");
+            };
+            let (said, whole) = match (prefix, pk) {
+                ("set -r", _) => ("restricted: cannot redirect output".to_owned(), false),
+                ("DECODER=/nonexistent", _) => {
+                    ("/nonexistent: No such file or directory".to_owned(), false)
+                }
+                (_, "-h") => (HELP.lines().next().unwrap().to_owned(), true),
+                _ => (no_key(pk), true),
+            };
+            assert!(line.ends_with(&said), "{case}: {stderr}");
+            assert!(!whole || line == said, "{case}: {stderr}");
+        }
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
         assert_eq!(decodes(&dir), probes + payload_runs, "{case}");
@@ -1430,15 +1339,24 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         assert_eq!(text(&output.stdout), printed, "{case}");
         assert_eq!(asked(&stderr), read, "{case}");
         assert_eq!(decodes(&dir), runs, "{case}");
+        let refusals: Vec<&str> = (stderr.lines())
+            .filter(|line| line.starts_with("kestrike-record: "))
+            .collect();
+        let said = [no_key(entered.trim_end_matches('\n'))];
+        let wanted: &[String] = if runs == 1 { &said } else { &[] };
+        assert_eq!(refusals, wanted, "{case}");
     }
 }
 
-fn store_read_blocks(readme: &str) -> Vec<&str> {
+fn store_read_section(readme: &str) -> &str {
     let mut sections = readme.split("\n### Reading a store record\n");
     let section = sections.nth(1).unwrap();
     assert!(sections.next().is_none());
-    let section = section.split("\n### ").next().unwrap();
-    let blocks = section.split("```bash\n").skip(1);
+    section.split("\n### ").next().unwrap()
+}
+
+fn store_read_blocks(readme: &str) -> Vec<&str> {
+    let blocks = store_read_section(readme).split("```bash\n").skip(1);
     blocks
         .map(|block| block.split("\n```\n").next().unwrap())
         .collect()
@@ -1473,6 +1391,172 @@ fn the_store_read_s_blocks_are_those_of_the_operator_s_section_alone() {
         store_read_blocks(&document(&[example, changed])),
         [example, changed]
     );
+}
+
+fn runbooks_readme() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    fs::read_to_string(path).unwrap()
+}
+
+fn fenced<'a>(section: &'a str, info: &str) -> Vec<&'a str> {
+    let open = format!("\n```{info}\n");
+    let blocks = section.split(open.as_str()).skip(1);
+    blocks
+        .map(|block| block.split("\n```\n").next().unwrap())
+        .collect()
+}
+
+/// `first_decode` returns the key and the repository-relative path from the store-record section's one `sh`
+/// block that starts the decoder, and the content of the section's one `text` block with a final line feed.
+///
+/// # Panics
+///
+/// `first_decode` panics unless the section holds exactly one such `sh` block and exactly one `text` block.
+fn first_decode(readme: &str) -> (&str, &str, String) {
+    let section = store_read_section(readme);
+    let commands: Vec<&str> = (fenced(section, "sh").into_iter())
+        .filter(|block| block.starts_with("kestrike-record "))
+        .collect();
+    let [command] = commands[..] else {
+        panic!("{commands:?}");
+    };
+    let (key, path) = (command.strip_prefix("kestrike-record '"))
+        .and_then(|rest| rest.split_once("' < "))
+        .unwrap_or_else(|| panic!("{command}"));
+    let printed = fenced(section, "text");
+    let [printed] = printed[..] else {
+        panic!("{printed:?}");
+    };
+    (key, path, format!("{printed}\n"))
+}
+
+#[test]
+fn readme_s_first_decode_prints_the_section_s_lines_for_a_pinned_volume_fixture() {
+    let readme = runbooks_readme();
+    let (key, path, printed) = first_decode(&readme);
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let pinned = fs::read_to_string(crate_dir.join("format-fixtures.sha256")).unwrap();
+    let fixture = path.strip_prefix("crates/kestrike/").unwrap();
+    assert!(
+        pinned.lines().any(|row| row
+            .split_once("  ")
+            .is_some_and(|(_, name)| name == fixture)),
+        "{path} is no row of format-fixtures.sha256"
+    );
+    let stored = fs::read(crate_dir.join(fixture)).unwrap();
+    assert_prints(key, &stored, &printed);
+    assert!(
+        printed.starts_with(&format!("key: {key}\nformat: ")),
+        "{printed}"
+    );
+}
+
+#[test]
+fn the_first_decode_is_the_section_s_one_decoder_command_and_its_one_block_of_lines() {
+    let document = "# Runbooks\n\n### Reading a store record\n\nBuild:\n\n```sh\n(\n  cargo build\n)\n```\n\nThen:\n\n\
+                    ```sh\nkestrike-record 'volume#vol-0b' < crates/kestrike/a.rec\n```\n\n```text\nkey: \
+                    volume#vol-0b\nformat: 2\n```\n\n```bash\n(\n  read -r pk\n)\n```\n\n### Reading the clock \
+                    probe\n\n```text\nkey: other\n```\n";
+    assert_eq!(
+        first_decode(document),
+        (
+            "volume#vol-0b",
+            "crates/kestrike/a.rec",
+            "key: volume#vol-0b\nformat: 2\n".to_owned()
+        )
+    );
+    assert_eq!(store_read_blocks(document), ["(\n  read -r pk\n)"]);
+}
+
+#[test]
+fn readme_s_build_reads_the_revision_by_the_lines_of_the_binder_s_help() {
+    let readme = runbooks_readme();
+    let builds: Vec<&str> = (fenced(store_read_section(&readme), "sh").into_iter())
+        .filter(|block| block.contains("cargo build"))
+        .collect();
+    let [build] = builds[..] else {
+        panic!("{builds:?}");
+    };
+    let build: Vec<&str> = build.lines().map(str::trim_start).collect();
+    let help = include_str!("../help/kestrike-bind.md");
+    let stated: Vec<&str> = (fenced(help, "sh").into_iter())
+        .filter(|block| block.contains("KESTRIKE_SOURCE_REVISION="))
+        .collect();
+    let [stated] = stated[..] else {
+        panic!("{stated:?}");
+    };
+    let mut stated: Vec<&str> = stated.lines().map(str::trim_start).collect();
+    let given = "KESTRIKE_SOURCE_REVISION=\"$revision\" cargo build ";
+    assert_eq!(
+        stated.pop(),
+        Some(format!("{given}--locked --release -p kestrike --bin kestrike-bind").as_str())
+    );
+    let command = format!("{given}--release -p kestrike --bin kestrike-record --target-dir target");
+    let mut wanted = vec!["("];
+    wanted.extend(stated);
+    wanted.extend([
+        "rm -f -- target/release/kestrike-record &&",
+        command.as_str(),
+        ")",
+    ]);
+    assert_eq!(build, wanted);
+    let sentence = command
+        .strip_prefix("KESTRIKE_SOURCE_REVISION=\"$revision\" ")
+        .unwrap();
+    assert!(readme.contains(&format!("then run\n`{sentence}`,")));
+}
+
+/// `needed` returns the `DT_NEEDED` names of an ELF64 little-endian `image` in file order. It reads each name
+/// from the `PT_LOAD` segment that maps the `DT_STRTAB` address.
+#[cfg(target_arch = "aarch64")]
+fn needed(image: &[u8]) -> Vec<String> {
+    let word = |at: usize| u64::from_le_bytes(image[at..at + 8].try_into().unwrap()) as usize;
+    let half = |at: usize| usize::from(u16::from_le_bytes(image[at..at + 2].try_into().unwrap()));
+    assert_eq!(&image[..6], b"\x7fELF\x02\x01");
+    let (table, size, count) = (word(0x20), half(0x36), half(0x38));
+    let segments: Vec<(u32, usize, usize, usize)> = (0..count)
+        .map(|index| {
+            let at = table + index * size;
+            let kind = u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+            (kind, word(at + 8), word(at + 16), word(at + 32))
+        })
+        .collect();
+    let (_, dynamic, _, length) = *segments.iter().find(|segment| segment.0 == 2).unwrap();
+    let entries: Vec<(usize, usize)> = (0..length / 16)
+        .map(|index| (word(dynamic + 16 * index), word(dynamic + 16 * index + 8)))
+        .collect();
+    let address = entries.iter().find(|entry| entry.0 == 5).unwrap().1;
+    let (_, offset, start, _) = *(segments.iter())
+        .find(|&&(kind, _, start, length)| kind == 1 && (start..start + length).contains(&address))
+        .unwrap();
+    let strings = &image[offset + address - start..];
+    (entries.iter().filter(|entry| entry.0 == 1))
+        .map(|&(_, name)| {
+            let end = strings[name..].iter().position(|&byte| byte == 0).unwrap();
+            text(&strings[name..name + end])
+        })
+        .collect()
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn readme_names_the_shared_libraries_an_aarch64_decoder_asks_its_loader_for() {
+    let readme = runbooks_readme();
+    let section = store_read_section(&readme).replace('\n', " ");
+    let (_, rest) = section
+        .split_once("a build on aarch64 names seven, ")
+        .unwrap();
+    let (list, _) = rest.split_once(", and the loader takes each").unwrap();
+    let mut named: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+    let image = fs::read(env!("CARGO_BIN_EXE_kestrike-record")).unwrap();
+    let asked = needed(&image);
+    let mut asked: Vec<&str> = (asked.iter().map(String::as_str))
+        .filter(|name| !name.starts_with("ld-linux-"))
+        .collect();
+    named.sort_unstable();
+    asked.sort_unstable();
+    assert_eq!(named.len(), 7, "{list}");
+    assert_eq!(named, asked);
 }
 
 const LISTINGS: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
@@ -1933,6 +2017,12 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         assert_eq!(text(&output.stdout), "key refused\n", "{case}");
         assert_eq!(asked(&stderr), "", "{case}");
         assert_eq!(captures(&dir), kept, "{case}");
+        let refusals: Vec<&str> = (stderr.lines())
+            .filter(|line| line.starts_with("kestrike-record: "))
+            .collect();
+        let said = [no_key("shard#07")];
+        let wanted: &[String] = if entered == "shard#07\n" { &said } else { &[] };
+        assert_eq!(refusals, wanted, "{case}");
         let _ = decodes(&dir);
     }
     let failed = run_script(&dir, "", &capture, b"shard#7\n", "echo partial; exit 254");

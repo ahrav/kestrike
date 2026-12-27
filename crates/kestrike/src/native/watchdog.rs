@@ -310,8 +310,9 @@ impl Reserved {
         let (lock, wake) = &*self.0.shared;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
         state.armed = Some(self.0.timer.now());
-        drop(state);
+        // The notified worker can reacquire the state lock only after `begin` releases it.
         wake.notify_all();
+        drop(state);
         self.0
     }
 
@@ -319,12 +320,26 @@ impl Reserved {
     pub(crate) fn shared(&self) -> Shared {
         self.0.shared()
     }
+
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Duration {
+        self.0.deadline
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn running(shared: &Shared) -> bool {
     let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
     state.armed.is_some() && !state.done && !state.expired
+}
+
+#[cfg(test)]
+pub(crate) fn armed(shared: &Shared) -> Option<Duration> {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .armed
 }
 
 #[cfg(test)]
@@ -389,7 +404,8 @@ impl Rearmable {
     /// `due` checks the running episode's deadline. Under the state lock it
     /// reads the timer's clock against the arm's reading. At or past the
     /// deadline it latches the expiry and wakes the worker, which contains.
-    /// It returns `true` for an expiry that it or the worker latched, and
+    /// `due` returns `true` for an expiry that `due`, the worker, or an earlier
+    /// [`disarm`](Self::disarm) latched, and
     /// `false` for a deadline with time left and for an idle worker. The
     /// owner calls it before and after each stage of an episode, so a stage
     /// that returned at or past the deadline is an expiry whichever thread
@@ -401,9 +417,11 @@ impl Rearmable {
     /// For a running deadline whose expiry is still unlatched, `disarm`
     /// checks the clock under the same lock it holds to clear the deadline
     /// stamp. At or past the deadline it latches the expiry and wakes the
-    /// worker. `disarm` returns the expiry flag. If the flag is set and a worker handle remains,
-    /// it joins the worker, so the supervisor's containment has ended by its
-    /// return or its unwind; otherwise the worker idles until the next
+    /// worker. `disarm` returns the expiry flag. With the flag set, `disarm`
+    /// joins the worker where a worker handle remains, so
+    /// `Supervisor::contain` has returned or unwound before `disarm` returns;
+    /// a later `disarm` call finds the worker joined and returns the flag.
+    /// With the flag clear, the worker idles until the next
     /// [`rearm`](Self::rearm).
     pub(crate) fn disarm(&mut self) -> bool {
         let expired = {
@@ -500,6 +518,10 @@ impl Drop for Watchdog {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "watchdog_hold_tests.rs"]
+mod hold_tests;
 
 #[cfg(test)]
 #[path = "watchdog_latch_tests.rs"]

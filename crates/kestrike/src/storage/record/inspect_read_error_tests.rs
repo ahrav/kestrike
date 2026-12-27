@@ -17,9 +17,6 @@
 //!   both findings are `Valid` at the two offsets with every chunk crc of the fixtures, and no read is
 //!   refused.
 //!
-//! The offsets the first test refuses are the chunk reads the unrefused scan makes inside the second record:
-//! its reads that start past the record's first byte, one per chunk of the header's table, tiling the payload.
-//!
 //! Each test copies what the scan returned and what the image saw into plain values and asserts afterwards.
 
 use std::cell::RefCell;

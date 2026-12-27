@@ -82,7 +82,9 @@ pub(crate) fn sized(
         .max(slots);
     if cap > CAPTURE_SLOTS as u64 {
         return Err(format!(
-            "keys: a pool of {cap} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+            "{}: {} keys need a pool of {cap} slots, which passes the capture's slot bound of {CAPTURE_SLOTS}",
+            super::super::cell::inputs::Reader::name("KEYS"),
+            shape.keys
         ));
     }
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
@@ -305,6 +307,9 @@ fn watermarked(
             low_units,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         })
     };
     config.volume.maintenance = marks(bare.placeable_ceiling());

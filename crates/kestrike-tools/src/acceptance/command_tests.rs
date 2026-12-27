@@ -36,7 +36,7 @@ use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
 use crate::heap::limited;
-use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, top};
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated, top};
 use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -1475,6 +1475,63 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
 }
 
 #[test]
+fn a_record_or_an_inputs_file_that_repeats_a_key_is_refused_by_the_key_s_name_with_no_receipt() {
+    let twin = Twin::new();
+    let bench = Bench::new(&twin);
+    let mut sources = twin.sources(Summary::Unset);
+    added(&bench.path("record.json"), &committed(RECORD));
+    let args = owned(&[
+        "judge",
+        "--inputs",
+        &bench.named("in.json"),
+        "--record",
+        &bench.named("record.json"),
+        "--output",
+        &bench.named("out.json"),
+    ]);
+    let placed = |path: &Path, bytes: &[u8]| {
+        fs::remove_file(path).expect("the case's own file is removed");
+        added(path, bytes);
+    };
+    for (file, what) in [
+        ("record.json", "acceptance record"),
+        ("in.json", "inputs file"),
+    ] {
+        let path = bench.path(file);
+        let sound = fs::read_to_string(&path).expect("the sound file reads");
+        let parsed = json::parse_unique(&sound).expect("the sound file holds each key once");
+        for (text, key) in repeated(&parsed) {
+            placed(&path, text.as_bytes());
+            let refusal = format!("acceptance: refused: {what} repeats the object key {key}\n");
+            assert_eq!(
+                ran(twin.root(), &args, &mut sources),
+                expect(2, "", refusal.clone()),
+                "{file}: {text}"
+            );
+            assert!(!bench.path("out.json").exists(), "{file}: {text}");
+            if file == "record.json" {
+                let check = owned(&["check", "--record", &bench.named("record.json")]);
+                assert_eq!(
+                    ran(twin.root(), &check, &mut sources),
+                    expect(2, "", refusal),
+                    "check: {text}"
+                );
+            }
+        }
+        placed(&path, sound.as_bytes());
+    }
+    assert_eq!(ran(twin.root(), &args, &mut sources), expect(1, "", ""));
+    let receipt = read_receipt(&bench.path("out.json"));
+    for (member, file) in [
+        ("inputs_sha256", "in.json"),
+        ("record_sha256", "record.json"),
+    ] {
+        let bytes = fs::read(bench.path(file)).expect("the sound file reads");
+        assert_eq!(word(at(&receipt, &[member])), hexdigest(&bytes), "{file}");
+    }
+}
+
+#[test]
 fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let twin = Twin::new();
     let mut sources = twin.sources(Summary::Unset);
@@ -1508,11 +1565,12 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_s
     let refused = ran_within(UNFIT_LIMIT, twin.root(), &args, &mut sources);
     assert_eq!(refused, expect(2, "", "acceptance: refused: \n"));
     assert_eq!(listing(&scratch.0), before);
-    let passed = ran(twin.root(), &args, &mut sources);
-    assert_eq!(passed, expect(1, "", ""));
-    let receipt = read_receipt(&scratch.0.join("out.json"));
+    let whole = ran(twin.root(), &args, &mut sources);
+    let refusal = "acceptance: refused: inputs file repeats the object key 'revision'\n";
     assert_eq!(
-        at(&receipt, &["inputs_sha256"]),
-        &Value::String(Text::from(hexdigest(padded.as_bytes())))
+        whole,
+        expect(2, "", refusal),
+        "with room the reader reaches the end of the padded text, whose padding repeats a key"
     );
+    assert_eq!(listing(&scratch.0), before);
 }

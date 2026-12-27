@@ -695,7 +695,14 @@ fn the_lane_script_runs_each_set_of_the_judge_from_its_own_directory() {
         script
             .matches(r#"for set in "${RC11_SETS[@]}"; do"#)
             .count(),
-        2,
-        "the lane runs herd7 for each set and then judges each set"
+        1,
+        "the lane runs herd7 for each set"
+    );
+    assert_eq!(
+        script
+            .matches(r#"for set in "${RC11_SETS[@]:1}" "${RC11_SETS[0]}"; do"#)
+            .count(),
+        1,
+        "the lane judges each set, the first one last"
     );
 }

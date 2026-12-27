@@ -330,6 +330,7 @@ fn the_install_of_another_release_id_keeps_an_omitted_member_and_its_baseline() 
 #[test]
 fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     let renewed = |release: Release| Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -452,7 +453,7 @@ fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_
 /// entry of the shard. A gate built anew holds no name and accepts on the same view, and the first gate accepts
 /// once a fresh report reads the volume retired.
 #[test]
-fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
+pub(super) fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     let (mut gate, mut world, _) = held_by_shard_5();
     world.unreported.push(shard(5));
     world.unlisted.push(shard(5));
@@ -505,8 +506,8 @@ fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() 
 }
 
 #[test]
-fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
-{
+pub(super) fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
+ {
     let (mut gate, mut world, _) = held_by_shard_5();
     world.unreported.push(shard(5));
     world.unlisted.push(shard(5));
@@ -548,7 +549,7 @@ fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_na
 /// accepts the removal of shard 5, whose own volume a fresh report reads retired. One name more has no place, and
 /// the gate refuses the removal: the name it could not keep may be one of shard 5's.
 #[test]
-fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
+pub(super) fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
     let refused = Decision::Refused(Reason::Inventory);
     for (names, expected) in [(MAX_HOSTS, Decision::Accepted), (MAX_HOSTS + 1, refused)] {
         let mut world = naming(names);
@@ -628,7 +629,7 @@ fn a_member_taken_over_by_another_host_of_its_color_is_complete_by_its_restart_t
     let (halted, _) = run(&mut gate, &mut world, first.admitted, 1);
     assert_eq!(halted, [TAKEOVER]);
     world.later(20);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     let (reads, order) = run(&mut gate, &mut world, resumed.admitted.clone(), 16);
     let restarted = [admitted_pairs(&resumed), order].concat();
@@ -768,6 +769,7 @@ fn a_renewed_authorization_keeps_the_wave_s_membership() {
     let (reads, _) = run(&mut gate, &mut world, moved.admitted, 4);
     assert_eq!(reads.last(), Some(&MOVED));
     let renewal = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -854,7 +856,7 @@ fn a_removal_on_a_refused_tick_makes_room_under_the_bound() {
     assert_eq!(marked(&gate).count(), MAX_SLOTS + 1);
     let last = extra[MAX_SLOTS].get();
     gone(&mut world, last);
-    let commands = vec![removal(&world, last), Command::Resume];
+    let commands = vec![removal(&world, last), resumption()];
     world.later(20);
     let removed = tick(&mut gate, &mut world, commands);
     let refused = Decision::Refused(Reason::Inventory);
@@ -942,7 +944,7 @@ fn a_refused_tick_delivers_no_action() {
 /// entries leave the reports before the next tick. The refused tick read the volume's name, so the listing's row
 /// of that volume, which shows host 1 attached, holds the delivery of host 1's restart on the ticks behind it.
 #[test]
-fn a_refused_tick_keeps_the_names_its_view_gives() {
+pub(super) fn a_refused_tick_keeps_the_names_its_view_gives() {
     let (mut gate, mut world, extra) = crowded();
     let id = gate.unreleased().next().unwrap().id;
     apart(&mut world, 5);
@@ -1005,8 +1007,9 @@ fn a_kept_baseline_stands_over_a_restored_row_of_its_shard() {
         [host(3)]
     );
     let mut gate = Gate::new(bounds());
-    gate.rebuild([logged], [], Handover::owning(kept.clone()), world.now_us)
-        .unwrap();
+    let taken = gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us);
+    let restored = gate.rebuild([logged], [], None, world.now_us);
+    assert_eq!((taken, restored), (Ok(()), Ok(())));
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     take_over(&mut world, 1, 1);
     world.omitted.clear();
@@ -1025,6 +1028,20 @@ fn a_rebuilt_gate_keeps_its_own_record_through_a_failed_and_a_repeated_rebuild()
     let mut gate = Gate::new(bounds());
     gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us)
         .unwrap();
+    let twice = [
+        (host(3), MoveId::new([1; 16])),
+        (host(3), MoveId::new([2; 16])),
+    ];
+    assert_eq!(
+        gate.rebuild([], twice, Handover::owning([other]), world.now_us),
+        Err(RebuildError::Move(host(3))),
+        "a rebuild whose moves name host 3 under two identities fails"
+    );
+    assert_eq!(
+        gate.kept().collect::<Vec<_>>(),
+        kept,
+        "the failed rebuild leaves the owner and the mark of the gate's own record"
+    );
     gate.rebuild([], [], Handover::owning([other]), world.now_us)
         .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
@@ -1051,6 +1068,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let rows = || (100..100 + MAX_KEPT as u32).map(row);
@@ -1060,8 +1078,15 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     }
     let mut ticked = Gate::new(bounds());
     tick(&mut ticked, &mut world, Vec::new());
+    let own: Vec<Kept> = ticked.kept().collect();
+    assert_eq!(own.len(), MAX_SLOTS + 5);
     let past = ticked.rebuild([], [], Handover::owning(rows()), world.now_us);
-    assert_eq!(past, Err(RebuildError::Length));
+    assert_eq!(
+        (past, ticked.kept().collect::<Vec<_>>(), ticked.seeded()),
+        (Err(RebuildError::Length), own, false),
+        "the record's owners and the five the gate read alone pass the bound, and the refusal keeps \
+         the gate's own"
+    );
     let mut gate = Gate::new(bounds());
     assert_eq!(
         gate.rebuild([], [], Handover::owning(rows()), world.now_us),

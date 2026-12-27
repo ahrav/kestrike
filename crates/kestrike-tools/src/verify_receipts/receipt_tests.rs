@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -465,7 +466,99 @@ fn a_pins_file_of_one_line_past_its_byte_bound_is_a_fault_and_one_at_the_bound_i
 }
 
 #[test]
+fn a_loom_lane_s_receipt_binds_the_record_of_the_loom_variables_its_environment_kept() {
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let kept = "167e19fc515ff65d72df0532cdb3e8be91a15575acce7e17c2134dce51388f6e";
+    for (record, digest) in [("", empty), ("LOOM_MAX_PERMUTATIONS=1\n", kept)] {
+        let planted = Planted::new(&[("loom-env.txt", record)]);
+        let receipt = planted.receipt("loom").unwrap();
+        assert_eq!(
+            line(&receipt, &["inputs", "loom-env.txt"]),
+            format!("\"{digest}\""),
+            "{record:?}"
+        );
+    }
+    let planted = Planted::new(&[]);
+    let receipt = planted.receipt("loom").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("loom-env.txt").is_none()));
+}
+
+#[test]
+fn the_receipt_step_binds_the_commit_record_of_its_revision_and_refuses_another() {
+    let planted = Planted::new(&[("commit.txt", "r1\n"), ("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    let bound = "fa347eb70a4d91f765ee8d48e892e3a7e07df3d4d76d1feb2a0feea19d9c83f6";
+    assert_eq!(
+        line(&receipt, &["inputs", "commit.txt"]),
+        format!("\"{bound}\"")
+    );
+    assert_eq!(line(&receipt, &["revision"]), "\"r1\"");
+    let moved = "0123456789abcdef0123456789abcdef01234567";
+    for (record, stated) in [
+        (format!("{moved}\n"), format!("{moved}\\n")),
+        ("r1".to_owned(), "r1".to_owned()),
+        ("r1\n\n".to_owned(), "r1\\n\\n".to_owned()),
+        ("R1\n".to_owned(), "R1\\n".to_owned()),
+        (String::new(), String::new()),
+    ] {
+        let planted = Planted::new(&[("commit.txt", &record), ("exit.txt", "0")]);
+        let refused = planted.receipt("workspace").unwrap_err();
+        let reason = format!(
+            "the evidence's commit.txt holds \"{stated}\", and the receipt's revision is 'r1': the lane ran on another commit than the receipt would name"
+        );
+        assert!(refused.contains(&reason), "{record:?}: {refused}");
+    }
+    let planted = Planted::new(&[("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("commit.txt").is_none()));
+}
+
+#[test]
+fn a_record_that_an_earlier_lane_left_is_bound_by_no_receipt_of_a_lane_that_writes_none() {
+    let bound = |job: &str, record: &str| {
+        let planted = Planted::new(&[
+            ("commit.txt", record),
+            ("loom-env.txt", "LOOM_LOG=1\n"),
+            ("exit.txt", "0"),
+        ]);
+        let receipt = planted.receipt(job)?;
+        let Value::Object(inputs) = at(&receipt, &["inputs"]) else {
+            panic!("the inputs are an object");
+        };
+        Ok::<_, String>(["commit.txt", "loom-env.txt"].map(|name| inputs.get(name).is_some()))
+    };
+    for job in ["miri", "asan", "sweep", "campaigns"] {
+        for record in ["r1\n", "r2\n"] {
+            assert_eq!(bound(job, record), Ok([false, false]), "{job}: {record:?}");
+        }
+    }
+    for (job, binds) in [
+        ("workspace", [true, false]),
+        ("loom", [true, true]),
+        ("tlc", [true, false]),
+    ] {
+        assert_eq!(bound(job, "r1\n"), Ok(binds), "{job}");
+        assert!(
+            bound(job, "r2\n").is_err(),
+            "{job}: a record of another commit"
+        );
+    }
+}
+
+#[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
+    for (job, name) in [("workspace", "commit.txt"), ("loom", "loom-env.txt")] {
+        let planted = Planted::new(&[("elsewhere", "r1\n"), ("exit.txt", "0")]);
+        let evidence = planted.evidence();
+        symlink(evidence.join("elsewhere"), evidence.join(name)).unwrap();
+        let fault = planted.receipt(job).unwrap_err();
+        assert!(
+            fault.contains(name) && fault.contains("is a symbolic link"),
+            "{name}: {fault}"
+        );
+    }
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
         let planted = Planted::new(&[("report.json", CREDITED), ("elsewhere", "0")]);
         let evidence = planted.evidence();
@@ -528,6 +621,131 @@ fn an_enveloped_lane_carries_its_records_and_an_unreadable_one_is_null() {
     assert!(matches!(&receipt, Value::Object(receipt) if receipt.get("guest").is_none()));
     let receipt = planted.receipt("campaigns").unwrap();
     assert!(matches!(&receipt, Value::Object(receipt) if receipt.get("qualified").is_none()));
+    let absent = Planted::new(&[]).receipt("qemu").unwrap();
+    assert_eq!(line(&absent, &["qualified"]), "null");
+    assert_eq!(line(&absent, &["guest"]), "null");
+    assert_eq!(
+        bound(at(&absent, &["inputs"]), &EMBEDDED),
+        [None, None],
+        "an absent record binds no digest"
+    );
+}
+
+const EMBEDDED: [&str; 2] = ["qualified.json", "guest.json"];
+
+#[test]
+fn an_enveloped_lane_opens_its_envelope_and_its_guest_record_once_each() {
+    let planted = Planted::new(&[
+        ("qualified.json", r#"{"target": "t"}"#),
+        ("guest.json", r#"{"kernel": "k"}"#),
+    ]);
+    let evidence = planted.evidence();
+    for job in ["qemu", "asan"] {
+        let mut opens = Opens::own(&evidence);
+        let receipt = planted.receipt(job).unwrap();
+        let opens = opens.counted();
+        once(&receipt, &evidence, &opens, &EMBEDDED);
+        assert_eq!(
+            line(&receipt, &["qualified"]),
+            r#"{"target": "t"}"#,
+            "{job}"
+        );
+    }
+}
+
+#[test]
+fn an_embedded_record_and_its_digest_are_of_the_one_read_whatever_stands_at_the_name_afterwards() {
+    let first = r#"{"target": "first"}"#;
+    for name in EMBEDDED {
+        let planted = Planted::new(&[(name, first)]);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let record = held.record(name).unwrap();
+        // The digest binds the bytes `held.record(name)` read before the overwrite.
+        fs::write(evidence.join(name), r#"{"target": "second"}"#).unwrap();
+        let (job, revision, ci) = (Text::from("qemu"), Text::from("r1"), ci_of(|_| None));
+        let lane = LaneRun {
+            top: &planted.scratch.0,
+            inventory: &planted.inventory,
+            job: &job,
+            module: None,
+            revision: &revision,
+            ci: &ci,
+        };
+        let inputs = Value::Object(digests(&lane, &mut held, false).unwrap());
+        assert_eq!(json::line(&record), first, "{name}");
+        let digest = python::hexdigest(first.as_bytes());
+        assert_eq!(bound(&inputs, &[name]), [Some(format!("{digest:?}"))]);
+        let fault = held.record(name).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+    }
+}
+
+const REPLACED_ROUNDS: usize = 256;
+
+struct Stopped<'s>(&'s AtomicBool);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_receipt_s_embedded_record_is_of_the_bytes_its_digest_binds_while_a_writer_replaces_the_file() {
+    let records = [r#"{"target": "a"}"#, r#"{"target": "b"}"#];
+    for name in EMBEDDED {
+        let planted = Planted::new(&[(name, records[0])]);
+        let evidence = planted.evidence();
+        let stop = AtomicBool::new(false);
+        let member = name.strip_suffix(".json").unwrap();
+        // A rename puts each record at the name, so every open finds one record whole. A
+        // receipt built from two opens of the name can bind one record's digest and embed the
+        // other record.
+        let receipts: Vec<Result<Value, String>> = thread::scope(|scope| {
+            scope.spawn(|| {
+                let next = planted.scratch.0.join("next");
+                for record in records.iter().cycle() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    fs::write(&next, record).unwrap();
+                    fs::rename(&next, evidence.join(name)).unwrap();
+                }
+            });
+            let _stopped = Stopped(&stop);
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let (mut receipts, mut read) = (Vec::new(), [false; 2]);
+            while receipts.len() < REPLACED_ROUNDS
+                || (read != [true; 2] && std::time::Instant::now() < bound)
+            {
+                let receipt = planted.receipt("qemu");
+                if let Ok(receipt) = &receipt {
+                    let embedded = line(receipt, &[member]);
+                    for (seen, record) in read.iter_mut().zip(records) {
+                        *seen |= embedded == record;
+                    }
+                }
+                receipts.push(receipt);
+            }
+            assert_eq!(read, [true; 2], "{name}: a receipt embeds each record");
+            receipts
+        });
+        for receipt in receipts {
+            let receipt = receipt.unwrap();
+            let embedded = line(&receipt, &[member]);
+            assert!(records.contains(&embedded.as_str()), "{name}: {embedded}");
+            let digest = python::hexdigest(embedded.as_bytes());
+            assert_eq!(
+                line(&receipt, &["inputs", name]),
+                format!("{digest:?}"),
+                "{name}: the receipt embeds {embedded}"
+            );
+        }
+    }
 }
 
 #[test]

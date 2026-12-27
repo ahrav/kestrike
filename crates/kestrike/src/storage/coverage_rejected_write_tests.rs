@@ -282,6 +282,76 @@ fn the_saturation_is_held_before_its_write_is_acknowledged() {
     );
 }
 
+#[derive(Debug, PartialEq)]
+struct Priced {
+    held: (usize, Option<usize>),
+    heap: usize,
+    acknowledged: (usize, Option<usize>),
+    refenced: usize,
+}
+
+fn priced_through_a_saturation() -> Priced {
+    use super::cache::coverage::Coverage;
+    let covered_key = key_on(1, 0x41);
+    let mut world = world();
+    world.set_limit(page_len(0));
+    for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }] {
+        world.store.schedule(arm);
+    }
+    let entries = [blocked(covered_key)];
+    let _ = world.fencing.cover_page(&mut world.client, &entries);
+    let priced = |world: &World| {
+        (
+            world.fencing.growth().held_saturated_pages,
+            world.fencing.successor_bytes(),
+        )
+    };
+    let held = priced(&world);
+    let heap = (world.fencing.coverage()).map_or(0, Coverage::heap_bytes);
+    let _ = world.fencing.cover_page(&mut world.client, &entries);
+    let acknowledged = priced(&world);
+    let stored = [page(&world.store, 0), page(&world.store, 1)];
+    let seen = Priced {
+        held,
+        heap,
+        acknowledged,
+        refenced: Coverage::of_pages(record().pages, &stored).heap_bytes(),
+    };
+    let fenced = world.fenced.clone();
+    drop(world);
+    premises(&fenced, &[covered_key], &[]);
+    assert!(seen.refenced < seen.heap, "premise: {seen:?}");
+    seen
+}
+
+#[test]
+fn a_successor_s_table_is_priced_at_the_serving_heap_only_while_a_saturation_is_held() {
+    let seen = priced_through_a_saturation();
+    assert_eq!(seen.held, (1, Some(seen.heap)), "a held saturation");
+    assert_eq!(
+        seen.acknowledged,
+        (0, Some(seen.refenced)),
+        "an acknowledged saturation"
+    );
+}
+
+#[test]
+fn an_unchanged_composition_is_admitted_behind_an_acknowledged_saturation_at_its_start_s_least_budget()
+ {
+    use super::StartRefusal;
+    use super::next_start_fixture::unchanged_at_the_least_budget;
+    use super::recovery::{LoadRefusal, MetadataOutcome};
+    let seen = priced_through_a_saturation();
+    let (Some(held), Some(acknowledged)) = (seen.held.1, seen.acknowledged.1) else {
+        panic!("a complete coverage has a price: {seen:?}");
+    };
+    let (least, [behind, during]) =
+        unchanged_at_the_least_budget(seen.refenced, [acknowledged, held]);
+    assert_eq!(behind, Ok(()), "{seen:?} under a budget of {least}");
+    let unfit = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Memory));
+    assert_eq!(during, Err(unfit), "{seen:?} under a budget of {least}");
+}
+
 #[test]
 fn a_rejection_on_a_stale_basis_saturates_the_current_version() {
     #[derive(Debug, PartialEq)]

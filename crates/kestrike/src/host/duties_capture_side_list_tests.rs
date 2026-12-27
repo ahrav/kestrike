@@ -71,16 +71,20 @@ fn judged_under(q_cap: usize, removals: Removals) -> Judged {
     tenure_under(q_cap, removals).0
 }
 
-/// The tenure's passes start on the byte trigger alone, which `tenure_under` feeds: once to open the suffix log,
-/// once more where the log refuses a FILL at its bound, and once for the judged pass behind the last FILL. The
-/// second value is the owner's report entry over the duties' values on the tenure's last turn.
+/// The tenure's first pass starts at its open, which owes the cold tenure's first publication, and that pass's
+/// Publish opens the suffix log; `tenure_under` feeds no bytes for it. Every later pass starts on the byte trigger
+/// alone, which `tenure_under` feeds: for the judged pass behind the last FILL, for the second pass of
+/// [`Removals::BurstThenBudget`] and [`Removals::BurstThenPublish`], and for one more pass wherever the log
+/// refuses a FILL `History`. The second value is the owner's report entry over the duties' values on the tenure's
+/// last turn.
 fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry>) {
     staged_fresh(fresh_store(), |mut stage| {
         let mut duties = duties_with_side(&stage, q_cap);
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
         let (mut filled, mut removed, mut saved) = (0u8, 0usize, 0usize);
-        let (mut asked, mut judged) = (0u64, None);
+        // The pass at the open is the first one counted.
+        let (mut asked, mut judged) = (1u64, None);
         let mut marked = Err(CaptureError::Idle);
         let mut entry = None;
         let (mut was_idle, mut sweeping) = (true, false);
@@ -118,9 +122,6 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 let settled = idle && capture.published == asked;
                 second_ran |= second && !idle;
                 if duties.open != Open::Opened {
-                } else if asked == 0 {
-                    capture.policy.changed_bytes(u64::MAX);
-                    asked = 1;
                 } else if filled < RESIDENTS {
                     let n = filled + 1;
                     if settled && filling.is_none() {

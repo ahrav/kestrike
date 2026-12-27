@@ -204,6 +204,9 @@ fn read_sized(
     if read > size {
         return Err(Refusal::new(said!(what, " grew while it was read")));
     }
+    if read < size {
+        return Err(Refusal::new(said!(what, " shrank while it was read")));
+    }
     if let Some(steps) = sync {
         (steps.sync)(file).map_err(|error| failed(&error))?;
         if !stored(file, &data, steps).map_err(|error| failed(&error))? {

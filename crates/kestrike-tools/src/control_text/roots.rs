@@ -22,13 +22,14 @@ use crate::classes::compiled;
 use crate::fixtures::close;
 use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
+use crate::rust_tokens::shebang_end;
 use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
 use super::declarations::{Depths, balanced, enclosed, outermost};
 use super::generated;
-use super::walk::Walk;
+use super::walk::{Walk, interpreter_runs_on, run_on};
 
 pub(super) const LIMIT: u64 = 8 << 20;
 /// The byte order mark, which Rust drops from the start of a source file.
@@ -507,8 +508,15 @@ impl Siblings {
                 return Err(generated::too_large(&self.root, words));
             }
         }
-        let read = found.map(|body| {
+        if self.strict && found.as_deref().is_some_and(interpreter_runs_on) {
+            return Err(run_on(&file));
+        }
+        let read = found.map(|mut body| {
             let returned = lone_return(&body);
+            // The compiler discards an interpreter line at the head of an included file.
+            let line = shebang_end(&body);
+            let start = body[..line].find('#').unwrap_or(line);
+            body.replace_range(start..line, &" ".repeat(line - start));
             let text = closed(&body);
             let coded = text.as_deref().filter(|_| self.strict).map(code);
             Rc::new(Sibling {

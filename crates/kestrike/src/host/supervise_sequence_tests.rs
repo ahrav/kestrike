@@ -4,7 +4,9 @@
 //! Half the seeds build the core with no last incarnation. Beside the runs stand the scripted cases of rules 1, 2
 //! and 4 and the controls that run the planted cores over the same seeds.
 
-use super::table_tests::{Plant, Run, S, end, inc, judged, policy, published, start, tick, wake};
+use super::table_tests::{
+    Plant, Run, S, end, inc, judged, policy, published, start, started, tick, wake,
+};
 use super::{Core, EVENTS, Event, Output, STATES, State, Terms};
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Incarnation;
@@ -30,7 +32,6 @@ enum Stop {
 struct Model {
     terms: Terms,
     last: Option<Incarnation>,
-    /// The consecutive ends without `Serving`.
     failures: u32,
     ended: Option<Ended>,
     /// The running incarnation, the time of its start and whether it served.
@@ -40,6 +41,8 @@ struct Model {
     /// Behind an end, the time the next start is due: `Some(None)` for a time past the clock's last reading.
     due: Option<Option<u64>>,
     stop: Stop,
+    sent: bool,
+    unknown: bool,
 }
 
 impl Model {
@@ -53,6 +56,8 @@ impl Model {
             handing: None,
             due: None,
             stop: Stop::Unasked,
+            sent: false,
+            unknown: true,
         }
     }
 
@@ -76,12 +81,16 @@ impl Model {
                 self.stop = Stop::Done;
                 Some(Output::Exit)
             }
-            Event::Status { incarnation, phase } => {
+            Event::Status {
+                incarnation,
+                served: serves,
+            } => {
                 if let Some((running, _, served)) = &mut self.child
                     && *running == incarnation
-                    && phase == Phase::Serving
+                    && serves
                 {
                     *served = true;
+                    (self.sent, self.unknown) = (false, false);
                 }
                 None
             }
@@ -89,6 +98,7 @@ impl Model {
                 incarnation: ended,
                 now_us,
                 label,
+                planned,
                 unpublished,
             } => {
                 // An end that names another incarnation than the child's is not that child's and leaves it.
@@ -98,8 +108,20 @@ impl Model {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
                 }
-                self.failures = if served { 0 } else { self.failures + 1 };
-                self.ended = label;
+                self.failures = match served || planned {
+                    true => 0,
+                    false => self.failures + 1,
+                };
+                match label {
+                    Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
+                    Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
+                    None | Some(Ended::Rerun) if !self.sent && !served => self.unknown = true,
+                    _ => {}
+                }
+                self.ended = match label {
+                    None | Some(Ended::Rerun) if self.sent => Some(Ended::Takeover),
+                    _ => label,
+                };
                 let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {
                     wait_us = (wait_us * 2).min(self.terms.cap_us);
@@ -153,6 +175,7 @@ impl Model {
                 Some(Output::Start {
                     incarnation,
                     ended: self.ended,
+                    unsettled: self.sent || self.unknown,
                 })
             }
         }
@@ -209,13 +232,19 @@ impl Model {
             0..16 => tick(*now_us),
             16..22 => Event::Status {
                 incarnation: named(rng, running),
-                phase: PHASES[rng.below(PHASES.len() as u64) as usize],
+                served: PHASES[rng.below(PHASES.len() as u64) as usize] == Phase::Serving,
             },
             22..30 => {
                 let label = LABELS[rng.below(LABELS.len() as u64) as usize];
                 let of = named(rng, running).get();
                 let unpublished = (rng.below(2) == 0).then(|| named(rng, running).get());
-                end(of, *now_us, label, unpublished)
+                Event::End {
+                    incarnation: inc(of),
+                    now_us: *now_us,
+                    label,
+                    planned: rng.below(4) == 0,
+                    unpublished: unpublished.map(inc),
+                }
             }
             30..39 => published(named(rng, pending).get(), rng.below(3) == 0),
             _ => Event::Stop,
@@ -280,6 +309,8 @@ struct Reached {
     around_the_end: [u32; 3],
     /// The ends of the running child that read earlier than the tick that started it.
     backdated: u32,
+    /// The planned ends of a running child that had published no `Serving` status.
+    planned: u32,
     /// The runs whose core was built behind a last incarnation.
     behind_a_last: u32,
 }
@@ -310,6 +341,13 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                     State::Running { incarnation: running, started_us, .. },
                     Event::End { incarnation, now_us, .. },
                 ) if running == incarnation && now_us < started_us
+            ));
+            reached.planned += u32::from(matches!(
+                (before, event),
+                (
+                    State::Running { incarnation: running, served: false, .. },
+                    Event::End { incarnation, planned: true, .. },
+                ) if running == incarnation
             ));
             if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
                 (before, event, due_us)
@@ -353,7 +391,7 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
     ];
     assert!(counts.iter().all(|count| *count >= 200), "{counts:?}");
     let [short, on, past] = reached.around_the_end;
-    let drawn = [short, on, past, reached.backdated];
+    let drawn = [short, on, past, reached.backdated, reached.planned];
     assert!(drawn.iter().all(|count| *count >= 200), "{drawn:?}");
     assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
 }
@@ -433,14 +471,14 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
         }
         let serving = Event::Status {
             incarnation: inc(5 * S),
-            phase: Phase::Serving,
+            served: true,
         };
         assert_eq!(run.step(serving), Ok(None));
         assert_eq!(
             run.step(end(5 * S, 901 * S, fault, None)),
             Ok(wake(902 * S))
         );
-        assert_eq!(run.step(tick(902 * S)), Ok(start(902 * S, fault)));
+        assert_eq!(run.step(tick(902 * S)), Ok(started(902 * S, fault, false)));
     }
 }
 

@@ -18,10 +18,14 @@ fn end_at(world: &mut World, at: u32, end: u64) {
     *record = ending_at(*record, end);
 }
 
-fn rollback_to_this_build(id: u64) -> Release {
+fn narrow() -> FormatSet {
+    with_shard((2, 7), (2, 4))
+}
+
+fn rollback_to_a_narrow_writer(id: u64) -> Release {
     let writer = with_shard((2, 7), (2, 7));
     Release {
-        formats: vec![(OLD, writer), (NEW, FormatSet::current())],
+        formats: vec![(OLD, writer), (NEW, narrow())],
         ..release(id, NEW)
     }
 }
@@ -41,7 +45,7 @@ fn a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_an
         let first = tick(
             &mut gate,
             &mut world,
-            vec![start(A, rollback_to_this_build(1))],
+            vec![start(A, rollback_to_a_narrow_writer(1))],
         );
         assert_eq!(first.decisions, [Decision::Accepted], "shard {at}");
         assert_eq!(held(&first), refused, "shard {at}: the admission");
@@ -108,7 +112,7 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
         let wide = tick(
             &mut gate,
             &mut world,
-            vec![start(A, rollback_to_this_build(1))],
+            vec![start(A, rollback_to_a_narrow_writer(1))],
         );
         assert_eq!(
             held(&wide),
@@ -135,6 +139,7 @@ fn negative_control_a_gate_without_its_standby_checks_admits_the_handoff_of_a_fo
     let mut world = solo();
     let mut idle = gate();
     end_at(&mut world, 1, NARROW_END + 1);
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
     let command = handoff(&world, 1, 7);
     let admitted = with_plant(Plant::StandbyUnchecked, || {
         tick(&mut idle, &mut world, vec![command])
@@ -152,14 +157,22 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
     let mut world = solo();
     let mut idle = gate();
     end_at(&mut world, 1, NARROW_END + 1);
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
     let command = handoff(&world, 1, 7);
     let refused = tick(&mut idle, &mut world, vec![command.clone()]);
     assert_eq!(
         refused.decisions,
         [Decision::Refused(Reason::Incompatible)],
-        "a handoff with no release: the standby's build has no listed row"
+        "a handoff with no release: the standby's build has no listed row and is another build than the owner's"
     );
     end_at(&mut world, 1, NARROW_END);
+    let narrowed = tick(&mut idle, &mut world, vec![command.clone()]);
+    assert_eq!(
+        narrowed.decisions,
+        [Decision::Refused(Reason::Digest)],
+        "the narrow record passes the stored-format check, and the two ends on two builds refuse behind it"
+    );
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(OLD);
     let admitted = tick(&mut idle, &mut world, vec![command]);
     assert!(
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
@@ -169,7 +182,7 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
 
     let writer = with_shard((2, 7), (2, 7));
     let forward = Release {
-        formats: vec![(OLD, writer), (NEW, writer), (THIRD, FormatSet::current())],
+        formats: vec![(OLD, writer), (NEW, writer), (THIRD, narrow())],
         ..release(1, NEW)
     };
     let mut world = solo();
@@ -203,7 +216,7 @@ fn a_restart_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_s
     ] {
         let case = format!("standby build {:#x}, end {end:#x}", standby_build[0]);
         let forward = Release {
-            formats: vec![(OLD, writer), (NEW, writer), (THIRD, FormatSet::current())],
+            formats: vec![(OLD, writer), (NEW, writer), (THIRD, narrow())],
             ..release(1, NEW)
         };
         let mut world = solo();
@@ -234,7 +247,7 @@ fn a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_a_
     let first = tick(
         &mut gate,
         &mut world,
-        vec![start(A, rollback_to_this_build(1))],
+        vec![start(A, rollback_to_a_narrow_writer(1))],
     );
     assert_eq!(first.decisions, [Decision::Accepted]);
     assert_eq!(held(&first), refused, "the admission");
@@ -312,7 +325,7 @@ fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_relea
     let first = tick(
         &mut gate,
         &mut world,
-        vec![start(A, rollback_to_this_build(1))],
+        vec![start(A, rollback_to_a_narrow_writer(1))],
     );
     assert_eq!(first.decisions, [Decision::Accepted]);
     assert_eq!(first.admitted.len(), 0, "the owner's restart is held");
@@ -331,4 +344,25 @@ fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_relea
         [Decision::Accepted],
         "a host whose own build writes formats 2 to 4"
     );
+}
+
+#[test]
+fn a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format() {
+    for (end, released) in [(NARROW_END + 1, false), (NARROW_END, true)] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(NEW);
+        end_at(&mut world, 1, end);
+        for _ in 0..2 {
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(1);
+        }
+        let unreleased = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!(!unreleased, released, "end {end:#x}");
+    }
 }

@@ -4,7 +4,8 @@
 
 use std::fs;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use super::checker::{
     Checker, CheckerJudges, checker_declaration, checker_inputs, kani_declaration,
@@ -42,6 +43,10 @@ impl Checkout {
         self.scratch.0.join("top")
     }
 
+    fn evidence(&self) -> PathBuf {
+        self.scratch.0.join("evidence")
+    }
+
     fn file(&self, below: &str, text: &str) {
         let path = self.top().join(below);
         fs::create_dir_all(path.parent().expect("a file below the top")).expect("its directory");
@@ -52,8 +57,8 @@ impl Checkout {
     /// paths unchanged.
     fn inputs(&self, job: &str) -> Result<Vec<String>, String> {
         let checker = Checker::of(job).expect("a checker job");
-        let inputs =
-            checker_inputs(&self.starts, BRIEF, checker).map_err(|fault| fault.to_string())?;
+        let inputs = checker_inputs(&self.starts, BRIEF, checker, &self.evidence())
+            .map_err(|fault| fault.to_string())?;
         let shown = |path: &PathBuf| {
             let below = path.strip_prefix(self.top()).unwrap_or(path);
             below.display().to_string()
@@ -157,12 +162,44 @@ fn a_declaration_without_tests_binds_the_recipe_the_sorted_patches_and_the_judge
 }
 
 #[test]
+fn a_patch_or_a_tla_directory_that_refuses_its_listing_is_a_fault() {
+    if crate::ownership::real_uid() == 0 {
+        println!("the modes of the directories do not bind this process");
+        return;
+    }
+    let checkout = Checkout::new("inputs-refused", "[]");
+    checkout.file("verification/genmc/expected.json", r#"{"package": "p"}"#);
+    checkout.file("verification/genmc/patches/0001-first.patch", "");
+    checkout.file("tla/Board.tla", "");
+    for (job, refused) in [("genmc", "verification/genmc/patches"), ("tlc", "tla")] {
+        let directory = checkout.top().join(refused);
+        let mode = |mode| {
+            fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).expect("the mode");
+        };
+        assert!(checkout.inputs(job).is_ok(), "{job}");
+        mode(0o311);
+        let ended = checkout.inputs(job);
+        mode(0o700);
+        let fault = ended.expect_err(job);
+        let shown = directory.display().to_string();
+        assert!(
+            fault.contains("Permission denied") && fault.contains(&shown),
+            "{job}: {fault}"
+        );
+    }
+}
+
+#[test]
 fn the_verus_kani_and_quint_lanes_bind_the_list_their_judge_prints() {
     let array = Checkout::new("inputs-lists", r#"["Cargo.toml", "quint/board.qnt"]"#);
     let lines = Checkout::new("inputs-lines", "Cargo.toml\nquint/board.qnt\n");
+    let kani = format!(
+        "[judge-kani][committed][--evidence={}]",
+        array.evidence().display()
+    );
     for (checkout, job, started, declaration) in [
         (&array, "verus", "[judge-verus][committed]", None),
-        (&array, "kani", "[judge-kani][committed]", None),
+        (&array, "kani", kani.as_str(), None),
         (
             &lines,
             "quint",
@@ -268,7 +305,7 @@ fn a_declaration_that_cannot_name_its_tests_is_a_fault_of_its_class() {
             checkout.file("verification/rc11/expected.json", declaration);
         }
         let checker = Checker::of("rc11").expect("a checker job");
-        checker_inputs(&checkout.starts, BRIEF, checker)
+        checker_inputs(&checkout.starts, BRIEF, checker, &checkout.evidence())
             .expect_err("the declaration is refused")
             .class()
     };
@@ -438,7 +475,7 @@ fn a_printed_list_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_
     type Answer = fn(&Starts) -> Result<usize, String>;
     let paths: Answer = |starts| {
         let verus = Checker::of("verus").expect("a checker job");
-        let inputs = checker_inputs(starts, AMPLE, verus);
+        let inputs = checker_inputs(starts, AMPLE, verus, Path::new("evidence"));
         inputs
             .map(|inputs| inputs.len())
             .map_err(|fault| fault.to_string())

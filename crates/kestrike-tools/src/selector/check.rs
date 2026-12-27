@@ -495,7 +495,9 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let registered = counted(
             rows.iter()
                 .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
-                .filter(|(_, target, id, _)| !(target == "cell_unit" && cell_command(id)))
+                .filter(|(row_cfg, target, id, _)| {
+                    !(row_cfg == "ordinary" && target == "cell_unit" && cell_command(id))
+                })
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -683,6 +685,12 @@ fn cell_cases() -> Vec<String> {
     );
     cases.extend(
         ["measure", "owner", "start", "stop"].map(|case| format!("{CELL}binding::kinds::{case}")),
+    );
+    cases.extend(
+        [
+            "prepare", "start", "owner", "fill", "kill", "reuse", "check",
+        ]
+        .map(|case| format!("{CELL}binding::kinds::gated_{case}")),
     );
     cases
 }
@@ -1225,8 +1233,6 @@ fn same(left: Option<&Value>, right: &Value) -> bool {
     left.is_some_and(|left| python::equal(left, right))
 }
 
-const ORDINARY_ALONE: [&str; 1] = ["cell_unit"];
-
 fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let declared = &loaded.declared;
     let mut problems = Vec::new();
@@ -1248,6 +1254,7 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "net_unit",
             "failover_unit",
             "storage_unit",
+            "cell_unit",
         ]),
         "targets",
     );
@@ -1256,35 +1263,33 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         strings_value(&["bind", "native", "index"]),
         "modules of kestrike",
     );
-    let unit = |module: &str| {
+    let unit = |modules: &[&str]| {
         let mut object = crate::json::Object::new();
-        object.insert("modules", strings_value(&[module]));
+        object.insert("modules", strings_value(modules));
         object.insert("tests", Value::Array(Vec::new()));
         Value::Object(object)
     };
     expect(
         &["asan", "required", "net_unit"],
-        unit("net"),
+        unit(&["net"]),
         "witnesses of net_unit",
     );
     expect(
         &["asan", "required", "failover_unit"],
-        unit("failover"),
+        unit(&[FAILOVER.module, HOST.module]),
         "witnesses of failover_unit",
     );
     expect(
         &["asan", "required", "storage_unit"],
-        unit("storage"),
+        unit(&["storage"]),
         "witnesses of storage_unit",
     );
-    if at(declared, &["asan", "required", "cell_unit"]).is_some() {
-        let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
-        expect(
-            &["asan", "required", "cell_unit", "modules"],
-            strings_value(&trees),
-            "modules of cell_unit",
-        );
-    }
+    let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    expect(
+        &["asan", "required", "cell_unit"],
+        unit(&trees),
+        "witnesses of cell_unit",
+    );
     let shim = [
         "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
         "shim_tests::the_golden_header_checksums_to_its_published_value",
@@ -1296,18 +1301,14 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     );
     let targets = names(declared, &["asan", "targets"]);
     let unit_tests = names(&loaded.committed, &["ordinary", "kestrike", "unit_tests"]);
-    let sanitized: Vec<&String> = unit_tests
-        .iter()
-        .filter(|target| !ORDINARY_ALONE.contains(&target.as_str()))
-        .collect();
-    if targets.iter().skip(1).collect::<Vec<_>>() != sanitized {
+    if targets.iter().skip(1).collect::<Vec<_>>() != unit_tests.iter().collect::<Vec<_>>() {
         problems.push(Text::from(
-            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit",
+            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets",
         ));
     }
     let mut ignored = crate::json::Object::new();
     ignored.insert("spdk_sys", strings_value(&[]));
-    for target in ["kestrike", "net_unit", "failover_unit", "storage_unit"] {
+    for target in targets.iter().skip(1).map(String::as_str) {
         let mut tests = names(declared, &["ordinary", "kestrike", "ignored", target]);
         tests.extend(
             rows(loaded)
@@ -1930,8 +1931,7 @@ fn listed_calls(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> Vec
 
 const SOURCE: &str = "crates/kestrike/src";
 
-/// `CITED_BYTES` caps the bytes of one file that [`cited_alone`] passes to the tokenizer, which
-/// bounds the token table a call holds at one time.
+/// `CITED_BYTES` limits how many bytes per file [`ended`] passes to the tokenizer.
 const CITED_BYTES: usize = 8 << 20;
 
 /// `definition` returns the indexes of the name and the body of the `macro_rules!` definition
@@ -2185,7 +2185,10 @@ fn readers(processors: usize, files: usize) -> usize {
     processors.min(READERS).min(files)
 }
 
-fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
+/// `exempt` pairs each `ITEM_MACROS` name whose exemption ended with the path that ended it.
+fn exempt(source: &Path) -> Result<Vec<(&'static str, PathBuf)>, Error> {
+    let shown = |path: &Path| Path::new(SOURCE).join(path.strip_prefix(source).unwrap_or(path));
+    let every = |path: &Path| Ok(ITEM_MACROS.map(|(name, _)| (name, shown(path))).to_vec());
     let mut files = Vec::new();
     let mut pending = vec![source.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -2193,10 +2196,10 @@ fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_symlink() {
-                return Ok(Vec::new());
+                return every(&path);
             } else if rust_file(&path) {
                 if !kind.is_file() {
-                    return Ok(Vec::new());
+                    return every(&path);
                 }
                 files.push(path);
             }
@@ -2228,32 +2231,40 @@ fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
         found
     });
     found.sort_by(|left, right| left.0.cmp(right.0));
-    let mut names: Vec<&'static str> = ITEM_MACROS.iter().map(|(name, _)| *name).collect();
-    for (_, read) in found {
+    let mut closed: Vec<(&'static str, PathBuf)> = Vec::new();
+    for (path, read) in found {
         let ended = read?;
-        if ended.every {
-            return Ok(Vec::new());
+        for (name, _) in ITEM_MACROS {
+            let ends = ended.every || ended.names.contains(&name);
+            if ends && !closed.iter().any(|(held, _)| *held == name) {
+                closed.push((name, shown(path)));
+            }
         }
-        names.retain(|name| !ended.names.contains(name));
+        if ended.every {
+            break;
+        }
     }
-    Ok(names)
+    Ok(closed)
 }
 
 #[derive(Default)]
 pub(super) struct Exempt {
-    names: OnceCell<Vec<&'static str>>,
+    ended: OnceCell<Vec<(&'static str, PathBuf)>>,
 }
 
 impl Exempt {
-    fn holds(&self, source: &Path, name: &str) -> Result<bool, Error> {
-        let names = match self.names.get() {
-            Some(names) => names,
+    /// `ended` returns the path that [`exempt`] pairs with `name`, and `None` while `name` keeps
+    /// its exemption.
+    fn ended(&self, source: &Path, name: &str) -> Result<Option<&Path>, Error> {
+        let ended = match self.ended.get() {
+            Some(ended) => ended,
             None => {
                 let read = exempt(source)?;
-                self.names.get_or_init(|| read)
+                self.ended.get_or_init(|| read)
             }
         };
-        Ok(names.contains(&name))
+        let found = ended.iter().find(|(held, _)| *held == name);
+        Ok(found.map(|(_, file)| file.as_path()))
     }
 }
 
@@ -2550,8 +2561,12 @@ const OTHER_COMMAND: &str = " hands its tests to another macro than command_unit
 const MODULE_BELOW: &str =
     " stands above a mod item, whose tests the library's target and cell_unit would both build";
 const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
+const ENDED_AT: &str = ", and the macro's exemption ended at ";
+const CALL_ENDED: &str = ": the check then takes the call as one whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
+const MOUNT_ENDED: &str =
+    ": the check then takes the call as one whose expansion can declare a module it does not read";
 
-fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
+fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<Text>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let entries = siblings(&tokens, None);
@@ -2567,15 +2582,16 @@ fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'s
                 .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }))
     });
     if declared {
-        return Ok(Some(MODULE_BELOW));
+        return Ok(Some(MODULE_BELOW.into()));
     }
     if unlisted_call(&tokens, &text, below).is_some() {
-        return Ok(Some(CALL_BELOW));
+        return Ok(Some(CALL_BELOW.into()));
     }
     let source = loaded.top.join(SOURCE);
     for name in listed_calls(&tokens, &text, below) {
-        if !loaded.exempt.holds(&source, name)? {
-            return Ok(Some(CALL_BELOW));
+        if let Some(file) = loaded.exempt.ended(&source, name)? {
+            let call = " stands above a call of the macro ";
+            return Ok(Some(text!(call, name, ENDED_AT, file, CALL_ENDED)));
         }
     }
     Ok(None)
@@ -2583,11 +2599,12 @@ fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'s
 
 /// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
 /// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
-fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
+fn command_refusals(item: &UnitTest, counted: Build) -> Vec<&'static str> {
     [
         (item.rules != handing("command_unit_test"), OTHER_COMMAND),
         (item.module.is_some(), OTHER_PLACE),
         (item.after_test, BEHIND_TEST),
+        (item.form != Ok(counted), OTHER_BUILD),
     ]
     .into_iter()
     .filter_map(|(broken, words)| broken.then_some(words))
@@ -2644,7 +2661,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 36] = [
+const STORAGE_LIBRARY: [(&str, &str); 37] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2690,6 +2707,7 @@ const STORAGE_LIBRARY: [(&str, &str); 36] = [
     ("publication_tests.rs", "storage::publication_tests::"),
     ("readiness.rs", "storage::readiness::authority_model::"),
     ("record/crc32c_tests.rs", "storage::record::crc32c_tests::"),
+    ("suffix_replay_tests.rs", "storage::suffix_replay_tests::"),
     (
         "volume/helpers_model.rs",
         "storage::volume::helpers_model::",
@@ -2846,9 +2864,8 @@ fn stem(file: &str) -> &str {
     module.strip_suffix("/mod").unwrap_or(module)
 }
 
-/// `listed_path` returns the module path that libtest lists for `file`, a keeper file's path
-/// relative to the directory of `net`, `storage` or `failover`: `planned/request.rs` gives
-/// `planned::request`, and `type.rs` gives `r#type`.
+/// `listed_path` returns the module path that libtest lists for `file` when `mod` items use Rust's
+/// default file lookup.
 fn listed_path(file: &str) -> String {
     let names: Vec<String> = stem(file).split('/').map(listed_name).collect();
     names.join("::")
@@ -2888,6 +2905,10 @@ impl TestPrefixes {
     /// for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
         name.starts_with(&self.module) && !self.kept(name)
+    }
+
+    fn names_tree(&self, name: &Text) -> bool {
+        text!(name, "::") == self.module
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
@@ -3429,15 +3450,10 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     Ok(found)
 }
 
-/// `path_mounted` reads the files of `unreached`, the files below `directory` that [`may_keep`]
-/// accepts and [`chain`] classifies as `Absent`. It returns each one that defines a
-/// `unit_test!` and that the walk of [`loads`] identifies as a possible module target, with its
-/// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
-/// candidate.
 fn path_mounted(
     exempt: &Exempt,
     directory: &Path,
-    unreached: Vec<String>,
+    unreached: Vec<(String, Text)>,
     parents: &mut Parents,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
     if unreached.is_empty() {
@@ -3446,39 +3462,52 @@ fn path_mounted(
     let loads = loads(directory, parents)?;
     let source = directory.parent().unwrap_or(directory);
     let mut found = Vec::new();
-    for file in unreached {
+    for (file, link) in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
         let problem = if let Some((parent, words)) = loads.files.get(&file) {
             declares_keeper(&format!("{NET}{parent}"), name, words)
         } else if let Some(parent) = &loads.unread {
             unread_path(&format!("{NET}{parent}"), name)
         } else {
-            let mut call: Option<(&String, &String)> = None;
+            let mut call: Option<(&String, &String, Option<&Path>)> = None;
             for (scope, holder, called, listed) in &loads.calls {
                 let reaches = scope.is_empty()
                     || file
                         .strip_prefix(scope.as_str())
                         .is_some_and(|rest| rest.starts_with('/'));
-                if !reaches || call.is_some_and(|held| held <= (holder, called)) {
+                if !reaches || call.is_some_and(|held| (held.0, held.1) <= (holder, called)) {
                     continue;
                 }
-                if *listed && exempt.holds(source, called)? {
+                let ended = match listed {
+                    true => exempt.ended(source, called)?,
+                    false => None,
+                };
+                if *listed && ended.is_none() {
                     continue;
                 }
-                call = Some((holder, called));
+                call = Some((holder, called, ended));
             }
-            let Some((holder, called)) = call else {
-                continue;
-            };
-            text!(
-                NET,
-                holder,
-                " calls the macro ",
-                called,
-                " beside or above the keeper ",
-                name,
-                MACRO_MOUNT
-            )
+            match call {
+                Some((holder, called, ended)) => text!(
+                    NET,
+                    holder,
+                    " calls the macro ",
+                    called,
+                    " beside or above the keeper ",
+                    name,
+                    ended.map_or_else(
+                        || Text::from(MACRO_MOUNT),
+                        |file| text!(ENDED_AT, file, MOUNT_ENDED)
+                    )
+                ),
+                None => text!(
+                    "the keeper ",
+                    NET,
+                    file,
+                    " has no mount this check reads: ",
+                    link
+                ),
+            }
         };
         let path = directory.join(&file);
         let items = unit_tests(&path, &rust_source(&path)?)?;
@@ -3781,7 +3810,7 @@ impl Split {
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
             let refusals = if self.commands {
-                command_refusals(item)
+                command_refusals(item, counted)
             } else {
                 keeper_refusals(item, placed, counted)
             };
@@ -3789,7 +3818,7 @@ impl Split {
             if self.commands
                 && let Some(words) = module_below(loaded, &directory.join(file), item.start)?
             {
-                problems.push(of_file(words));
+                problems.push(text!("the unit_test! of ", shown, words));
             }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
@@ -3977,8 +4006,8 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
             return Ok(false);
         }
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
-            Mount::Absent(_) => {
-                unreached.push(file.to_owned());
+            Mount::Absent(link) => {
+                unreached.push((file.to_owned(), link));
                 false
             }
             Mount::Declared(problem) => {
@@ -4091,7 +4120,7 @@ fn marked(path: &Path) -> Result<bool, Error> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path);
-    let mut file = match opened {
+    let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(unread(error.to_string())),
@@ -4103,8 +4132,13 @@ fn marked(path: &Path) -> Result<bool, Error> {
     if status.len() > READ_BYTES {
         return Err(unread(format!("over {READ_BYTES} bytes")));
     }
+    marked_in(file, path)
+}
+
+fn marked_in(source: impl Read, path: &Path) -> Result<bool, Error> {
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut bytes = Vec::new();
-    (&mut file)
+    source
         .take(READ_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| unread(error.to_string()))?;
@@ -4793,8 +4827,8 @@ const SEARCHED: &str = "a report";
 ///
 /// The table holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
-    ("TSAN_FILTERS", &["storage_unit"], false, true),
-    ("TSAN_POSITIVE", &["storage_unit"], true, false),
+    ("TSAN_FILTERS", &["storage_unit", "cell_unit"], false, true),
+    ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
     ("TSAN_CONTROL", &[], true, false),
     ("TSAN_FRAME", &[SEARCHED], false, false),
     ("LITMUS_TESTS", &[], true, true),
@@ -5259,6 +5293,7 @@ struct Placed {
 /// and the trees' lists would read it by its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
     let searched = matches!(script.reach, Reach::Searched);
+    let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
         Reach::Elsewhere => return,
         Reach::Kernel {
@@ -5289,6 +5324,21 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         || tests
             .iter()
             .any(|test| held.targets.contains(&test.as_str()));
+    let own = |inner: &&&Split| {
+        let prefixes = inner.prefixes();
+        prefixes.names_tree(&name) || (name.starts_with(&prefixes.module) && !prefixes.kept(&name))
+    };
+    if let Some(inner) = tree.inner.iter().find(own).filter(|_| ran && !dedicated) {
+        shapes.push(text!(
+            "the test ",
+            name,
+            " of ",
+            inner.module,
+            " that a lane runs in the library's target by name builds in ",
+            inner.target
+        ));
+        return;
+    }
     if selected && held.library {
         if !read {
             shapes.push(text!(
@@ -5455,10 +5505,9 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                let shared = path[0] == "ordinary";
                 routings.iter().any(|routing| {
                     let command = routing.prefixes.commands && routing.prefixes.kept(&name);
-                    routing.builds(&name) || (shared && command)
+                    routing.builds(&name) || routing.prefixes.names_tree(&name) || command
                 })
             };
             if moved {
