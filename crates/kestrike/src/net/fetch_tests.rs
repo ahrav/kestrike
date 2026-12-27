@@ -4429,6 +4429,124 @@ fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
     assert!(!client.due(), "the folded grant went out");
 }
 
+/// After the manifest ACK, each step records two lists of `(base, grant)` pairs: ACKs after delivery, then ACKs after release. Each batch contains at most `group` consecutive fragments with indices below the advertised grant.
+fn acks_of_a_get(window: u32, count: u32, group: u32) -> Vec<[Vec<(u32, u32)>; 2]> {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(window + 8, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, window, window);
+    let session = Admitted {
+        caps: Caps { slots: 8, window },
+        ..SESSION
+    };
+    let id = client
+        .fetch(session, [7; 32], 0, 1 << 22, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, u64::from(count) * 8192);
+    client.start(session, &start, 0);
+    let acks = |client: &mut Fetcher<'_>| {
+        let mut acks = Vec::new();
+        client.poll(0, 4, |ask| {
+            assert_eq!(ask.header.kind, Kind::Ack);
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client), [(0, window)], "the manifest ACK");
+    let (mut steps, mut next, mut advertised) = (Vec::new(), 0, window);
+    while next < count {
+        let end = (next + group).min(count).min(advertised);
+        assert!(end > next, "the owner holds credit for fragment {next}");
+        for index in next..end {
+            deliver(&mut client, &pool, crc, session, &start, index);
+        }
+        next = end;
+        let receipts = acks(&mut client);
+        while let Some(lease) = client.take(id) {
+            drop(lease);
+        }
+        let alone = acks(&mut client);
+        assert!(!client.due(), "a poll with nothing new has no frame");
+        assert_eq!(acks(&mut client), [], "a poll with nothing new");
+        client.check_timers();
+        advertised = receipts
+            .iter()
+            .chain(&alone)
+            .fold(advertised, |grant, ack| grant.max(ack.1));
+        steps.push([receipts, alone]);
+    }
+    steps
+}
+
+/// After four receipts, grant 7 leaves three fragments of credit, above the one-fragment burst threshold. The fourth release raises the grant to the manifest count of 8, triggering grant-only ACK `(4, 8)` and authorizing fragment 7. Each later ACK is the receipt ACK of one fragment.
+#[test]
+fn a_grant_that_reaches_the_last_fragment_is_sent_without_a_receipt() {
+    assert_eq!(
+        acks_of_a_get(4, 8, 1),
+        [
+            [vec![(1, 4)], vec![]],
+            [vec![(2, 5)], vec![]],
+            [vec![(3, 6)], vec![]],
+            [vec![(4, 7)], vec![(4, 8)]],
+            [vec![(5, 8)], vec![]],
+            [vec![(6, 9)], vec![]],
+            [vec![(7, 10)], vec![]],
+            [vec![(8, 11)], vec![]],
+        ]
+    );
+}
+
+/// `sent_alone` pairs each post-release ACK with its step index.
+fn sent_alone(window: u32, count: u32, group: u32) -> Vec<(usize, (u32, u32))> {
+    acks_of_a_get(window, count, group)
+        .iter()
+        .enumerate()
+        .flat_map(|(at, step)| step[1].iter().map(move |ack| (at, *ack)))
+        .collect()
+}
+
+/// Each GET sends exactly one grant-only ACK: the third release brings the grant to the manifest count (7), while releasing the eighth pair takes the grant from 30 to 32, past the manifest count (31).
+#[test]
+fn a_grant_that_passes_the_last_fragment_of_two_windows_less_one_is_sent_without_a_receipt() {
+    assert_eq!(sent_alone(4, 7, 1), [(2, (3, 7))]);
+    assert_eq!(sent_alone(16, 31, 2), [(7, (16, 32))]);
+}
+
+/// A release can authorize the final fragment even when credit exceeds the largest batch received. Once the ACK advertises `grant >= count`, later releases can trigger an ACK only for low credit.
+#[test]
+fn a_get_sends_at_most_one_grant_that_low_credit_does_not_send() {
+    for window in [4, 16] {
+        for count in 1..=2 * window + window / 2 {
+            for group in [1, 2, 3, window / 2, window] {
+                let case = format!("window {window}, {count} fragments, {group} a poll");
+                let (mut received, mut burst, mut completing) = (0, 0, 0);
+                for [receipts, alone] in acks_of_a_get(window, count, group) {
+                    let [(base, advertised)] = receipts[..] else {
+                        panic!("{case}: the receipt ACKs {receipts:?}");
+                    };
+                    assert_eq!(advertised, window + received, "{case}");
+                    burst = burst.max(base - received);
+                    received = base;
+                    let grant = window + received;
+                    let low = advertised.saturating_sub(received) <= burst;
+                    let completes = advertised < count && grant >= count;
+                    let due = received < count && grant > advertised && (low || completes);
+                    let expected = if due { vec![(base, grant)] } else { vec![] };
+                    assert_eq!(alone, expected, "{case}");
+                    completing += u32::from(due && !low);
+                }
+                assert!(
+                    completing <= 1,
+                    "{case}: {completing} ACKs beyond low credit"
+                );
+                assert_eq!(received, count, "{case}");
+            }
+        }
+    }
+}
+
 /// Across a seeded history of fetches, starts, deliveries, takes, releases, cancels and ticks, `due` holds exactly when the next poll sends a frame, and `wants` exactly when `data` holds the fragment.
 #[test]
 fn due_agrees_with_what_poll_sends() {

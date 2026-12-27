@@ -103,7 +103,7 @@ use crate::storage::checkpoint::tests::{open_loaded, open_suffix, suffix_step};
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, WriteRefused, publish,
 };
-use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::device::sim::{Media, media};
 use crate::storage::ledger::EngineBudget;
 use crate::storage::lookup::LookupError;
@@ -395,17 +395,32 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
     }
 }
 
+/// [`publish_pass_on`] for the volume and the control of `dev`.
+pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    set: (&mut Client<S, L>, &mut PossiblyNamed),
+    record: (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
+    pass: (u64, u32),
+) -> Read<ShardRecord> {
+    publish_pass_on(storage, (&mut dev.volume, &dev.control), set, record, pass)
+}
+
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
-/// ends the pass. Returns the committed record.
+/// ends the pass. Returns the committed record. The volume stands over any disk, as a successor's volume over its
+/// reserving driver does.
 ///
 /// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
 /// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
 /// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
 /// verdict; under another the unit write refuses.
-pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
+pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
-    dev: &mut Device<'s, '_>,
+    (volume, control): (
+        &mut crate::storage::Volume<'s, '_, TestPlatform, D>,
+        &SimControl,
+    ),
     (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
     (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
     (session, counter): (u64, u32),
@@ -428,12 +443,12 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     )
     .expect("premise: the checkpoint stages");
     for unit in 0..stage.units().len() as u32 {
-        dev.volume
+        volume
             .stage_unit_write(possible, &mut stage, unit)
             .expect("premise: the unit write stages");
         let done = (0..64).find_map(|_| {
-            tick(&mut dev.volume, &dev.control);
-            dev.volume.take_unit()
+            tick(volume, control);
+            volume.take_unit()
         });
         let slot = stage.slot();
         assert_eq!(
@@ -445,12 +460,12 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
             }),
             "premise: the unit is written"
         );
-        dev.volume
+        volume
             .stage_unit_read(possible, (slot, unit))
             .expect("premise: the read-back stages");
         let done = (0..64).find_map(|_| {
-            tick(&mut dev.volume, &dev.control);
-            dev.volume.take_unit_for(&mut stage)
+            tick(volume, control);
+            volume.take_unit_for(&mut stage)
         });
         assert_eq!(
             done,
@@ -736,10 +751,9 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 /// What a warm tenure does: the fault of its load, and its steps once the load ended `Open` and its keys were read.
 #[derive(Clone, Copy, Default)]
 struct Warm {
-    /// The storage [`warm_tenure`] builds: a pool of the slot count the field names, whose two index shards hold
-    /// at most the two key counts beside it, one count for each shard, or the fixture's 64 slots of two 32-key
-    /// shards when `None`. The field chooses the storage in `warm_tenure` alone: [`warm_tenure_on`] runs its
-    /// caller's storage, whatever its pool, under a plan that names none.
+    /// The storage [`warm_tenure`] builds. `Some((slots, limits))` gives the pool `slots` slots and limits shard
+    /// `i` to `limits[i]` keys. `None` selects 64 slots and a limit of 61 keys per shard.
+    /// [`warm_tenure_on`] uses the storage its caller supplies.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
     /// `Fault::CorruptSuccess` applies to both reads of each selected block, so each command reports success with
@@ -1806,15 +1820,6 @@ fn keys(narrow: usize) -> Keys {
     }
 }
 
-/// The keys of `keys` that each of the storage's two index shards holds.
-fn routed(storage: &Storage<TestPlatform>, keys: &[u8]) -> [usize; 2] {
-    let mut shards = [0; 2];
-    for &n in keys {
-        shards[placed(storage, n).0] += 1;
-    }
-    shards
-}
-
 /// A first tenure over a pool of 64 slots: it fills the checkpoint keys of `keys`, publishes a checkpoint of them
 /// and opens its suffix, then acknowledges through the suffix the fill of the tail key while a fill of the held key
 /// is reserved and never published, so the tail takes a slot of its window and the unit above the lowest free one.
@@ -1929,7 +1934,7 @@ fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let mut held = judged.clone();
     held.push(keys.new);
     let plan = Warm {
-        slots: Some((narrow, routed(&storage(1), &held))),
+        slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
         misread: 1,
         alone: fills.then_some(keys.new),
         ..Warm::default()
@@ -1946,7 +1951,7 @@ fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let plan = match fills {
         true => Warm::default(),
         false => Warm {
-            slots: Some((narrow, routed(&storage(1), &judged))),
+            slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
             damaged: 1,
             ..Warm::default()
         },
@@ -2574,7 +2579,7 @@ fn narrower_reader(tail: Tail) -> (usize, Tenure) {
     let mut loaded = keys.checkpoint.clone();
     loaded.push(keys.tail);
     let plan = Warm {
-        slots: Some((narrow, routed(&storage(1), &loaded))),
+        slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
         damaged: u32::from(tail == Tail::Suffix),
         ..Warm::default()
     };

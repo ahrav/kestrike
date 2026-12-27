@@ -39,7 +39,7 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by, widened};
+use super::owner_tests::{Doubled, Paced, Run, rig, shape, shard_record, tenured_by, widened};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -8541,6 +8541,7 @@ fn hung_by(
             stop: Some(&stop),
             stops_at_open: instant.opens(),
             patience_us: 200_000,
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = {
@@ -9247,10 +9248,10 @@ fn a_trip_record_put_at_its_name_between_the_two_roads_is_none_the_second_road_r
 
 /// A cycle held at `activation-write` in a state directory that holds no entry of an earlier cycle, over
 /// the device as an earlier cycle left it: that cycle activated the volume, formatted the head and was
-/// held in its fill. A wipe clears the state directory and writes nothing to the device, and every cycle
-/// behind it runs under the same session. With `other`, unit 8 holds zeros ahead of the later cycle. It
-/// returns the later cycle's trip record, and what its second start's reading states of the held unit
-/// with the reading's failing fact.
+/// held in its fill. Cycles after the state-directory wipe share a session. The fixture clears the earlier
+/// cycle's roots before starting the later cycle. With `other`, unit 8 holds zeros ahead of the later cycle.
+/// `activated_again` returns the later cycle's trip record, the second start's reading of the held unit,
+/// and the reading's optional failing fact.
 fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
     use crate::failover::records::ACTIVATION_UNIT;
     let earlier = owner_setup();
@@ -9261,8 +9262,9 @@ fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
     let wiped = owner_setup();
     let again = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &again);
+    let at = (ACTIVATION_UNIT * UNIT) as usize;
+    rig.media.borrow_mut()[..at].fill(0);
     if other {
-        let at = (ACTIVATION_UNIT * UNIT) as usize;
         rig.media.borrow_mut()[at..at + PIECE].fill(0);
     }
     let held = hung(&wiped, &mut rig, Instant::ActivationWrite, true);
@@ -9312,14 +9314,6 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
     assert_eq!(fact, None);
 }
 
-/// What a cycle's first start finds over a head that an earlier cycle formatted, in a state directory of
-/// no earlier entry and so under the earlier cycle's session. The open behind the activation probes both
-/// root slots and refuses a valid root at or above its session: over the roots an earlier cycle left the
-/// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
-/// bytes. Over a root area of zeros the start formats anew:
-/// the first root slot's write is held with two images, a cycle of a fill's state opens cold and is held,
-/// and the start zeros the earlier cycle's landed suffix block and exits with `Exit::Rerun Cleared` before `RootSlotWrite`;
-/// the next start's suffix write is held over the zeroed unit.
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
     let stale = "MetadataOutcome::StaleSession";

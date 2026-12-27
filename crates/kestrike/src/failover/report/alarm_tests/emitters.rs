@@ -955,6 +955,59 @@ mod survey {
     }
 }
 
+#[test]
+fn need_fresh_fires_on_three_statuses_of_the_zone_s_count_whichever_shard_holds_the_need() {
+    use crate::failover::report::status::need_at;
+    use crate::failover::standbys::Need;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::{ShardState, ShardStatus};
+    use crate::net::ownership::Shard;
+    let part = |needing: &[u32]| {
+        let shards = [1, 2].map(|number| {
+            let shard = Shard::new(number).unwrap();
+            let (state, owner) = match needing.contains(&number) {
+                true => (ShardState::NoCandidate, 11),
+                false => (ShardState::Protected, 12),
+            };
+            let row = ShardStatus {
+                shard,
+                ..survey::row(state, None, false)
+            };
+            let records = survey::records(|records| {
+                records.record.shard = shard;
+                records.record.owner = crate::failover::sim::host(owner);
+            });
+            (row, Some(records))
+        });
+        let mut memory = Memory::default();
+        Tick {
+            status: survey::zone(Some(0)),
+            hosts: vec![
+                (survey::view(11, HostEvidence::Lost, None), false),
+                (survey::view(12, HostEvidence::Live, None), false),
+            ],
+            shards: shards.to_vec(),
+            store: (
+                crate::storage::store::Alarm::Clear,
+                crate::storage::store::Tally::default(),
+            ),
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let counted = |parts: &[ZonePart]| -> Vec<u32> {
+        let fresh = need_at(Need::Fresh);
+        parts.iter().map(|part| part.needs[fresh]).collect()
+    };
+    let alone = [part(&[1]), part(&[1]), part(&[])];
+    assert_eq!(counted(&alone), [1, 1, 0]);
+    assert_eq!(super::fired_on_parts("need-fresh", &alone), 0);
+    let beside = [part(&[1]), part(&[1]), part(&[2])];
+    assert_eq!(counted(&beside), [1, 1, 1]);
+    assert_eq!(super::fired_on_parts("need-fresh", &beside), 1);
+}
+
 /// The status rows: each control's injected survey row, record, host view or store outcome, through the status
 /// builder, gives the row's shared control value, and the matched clean input gives the clean value. The survey's
 /// own states reach these inputs in `zone_loop::tests::tick`, which compares its parts with the same controls.
@@ -1761,5 +1814,50 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
     assert_eq!(
         twin(metadata(&refused), metadata(&MetadataOutcome::Open)),
         controls::metadata_unsupported()
+    );
+}
+
+#[test]
+fn the_recovery_report_gives_the_two_disputed_rows() {
+    use crate::storage::checkpoint::UnitDamage;
+    let mut report = RecoveryReport {
+        held_units: 48,
+        ..RecoveryReport::default()
+    };
+    report.warm.installed = 12;
+    let mut unit = report;
+    unit.warm.unread_units = 1;
+    unit.warm.first_damage = Some(UnitDamage::Unread { unit: 3 });
+    let failed = Retention::of(&unit);
+    unit.warm.disputed_units = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&unit)), Some(failed)),
+        controls::unit_disputed()
+    );
+    let mut block = report;
+    block.warm.suffix_unread = 1;
+    let failed = Retention::of(&block);
+    block.warm.disputed_blocks = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&block)), Some(failed)),
+        controls::block_disputed()
+    );
+}
+
+#[test]
+fn the_owner_s_drops_under_version_give_the_frames_row() {
+    use crate::net::{DropReason, OwnerReport};
+    let counted = |lone: u64, packed: u64| {
+        let mut report = OwnerReport::default();
+        report.dropped_by[DropReason::Version as usize] = lone;
+        report.packed_dropped_by[DropReason::Version as usize] = packed;
+        report.other_version_frames()
+    };
+    assert_eq!(
+        twin(
+            [counted(2, 1), counted(2, 2)],
+            [counted(2, 1), counted(2, 1)]
+        ),
+        controls::frames_other_version()
     );
 }

@@ -117,7 +117,7 @@ fn ended_short(plan: &Plan, bytes: u64, (role, volume): (Role, &Volume)) -> Stri
     ended.downcast_ref::<String>().cloned().unwrap_or_default()
 }
 
-/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends in `Held` and preserves the metadata prefix; its restart performs the writes.
+/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends at its look and preserves the metadata prefix; its restart performs the writes.
 fn history_of(
     (first, warm): (u8, u8),
     second: &[u8],
@@ -154,7 +154,10 @@ fn history_of(
     if refused {
         let before = again.media.borrow()[..prefix].to_vec();
         let held = ended_short(&plan, bytes, (role, &again));
-        assert!(held.starts_with("the bring-up ended Held"), "{held}");
+        assert!(
+            held.starts_with("the sequence ended Rerun(Unactivated)"),
+            "{held}"
+        );
         assert!(
             again.media.borrow()[..prefix] == before[..],
             "the held start wrote the prefix"
@@ -270,26 +273,25 @@ fn a_second_record_over_media_whose_roots_alone_were_zeroed_serves_no_object_of_
 
 #[test]
 fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_objects_alone() {
-    let second: Vec<u8> = (11..=60).rev().collect();
+    let second: Vec<u8> = (51..=200).rev().collect();
     let megabyte = |plan: &Plan, volume: &Volume| {
         let layout = plan.layout();
         let cleared = 256 - (layout.units - delta_blocks(&layout));
         assert_eq!(
-            cleared, 43,
-            "the megabyte ends inside the first record's sixty blocks"
+            cleared, 135,
+            "the megabyte ends inside the first record's two hundred blocks"
         );
         zero(volume, 0..256);
     };
-    let served = history_of((60, 0), &second, megabyte, (false, true));
+    let served = history_of((200, 0), &second, megabyte, (false, true));
     let own = Served {
-        own: 50,
+        own: 150,
         earlier: 0,
         replaced: 0,
     };
     assert_eq!(served, own);
 }
 
-/// On untouched media, the second record's first start ends in `Held` and preserves the metadata prefix. Its restart publishes ten keys, and replay serves only those keys. The first record has one tenure, so its delta blocks carry the session its roots record.
 #[test]
 fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_then_serves_its_own_objects_alone()
  {
@@ -305,3 +307,6 @@ fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_
     let served = history_of((10, 10), &second, |_, _| {}, (true, true));
     assert_eq!(served, OWN_ALONE);
 }
+
+#[path = "outside_first_format_guard_tests.rs"]
+mod first_format_guard;

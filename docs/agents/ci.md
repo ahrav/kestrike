@@ -117,7 +117,31 @@ Pull requests and pushes to `main` run, in dependency order:
    test process holds `run.txt` open: the suite's standard output and
    error are a pipe, and the lane copies what arrives into `run.txt`,
    so a test process adds to that file by printing and changes no line
-   that stands there. The files
+   that stands there. A case that writes to its process's descriptors,
+   or starts a process that does, can put bytes between a case's name
+   and its outcome word, which breaks that line of `run.txt`. The judge
+   therefore takes the outcomes of each test binary that runs libtest's
+   harness from a record of the binary's own: the lane names the
+   evidence directory in `PEAK_RSS_OUTCOMES`, the runner gives such a
+   binary a file of the runner's private directory as libtest's
+   `--logfile` and copies it to
+   `<binary>.<the runner's process ID>.outcomes` in the evidence when
+   the binary ends, and the lane passes `--outcomes "$EVIDENCE"` to
+   `select-tests run`, as [The tool peak-rss](tools.md#the-tool-peak-rss)
+   and [The test selector](tools.md#the-test-selector) state. `judge`
+   removes the evidence's `.outcomes` files ahead of the suite, with
+   `run.txt`, so each record behind the suite is this run's. A record
+   stands under `EVIDENCE` once its binary has ended, so a held test
+   process changes none that stands; the log of a running binary stands
+   in the runner's directory under the temporary directory, where the
+   binary itself writes it. The
+   judge reads the `doc:` targets and the four targets with a harness
+   of their own (`sim_worker`, `sim_launch`, `custody` and `host`) from
+   `run.txt` as before: a case of one of them can still break its own
+   line there. The workspace receipt binds the digest of each record
+   its judgment read, and credit derives that judgment again over the
+   records the evidence holds; an evidence directory that holds no
+   record is judged on `run.txt` alone. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
@@ -414,6 +438,12 @@ Pull requests and pushes to `main` run, in dependency order:
    `serde_derive`, `serde` and each target that takes them follow, and
    `build` compiled `sim_worker`, `net_unit` and `failover_unit` a second
    time. With one level in every selection `build` finds them built.
+   The lane also exports `CARGO_INCREMENTAL=0` and
+   `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`. An incremental build raises the
+   peak memory of the compiler of the library's test target, and a lane
+   that starts from an empty target directory gains nothing from it. With
+   it off Cargo's dev profile would take 16 codegen units, so the lane
+   sets the 256 that it takes with it on.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
@@ -689,12 +719,13 @@ Pull requests and pushes to `main` run, in dependency order:
    sealed `verification/measurement/targets/workload-ebs.json` but for
    five values, so a change to that file's `inputs` fails the step until
    the copy follows. The step's `env` unsets
-   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`, which the lane exports: the
-   check's build refuses an environment that sets a `CARGO_PROFILE_`
-   variable other than the two profile values, and a case of the check
-   runs that build under the environment of its test process. Neither
-   package holds a build script or a procedural macro, so the variable
-   changes no unit of theirs. In three runs of the step's text from an
+   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
+   `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
+   lane exports: the check's build refuses an environment that sets
+   `CARGO_INCREMENTAL` or a `CARGO_PROFILE_` variable other than the two
+   profile values, and a case of the check runs that build under the
+   environment of its test process. Neither package holds a build script
+   or a procedural macro, so the first variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
    at two Cargo jobs and four test threads in a cgroup with a four-CPU
    quota, a 16 GiB memory maximum and no swap, the four commands took 22
@@ -2755,9 +2786,10 @@ their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
-kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+kill runs under the lane's kill custody; the case
+`recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
+of the tools crate's library holds the two `pending` on the row
+`x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
@@ -7604,7 +7636,9 @@ pull request that cites a mutation report, follow
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
-  exports and which changes no code of a test binary, and for its protocol
+  exports and which changes no code of a test binary (its other two exports,
+  `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, give the
+  codegen units that Cargo takes without them), and for its protocol
   contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the

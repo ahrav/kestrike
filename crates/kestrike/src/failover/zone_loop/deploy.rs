@@ -129,7 +129,7 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
     admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
@@ -144,11 +144,11 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, records};
 use crate::failover::zone_loop::config::{Controller, ZoneBounds};
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
-use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Exit, Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, created, displaced, evidenced, inert, need_of, next_generation,
-    owner_hold, pending,
+    Moves, Plan, Step, Survey, admitted, created, displaced, evidenced, inert, need_of,
+    next_generation, owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -718,6 +718,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|host| host.entry.state == DirectoryState::Retired)
             .map(|host| host.entry.host)
             .collect();
+        let terminated = (view.hosts.iter())
+            .filter(|host| host.entry.state != DirectoryState::Retired)
+            .filter(|host| host.verdict == HostEvidence::Lost)
+            .filter(|host| view.terminated.contains(&host.entry.instance))
+            .filter(|host| {
+                host.last_stated
+                    .is_none_or(|stated| stated == host.entry.instance)
+            })
+            .map(|host| host.entry.host)
+            .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
@@ -775,6 +785,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: view.volumes.as_deref().ok(),
             retired,
             retirees,
+            terminated,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
@@ -880,6 +891,7 @@ pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 /// `designating` returns true when the survey's plan contains a `Designate` step or a `Replace` step that names a
 /// host and passes the DESIGNATING checks on the survey's records for that shard.
 fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
+    let needed = loss_run(bounds.config().loss_ticks);
     let view = survey.observation().zone.as_ref().ok();
     let stopped = |shard: Shard, host: Host| {
         let Some(view) = view else {
@@ -890,10 +902,15 @@ fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
         };
         let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
         let exit = records.exit();
+        let shared = records.record.reach == Reach::Shared;
+        let evident = match shared {
+            true => evidenced(bounds, view, records),
+            false => admitted(records, needed),
+        };
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(evidenced(bounds, view, records) || kept)
-                || admits(view, &records.record, host).is_some()
+                || !(evident || kept)
+                || (shared && admits(view, &records.record, host).is_some())
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
         let fenced = made.is_some_and(|made| {

@@ -122,6 +122,7 @@ labels! {
     ACTIVATION_FAULT: activation::Fault {
         Damaged(_) => OUTSIDE,
         Foreign(_) => "activation-foreign",
+        Held(_) => OUTSIDE,
     }
 }
 

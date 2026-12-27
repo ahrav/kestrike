@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 71] = [
+const CITED: [(&str, &str, &str); 72] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -619,6 +619,11 @@ const CITED: [(&str, &str, &str); 71] = [
     (
         "coverage-fence-and-acknowledgment-model",
         "coverage-mutant-repeat-without-acknowledged-write",
+        "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-repeat-before-fenced",
         "violation NoAckBeforeAuthoritative",
     ),
     (
@@ -990,7 +995,7 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
             let named = |record: &Value| text(get(record, "id")) == id;
             records.iter().position(named).expect("a cited record")
         };
-        let (starting, mint) = (at(CITED[0].0), at(CITED[24].0));
+        let (starting, mint) = (at(CITED[0].0), at(CITED[27].0));
         edit(records, starting, mint);
         planted
     };
@@ -1009,13 +1014,13 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
         };
         record.insert("controls", Value::Array(placed));
     };
-    let cites = |control: &Value| text(get(control, "test")) == CITED[24].1;
+    let cites = |control: &Value| text(get(control, "test")) == CITED[27].1;
     let lost = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted([&CITED[..24], &CITED[25..]].concat());
+    let fewer = sorted([&CITED[..27], &CITED[28..]].concat());
     assert_eq!(sorted(later_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);

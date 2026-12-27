@@ -105,7 +105,7 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::net::{Datagrams, DrainStage, Owner};
 use crate::storage::checkpoint::{self, PossiblyNamed, WriteRefused};
 use crate::storage::store::{Outgoing, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{Counted, Disk, MemberCount, NextStart, Platform, StartRefusal};
+use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platform, StartRefusal};
 
 /// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
 /// implementation supplies `NextStart::reading` for the host's next start.
@@ -122,6 +122,8 @@ enum Admission {
 }
 
 const AWAIT_US: u64 = 100_000;
+
+const _: () = assert!(AWAIT_US * 1_000 < crate::storage::portable::START_IDLE_NS);
 
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,9 +144,6 @@ pub(super) struct Roll {
     ask_at: u64,
     attempt: u64,
     pub(super) capture: Option<Asked>,
-    /// `pass` holds the counter of the capture pass that the running exit started.
-    pass: Option<u32>,
-    late_pass: Option<u32>,
     pub(super) published: Option<Published>,
     /// A seal the machine asked for and the capture mutex has yet to admit.
     seal: bool,
@@ -199,8 +198,6 @@ impl Roll {
             ask_at: 0,
             attempt: 0,
             capture: None,
-            pass: None,
-            late_pass: None,
             published: None,
             seal: false,
             certify: None,
@@ -337,7 +334,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     if record.reach == Reach::Shared {
                         owner.admit_reserving(&start)?;
                     } else {
-                        crate::failover::single_reach::admits(record, start.reservation)?;
+                        crate::failover::single_reach::admits(
+                            record,
+                            &start.bounds,
+                            start.reservation,
+                        )?;
                     }
                     owner.admit_restart(&start, record)
                 })
@@ -540,6 +541,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         matches!(state, Some(PlannedState::Sealed | PlannedState::Withdrawn))
     }
 
+    pub(super) fn roll_starting<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) -> bool {
+        (self.rolling.as_deref()).is_some_and(|roll| {
+            roll.planned.is_none() && roll.accepted.is_none() && self.roll_starts(roll, owner, now)
+        })
+    }
+
     /// Whether the machine asked for a seal that the capture mutex has yet to admit.
     #[cfg(test)]
     pub(super) fn roll_seal_asked(&self) -> bool {
@@ -569,7 +580,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             (self.rolling.as_mut()).filter(|roll| roll.capture == Some(Asked::Start))
         {
             roll.capture = Some(Asked::Pass(counter));
-            roll.pass = Some(counter);
         }
     }
 
@@ -725,6 +735,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             && (self.read.as_ref()).is_some_and(|read| !holds(read.value(), session))
     }
 
+    fn publication_stands<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Result<bool, CaptureError> {
+        let Some(cut) = self.own_cut(owner) else {
+            return Ok(false);
+        };
+        let reach = self.bounds.margin.saturating_mul(2);
+        (owner.storage()).with_suffix_counted(|log| log.head().saturating_sub(cut) <= reach)
+    }
+
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a transfer's on the
     /// first such view, a restart's on the first turn that also finds the open at `Opened`, the capture pass idle and
     /// the duties' read reconciled with the latest view. With no accepted request, starts the roll over the record
@@ -804,6 +825,15 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         }
         // A bound roll registers with the tenure's one ledger when it starts.
         let deadline = roll.roll_deadline?;
+        let publish = !self.roll_unpublished && !self.open_again;
+        let stands = match publish {
+            true => self.publication_stands(owner),
+            false => Ok(false),
+        };
+        let publish = match stands {
+            Err(CaptureError::Unavailable) => return None,
+            stands => publish && !stands.unwrap_or(false),
+        };
         let retry_us = match self.admits(owner, roll.viewed.as_ref(), &mut roll.count, false) {
             Admission::Admitted => None,
             Admission::Awaited => Some(AWAIT_US),
@@ -821,10 +851,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return None;
         }
         let record = roll.viewed.take()?;
-        let session = owner.tenure().get();
-        self.roll_unpublished |= (record.checkpoint)
-            .is_some_and(|named| named.session == session && Some(named.capture) == roll.late_pass);
-        let publish = !self.roll_unpublished && !self.open_again;
         #[cfg(test)]
         super::roll_tests::started(crate::failover::planned::ExitKind::Roll { publish });
         roll.attempt += 1;
@@ -1061,17 +1087,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         None => ledger.roll_resumed(),
                     }
                 }
-                let rolled = (roll.planned.as_ref())
-                    .is_some_and(|planned| matches!(planned.kind(), ExitKind::Roll { .. }));
-                let late_pass = (roll.pass)
-                    .filter(|_| rolled && reason == Resume::Deadline)
-                    .or(roll.late_pass);
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
                     start_at: now.saturating_add(self.periods.view_us),
                     attempt: roll.attempt,
-                    late_pass,
                     certifying: roll.certifying,
                     volume_read: roll.volume_read,
                     standby_enrolled: roll.standby_enrolled,

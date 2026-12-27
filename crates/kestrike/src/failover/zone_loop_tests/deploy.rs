@@ -5423,6 +5423,58 @@ fn a_replacement_that_names_a_standby_this_tick_refuses_a_handoff() {
     assert_eq!(zone.requests().len(), 0);
 }
 
+#[test]
+fn a_marked_single_reach_replacement_that_names_a_host_refuses_a_handoff() {
+    use crate::failover::loss::{JudgedTenure, Phase, Receipt, Request};
+    use crate::failover::records::Reach;
+    use crate::failover::retire::Target;
+    for marked in [true, false] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let record = zone.record();
+        let stale = ShardRecord {
+            attempts: record.attempts - 1,
+            ..record
+        };
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.publish();
+        let directory = Ok(zone.fixture.directory());
+        let world = &mut zone.fixture.world;
+        let mut survey = zone.fixture.zone.survey(directory, world, zone.now_us);
+        let edit = survey.edit();
+        edit.plan.steps.push(Step::Replace {
+            shard: record.shard,
+            target: Target::of(&stale),
+            host: Some(host(1)),
+        });
+        let view = edit.observation.zone.as_mut().unwrap();
+        let read = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
+        read.record.reach = Reach::Instance;
+        read.record.standby = None;
+        let mark = match marked {
+            true => read.record,
+            false => stale,
+        };
+        let next = record.generation.get() + 1;
+        read.receipt = Some(Receipt {
+            request: Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: crate::net::ownership::ShardGeneration::new(next).unwrap(),
+            },
+            phase: Phase::Issued,
+            judged: Some(JudgedTenure::of(&mark)),
+            ..crate::failover::loss::tests::receipt()
+        });
+        zone.actuated(survey);
+        let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
+        let refused = decisions[..] == [Decision::Refused(Reason::Enrolling)];
+        assert_eq!(refused, marked, "{decisions:?}");
+    }
+}
+
 /// A `Replace` step that names no host is no designation, as the plan gives a created receipt whose listing
 /// refuses its layout: the survey that carries it admits the handoff, and the loop delivers the request.
 #[test]
@@ -8797,6 +8849,92 @@ fn a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time() {
         assert_eq!(held_slots(&zone), [(OWNER, id)]);
     }
     assert_eq!(cancels_of(&zone, id).len(), 1);
+}
+
+type End = fn(&mut Zone, ExitOperation);
+
+fn owner_answers(zone: &mut Zone, id: ExitOperation) {
+    zone.resume_in_place(cancel_identity(id));
+}
+
+fn owner_s_instance_ends(zone: &mut Zone, _: ExitOperation) {
+    zone.instance_state(OWNER, InstanceState::Terminated);
+    zone.silent.push(OWNER);
+}
+
+fn directory_s_instance_ends_beside_a_reporting_owner(zone: &mut Zone, _: ExitOperation) {
+    zone.instance_state(OWNER, InstanceState::Terminated);
+}
+
+/// An abandoned handoff whose shard the directory then omits, with the owner in service and no end of the request
+/// read: a removal sent while the directory listed the shard read `Busy`, and behind the directory's change the
+/// phase sends no further cancel request.
+fn omitted_beside_an_abandoned_handoff(name: &str) -> (Zone, ExitOperation, usize) {
+    let (mut zone, id) = abandoned_handoff();
+    let shard = zone.record().shard;
+    let directory = zone.fixture.listing.as_ref().unwrap().version;
+    let removal = Command::Removed { shard, directory };
+    zone.fixture.zone.phased(removal).unwrap();
+    zone.step();
+    let listed = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        listed.decisions,
+        [Decision::Refused(Reason::Busy)],
+        "{name}"
+    );
+    let sent = cancels_of(&zone, id).len();
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards.clear();
+    zone.unlisted = true;
+    for _ in 0..6 {
+        let survey = zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)], "{name}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{name}");
+        let reading = survey.status().gate.as_ref().unwrap();
+        let rows = (reading.abandoned.len(), reading.abandoned_rows);
+        assert_eq!(rows, (1, 1), "{name}");
+    }
+    (zone, id, sent)
+}
+
+/// The ticks from `write` to the first outcome that lists no abandoned action, up to `most`.
+fn ticks_to_the_end(zone: &mut Zone, most: usize) -> Option<usize> {
+    (1..=most).find(|_| {
+        zone.step();
+        held_slots(zone).is_empty()
+    })
+}
+
+#[test]
+fn a_removal_ahead_of_a_request_s_end_reads_busy_and_an_omitted_shard_s_action_ends_by_its_owner() {
+    let ends: [(&str, End, bool); 2] = [
+        ("the owner answered", owner_answers, true),
+        (
+            "the owner's instance terminated",
+            owner_s_instance_ends,
+            false,
+        ),
+    ];
+    for (name, end, at_once) in ends {
+        let (mut zone, id, sent) = omitted_beside_an_abandoned_handoff(name);
+        end(&mut zone, id);
+        let ticks = ticks_to_the_end(&mut zone, 40).expect(name);
+        assert_eq!(ticks == 1, at_once, "{name}: {ticks} ticks");
+        let survey = zone.step();
+        let reading = survey.status().gate.as_ref().unwrap();
+        assert_eq!(reading.abandoned, [], "{name}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{name}");
+    }
+}
+
+#[test]
+fn a_terminated_directory_instance_ends_no_action_of_an_owner_that_still_reports() {
+    let name = "the owner reports beside a terminated directory instance";
+    let (mut zone, id, _) = omitted_beside_an_abandoned_handoff(name);
+    directory_s_instance_ends_beside_a_reporting_owner(&mut zone, id);
+    assert_eq!(ticks_to_the_end(&mut zone, 40), None);
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
 }
 
 #[test]
