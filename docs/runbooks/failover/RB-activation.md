@@ -292,7 +292,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     (`host/supervise.rs`) in a parent process (`bind/supervise/shell.rs`) that starts each incarnation as its
     child `run` and reads each end through the child's process descriptor. Its policy is the core's backoff of
     1 s, which doubles to 8 s, with no retry limit, and it states 42 s for the time an incarnation runs behind
-    its last status and 10 s for a start up to its first status, a sum at the 60 s of the grace; both are
+    its last status that renewed the agent's clock and 10 s for a start up to its first status, a sum at the 60 s of the grace; both are
     working values until a run on hardware records the times. The shell gives the core no status event, so the
     core counts each end but a planned one (status 11 of `run`) as one that did not serve, and the backoff stands
     at the cap from the fourth such end in a row on; a planned end resets it to 1 s. Without a core dump the 42 s derive from the status period (`STATUS_US` of

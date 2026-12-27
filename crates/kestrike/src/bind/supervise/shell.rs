@@ -62,9 +62,7 @@ use crate::host::supervise::{
 use crate::host::time_namespace::{Refused, Source};
 use crate::storage::{BootClock, ServingClock};
 
-/// The bound the shell's policy states for `Terms::run_behind_us`, the time an incarnation runs behind the
-/// host agent's last receipt of a status of it, 42 s. A working value until a run on hardware records the
-/// time.
+/// The shell's policy sets a 42 s bound on `Terms::run_behind_us`.
 pub const RUN_BEHIND_US: u64 = 42_000_000;
 /// The bound the shell's policy states for `Terms::start_us`, a start up to the host agent's receipt of its
 /// first status, 10 s. A working value until a run on hardware records the time.
