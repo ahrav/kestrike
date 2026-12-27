@@ -25,6 +25,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, ListedVolumeState};
 use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
 use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
 use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -123,10 +124,22 @@ pub(super) fn destined(view: &ZoneView, records: &ShardRecords) -> Option<Host> 
     disk.map(|disk| disk.host)
 }
 
-pub(crate) fn errs(view: &ZoneView, disk: &DiskEntry) -> bool {
-    let rows = view.volumes.iter().flatten();
-    let mut errors = rows.filter(|row| row.condition.state == ListedVolumeState::Error);
-    disk.reach == Reach::Attached && errors.any(|row| row.volume == disk.volume)
+pub(super) fn unfit(view: &ZoneView, disk: &DiskEntry, instance: InstanceId) -> Option<NoDisk> {
+    if disk.reach != Reach::Attached {
+        return None;
+    }
+    let Some(rows) = view.volumes.as_ref().ok().filter(|_| !view.late_volumes) else {
+        return Some(NoDisk::Unsurveyed);
+    };
+    let fails = |row: &ListedVolume| {
+        row.volume == disk.volume && row.condition.state == ListedVolumeState::Error
+    };
+    if rows.iter().any(fails) {
+        return Some(NoDisk::Failed(disk.volume));
+    }
+    let shown = view.listing(disk.volume).unwrap_or_default();
+    let alone = matches!(shown, [listed] if listed == instance.as_str());
+    (!alone).then_some(NoDisk::Elsewhere(disk.volume))
 }
 
 fn listed<'a>(
@@ -179,9 +192,6 @@ pub(crate) fn crossing(
     if held.layout.check_created_on(disk.units).is_err() {
         return Crossing::Unfit(NoDisk::small(volume, held.layout, disk.units));
     }
-    if errs(view, disk) {
-        return Crossing::Unfit(NoDisk::Failed(volume));
-    }
     let drains = host.is_some_and(|host| host.entry.state == DirectoryState::Draining);
     if drains && disk.host != record.owner {
         return Crossing::Unfit(NoDisk::Draining(disk.host));
@@ -196,17 +206,17 @@ pub(crate) fn crossing(
     if misstated(&stated(&view.hosts), disk.host, instance) || moving.holds(disk.host) {
         return Crossing::Wait(Blocker::OwnerNotReady);
     }
-    let shown = || view.listing(volume).unwrap_or_default();
-    let alone = || matches!(shown(), [listed] if listed == instance.as_str());
+    match unfit(view, disk, instance) {
+        Some(NoDisk::Unsurveyed) => return Crossing::Wait(Blocker::ControlPlaneUnavailable),
+        Some(none) => return Crossing::Unfit(none),
+        None => {}
+    }
     match event {
         None => match host.report.as_ref().map(|report| report.host.build.era) {
             None => Crossing::Wait(Blocker::LossUnconfirmed),
             Some(era) if era < MIN_ERA => Crossing::Unfit(NoDisk::Era(disk.host)),
             Some(era) => Crossing::Attach((disk.host, era), instance),
         },
-        Some(_) if record.reach == Reach::Attached && view.volumes.is_ok() && !alone() => {
-            Crossing::Unfit(NoDisk::Elsewhere(volume))
-        }
         Some(_) => Crossing::Supersede(disk.host),
     }
 }
@@ -364,6 +374,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     Blocker::StoreUnavailable => Reason::NoDisk(NoDisk::Unread(volume)),
                     Blocker::NoEligibleHost => Reason::NoDisk(NoDisk::Unlisted(volume)),
                     Blocker::LossUnconfirmed => Reason::Unconfirmed,
+                    Blocker::ControlPlaneUnavailable => Reason::Unlisted,
                     _ => Reason::Attacher,
                 };
                 return (Verdict::Wait(reason), None);
