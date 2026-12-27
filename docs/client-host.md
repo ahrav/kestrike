@@ -144,7 +144,9 @@ containment, and the owner of that escalation lifts the bar.
 
 `--state`, the directory of `--mappings` and every directory above them are
 root's or the unit's user's and writable by them alone. Each stands on one of
-these file system types, by the `f_type` that `fstatfs` reports:
+these file system types, by the `f_type` that `fstatfs` reports, and so does
+the `mappings` file itself, which a start (`serve`, `start-fail`) judges by
+its own file system under the lock of its directory:
 
 | File system | `f_type` |
 | --- | --- |
