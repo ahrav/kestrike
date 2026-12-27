@@ -376,6 +376,10 @@ fn a_lock_file_whose_mode_reads_wider_behind_its_change_is_refused_and_its_lock_
 /// `OwnerLock::acquire` requires the expected owner and a link count of one before tightening permissions.
 /// When `bind.lock` names the same inode as the record, refusal preserves mode `0o444` and both names. When
 /// the expected owner is another user's ID, refusal preserves mode `0o444`.
+///
+/// `OwnerLock::acquire` requires `statx` to report a mount ID before it tightens the lock file's permissions.
+/// When `statx` omits the mount ID, `acquire` returns `Unsupported` and preserves mode `0o444`. When `statx`
+/// reports the mount ID for the same file, `acquire` takes the lock and sets mode `0o600`.
 #[test]
 fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_taken() {
     let dir = scratch("unwritable");
@@ -404,6 +408,12 @@ fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_take
     let other = euid().wrapping_add(1);
     let foreign = OwnerLock::acquire_expecting_owner(&dir, other).map(drop);
     let left = mode(&dir);
+    stand(&entry, 0o444);
+    super::held_directory::UNREPORTED.set(libc::STATX_MNT_ID);
+    let unplaced = OwnerLock::acquire(&dir).map(drop);
+    super::held_directory::UNREPORTED.set(0);
+    let unplaced = (unplaced.map_err(|error| error.kind()), mode(&dir));
+    let placed = OwnerLock::acquire(&dir).map(|_lock| mode(&dir));
     let _ = fs::remove_dir_all(&dir);
     for (closed, stood, tightened) in taken {
         assert_eq!(
@@ -424,4 +434,7 @@ fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_take
     let kind = foreign.as_ref().err().map(io::Error::kind);
     assert_eq!(kind, Some(denied), "another user's ID: {foreign:?}");
     assert_eq!(left, 0o444, "the mode of a lock file held to another user");
+    let unsupported = Err(io::ErrorKind::Unsupported);
+    assert_eq!(unplaced, (unsupported, 0o444), "no mount ID is read");
+    assert_eq!(placed.unwrap(), 0o600, "the control: a mount ID is read");
 }
