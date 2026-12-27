@@ -614,6 +614,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
     "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings",
     "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty",
+    "refusal::a_default_build_whose_standard_error_refuses_the_line_exits_2_and_writes_nothing",
     "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status",
     "format_set::format_set_prints_the_reconciler_s_set_and_reads_no_configuration",
     "format_set::format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set",

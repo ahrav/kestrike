@@ -1,7 +1,11 @@
 //! `kestrike-owner`, the owner process of one attached cache volume on a lab host.
 //!
 //! A default build refuses every invocation with exit status 2: it prints one line on standard error, its
-//! refusal, reads no argument and no file, and opens no device, table or store. A build under the lab cfg prints
+//! refusal, reads no argument and no file, and opens no device, table or store. Ahead of the line it sets the
+//! three signals a write can be answered with ignored, by the C library's call and with no item of the kernel
+//! crate, so the status is 2 also where standard error refuses the write, as a file at its size limit does, and
+//! the line is then not written; where a signal's action cannot be set it writes nothing and exits 2. A pipe
+//! that takes no write holds the process. A build under the lab cfg prints
 //! the lab line first, which says that the program is a lab build, names the cfg and ends with two digests of the
 //! native patch set, the linked install's and the build's. The digests are constants of the build, which the
 //! kernel crate's `native` module states, so the line is printed with no file read. Ahead of the line a lab
@@ -123,6 +127,14 @@ fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
     if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         return ExitCode::from(status);
+    }
+    #[cfg(not(kestrike_lab))]
+    for signal in [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU] {
+        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of
+        // `signal` alone.
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return ExitCode::from(2);
+        }
     }
     let _ = writeln!(std::io::stderr().lock(), "{REFUSAL}");
     ExitCode::from(2)

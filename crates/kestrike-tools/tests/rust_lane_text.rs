@@ -1950,8 +1950,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
-/// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole, so a default build's `main` reads no argument and calls no `answered`. `answered`, which
+/// `answered` with the process's words, ahead of the default build's statements, and the literal below
+/// holds `main` whole, so a default build's `main` reads no argument, calls no `answered` and names no item of
+/// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
+/// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
+/// and returns status 2. `answered`, which
 /// answers the six lab words (`init`, `reset`, `format-set`, `run`, `supervise` and `status`), opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
@@ -2035,6 +2038,14 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
         "        return ExitCode::from(status);\n",
+        "    }\n",
+        "    #[cfg(not(kestrike_lab))]\n",
+        "    for signal in [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU] {\n",
+        "        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of\n",
+        "        // `signal` alone.\n",
+        "        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {\n",
+        "            return ExitCode::from(2);\n",
+        "        }\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",

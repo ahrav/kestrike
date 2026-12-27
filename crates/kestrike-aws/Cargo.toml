@@ -15,9 +15,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kestrike_lab)"] }
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 kept-threads = { path = "../kept-threads", features = ["test-support"] }
-# `tests/owner_cli.rs` includes `crates/kestrike/src/scratch.rs` by path, so the test target needs `libc` to
-# compile `crates/kestrike/src/bind/local_fs.rs`.
-libc = "0.2.189"
 
 # The TLS stack is rustls with the ring provider and the bundled webpki-roots
 # trust anchors, through ureq's `rustls` feature; every other ureq feature is
@@ -43,3 +40,10 @@ ureq-proto = { version = "=0.7.1", default-features = false }
 
 [dev-dependencies]
 serde = { version = "1.0.219", features = ["derive"] }
+
+# A default build of the owner binary sets the three signals that can answer a write ignored, ahead of its
+# refusal, by the C library's `signal`: that build names no item of the kernel crate, on any target. The test
+# target `tests/owner_cli.rs` includes `crates/kestrike/src/scratch.rs` by path and needs `libc` as well, to
+# compile `crates/kestrike/src/bind/local_fs.rs`.
+[dependencies]
+libc = "0.2.189"

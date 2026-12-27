@@ -537,13 +537,21 @@ const SETS: &str = "rustc-env=";
 const OWNER_MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
 
 /// What a build of the owner binary without the lab cfg compiles: two imports, the refusal's constant and a
-/// `main` that writes the refusal to standard error and returns status 2. The comparison is by tokens, in which
-/// every string literal reads as an empty one; the case of `owner_cli` holds the refusal's text.
+/// `main` that sets the three signals a write can be answered with ignored through the C library, returns
+/// status 2 where one cannot be set, writes the refusal to standard error and returns status 2. The
+/// comparison is by tokens, in which every string literal reads as an empty one; the case of `owner_cli`
+/// holds the refusal's text.
 const REFUSING: &str = r#"
 use std::io::Write;
 use std::process::ExitCode;
 const REFUSAL: &str = "";
 fn main() -> ExitCode {
+    #[cfg(not(kestrike_lab))]
+    for signal in [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU] {
+        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+            return ExitCode::from(2);
+        }
+    }
     let _ = writeln!(std::io::stderr().lock(), "");
     ExitCode::from(2)
 }
@@ -2996,7 +3004,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 166] = [
+    let plants: [(&str, &str, &str, &str); 165] = [
         (
             WITHHELD,
             "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
@@ -3591,12 +3599,6 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[derive(Debug)]\npub struct StandbyGate(());",
             "#[derive(Debug, Default)]\npub struct StandbyGate(());",
             "clause 1: crates/kestrike/src/failover/reconcile.rs derives Default for StandbyGate",
-        ),
-        (
-            MAIN,
-            ENTERS,
-            "fn main() -> ExitCode {\n    let _gate = kestrike::host::HostGate(());",
-            "clause 1: crates/kestrike-aws/src/bin/kestrike-owner/main.rs constructs HostGate in main, which is no listed constructor",
         ),
         (
             RECONCILE,
@@ -4395,6 +4397,29 @@ fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
     );
 }
 
+/// A gate constructed in the owner binary's `main` fails clause 1 by the construction and clause 5 by the
+/// file's `unsafe`: the binary's root file holds that keyword where the default build sets its write signals,
+/// so a subject named there is a finding of its own. The planted table, whose rows draw one finding each,
+/// holds no row for it.
+#[test]
+fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_by_the_file_s_unsafe()
+ {
+    const ENTERS: &str = "fn main() -> ExitCode {";
+    let constructed = |text: &str| {
+        let planted = format!("{ENTERS}\n    let _gate = kestrike::host::HostGate(());");
+        text.replacen(ENTERS, &planted, 1)
+    };
+    assert_eq!(tree()[OWNER_MAIN].matches(ENTERS).count(), 1);
+    let files = edited(tree().clone(), OWNER_MAIN, constructed);
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike-aws/src/bin/kestrike-owner/main.rs constructs HostGate in main, which is no listed constructor",
+            "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs holds `unsafe`, in a binary source that names a subject",
+        ]
+    );
+}
+
 /// The edit holds the `RECONCILE` path and byte length constant so content alone distinguishes the two inputs.
 /// The edited input must leave subsequent `findings(tree())` results unchanged.
 #[test]
@@ -4974,8 +4999,10 @@ fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_co
 
 /// The owner binary's default build is its refusal alone. With each item and statement under the lab cfg left
 /// out, the tokens of the binary's root file are those of [`REFUSING`], so a build without the lab cfg compiles
-/// two imports, the refusal's constant and a `main` of two statements, the write of the refusal and the return
-/// of status 2: no module, and no call that opens a file, a device, a table or a store. The package's manifest
+/// two imports, the refusal's constant and a `main` of three statements: under the negation of the lab cfg, the
+/// setting of the three write signals to ignored through the C library, which returns status 2 where one
+/// cannot be set; the write of the refusal; and the return of status 2. It compiles no module, and no call
+/// that opens a file, a device, a table or a store. The package's manifest
 /// holds no binary table, so that file is the binary's root. The controls: a `main` that opens a device ahead
 /// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
 /// its negation or under it and the test build as alternatives each change the tokens; an item and a statement

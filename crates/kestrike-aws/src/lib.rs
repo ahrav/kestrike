@@ -9,7 +9,9 @@
 //!
 //! The package's binary `kestrike-owner` (`src/bin/kestrike-owner/`), the
 //! owner process of a lab host, refuses every invocation with exit status
-//! 2 in a default build, which prints one line, its refusal. A build under
+//! 2 in a default build, which prints one line, its refusal; where its
+//! standard error refuses that write the status is 2 still and the line
+//! is not written. A build under
 //! the lab cfg prints a line that names it a lab build first; it answers
 //! six words, `init`, `reset`, `format-set`, `run`, `supervise` and
 //! `status`, and refuses every other

@@ -1407,7 +1407,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   built before the program read its command line reads no argument and runs the mode its environment selects, a soak run where the
   environment names its mappings file, and one built behind that change and before the word refuses `format-set` with status 2 and prints nothing, so its declared set is read as that of a build whose program answers no such word. The
   owner's program answers the word in a lab build alone (`kestrike-owner format-set`, behind its lab line): a default
-  build of it prints its refusal alone and exits 2 where its standard error takes the line: it writes the line with the write signals at the actions it was started with, so at the file size limit the process ends by that limit's signal and prints nothing, at a terminal that stops a background write it is stopped at the write, and a pipe that takes no write holds it. `kestrike-inspect formats listed`, given one file of sets,
+  build of it exits 2 for every invocation and prints its refusal alone where its standard error takes the line: it sets the three write signals ignored ahead of the line, so where its standard error refuses the write, as a file at its size limit does, the status is 2 and the line is not written, and a pipe that takes no write holds it. `kestrike-inspect formats listed`, given one file of sets,
   the text the word `format-set` writes, prints each entry of it, and
   `kestrike-inspect formats compare`, given a listed file and then a printed file, holds each listed entry of a printed set's
   digest to that set, family by family, over each family that `Family::ALL` names and any family

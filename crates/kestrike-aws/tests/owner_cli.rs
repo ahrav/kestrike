@@ -1,6 +1,7 @@
 //! `kestrike-owner` in a default build refuses every invocation: it exits 2 with its one refusal line on standard
 //! error, prints nothing on standard output and creates no entry in the directory it was started in and named.
-//! The case starts the built binary through `CARGO_BIN_EXE_kestrike-owner`.
+//! Where its standard error refuses the line, as a file at its size limit does, it exits 2 as well and the line
+//! is not written. The cases start the built binary through `CARGO_BIN_EXE_kestrike-owner`.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs;
@@ -11,6 +12,9 @@ mod scratch;
 
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
+
+#[path = "../../kestrike/tests/support/file_size_limit.rs"]
+mod file_size_limit;
 
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
@@ -31,15 +35,33 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
 /// The refusal's case stands in a module of its own, so the test inventory names it as a case the target must
 /// hold.
 mod refusal {
-    use std::fs;
+    use std::fs::{self, File};
+    use std::os::unix::process::ExitStatusExt;
     use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
+    use super::file_size_limit::capped;
     use super::{REFUSAL, entries, state_directory};
 
     /// The longest one refusing process may run. A refusal reads no file and waits on nothing.
     const DEADLINE: Duration = Duration::from_secs(30);
+
+    /// The exit and the piped streams of `command`, started here. A process still running at [`DEADLINE`] is
+    /// killed and fails the case, which `named` tells apart.
+    fn ended(command: &mut Command, named: &dyn std::fmt::Debug) -> Output {
+        let mut child = command.spawn().unwrap();
+        let deadline = Instant::now() + DEADLINE;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{named:?}: the process ran past {DEADLINE:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child.wait_with_output().unwrap()
+    }
 
     /// Whether `output` is the refusal alone: exit status 2, the one refusal line on standard error and
     /// nothing on standard output. The error says which of the three differs.
@@ -94,28 +116,58 @@ mod refusal {
             &[],
         ];
         for arguments in invocations {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"));
+            command
                 .env_clear()
                 .current_dir(&state)
                 .args(arguments)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let deadline = Instant::now() + DEADLINE;
-            while child.try_wait().unwrap().is_none() {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("{arguments:?}: the process ran past {DEADLINE:?}");
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let output = child.wait_with_output().unwrap();
+                .stderr(Stdio::piped());
+            let output = ended(&mut command, &arguments);
             assert_eq!(refused(&output), Ok(()), "{arguments:?}");
             assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
         }
+        fs::remove_dir(&state).unwrap();
+    }
+
+    /// A default build exits 2 also where its standard error refuses the refusal's line, and then writes
+    /// nothing. Each start has standard error a new file under a file size limit of zero, with the limit's
+    /// signal at its default action and unblocked in the child ([`capped`]), so the first byte written to that
+    /// file is answered with the signal: the premise starts a shell so, which ends by that signal. A build
+    /// that writes its line with the signal at the action it was started with has no exit status here.
+    #[test]
+    fn a_default_build_whose_standard_error_refuses_the_line_exits_2_and_writes_nothing() {
+        let state = state_directory();
+        let aside = state_directory();
+        let refusing = aside.join("standard-error");
+        let at_the_limit = |program: &str, arguments: &[&str]| {
+            let mut command = Command::new(program);
+            command
+                .env_clear()
+                .current_dir(&state)
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(File::create(&refusing).unwrap());
+            let output = ended(capped(&mut command, 0), &arguments);
+            assert_eq!(output.stdout, b"", "{arguments:?}");
+            assert_eq!(fs::read(&refusing).unwrap(), b"", "{arguments:?}");
+            output.status
+        };
+        let premise = at_the_limit("/bin/sh", &["-c", "echo line >&2"]);
+        assert_eq!(
+            premise.signal(),
+            Some(libc::SIGXFSZ),
+            "premise: a write at the limit ends a process by the limit's signal"
+        );
+        for arguments in [&[][..], &["format-set"]] {
+            let status = at_the_limit(env!("CARGO_BIN_EXE_kestrike-owner"), arguments);
+            assert_eq!(status.code(), Some(2), "{arguments:?}: {status:?}");
+            assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
+        }
+        fs::remove_file(&refusing).unwrap();
+        fs::remove_dir(&aside).unwrap();
         fs::remove_dir(&state).unwrap();
     }
 
