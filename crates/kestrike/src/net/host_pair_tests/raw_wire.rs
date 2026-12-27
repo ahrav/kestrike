@@ -2255,11 +2255,12 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
 /// [`std::fs::remove_file`] does, and `synced` syncs the directory, as [`std::fs::File::sync_all`] does. The
 /// final name stands from the link on, while those two steps can still fail. Where the second name's removal
-/// fails, the file still stands under that name: the final name is removed again and the directory synced
-/// once more, and the refusal says whether both were done. Where the removal passed and the sync fails, the
-/// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and the
-/// refusal says that the name stands with its directory not synced. A case that is stopped behind the link
-/// leaves the file at `samples`.
+/// fails with the entry still there, the file stands under that name: the final name is removed again and the
+/// directory synced once more, and the refusal says whether both were done. Where the second name is gone,
+/// by the removal or because the removal finds no entry, as behind another process that removed it, the
+/// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and where
+/// the sync then fails the refusal says that the name stands with its directory not synced. A case that is
+/// stopped behind the link leaves the file at `samples`.
 ///
 /// # Errors
 ///
@@ -2277,7 +2278,12 @@ fn named(
         |error: std::io::Error| format!("the samples file does not take its final name: {error}");
     let directory = std::fs::File::open(samples.parent().unwrap_or(samples)).map_err(unnamed)?;
     std::fs::hard_link(second, samples).map_err(unnamed)?;
-    let Err(error) = removed(second) else {
+    let removal = match removed(second) {
+        // A second name that is no entry is gone as one this step removed.
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        removal => removal,
+    };
+    let Err(error) = removal else {
         // The final name is the file's one name from here on: a sync that fails leaves it standing.
         return synced(&directory).map_err(|unsynced| {
             format!(
