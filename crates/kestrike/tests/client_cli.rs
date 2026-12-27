@@ -1961,7 +1961,7 @@ fn a_process_that_ignores_sigchld_starts_no_guarded_child() {
 fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_signal() {
     assert!(
         children_stay_until_waited_for(),
-        "this process reaps its children with no wait (SIGCHLD is ignored or set with SA_NOCLDWAIT), so a child's id can name another process where the case signals it"
+        "this case requires SIGCHLD at its default action with SA_NOCLDWAIT clear: otherwise a child can be reaped ahead of the case's own wait, and its id can name another process where the case signals it"
     );
     let client = Locked::new("stopped");
     let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
