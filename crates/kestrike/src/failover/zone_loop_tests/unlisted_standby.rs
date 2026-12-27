@@ -7,7 +7,7 @@ use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::status::{EnrollPhase, ShardState};
+use crate::failover::zone_loop::status::{EnrollPhase, Limit, ShardState};
 use crate::storage::store::Key;
 
 use super::actuate::{Cell, owner, plant_volume, shard};
@@ -519,4 +519,68 @@ fn a_read_that_shows_a_timed_out_standby_attached_ends_its_failure() {
         assert_eq!(*steps, [attach_of(&cell, standby)], "tick {tick}");
     }
     assert_eq!(cell.shard(1).standby, Some(standby));
+}
+
+fn attach_requests(survey: &Survey, number: u32) -> Vec<Step> {
+    let of = |step: &&Step| matches!(step, Step::Attach { .. }) && step.shard() == shard(number);
+    survey.plan().steps.iter().filter(of).copied().collect()
+}
+
+fn reserves(survey: &Survey, number: u32) -> bool {
+    let of = |step: &Step| matches!(step, Step::Reserve { .. }) && step.shard() == shard(number);
+    survey.plan().steps.iter().any(of)
+}
+
+fn stopped_start(config: crate::failover::zone_loop::config::ZoneConfig, limit: Limit) {
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
+    match limit {
+        Limit::AttachStartsPerWindow => drop(cell.run_until(200, Cell::designated)),
+        Limit::EnrollInflightMax => {
+            cell.run_until(200, |cell| cell.shard(1).standby.is_some());
+            assert_eq!(cell.shard(2).standby, None, "the one unit enrolls shard 1");
+        }
+    }
+    let standby = cell.shard(1).standby.unwrap();
+    let refusals = [AttachFault::Refuse; 2048];
+    cell.fixture.world.faults.attach.extend(refusals);
+    unlist(&mut cell, standby);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut stopped = 0;
+    for tick in 0..bound + 30 {
+        let (survey, _) = cell.tick();
+        if reserves(&survey, 1) {
+            break;
+        }
+        let asked = attach_requests(&survey, 1);
+        assert_eq!(asked, [attach_of(&cell, standby)], "tick {tick}");
+        let row = survey.plan().shards[0];
+        let unreserved = matches!(
+            row.state,
+            ShardState::Enrolling {
+                phase: EnrollPhase::Unreserved,
+                ..
+            }
+        );
+        stopped += usize::from(unreserved && row.limit == Some(limit));
+        assert_eq!(cell.shard(1).standby, Some(standby), "tick {tick}");
+    }
+    assert!(stopped > 0, "no survey chose another host under {limit:?}");
+}
+
+#[test]
+fn a_standby_past_the_stuck_bound_keeps_its_attach_request_where_the_in_flight_limit_stops_the_start()
+ {
+    let mut config = super::config::config_of(2);
+    config.enroll_inflight_max = 1;
+    stopped_start(config, Limit::EnrollInflightMax);
+}
+
+#[test]
+fn a_standby_past_the_stuck_bound_keeps_its_attach_request_where_the_start_window_stops_the_start()
+{
+    let mut config = super::config::config_of(2);
+    config.attach_starts_per_window = 2;
+    config.attach_window_us = 3_600 * S;
+    stopped_start(config, Limit::AttachStartsPerWindow);
 }

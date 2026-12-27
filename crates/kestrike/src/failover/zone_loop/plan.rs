@@ -4299,6 +4299,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut unprotected: BTreeMap<Host, usize> = BTreeMap::new();
     let mut shards = Vec::with_capacity(ordered.len());
     let mut works = Vec::new();
+    let mut standing = Vec::new();
     let mut reclaims = Vec::new();
     // HOLD-UNDER-NAMED-SHARD: the steps the plan holds back over a volume whose record names another shard, in
     // shard order, for `Plan::refused`.
@@ -4365,6 +4366,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     .filter(|&host| !waits(host))
                     .collect();
                 let (mut plan, work, silent, enrolled) = zone.assess(records, &running);
+                let needs = matches!(
+                    plan.state,
+                    ShardState::NoCandidate | ShardState::Closed | ShardState::Enrolling { .. }
+                );
+                let alone = zone.unlisted_alone(records).filter(|_| needs);
+                standing.extend(alone.map(|host| (shards.len(), host, records, barred(host))));
                 let bound = plan.blocker == Some(Blocker::MoveBound);
                 if bound || !context.slots.bound(shard.shard) || fresh_need(&plan) {
                     withholds.insert(shard.shard, bound);
@@ -4513,6 +4520,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         }
         steps.push(step);
     }
+    let flown = steps.len();
     let gone = |step: &Step| matches!(step, Step::ReleaseAttach { .. });
     steps.extend(reclaims.iter().copied().filter(|step| !gone(step)));
     steps.extend(reclaims.iter().copied().filter(gone));
@@ -4607,6 +4615,34 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             zone.name_silent(&mut shards[at], standby);
         }
     }
+    let mut asked = Vec::new();
+    for (at, host, records, barred) in standing {
+        let shard = shards[at].shard;
+        let enrolls = |step: &Step| {
+            let enrolling = matches!(
+                step,
+                Step::Reserve { .. }
+                    | Step::RecordAttach { .. }
+                    | Step::Attach { .. }
+                    | Step::Designate { .. }
+            );
+            enrolling && step.shard() == shard
+        };
+        let judged = records.judgement.health.is_some();
+        if barred || !judged || holds.operator || steps.iter().any(enrolls) {
+            continue;
+        }
+        let step = Step::Attach {
+            shard,
+            host,
+            target: Target::of(&records.record),
+        };
+        match foreign(&records.active, shard) {
+            true => conflicted.push(step),
+            false => asked.push(step),
+        }
+    }
+    steps.splice(flown..flown, asked);
     steps.extend(releases);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
     let replaced: BTreeSet<Shard> = replaces.iter().map(Step::shard).collect();
@@ -4958,19 +4994,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
-        let held_back = |row: &ShardPlan| match row.state {
-            ShardState::Enrolling {
-                phase: EnrollPhase::Reserved,
-                host,
-                ..
-            } => (withheld.get(&row.shard)).is_some_and(|&target| target != host),
-            _ => false,
+        let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
+        let held_back = |row: &ShardPlan| {
+            let view = observation.zone.as_ref().ok();
+            let at = view.and_then(|view| {
+                let at = view
+                    .shards
+                    .binary_search_by_key(&row.shard, |held| held.shard);
+                at.ok().map(|at| &view.shards[at])
+            });
+            let records = at.and_then(|held| held.records.as_ref().ok()?.as_ref());
+            let slot = census.and_then(|census| census.slot(row.shard));
+            slot.zip(records).is_some_and(|(slot, records)| {
+                let kept = withheld
+                    .get(&row.shard)
+                    .is_some_and(|&target| target != slot.host);
+                kept && records.active.live(slot.host).is_none()
+            })
         };
         let waiting = |row: &&ShardPlan| row.unit == Unit::Waiting || held_back(row);
         for row in plan.shards.iter().filter(waiting) {
             memory.slots.unit_waits(row.shard);
         }
-        let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
         let holders = census.map(|census| {
             let held = plan.units(census).map(|(shard, host, _)| (shard, host));
             held.chain(plan.taken.iter().copied()).collect()

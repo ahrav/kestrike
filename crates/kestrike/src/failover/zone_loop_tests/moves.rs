@@ -731,6 +731,47 @@ fn a_successor_in_its_first_load_gets_its_standby_and_a_later_hold_reads_move_bo
 }
 
 #[test]
+fn a_named_standby_the_listing_omits_keeps_its_attach_request_under_the_move_bound() {
+    use super::world::AttachFault;
+    use crate::failover::retire::Target;
+    use crate::failover::zone_loop::status::EnrollPhase;
+    let (mut cell, _) = zone(1);
+    let second = hand_over(&mut cell);
+    cell.run_until(TICKS, enrolled);
+    let record = cell.shard(1);
+    let named = record.standby.expect("the standby of the first load");
+    let short = began(&record, Phase::Starting, Ended::Held);
+    let survey = round(&mut cell, second, &[short]);
+    let withheld = (ShardState::Protected, Some(Blocker::MoveBound));
+    assert_eq!(row(&survey).0, withheld);
+    let refusals = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refusals);
+    cell.fixture
+        .world
+        .detach(record.active, instance(named.get()));
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: named,
+        target: Target::of(&record),
+    };
+    let (need, phase) = (Need::Standby, EnrollPhase::Recorded);
+    let host = named;
+    let requesting = (ShardState::Enrolling { need, phase, host }, None);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut rows = Vec::new();
+    for tick in 0..bound + 12 {
+        let (survey, _) = cell.tick();
+        let attaches = |step: &&Step| matches!(step, Step::Attach { .. });
+        let requests: Vec<&Step> = survey.plan().steps.iter().filter(attaches).collect();
+        assert_eq!(requests, [&attach], "tick {tick}");
+        rows.push(row(&survey).0);
+    }
+    assert_eq!(rows[bound], requesting, "inside the stuck bound");
+    assert_eq!(rows[bound + 1..], [BOUND; 11], "past it");
+    assert_eq!(cell.shard(1).standby, Some(named));
+}
+
+#[test]
 fn the_predecessor_s_entry_a_missing_entry_and_a_stale_report_withhold_nothing() {
     let (mut cell, first) = zone(1);
     let second = hand_over(&mut cell);
