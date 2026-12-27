@@ -61,6 +61,15 @@ fn spare<T>(out: &Vec<T>) -> usize {
     out.capacity() - out.len()
 }
 
+/// What one [`Volume::take_arrived`] call did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// The terminals the call applied, of any owner's command, an abandoned command's among them. A completion that matches no command is no terminal and counts nothing.
+    pub(crate) terminals: u32,
+    /// Whether the call left a terminal it took unapplied, or a read in the ready set, with arrived bytes to verify or a decided outcome to deliver. A call whose output keeps two spare slots through its last pass leaves neither.
+    pub(crate) waiting: bool,
+}
+
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
@@ -120,6 +129,62 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
     ) -> TickReport {
         self.poll_storage_turn(now, out, false)
+    }
+
+    /// Takes the terminals the device hands over, applies each, verifies every arrived read to its end and delivers the outcomes, and submits nothing.
+    ///
+    /// The soak's deadline collection is its one caller: behind a poll at or past a read's deadline it takes what stood ready at the device and judges its reads with no device work begun in between.
+    /// The call makes one pick, of at most `terminal_burst` terminals, and applies each terminal it took while the output has two spare slots.
+    /// It then serves the reads with a submit quota of zero, pass after pass, until the ready set is empty, the output has fewer than two spare slots, or a pass pushed no event and folded no byte; each earlier pass pushed an event or folded a byte, and both are finite.
+    /// It is no bounded tick: one call folds every arrived byte, at the most `read_ops * (1 + read_ahead)` read-response buffers, so the owner's turn does not call it.
+    ///
+    /// The call submits no command: no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read. It grants no read a command, and it cancels no read.
+    /// A pass ends a read as a tick's does: `TimedOut` at or past the read's own deadline, which detaches that read's outstanding commands in the table, `Lost` on a lost volume and `Quiesced` on a closed one.
+    /// The next whole tick keeps the flush of the open runs, a due Report, the metadata step, a following read, and the proof of a quiesce with the failing of the unwound writes behind it.
+    /// A loss the call observes withdraws readiness where it halts the metadata, at the call's start and behind its pick.
+    /// `now` is a tick value as [`poll_storage`](Self::poll_storage) takes it.
+    pub(crate) fn take_arrived(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> Taken {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        if armed || self.lost_at_turn(out) {
+            self.lost = true;
+        }
+        self.authority_deadlines();
+        self.recovery.tick_at(now);
+        self.observe_transition();
+        if self.lost {
+            self.halt_metadata();
+        }
+        let mut terminals = 0;
+        if spare(out) >= 2 {
+            self.mark_waiting_at_full_share();
+            self.pick();
+            self.observe_recorded_loss();
+            // Collected terminals apply after a deadline pass that follows their collection.
+            if !self.scratch.is_empty() {
+                self.authority_deadlines();
+            }
+            while let Some(terminal) = self.scratch.pop() {
+                terminals += 1;
+                self.apply(terminal, now);
+            }
+        }
+        while spare(out) >= 2 && self.ready.any() {
+            let before = (out.len(), self.report.validated_bytes);
+            let (count, first) = (self.reads.len(), self.cursor);
+            self.cursor = if first + 1 == count { 0 } else { first + 1 };
+            self.serve(now, first, false, 0, out);
+            if before == (out.len(), self.report.validated_bytes) {
+                break;
+            }
+        }
+        withdrawal.returned();
+        self.armed.set(false);
+        self.observe_recovery();
+        Taken {
+            terminals,
+            waiting: !self.scratch.is_empty() || self.ready.any(),
+        }
     }
 
     fn poll_storage_turn(

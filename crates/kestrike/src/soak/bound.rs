@@ -267,7 +267,7 @@ pub(super) fn recovery(core: u32) -> Result<crate::storage::RecoveryLimits, Stri
     })
 }
 
-pub(super) const TICK: TickConfig = TickConfig {
+const TICK: TickConfig = TickConfig {
     submit_burst: 8,
     terminal_burst: 8,
     validate_bytes: 1 << 20,

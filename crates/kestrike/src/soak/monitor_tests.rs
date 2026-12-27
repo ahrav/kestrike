@@ -1203,3 +1203,52 @@ fn a_read_whose_last_command_the_poll_at_its_deadline_submits_ends_stalled() {
     );
     assert_eq!((reads, marked, failure), (1, 1, Some(stalled)));
 }
+
+/// A take begins no device work. A read of four commands keeps a grant while its first command is out, and that
+/// command's completion stands posted. Across one take the first buffer's bytes reach the read, the device accepts
+/// no command, the table holds one command fewer and none new, and the read's handle stands among the grants held
+/// back; the grant given behind the take then submits the read's second command. A take that serves the reads
+/// with a submit quota spends the kept grant in the pass that verifies the buffer, and a take that grants at the
+/// chunk submits there: each shows as a command the device accepted across the take.
+#[test]
+fn a_take_submits_no_command_of_a_read_whose_first_buffer_it_verifies() {
+    use crate::storage::{Grant, Operation};
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak_of(&storage, &arena, 0);
+    publish_sized(&mut soak, 0, 60_000..=64_000);
+    let token = held(&mut soak, &control, 0);
+    let op = soak.reads[0].op;
+    assert_eq!(
+        soak.volume.grant_read(op),
+        Ok(Grant::Added),
+        "premise: the read keeps a grant while its first command is out"
+    );
+    control.release(token);
+    control.post(token);
+    let accepted = control.accepted(Operation::Read);
+    let pending = soak.volume.table_report().pending;
+    let mut ungranted = Vec::new();
+    assert!(
+        soak.take(10, &mut ungranted),
+        "premise: the take applied the first command's terminal"
+    );
+    assert_eq!(
+        (
+            control.accepted(Operation::Read) - accepted,
+            soak.volume.table_report().pending,
+            ungranted.as_slice(),
+            soak.reads[0].bytes.is_empty(),
+        ),
+        (0, pending - 1, &[op][..], false),
+        "(the commands the device accepted across the take, the commands the table holds, the grants held back, \
+         whether the read has no bytes)"
+    );
+    assert_eq!(soak.volume.grant_read(op), Ok(Grant::Merged));
+    assert_eq!(
+        control.accepted(Operation::Read) - accepted,
+        1,
+        "the grant given behind the take submits the read's second command"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
