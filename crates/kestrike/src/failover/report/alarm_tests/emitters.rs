@@ -1615,6 +1615,16 @@ fn a_lapsed_deferral_gives_the_unverified_withdrawal_row() {
     assert_eq!(twin(fault, None), controls::withdrawn_unverified());
 }
 
+/// `withdrawn-regression`: the two causes for which a coverage page withdraws the serving machine read the row's label
+/// and the label of its clean twin.
+#[test]
+fn a_coverage_page_s_two_causes_give_the_withdrawn_regression_row() {
+    let fault = Some(Withdrawal::from(serving::Cause::Regression));
+    let newer = serving::Cause::NewerFence { page: 0, fence: 9 };
+    let clean = Some(Withdrawal::from(newer));
+    assert_eq!(twin(fault, clean), controls::withdrawn_regression());
+}
+
 /// `owner-attach-ended`, `fresh-held-zone-host`, `fresh-held-operator` and `warm-up-unended`: the status builder
 /// counts a shard whose record names an owner whose attach of the active volume reads ended, and carries the survey's
 /// zone host, operator and warm-up holds; the clean inputs read zero and the holds clear.
