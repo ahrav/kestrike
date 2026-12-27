@@ -317,7 +317,7 @@ impl Write for Gated {
     }
 }
 
-/// The print has an hour behind the hold's end, on the command's clock, which the case sets. A reader that takes the whole print one tick ahead of the bound leaves the end's own exit and the whole print: a bound that fires on a slow reader ahead of its hour fails here. A reader that takes nothing to the bound leaves exit 1, one line on standard error that names the bound, which waits in the caller's queue until the locks are free, and both of the directory's locks free: a bound that never fires stays in this case. The hold runs while the print is not taken, at both. No step waits for a time, and the case has descriptor 2 of a process of its own.
+/// The print has an hour behind the hold's end, on the command's clock, which the case sets. A reader that has taken nothing at a look one tick ahead of the bound, and the whole print behind that look, leaves the end's own exit and the whole print: a bound that fires on a slow reader ahead of its hour fails here. A reader that takes nothing to the bound leaves exit 1, one line on standard error that names the bound, which waits in the caller's queue until the locks are free, and both of the directory's locks free: a bound that never fires stays in this case. The hold runs while the print is not taken, at both. No step waits for a time, and the case has descriptor 2 of a process of its own.
 #[test]
 fn a_print_is_waited_for_to_its_bound_and_no_further() {
     let id = concat!(
@@ -342,19 +342,21 @@ fn a_print_is_waited_for_to_its_bound_and_no_further() {
                 taken: Arc::clone(&taken),
                 _done: told,
             };
-            let (mut open, mut read) = (Some(open), 0);
+            let mut read = 0;
             let mut clock = || {
                 read += 1;
                 match (read, slow) {
                     (1, _) => Some(5),
                     (_, false) => Some(5 + HOUR_US),
-                    (_, true) => {
-                        // The reader takes the print now, and the writer's end lies behind the print's result.
-                        drop(open.take());
-                        assert!(done.recv().is_err(), "the writer has ended");
-                        Some(5 + HOUR_US - 1)
-                    }
+                    (_, true) => Some(5 + HOUR_US - 1),
                 }
+            };
+            let mut open = Some(open);
+            let mut pause = || {
+                assert!(slow, "a wait at the bound");
+                // The reader takes the print now, and the writer's end lies behind the print's result.
+                drop(open.take().expect("one wait"));
+                assert!(done.recv().is_err(), "the writer has ended");
             };
             let run = || {
                 // The queue ends behind the locks, as the ignored case's does.
@@ -362,7 +364,6 @@ fn a_print_is_waited_for_to_its_bound_and_no_further() {
                     let exit = {
                         let _guard = AdmittedDir::at(&state).expect("the guard");
                         let _lock = OwnerLock::acquire(&state).expect("the owner lock");
-                        let mut pause = || panic!("a wait");
                         reported(whole_end(), out, (&mut clock, &mut pause), || {
                             assert!(OwnerLock::acquire(&state).is_err(), "premise: held");
                             assert!(taken.lock().unwrap().is_empty(), "premise: not taken");
