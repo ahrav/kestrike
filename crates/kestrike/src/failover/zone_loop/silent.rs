@@ -198,7 +198,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 suspects_itself(view) || takes_over(&self.bounds, view, records, true)
             };
             let ends = live(holder) || lost(standby) || seen(standby).is_none_or(taken);
-            let read = seen(standby).is_some_and(|view| view.answered);
+            let read = seen(standby).is_some_and(|view| view.read);
             if !ends && read && live(standby) && lost(holder) {
                 let since = |wait: Wait| now_us.saturating_sub(wait.stood_us);
                 let adjacent =
