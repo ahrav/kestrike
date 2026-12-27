@@ -69,6 +69,9 @@ const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
 /// `relisted-clock` or `late`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
+const AHEAD: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_US";
+/// The child adds [`AHEAD`] to its first `AHEAD_READS` wall-clock readings.
+const AHEAD_READS: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_READS";
 /// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 /// The tick in whose volume listing the `steady` child waits for the parent's stop signal.
@@ -185,12 +188,13 @@ type Log = Rc<RefCell<Vec<String>>>;
 
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
-/// fault.
+/// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
+    limit: bool,
     faults: Vec<(&'static str, Fault)>,
 }
 
@@ -202,6 +206,9 @@ impl Exchange for FakeTable {
         }
         if let Some((file, name)) = self.link.take() {
             fs::hard_link(file, name).unwrap();
+        }
+        if std::mem::take(&mut self.limit) {
+            file_size_limit(Some(LIMIT));
         }
         let item = self.items.get(key).cloned();
         if self.once.iter().any(|once| once == key) {
@@ -2095,6 +2102,7 @@ mod runs {
             items: BTreeMap::new(),
             once: Vec::new(),
             link: None,
+            limit: scenario == "refused",
             faults: Vec::new(),
         };
         let record = Item {
@@ -2197,7 +2205,7 @@ mod runs {
                 table.faults.push(("", Fault::Error(code.to_owned())));
                 None
             }
-            "unopened" | "stopped" | "unlisted" | "uncaused" => None,
+            "unopened" | "stopped" | "unlisted" | "uncaused" | "refused" => None,
             "relisted" | "relisted-unpublished" | "relisted-clock" => None,
             other => panic!("unknown scenario {other}"),
         };
@@ -2213,7 +2221,11 @@ mod runs {
         let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
         let mut asked = 0;
         let faulted = scenario.starts_with("faulted");
+        let refused = scenario == "refused";
         let faults = move || {
+            if refused {
+                file_size_limit(None);
+            }
             asked += 1;
             (faulted && asked == FAULTED_TICK).then_some(CallFaults {
                 count: 2,
@@ -2266,9 +2278,17 @@ mod runs {
             let late_us = u64::from(scenario == "late" && stamps.get() >= 2) * 3_600_000_000;
             signal::boot_us().map(|now_us| now_us + late_us)
         };
+        let ahead_us: u64 = std::env::var(AHEAD).map_or(0, |ahead| ahead.parse().unwrap());
+        let ahead_reads =
+            std::env::var(AHEAD_READS).map_or(usize::MAX, |reads| reads.parse().unwrap());
         let wall = || {
-            let stamp = run::wall_us();
             stamps.set(stamps.get() + 1);
+            let stamp = run::wall_us()
+                + if stamps.get() <= ahead_reads {
+                    ahead_us
+                } else {
+                    0
+                };
             if scenario == "stamped" && stamps.get() == 2 {
                 replace_directory(&scratch, 2);
                 fs::write(scratch.join("stamp"), stamp.to_string()).unwrap();
@@ -3408,6 +3428,10 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Withdrawn(Log)"));
         assert_eq!(calls.first().map(String::as_str), Some("DescribeTable"));
+        let named = "kestrike-reconciler: the watermark did not record: the watermark file has more than one hard \
+                     link\n";
+        assert_eq!(log.matches(UNRECORDED).count(), 1, "{log}");
+        assert!(log.contains(named), "{log}");
         let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
@@ -3416,6 +3440,41 @@ mod runs {
                 "{name}"
             );
         }
+    }
+
+    const UNRECORDED: &str = "the watermark did not record";
+
+    #[test]
+    fn a_watermark_write_that_the_file_system_refuses_is_named_with_its_error_and_exits_3() {
+        use std::io::Read as _;
+        let scratch = Scratch::new("refused-write");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        // `RLIMIT_FSIZE` also fails a write to standard error past the limit in a regular file, so the child
+        // writes standard error to a pipe.
+        let mut child = start_with(&scratch, "refused", Stdio::piped());
+        let mut log = String::new();
+        let mut piped = child.0.stderr.take().unwrap();
+        piped.read_to_string(&mut log).unwrap();
+        let code = exit_code(&mut child);
+        assert_eq!(code, Some(3), "{log}");
+        let (exit, _) = calls(&scratch);
+        assert_eq!(exit, json!("Withdrawn(Log)"));
+        let named =
+            "kestrike-reconciler: the watermark did not record: File too large (os error 27)\n";
+        assert_eq!(log.matches(UNRECORDED).count(), 1, "{log}");
+        assert!(log.contains(named), "{log}");
+        assert!(!log.contains("did not publish"), "{log}");
+        let lines = status_lines(&scratch);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].ends_with("client=ClientWithdrawn(Log)"),
+            "{}",
+            lines[0]
+        );
+        let recorded = Watermark::default().encode().unwrap();
+        let watermark = scratch.path().join("state").join("watermark");
+        assert_eq!(fs::read(watermark).unwrap(), recorded);
     }
 
     #[test]
@@ -3581,6 +3640,156 @@ mod runs {
             "the run sealed no status"
         );
         assert!(!stdout.contains("status_schema="), "{stdout}");
+    }
+
+    const DAY_US: u64 = 86_400_000_000;
+    const UNSTAMPED: &str = "so this run's seals carry the wall clock's reading";
+    const LIFTED: &str = "below the last seal stamp this state directory held at the start";
+
+    fn stamped_run(
+        scratch: &Scratch,
+        ahead_us: u64,
+        ahead_reads: usize,
+    ) -> (String, Vec<(u64, Vec<u8>)>) {
+        let log = scratch.path().join("stderr");
+        let stderr = Stdio::from(fs::File::create(&log).unwrap());
+        let mut command = child_command(scratch, "steady", stderr);
+        command.env(AHEAD, ahead_us.to_string());
+        command.env(AHEAD_READS, ahead_reads.to_string());
+        let mut child = ServiceChild(command.spawn().unwrap());
+        await_pause(scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(log).unwrap();
+        assert_eq!(code, Some(0), "{log}");
+        fs::remove_file(scratch.path().join("paused")).unwrap();
+        let state = scratch.path().join("state");
+        let ticks = (1..=PAUSED_TICK).map(|tick| {
+            let (document, sealed) = match tick {
+                PAUSED_TICK => (state.join("status.json"), state.join("status.sealed")),
+                _ => (
+                    scratch.path().join(format!("status-{tick}.json")),
+                    scratch.path().join(format!("sealed-{tick}")),
+                ),
+            };
+            let document = read_json(&document);
+            assert_eq!(document["tick"], json!(tick), "{document}");
+            let observed_at_us = document["observed_at_us"].as_u64().unwrap();
+            (observed_at_us, fs::read(sealed).unwrap())
+        });
+        (log, ticks.collect())
+    }
+
+    #[test]
+    fn a_verifier_accepts_the_runs_behind_a_clock_that_ran_a_day_ahead_and_was_set_right() {
+        let scratch = Scratch::new("clock-ahead");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let key = StatusKey::derive(&[0x99; 32]);
+        let mut reader = StatusReader::default();
+        let mut last_us = None;
+        let mut logs = Vec::new();
+        for run in 1..=8 {
+            let began_us = wall_us();
+            let ahead_us = if run <= 4 { DAY_US } else { 0 };
+            let (log, ticks) = stamped_run(&scratch, ahead_us, PAUSED_TICK);
+            let floor_us = last_us.map_or(0, |last_us: u64| last_us + 1);
+            let mut stamped_us = floor_us;
+            for (tick, (observed_at_us, sealed)) in ticks.iter().enumerate() {
+                let status = reader.accept(sealed, |host| (host.get() == 900).then_some(key));
+                let status = status
+                    .unwrap_or_else(|refused| panic!("run {run}, tick {}: {refused:?}", tick + 1));
+                stamped_us = stamped_us.max(*observed_at_us);
+                assert_eq!(status.sealed_at_us, stamped_us, "run {run}: {log}");
+                let read_us = (began_us + ahead_us).saturating_sub(WALL_STEP_US);
+                assert!(*observed_at_us >= read_us, "run {run}: {observed_at_us}");
+                assert!(*observed_at_us < wall_us() + ahead_us + WALL_STEP_US);
+            }
+            assert_eq!(stamped_us == floor_us, run > 4, "run {run}: {log}");
+            logs.push((run, log, ticks[0].0, last_us, floor_us));
+            last_us = Some(stamped_us);
+        }
+        for (run, log, read_us, last_us, floor_us) in logs {
+            let lifted = run > 4;
+            assert_eq!(log.matches(LIFTED).count(), usize::from(lifted), "{log}");
+            assert_eq!(
+                log.matches(UNSTAMPED).count(),
+                usize::from(run == 1),
+                "{log}"
+            );
+            if let Some(last_us) = last_us.filter(|_| lifted) {
+                let line = format!(
+                    "kestrike-reconciler: tick 1: the wall clock reads {read_us} us, {} us {LIFTED} ({last_us} us), \
+                     so each seal carries {floor_us} us until the clock passes it\n",
+                    last_us - read_us
+                );
+                assert!(log.contains(&line), "{line}: {log}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_over_no_sealed_status_or_a_damaged_one_seals_by_the_clock_and_says_so() {
+        let scratch = Scratch::new("clock-unstamped");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let key = StatusKey::derive(&[0x99; 32]);
+        let (log, ahead) = stamped_run(&scratch, DAY_US, PAUSED_TICK);
+        let absent = format!(
+            "kestrike-reconciler: the state directory holds no status.sealed, {UNSTAMPED}\n"
+        );
+        assert_eq!(log.matches(UNSTAMPED).count(), 1, "{log}");
+        assert!(log.contains(&absent), "{log}");
+        let sealed = scratch.path().join("state").join("status.sealed");
+        let mut bytes = fs::read(&sealed).unwrap();
+        bytes[45] ^= 1;
+        fs::write(&sealed, &bytes).unwrap();
+        let (log, right) = stamped_run(&scratch, 0, PAUSED_TICK);
+        let damaged = format!(
+            "kestrike-reconciler: the state directory's status.sealed does not verify as a status of this run's \
+             writer (Tag), {UNSTAMPED}\n"
+        );
+        assert_eq!(log.matches(UNSTAMPED).count(), 1, "{log}");
+        assert!(log.contains(&damaged), "{log}");
+        assert_eq!(log.matches(LIFTED).count(), 0, "{log}");
+        let mut reader = StatusReader::default();
+        let mut stamped_us = 0;
+        for (observed_at_us, sealed) in &right {
+            let status = reader.accept(sealed, |host| (host.get() == 900).then_some(key));
+            stamped_us = stamped_us.max(*observed_at_us);
+            assert_eq!(status.unwrap().sealed_at_us, stamped_us, "{log}");
+        }
+        assert!(
+            stamped_us < ahead[0].0,
+            "{stamped_us} against {}",
+            ahead[0].0
+        );
+    }
+
+    #[test]
+    fn a_clock_set_back_below_the_floor_behind_a_higher_seal_of_the_run_prints_no_line_on_a_raised_seal()
+     {
+        let scratch = Scratch::new("clock-set-back");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let key = StatusKey::derive(&[0x99; 32]);
+        let mut reader = StatusReader::default();
+        let mut accept = |sealed: &[u8]| {
+            let status = reader.accept(sealed, |host| (host.get() == 900).then_some(key));
+            status.unwrap().sealed_at_us
+        };
+        let (_, earlier) = stamped_run(&scratch, DAY_US, PAUSED_TICK);
+        let last_us = earlier.iter().map(|(_, sealed)| accept(sealed)).max();
+        let last_us = last_us.unwrap();
+        let (log, ticks) = stamped_run(&scratch, 2 * DAY_US, 1);
+        let (ahead_us, _) = ticks[0];
+        assert!(ahead_us > last_us, "{ahead_us} against {last_us}");
+        for (tick, (observed_at_us, sealed)) in ticks.iter().enumerate() {
+            assert_eq!(*observed_at_us <= last_us, tick > 0, "tick {}", tick + 1);
+            assert_eq!(accept(sealed), ahead_us, "tick {}: {log}", tick + 1);
+        }
+        assert_eq!(log.matches(LIFTED).count(), 0, "{log}");
+        assert_eq!(log.matches(UNSTAMPED).count(), 0, "{log}");
     }
 }
 
@@ -3943,6 +4152,7 @@ mod long_ticks {
         instance_wait_us: u64,
         listing_us: u64,
         wait_us: u64,
+        raise_us: u64,
         fails: u8,
         unread: bool,
     }
@@ -4128,9 +4338,18 @@ mod long_ticks {
             log.lines().filter(|line| line.starts_with("tick=")).count() as u64
         };
         let tripped = Cell::new(false);
+        let watermark = scratch.join("state").join("watermark");
+        let written = RefCell::new(fs::read(&watermark).unwrap());
         let clock = || {
             if shape.unread && reads.get() == 3 && !tripped.replace(true) {
                 return Err(std::io::Error::other("no reading"));
+            }
+            if shape.raise_us > 0 {
+                let bytes = fs::read(&watermark).unwrap();
+                if *written.borrow() != bytes {
+                    extra.set(extra.get() + shape.raise_us);
+                    written.replace(bytes);
+                }
             }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
@@ -4317,18 +4536,18 @@ mod long_ticks {
                     assert!(!log.contains("made no progress"), "{name}: {log}");
                     assert!(!log.contains("tick started"), "{name}: {log}");
                     let seconds = log.matches("second sends").count();
-                    let (sends, failures) = match shape.fails {
+                    let (sends, raises, failures) = match shape.fails {
                         0 => {
                             assert_eq!(seconds, 0, "{name}: {log}");
                             continue;
                         }
-                        1 => (8, ""),
-                        _ => (6, "; 2 reads of this source failed in the tick"),
+                        1 => (8, 2, ""),
+                        _ => (6, 1, "; 2 reads of this source failed in the tick"),
                     };
                     let took = sends * READ_US + u64::from(shape.fails) * (DEADLINE_US - READ_US);
                     let overrun = format!(
                         "tick 1 took {took} us, longer than tick_us ({TICK_US} us): instances 0 us, volumes 0 us, \
-                         store {took} us in {sends} reads, second sends: 1\n"
+                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1\n"
                     );
                     assert!(log.contains(&overrun), "{name}: {log}");
                     assert_eq!(seconds, 1, "{name}: {log}");
@@ -4485,16 +4704,25 @@ mod long_ticks {
             read_us: 1_000,
             ..Shape::default()
         };
-        let (listing_us, instances_us) = (2_000_000, 2_000_000);
+        let (listing_us, instances_us, raise_us) = (2_000_000, 2_000_000, 2_000_000);
+        let slow = Shape {
+            read_us: READ_US,
+            ..quick
+        };
         let shapes = [
             (
+                "overrun-watermark",
+                Shape { raise_us, ..slow },
+                [6_800_000, 2_800_000],
+                "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
+                2 * raise_us,
+            ),
+            (
                 "overrun-store",
-                Shape {
-                    read_us: READ_US,
-                    ..quick
-                },
-                "took 2800000 us, longer than tick_us (1000000 us): instances 0 us, volumes 0 us, store 2800000 us \
-                 in 7 reads",
+                slow,
+                [2_800_000, 2_800_000],
+                "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
+                0,
             ),
             (
                 "overrun-volumes",
@@ -4502,8 +4730,9 @@ mod long_ticks {
                     listing_us,
                     ..quick
                 },
-                "took 2007000 us, longer than tick_us (1000000 us): instances 0 us, volumes 2000000 us, store 7000 \
-                 us in 7 reads",
+                [2_007_000, 2_007_000],
+                "instances 0 us, volumes 2000000 us, store 7000 us in 7 reads",
+                0,
             ),
             (
                 "overrun-instances",
@@ -4511,15 +4740,23 @@ mod long_ticks {
                     instances_us,
                     ..quick
                 },
-                "took 2007000 us, longer than tick_us (1000000 us): instances 2000000 us, volumes 0 us, store 7000 \
-                 us in 7 reads",
+                [2_007_000, 2_007_000],
+                "instances 2000000 us, volumes 0 us, store 7000 us in 7 reads",
+                0,
             ),
         ];
-        for (name, shape, line) in shapes {
+        for (name, shape, took_us, sources, raised_us) in shapes {
             let (code, log, _) = run(name, 2, TICK_US, shape);
             assert_eq!(code, Some(0), "{name}: {log}");
             for tick in 1..=LAST_TICK {
-                let overrun = format!("kestrike-reconciler: tick {tick} {line}\n");
+                let (took_us, watermark) = match tick {
+                    1 => (took_us[0], format!("watermark {raised_us} us in 2 raises")),
+                    _ => (took_us[1], "watermark 0 us in 0 raises".to_owned()),
+                };
+                let overrun = format!(
+                    "kestrike-reconciler: tick {tick} took {took_us} us, longer than tick_us (1000000 us): \
+                     {sources}, {watermark}\n"
+                );
                 assert!(log.contains(&overrun), "{name}: {overrun}: {log}");
             }
         }

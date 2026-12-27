@@ -649,14 +649,21 @@ standard output, ahead of its first status line.
   `<d>`. The tick's listings and store reads count as they stand: an
   overrun voids no evidence. Behind those words the line holds the time of
   each source's reads on the loop's clock,
-  `: instances <i> us, volumes <v> us, store <s> us in <k> reads`. A
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`. A
   read's time runs from the run's clock reading ahead of it to the reading
   behind it, so `<i>` holds the reads of the directory file and of the
   hosts' reports, which stand between the tick's start and the instance
   listing, and `<s>` sums the tick's `<k>` store reads, answered or
   failed. A read that the tick sent a second time counts twice in `<k>`,
-  once for each send. The three hold the tick's reads and leave out its
-  seal, so `<d>` is their sum or more. No decision of the loop reads them.
+  once for each send. `<w>` sums the tick's `<n>` watermark writes: the
+  store client raises a mark behind the store read that brought it, and the
+  run reads its clock behind that write and its sync in the state directory,
+  so a disk under the state directory that answers late shows in `<w>` and
+  `<s>` holds the reads alone. A tick raises a mark for each shard record
+  that changed, and the first tick behind `init` one for each shard
+  record. The four hold the tick's reads and its watermark writes and
+  leave out its seal, so `<d>` is their sum or more. No decision of the loop
+  reads them.
   Where the tick sent store reads a second time
   ([Store reads](#store-reads)), the line ends with `, second sends: <r>`,
   their count in the tick; a tick that sent none prints the line without
@@ -729,7 +736,8 @@ runs at once, whatever the times.
 
 The run tells a tick that worked from one that stood still by the tick's
 marks of progress. It reads the loop's clock behind each store read and
-each listing, answered or failed, behind the publish and behind the print
+each listing, answered or failed, behind each watermark write, behind the
+publish and behind the print
 of the tick's lines, and keeps the longest time between two readings of
 the tick. A tick whose longest time is at most two listings' deadlines
 (20 s) and one tick period reports its end: 3,001 reads of 7 ms do, a
@@ -1239,7 +1247,7 @@ owners' rate costs starts, the planned restarts among them.
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. |
 | 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. |
-| 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
+| 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, and `entity not found` where the name holds another file than the one the run wrote. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
@@ -2324,7 +2332,11 @@ latest tick's files, so a later tick can replace either file before a
 reader opens it. A reader that pairs the two requires the document's
 `tick` to equal the sealed zone part's `tick` and its `observed_at_us` to
 equal the seal's `sealed_at_us`. A tick stamps its seal with the wall-clock
-reading in its document's `observed_at_us`, and two runs' readings differ
+reading in its document's `observed_at_us`, or with a higher stamp its run
+holds: the run's previous stamp, or one microsecond above the stamp of the
+`status.sealed` that the run read in the state directory at its start. Two
+runs' stamps differ where the later run read the earlier run's last
+status, and where it read none they differ
 unless the wall clock stepped back to the same microsecond between them.
 Tick numbers repeat across runs: each run counts from 1. A publish replaces
 `status.sealed` and then `status.json`, so a new run's first seal stands
@@ -2333,7 +2345,10 @@ after a crash or a failure between them until a later publish replaces
 `status.json`; both read `tick` 1 when that document is the previous
 run's first. When the wall
 clock steps back during a run, the seal carries the run's previous stamp,
-and each pair reads unmatched until the clock reaches that stamp. A tick
+and each pair reads unmatched until the clock reaches that stamp. A run
+that starts under a wall clock at or below the stamp it read carries one
+microsecond above that stamp in each seal, and each of its pairs reads
+unmatched until the clock passes it. A tick
 whose publish fails prints no line. The files stay after the run ends, so
 `Admitted` in an old document describes the client at that tick: judge
 liveness by whether new statuses keep arriving.
@@ -2674,13 +2689,45 @@ The files:
   pins. A verifier accepts it with `StatusReader::accept`. A tick whose
   seal fails names the error on standard error and leaves no
   `status.sealed`. A verifier keeps the last four boots of a writer
-  (`BOOTS`), and each run of the service is a new boot that stamps its
-  seals with the wall clock. After the wall clock steps back across a
-  restart, a verifier can refuse the new run's statuses as `Duplicate`
-  until a new seal carries a stamp above the lowest seal stamp it kept, and
+  (`BOOTS`), each with the highest stamp it accepted from that boot, and
+  each run of the service is a new boot. A verifier that keeps four boots
+  refuses a boot it does not keep as `Duplicate` while that boot's stamp
+  stands at or below the lowest stamp it kept. A run therefore seals no
+  lower than the last stamp its own state directory holds. At its start it
+  reads `status.sealed` there, the last status a run published, and each of
+  its seals carries the higher of the wall clock's reading, one microsecond
+  above that status's stamp and the run's previous stamp. A verifier that
+  kept the directory's earlier runs then accepts the run at any reading of
+  the wall clock, where each of those runs sealed above the stamp of the
+  run before it: behind a step back across a restart, and behind a clock
+  that ran ahead through earlier runs and was set right. The stamp counts
+  only from a file of the service's user with no group or other permission
+  and at most 17,280 bytes, the longest status, that verifies under the
+  run's status key as a status of its `writer` in the schema the build
+  seals. The first tick whose seal the floor raised prints, behind its
+  publish,
+  `tick <n>: the wall clock reads <w> us, <g> us below the last seal stamp this state directory held at the start (<s> us), so each seal carries <f> us until the clock passes it`
+  on standard error, once a run: `<g>` is the time until the pairs match
+  again where the clock keeps its rate. A verifier that accepts the run
+  accepts these statuses. Remove no `status.sealed` to end the floor: the
+  next run then reads no stamp. A run that read no stamp seals by
+  the wall clock alone and says so behind its first tick's publish:
+  `the state directory holds no status.sealed, so this run's seals carry the wall clock's reading`
+  behind `init` and behind a last tick whose seal failed,
+  `the state directory's status.sealed could not be read (<error>), ...`
+  for a file that fails those checks or a read that fails, and
+  `the state directory's status.sealed does not verify as a status of this run's writer (<refusal>), ...`
+  for a damaged file, another key, another `writer` or a status of another
+  schema. Behind such a line, and under a state directory made anew, the
+  floor is absent: after the wall clock steps back across that restart, or
+  is set right behind four runs under a clock that ran ahead, a verifier
+  can refuse the new run's statuses as `Duplicate` until a
+  new seal carries a stamp above the lowest seal stamp it kept, and
   `status-absent` fires meanwhile. Correct the clock against a trusted
-  source and keep the verifier's replay state; within one run the writer
-  stamps the higher of the wall clock and its previous stamp.
+  source and keep the verifier's replay state. Read the journal back to
+  the time the clock was set right. The line of any run since then counts
+  for each later run: a later run reads the low stamp that the refused run
+  wrote and prints no line. A run of an earlier build prints none.
   Give each reconciler that runs at one time a `writer` of its own. A
   verifier looks up the status key and keeps its boots under the writer's
   number alone, and an evaluator that follows the alarm catalog counts a
@@ -3849,7 +3896,9 @@ adds one keeps it above what a run takes:
   and lookups in flight, or whose limit is lowered while it runs. No run of
   the three clients under a limit stands behind these figures. A
   whole replace that meets the limit fails its
-  raise: the store client withdraws under `Log` and the run exits 3, so
+  raise: the store client withdraws under `Log` and the run exits 3 behind
+  a line `the watermark did not record: <error>` whose error ends with
+  `Too many open files (os error 24)`, so
   read the unit's descriptor limit ahead of a repair of the disk behind a
   `Log` withdrawal.
 - Tasks. A run starts the loop's thread and, for each of its three

@@ -188,6 +188,8 @@
 {"family": "detect", "name": "detect-mutant-reattempt-ends-declared", "after": "detect-mutant-retrack-keeps-declared"},
 {"family": "detect", "name": "detect-mutant-reattempt-keeps-declared-on-healthy", "after": "detect-mutant-reattempt-ends-declared"},
 {"family": "detect", "name": "detect-safety-restart-after-declared", "after": "detect-mutant-declared-kept-on-healthy"},
-{"family": "detect", "name": "detect-mutant-empty-window-declares-behind-reattempt", "after": "detect-safety-restart-after-declared"}
+{"family": "detect", "name": "detect-mutant-empty-window-declares-behind-reattempt", "after": "detect-safety-restart-after-declared"},
+{"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence"},
+{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"}
 ]
 }
