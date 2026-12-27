@@ -646,7 +646,9 @@
 //! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts, and
 //! the pools' release, none under a deadline of the program; the
-//! `--teardown-ms` deadline, which is armed only behind those; the arena's
+//! `--teardown-ms` deadline, which is armed only behind those; up to two
+//! seconds, behind that deadline's disarm, for the native libraries'
+//! queued log lines; the arena's
 //! release, the third count, the `end` record and up to two seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the

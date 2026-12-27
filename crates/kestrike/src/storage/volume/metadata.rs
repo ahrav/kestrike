@@ -666,9 +666,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `guard_first_format` skips arming only when `Labeled::Shared`, `StoreLabel::Unstated`, and
     /// `BlockWrite::Sealed` coincide.
     pub(crate) fn guard_first_format(&mut self) {
-        let records = self.authority.label != Labeled::Shared
-            || self.authority.store_label != StoreLabel::Unstated;
-        if !records && self.metadata.area.block_write() == BlockWrite::Sealed {
+        let (label, store) = (self.authority.label, self.authority.store_label);
+        if !look::armed(label, store, self.metadata.area.block_write()) {
             return;
         }
         self.metadata.guarded = true;
@@ -696,16 +695,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !self.metadata.guarded {
             return None;
         }
-        match (self.metadata.patterned, self.metadata.looked) {
-            (Some((slot, block, pattern)), _) => Some(HeldBack::Pattern {
-                slot,
-                block,
-                pattern,
-            }),
-            (None, Some(Looked::Clear)) => None,
-            (None, Some(Looked::Signature)) => Some(HeldBack::Signature),
-            (None, Some(Looked::Unread) | None) => Some(HeldBack::Unread),
-        }
+        look::held(self.metadata.patterned, self.metadata.looked)
     }
 
     pub(crate) fn adoption(&self) -> Option<FormatId> {

@@ -3510,7 +3510,7 @@ fn identity(path: &std::path::Path) -> (u64, u64) {
 
 /// The file of the host-local record of `setup`: its device and inode, and its bytes. A persist of the record
 /// installs a new file, of another inode, whatever bytes it holds.
-fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
+pub(super) fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
     let path = setup.state.join("authority");
     (identity(&path), std::fs::read(&path).unwrap())
 }
@@ -7714,6 +7714,7 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
     // the 65th reading may come ahead of the open's submission or behind it.
     for (behind, strict) in [(0_u32, true), (1, true), (8, true), (64, false)] {
         let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
         let started = Rc::new(Cell::new(false));
         let seen = Rc::clone(&started);

@@ -222,11 +222,6 @@ pub enum Blocker {
     /// A designation is displaced while the shard's census entry names another host and the named standby holds a
     /// live attach of the active volume.
     PerHostCap,
-    /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
-    /// tick's verdicts and a retired host's instance and report evidence, span fewer than
-    /// [`QUORUM_MIN`](crate::failover::arbiter::QUORUM_MIN) partitions, so the standby can gather fresh replies from
-    /// too few partitions for any detector quorum to nominate its takeover (QUORUM-PREMISE in `plan`, which states
-    /// what the count leaves out, the votes the standby already holds among them).
     QuorumUnreachable,
     /// The owner's report holds the diagnostic entry of a restart held after a bump whose reply is unknown at the
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
@@ -481,8 +476,16 @@ pub struct Exposure {
     // Each entry pairs the shard's last observed target with the time of the first consecutive observation of
     // that target.
     owners: BTreeMap<Shard, (Target, u64)>,
+    served: BTreeMap<Shard, Served>,
     parked: BTreeMap<Shard, (Target, u64)>,
     turns: BTreeMap<Shard, u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Served {
+    target: Target,
+    since_us: u64,
+    waits: bool,
 }
 
 impl Exposure {
@@ -513,6 +516,34 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
+    pub(super) fn served_us(&self, shard: Shard, target: Target, read_us: u64) -> u64 {
+        let owner = |target: Target| (target.generation, target.owner);
+        let stands = |held: &&Served| {
+            held.target == target || (held.waits && owner(held.target) == owner(target))
+        };
+        let held = self.served.get(&shard).filter(stands);
+        held.map_or(read_us, |held| held.since_us)
+    }
+
+    pub(super) fn serve(
+        &mut self,
+        shard: Shard,
+        serving: Option<(Target, u64)>,
+        advanced_us: Option<u64>,
+    ) {
+        if let Some((target, read_us)) = serving {
+            let served = Served {
+                target,
+                since_us: self.served_us(shard, target, read_us),
+                waits: true,
+            };
+            self.served.insert(shard, served);
+        }
+        if let Some(served) = self.served.get_mut(&shard) {
+            served.waits &= advanced_us.is_some_and(|at_us| at_us <= served.since_us);
+        }
+    }
+
     pub(super) fn parked_us(&self, shard: Shard, target: Target, now_us: u64) -> u64 {
         let held = self.parked.get(&shard).filter(|(kept, _)| *kept == target);
         held.map_or(now_us, |&(_, since_us)| since_us)
@@ -537,6 +568,7 @@ impl Exposure {
     pub fn retain(&mut self, listed: impl Fn(Shard) -> bool) {
         self.since.retain(|&shard, _| listed(shard));
         self.owners.retain(|&shard, _| listed(shard));
+        self.served.retain(|&shard, _| listed(shard));
         self.parked.retain(|&shard, _| listed(shard));
         self.turns.retain(|&shard, _| listed(shard));
     }

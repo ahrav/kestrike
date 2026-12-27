@@ -29,7 +29,11 @@
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
 //!   pins the thread to the sampled CPU and to no CPU of the recovery set. The handoffs' drain threads are
 //!   started ahead of the bind, so they keep the thread's whole set, and the store lane sets the recovery
-//!   set.
+//!   set. The native log's queue thread and the shim's writer thread are started behind the bind, inside
+//!   the bring-up's environment stage, so they take the owner's one CPU. The queue's thread writes each
+//!   native line on that CPU, whose time the write would take with no destination as well: the owner
+//!   begins no hold of the native log, so the thread that logs a line would write it itself, inside the
+//!   logging call. Nothing in the start sets those two threads' CPU set.
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
 //!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
 //!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a

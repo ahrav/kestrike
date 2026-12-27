@@ -214,6 +214,14 @@ impl Versions {
         }
     }
 
+    fn ranged((low, high): (u16, u16), written: u16) -> Self {
+        let written = u32::from(written);
+        Self {
+            reads: (u32::from(low), u32::from(high)),
+            writes: (written, written),
+        }
+    }
+
     fn reads_all(&self, writer: &Self) -> bool {
         self.reads.0 <= writer.writes.0 && writer.writes.1 <= self.reads.1
     }
@@ -308,36 +316,18 @@ impl FormatSet {
                 reads: CHECKPOINT_READS,
                 writes: (CHECKPOINT_WRITES, CHECKPOINT_KEPT),
             },
-            Family::Watermark => {
-                let (low, high) = crate::storage::store::WATERMARK_READS;
-                let written = version(crate::storage::store::WATERMARK_FORMAT);
-                Versions {
-                    reads: (version(low), version(high)),
-                    writes: (written, written),
-                }
-            }
+            Family::Watermark => Versions::ranged(
+                crate::storage::store::WATERMARK_READS,
+                crate::storage::store::WATERMARK_FORMAT,
+            ),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),
             Family::ClockContract => {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
             Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
-            Family::Link => {
-                let (low, high) = crate::host::link::READS;
-                let written = version(crate::host::link::VERSION);
-                Versions {
-                    reads: (version(low), version(high)),
-                    writes: (written, written),
-                }
-            }
-            Family::Report => {
-                let (low, high) = report::READS;
-                let written = version(report::SCHEMA);
-                Versions {
-                    reads: (version(low), version(high)),
-                    writes: (written, written),
-                }
-            }
+            Family::Link => Versions::ranged(crate::host::link::READS, crate::host::link::VERSION),
+            Family::Report => Versions::ranged(report::READS, report::SCHEMA),
             Family::Request => Versions::one(version(planned::SCHEMA)),
             Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
             Family::Probe => Versions::one(version(detect::probe::VERSION)),
@@ -366,8 +356,8 @@ impl FormatSet {
 }
 
 /// For [`Family::Link`], `target` must read every version `present` writes when `rollback` is false; `present`
-/// must read every version `target` writes when `rollback` is true. For all other families, each build must read
-/// every version the other writes.
+/// must read every version `target` writes when `rollback` is true. [`compatible`] skips the families of
+/// LOOP-RULES. For every other family, each build must read every version the other writes.
 ///
 /// # Errors
 ///
