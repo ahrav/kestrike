@@ -5415,6 +5415,22 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
             "beside empty listings, a kernel listing that holds {line:?} behind the root entries"
         );
     }
+    // The kernel's own `multicast ff00::/8` of an ENI that is up, at the metric the kernel gives it, is a
+    // route of the kernel's listing and no root's entry: alone behind the root entries, beside listings
+    // that hold no route, it refuses.
+    let multicast_alone = entry(
+        "ff000000000000000000000000000000",
+        "08",
+        "00000100",
+        "00000001",
+        "ens6",
+    );
+    assert_eq!(
+        captured("", Some(&format!("{roots}{multicast_alone}")), "", ""),
+        tables(),
+        "beside empty listings, a kernel listing that holds the kernel's multicast entry of the ENI \
+         alone behind the root entries: {multicast_alone:?}"
+    );
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
