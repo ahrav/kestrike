@@ -706,7 +706,8 @@ impl Agent {
         let armed = self.gaps.armed(now, grace);
         #[cfg(test)]
         let armed = armed && !tests::unheld();
-        self.watch.hold(armed);
+        let gap = self.gaps.opened(now).and(self.gaps.counted_from);
+        self.watch.hold(armed, gap, now);
         self.expire(now);
         self.receive(inputs.statuses, now);
         self.turned_at = now;

@@ -1116,3 +1116,227 @@ fn a_sync_the_agent_refuses_ends_no_gap() {
         assert_eq!(zone.witnessed, [], "window {h}");
     }
 }
+
+fn held_at<const N: usize>(b: WatchBounds, standbys: [u64; N], held: [(u64, u64); N]) -> Zone {
+    let process = |n: usize| Process::Holds {
+        held: (held[n].0 * SECOND, held[n].1 * SECOND),
+        again: 2 * RUN,
+    };
+    let shard = |n: usize| (n as u32 + 1, n as u64 + 1, standbys[n], process(n));
+    let shards: Vec<_> = (0..N).map(shard).collect();
+    let mut zone = Zone::out(b, 0, &shards);
+    zone.reads = Some(Box::new(|_, now| !(AWAY..BACK).contains(&now)));
+    zone.run()
+}
+
+fn held_from<const N: usize>(b: WatchBounds, standbys: [u64; N], from: [u64; N]) -> Zone {
+    held_at(b, standbys, from.map(|at| (at, 2 * RUN / SECOND)))
+}
+
+fn moves<const N: usize>(zone: &Zone) -> [Option<u64>; N] {
+    std::array::from_fn(|n| zone.moved(n as u32 + 1))
+}
+
+const TWO: [u64; 3] = [4, 4, 5];
+const ONE: [u64; 3] = [4, 4, 4];
+const SPACED: [u64; 3] = [110, 125, 140];
+const CLOSE: [u64; 3] = [101, 102, 103];
+const TOGETHER: [u64; 3] = [110, 110, 111];
+const AWAY: u64 = 5 * SECOND;
+const HELD_TO: u64 = BACK + RESTART_GRACE_US;
+
+fn stays<const N: usize>(zone: &Zone) -> [bool; N] {
+    moves::<N>(zone).map(|moved| moved.is_none())
+}
+
+fn as_with_no_hold<const N: usize>(h: u64, standbys: [u64; N], from: [u64; N]) -> [bool; N] {
+    let twin = held_from(bounds(h, h / 2), standbys, from);
+    let zone = held_from(syncing(h), standbys, from);
+    let stays = stays(&zone);
+    assert_eq!(stays, self::stays(&twin), "window {h}, {from:?}");
+    for (shard, held) in (1..).zip(from) {
+        let free = (held * SECOND).max(HELD_TO.min(RUN));
+        let moved = zone.moved(shard).is_none_or(|at| at < AWAY || at >= free);
+        assert!(moved, "window {h}, {from:?}: {:?}", zone.moved);
+    }
+    assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "{from:?}");
+    stays
+}
+
+#[test]
+fn three_owners_that_hold_one_after_another_behind_a_store_s_return_each_lose_their_shard() {
+    let h = SECOND;
+    let within = |moved: Option<u64>, from: u64, windows: u64| {
+        moved.is_some_and(|at| (from..=from + windows * h).contains(&at))
+    };
+    for b in [bounds(h, h / 2), syncing(h)] {
+        for from in [SPACED, [200, 215, 230], [200, 201, 202]] {
+            let behind = moves::<3>(&held_from(b, TWO, from));
+            let held = from.map(|at| at * SECOND);
+            let from = match (b.sync, from == SPACED) {
+                (Some(_), true) => [HELD_TO; 3],
+                _ => held,
+            };
+            for (moved, from) in behind.into_iter().zip(from) {
+                assert!(within(moved, from, 6), "{:?}: {behind:?}", b.sync);
+            }
+        }
+    }
+    for from in [SPACED, CLOSE, [40, 50, 110], [90, 105, 120], [40, 50, 98]] {
+        for standbys in [TWO, ONE, [4, 5, 4]] {
+            assert_eq!(as_with_no_hold(h, standbys, from), [false; 3], "{from:?}");
+            let moved = moves::<3>(&held_from(syncing(h), standbys, from));
+            let bound = |at: Option<u64>| within(at, HELD_TO, 10);
+            assert!(moved.into_iter().all(bound), "{from:?}: {moved:?}");
+        }
+    }
+    let [first, second, third] = moves(&held_from(syncing(h), TWO, SPACED));
+    assert!(
+        first < second && third < second,
+        "the other standby waits for no declaration dated a span from its own: {third:?}"
+    );
+}
+
+#[test]
+fn the_control_whose_span_holds_the_onset_windows_keeps_three_owners_that_held_a_second_apart() {
+    let zone = planted("span-of-onset", || held_from(syncing(SECOND), TWO, CLOSE));
+    assert_eq!(
+        stays(&zone),
+        [true; 3],
+        "a span of the onset keeps three owners that held a second apart"
+    );
+}
+
+#[test]
+fn one_standby_takes_three_owners_over_in_the_order_they_held_and_two_windows_apart() {
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        let zone = held_from(syncing(h), ONE, SPACED);
+        let moved = moves::<3>(&zone).map(|at| at.expect("each shard moves"));
+        let released = HELD_TO.next_multiple_of(h);
+        assert_eq!(moved, [0, 2, 4].map(|n| released + n * h + TURN), "{h}");
+    }
+    let four = [110, 120, 130, 140];
+    assert_eq!(as_with_no_hold(SECOND, [5; 4], four), [false; 4]);
+    let moved = moves::<4>(&held_from(syncing(SECOND), [5; 4], four));
+    let after = |n: u64| Some(HELD_TO + 2 * n * SECOND + TURN);
+    assert_eq!(moved, [0, 1, 2, 3].map(after));
+}
+
+#[test]
+fn the_control_that_releases_every_held_declaration_at_the_hold_s_end_gives_one_standby_three_takeovers_in_one_turn()
+ {
+    let zone = planted("released-at-once", || {
+        held_from(syncing(SECOND), ONE, SPACED)
+    });
+    assert_eq!(
+        moves(&zone),
+        [Some(HELD_TO + TURN); 3],
+        "one standby takes the three over in one turn"
+    );
+}
+
+#[test]
+fn three_owners_brake_where_the_last_reads_declared_less_than_two_windows_behind_the_first_as_with_no_hold()
+ {
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        let w = h / SECOND;
+        for standbys in [TWO, ONE] {
+            for apart in 0..=3 {
+                let braked = [apart < 2; 3];
+                let third = [120, 120, 120 + apart * w];
+                assert_eq!(as_with_no_hold(h, standbys, third), braked, "{third:?}");
+                let pair = [120, 120 + apart * w, 120 + apart * w];
+                assert_eq!(as_with_no_hold(h, standbys, pair), braked, "{pair:?}");
+                let chain = [120, 120 + apart * w, 120 + 2 * apart * w];
+                let braked = [apart < 1; 3];
+                assert_eq!(as_with_no_hold(h, standbys, chain), braked, "{chain:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn three_owners_that_hold_inside_one_store_outage_or_at_its_edges_do_as_with_no_hold() {
+    let h = SECOND;
+    for standbys in [TWO, ONE] {
+        for from in [[40, 50, 60], [70, 80, 90], [1, 40, 50], [40, 50, 97]] {
+            assert_eq!(as_with_no_hold(h, standbys, from), [true; 3], "{from:?}");
+        }
+        let ahead = [0, 40, 50];
+        assert_eq!(as_with_no_hold(h, standbys, ahead), [false; 3]);
+        let zone = held_from(syncing(h), standbys, ahead);
+        assert_eq!(zone.moved(1), Some(4 * SECOND + TURN));
+    }
+}
+
+#[test]
+fn a_fourth_owner_that_holds_behind_three_that_brake_together_stays_as_with_no_hold() {
+    let h = SECOND;
+    for standbys in [[5; 4], [4, 5, 4, 5]] {
+        for fourth in [120, 170] {
+            let inside = [110, 110, 110, fourth];
+            assert_eq!(as_with_no_hold(h, standbys, inside), [true; 4]);
+        }
+        for fourth in [110, 170] {
+            let outage = [40, 50, 60, fourth];
+            assert_eq!(as_with_no_hold(h, standbys, outage), [true; 4]);
+        }
+    }
+}
+
+#[test]
+fn an_owner_that_serves_again_while_the_brake_holds_frees_the_two_others_as_with_no_hold() {
+    let h = SECOND;
+    let end = 2 * RUN / SECOND;
+    for (serves, freed) in [(130, HELD_TO), (200, 200 * SECOND)] {
+        for standbys in [TWO, ONE] {
+            let held = [(110, serves), (110, end), (111, end)];
+            let twin = moves(&held_at(bounds(h, h / 2), standbys, held));
+            let moved = moves::<3>(&held_at(syncing(h), standbys, held));
+            let both = serves * SECOND + 3 * TURN;
+            assert_eq!(twin, [None, Some(both), Some(both)], "{serves}");
+            assert_eq!(moved[0], None, "{serves}");
+            for at in &moved[1..] {
+                let within = at.is_some_and(|at| (freed..=freed + 4 * h).contains(&at));
+                assert!(within, "{serves}: {moved:?}");
+            }
+        }
+    }
+}
+
+fn none_stays(zone: &Zone) -> bool {
+    zone.moved.len() == zone.records.len()
+}
+
+#[test]
+fn the_control_that_dates_a_declaration_inside_the_gap_moves_three_owners_that_held_inside_or_ahead_of_one_outage()
+ {
+    for from in [[40, 50, 60], [1, 40, 50]] {
+        let zone = planted("dated-in-gap", || held_from(syncing(SECOND), TWO, from));
+        assert!(
+            none_stays(&zone),
+            "a declaration dated inside the gap counts against none of its outage, {from:?}"
+        );
+    }
+}
+
+#[test]
+fn the_control_whose_held_declarations_count_against_none_moves_three_owners_that_held_together() {
+    let zone = planted("held-uncounted", || {
+        held_from(syncing(SECOND), TWO, TOGETHER)
+    });
+    assert!(none_stays(&zone), "three that held together move");
+}
+
+#[test]
+fn the_control_that_counts_no_three_against_a_fourth_moves_the_fourth_owner_behind_three_that_brake()
+ {
+    let zone = planted("ungrouped", || {
+        held_from(syncing(SECOND), [5; 4], [110, 110, 110, 120])
+    });
+    assert_eq!(
+        stays(&zone),
+        [true, true, true, false],
+        "the fourth moves behind three that brake"
+    );
+}

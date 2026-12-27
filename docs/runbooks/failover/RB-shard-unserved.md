@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -64,12 +64,15 @@ The agent takes its syncs from its caller, which hands it the records of one rea
 for and no sync for a read that failed, also for one record (`Inputs::sync`); a caller that hands a short or an old
 slice ends the gap. No program of this tree builds an agent, so the change that ships one states its sync period
 (`WatchBounds::sync`) and keeps that rule.
-The hold has six limits.
+The hold has seven limits.
 An owner whose recovery ends later than 60 s behind the standby's first accepted sync can still lose its shard.
 Behind a store that fails again and again the hold ends 120 s behind the first sync that the standby accepted behind
 its first gap, and the standby then takes the shard over.
-While the standby's syncs fail the hold has no bound of its own: that standby takes over no host that declares itself
-failed for as long as its own reads fail, and it still takes over a host that falls silent.
+One sync that the standby accepts behind a gap starts those 120 s, also where its reads fail again at once: early
+in one long outage, or up to 120 s ahead of it. From their end that standby nominates a host that declares itself
+failed while its own reads still fail, and the shard moves as the store answers. A standby that accepted no such
+sync takes over no host that declares itself failed for as long as its own reads fail. Each still takes over a host
+that falls silent.
 An agent whose own reads fail for 37 minutes or more beside a process that can write makes a second change that the
 loop counts as a first: the loop's count of a shard's moves returns to zero 3,600 s behind the last one
 (`MOVE_WINDOW_US`).
@@ -78,6 +81,32 @@ report's refusal while it is no older than the loop's silent window, and a takeo
 owner's attach asks for no further witness.
 The restarting host reports itself unhealthy with the hold as without it, so the loop can name another standby for
 each shard that host stands by for (the state `StandbyUnhealthy`).
+An agent counts its first gap from its own start. A standby's agent that starts one sync gap (`SyncBounds::gap`) or
+less ahead of the first sync it accepts, or that accepts a sync at its first turn, has had no gap and holds nothing:
+it takes the shard as an agent with no sync period does.
+
+The hold keeps a declaration standing, so the standby counts each declaration that its hold kept toward the brake on
+correlated declarations by its date (DECLARED-BRAKE in `failover/detect/host.rs`). It dates a declaration at the tick
+of its first declared reading. A declaration that stands at the sync that ends a gap, and that arose inside the gap or
+less than one span ahead of its start, is dated one span ahead of that sync, since its takeover waited for the store.
+The span is two detector windows, one for the first probe round and one for the owner's next heartbeat: the time
+from a declared reading to the last check of the brake ahead of its takeover (`Watch::span`). Two declarations of
+which the hold kept one or both count against each other only where their dates lie less than one span apart. Three
+or more dated inside one span count against every other declaration while they stand. Two that the hold never kept
+count while both stand. So three owner processes that stop inside one store outage, or inside two windows of each
+other, keep their shards until one of their hosts serves again or a person acts, as they do with no hold, and three
+that stop further apart each lose their shard.
+
+At the hold's end the standby releases the declarations it kept in the order of their dates: those dated inside one
+span of the oldest together, and each next group one span behind the release before it, at the standby's next tick.
+The k-th group waits `k - 1` spans past the hold's 60 s or 120 s. That bounds what the order adds, and bounds neither
+the gap nor the time until the shard is served. A release starts no takeover: the nomination is published, confirmed
+and judged against the brake and the quorum as any other. One span behind its release a declaration counts as one
+that the hold never kept. A heartbeat that reports the host healthy ends its declaration, its date and its place in
+the order. A host that falls silent leaves the order and is taken over on its silent reading. A new gap holds every
+declared host again, the released ones among them, and the order starts again at that hold's end with the dates they
+have. An agent that starts again holds no date and no order, and dates each declaration at its own first declared
+reading.
 
 The shard can be served at the moment you read the page. The page then stands for outages that added up, or for one
 that has just ended, and the shard can go down again. Its row reads `unserved_past` false, and `unserved_us` keeps the

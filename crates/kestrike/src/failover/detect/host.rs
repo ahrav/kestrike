@@ -319,8 +319,17 @@ struct Watched {
     /// The first tick that published a nomination on a declared reading of this host. A healthy heartbeat, a
     /// retrack and a reboot clear it, and a reattempt keeps it.
     nominated_at: Option<u64>,
+    began: Option<u64>,
+    wait: Wait,
     returned_at: Option<u64>,
     returned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    None,
+    Held,
+    Released(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,7 +364,7 @@ struct Judged {
     now: u64,
     clock: Clock,
     suspecting: bool,
-    braked: bool,
+    healthy: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -396,6 +405,8 @@ pub struct Watch {
     /// [`Watch::census`].
     nominations: u64,
     holding: bool,
+    gap: Option<u64>,
+    released_at: Option<u64>,
 }
 
 /// What a [`Watch`] holds about its peers, for the host report's detector fields: the tracked peers, the peers
@@ -485,16 +496,36 @@ impl Watch {
             suspect_until: None,
             nominations: 0,
             holding: false,
+            gap: None,
+            released_at: None,
         })
     }
 
-    pub(crate) fn hold(&mut self, holding: bool) {
-        self.holding = holding;
+    pub(crate) fn hold(&mut self, holding: bool, gap: Option<u64>, now: u64) {
+        let ended = self.gap.filter(|_| gap.is_none());
+        (self.holding, self.gap) = (holding, gap);
+        #[cfg(test)]
+        let ended = ended.filter(|_| !super::tests::plant("dated-in-gap"));
+        let Some(start) = ended else {
+            return;
+        };
+        let span = self.span();
+        let flight = now.saturating_sub(span).saturating_add(1);
+        for i in 0..self.peers.len() {
+            let p = &self.peers[i];
+            let unspent = p.began.is_none_or(|at| at.saturating_add(span) > start);
+            if self.stands_declared(p) && unspent {
+                self.peers[i].began = Some(flight);
+            }
+        }
+    }
+
+    fn stands_declared(&self, p: &Watched) -> bool {
+        peer_of(&self.detector, p.slot).stands_declared(&self.bounds.detect)
     }
 
     pub(crate) fn declarations(&self) -> usize {
-        let stands =
-            |p: &&Watched| peer_of(&self.detector, p.slot).stands_declared(&self.bounds.detect);
+        let stands = |p: &&Watched| self.stands_declared(p);
         self.peers.iter().filter(stands).count()
     }
 
@@ -730,6 +761,8 @@ impl Watch {
                 opening: None,
                 received: None,
                 nominated_at: None,
+                began: None,
+                wait: Wait::None,
                 returned_at: None,
                 returned: false,
             });
@@ -743,6 +776,7 @@ impl Watch {
             let opened = match opening {
                 Opening::Anew => {
                     p.nominated_at = None;
+                    (p.began, p.wait) = (None, Wait::None);
                     self.detector.retrack(p.slot, generation, now)
                 }
                 Opening::Kept => self.detector.reattempt(p.slot, generation, now),
@@ -884,6 +918,7 @@ impl Watch {
         p.received = p.received.max(Some(now));
         if header.healthy || reboot {
             p.nominated_at = None;
+            (p.began, p.wait) = (None, Wait::None);
         }
         let generation = peer_of(&self.detector, p.slot).generation();
         // A receipt time may precede an earlier heartbeat's, and the later of the two dates the evidence. An unhealthy
@@ -1153,6 +1188,7 @@ impl Watch {
             }
         }
         let suspects = self.suspected();
+        self.date(now);
         if suspects >= self.bounds.self_suspect {
             // Invariant: `fits(now)` above covers the dwell.
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
@@ -1164,11 +1200,12 @@ impl Watch {
             return Ok(Some(RepairDemand { suspects, until }));
         }
         let n = self.peers.len();
+        self.release(now);
         let at = Judged {
             now,
             clock,
             suspecting: self.suspects_itself(now),
-            braked: self.braked(healthy),
+            healthy,
         };
         for k in 0..n {
             self.decide((self.cursor + k) % n, at);
@@ -1221,18 +1258,113 @@ impl Watch {
         peer_of(&self.detector, p.slot).declares()
     }
 
-    fn kept(&self, p: &Watched, t: &StandbyTarget) -> bool {
+    fn listed(&self, p: &Watched, t: &StandbyTarget) -> bool {
         let silent = peer_of(&self.detector, p.slot).silent(&self.bounds.detect);
+        t.listed && p.heard.is_none() && !silent
+    }
+
+    fn held(&self, p: &Watched) -> bool {
         let held = self.declared(p);
         #[cfg(test)]
         let held = held || super::tests::plant("held-silent");
-        (t.listed && p.heard.is_none() && !silent) || (self.holding && held)
+        held && (self.holding || p.wait == Wait::Held)
+    }
+
+    fn kept(&self, p: &Watched, t: &StandbyTarget) -> bool {
+        self.listed(p, t) || self.held(p)
+    }
+
+    fn span(&self) -> u64 {
+        let detect = &self.bounds.detect;
+        #[cfg(test)]
+        if super::tests::plant("span-of-onset") {
+            let onset = detect.h.saturating_mul(u64::from(detect.d));
+            return onset.saturating_add(self.reach());
+        }
+        let (round, beat) = (detect.h, detect.h);
+        round.saturating_add(beat)
+    }
+
+    fn date(&mut self, now: u64) {
+        let span = self.span();
+        let dated = self.gap.is_none();
+        #[cfg(test)]
+        let dated = dated || super::tests::plant("dated-in-gap");
+        for i in 0..self.peers.len() {
+            let p = &self.peers[i];
+            let peer = peer_of(&self.detector, p.slot);
+            let silent = peer.silent(&self.bounds.detect);
+            let began = peer.stands_declared(&self.bounds.detect) && dated;
+            let named = |t: &StandbyTarget| t.target.owner == p.host;
+            let held = self.holding && self.declared(p) && self.targets.iter().any(named);
+            let p = &mut self.peers[i];
+            if silent {
+                (p.began, p.wait) = (None, Wait::None);
+                continue;
+            }
+            if began {
+                p.began.get_or_insert(now);
+            }
+            match p.wait {
+                _ if held => p.wait = Wait::Held,
+                Wait::Released(at) if now >= at.saturating_add(span) => p.wait = Wait::None,
+                _ => {}
+            }
+        }
+    }
+
+    fn release(&mut self, now: u64) {
+        let span = self.span();
+        let due = self.released_at.map(|at| at.saturating_add(span));
+        let spaced = due.is_none_or(|due| now >= due);
+        #[cfg(test)]
+        let (spaced, reach) = match super::tests::plant("released-at-once") {
+            true => (true, u64::MAX),
+            false => (spaced, span),
+        };
+        #[cfg(not(test))]
+        let reach = span;
+        if self.holding || !spaced {
+            return;
+        }
+        let waiting = |p: &&Watched| p.wait == Wait::Held;
+        let Some(oldest) = self.peers.iter().filter(waiting).map(|p| p.began).min() else {
+            return;
+        };
+        let until = oldest.map(|at| at.saturating_add(reach));
+        for p in &mut self.peers {
+            if p.wait == Wait::Held && (p.began.is_none() || p.began < until) {
+                p.wait = Wait::Released(now);
+            }
+        }
+        let queued = due.filter(|due| now < due.saturating_add(span));
+        self.released_at = Some(queued.unwrap_or(now));
     }
 
     /// An unhealthy observer contributes its own declaration to DECLARED-BRAKE.
-    fn braked(&self, healthy: bool) -> bool {
-        let declared = self.declarations() + usize::from(!healthy);
-        let braked = declared >= self.bounds.self_suspect;
+    fn braked(&self, p: &Watched, healthy: bool) -> bool {
+        let (span, own) = (self.span(), usize::from(!healthy));
+        let standing = || self.peers.iter().filter(|q| self.stands_declared(q));
+        let against = |q: &&Watched| {
+            let kept = p.wait != Wait::None || q.wait != Wait::None;
+            let apart = (p.began.zip(q.began)).is_some_and(|(a, b)| a.abs_diff(b) >= span);
+            #[cfg(test)]
+            let apart = apart || super::tests::plant("held-uncounted");
+            !(kept && apart)
+        };
+        let grouped = |q: &Watched| {
+            let inside =
+                |r: &&Watched| (q.began.zip(r.began)).is_some_and(|(q, r)| r >= q && r - q < span);
+            standing().filter(inside).count() + own >= self.bounds.self_suspect
+        };
+        let grouped = || standing().any(|q| q.wait != Wait::None) && standing().any(grouped);
+        let declared = standing().filter(against).count() + own;
+        let grouped = declared < self.bounds.self_suspect && grouped();
+        #[cfg(test)]
+        let grouped = grouped && !super::tests::plant("held-uncounted");
+        #[cfg(test)]
+        let grouped = grouped && !super::tests::plant("ungrouped");
+        let braked = grouped || declared >= self.bounds.self_suspect;
         #[cfg(test)]
         let braked = braked && !super::tests::plant("unbraked");
         braked
@@ -1280,8 +1412,9 @@ impl Watch {
             now,
             clock,
             suspecting,
-            braked,
+            healthy,
         } = at;
+        let braked = self.braked(p, healthy);
         let suspicion = self.suspicion(p, braked).ok_or(Decline::StaleSuspicion)?;
         if self.heard_again(p, now) {
             return Err(Decline::StaleSuspicion);
@@ -1469,9 +1602,9 @@ impl Watch {
     /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
     /// owner is silent to this observer.
     pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
-        let braked = self.braked(healthy);
         match self.answer(n, now, clock, healthy) {
             Some((p, Err(Decline::Quorum))) => {
+                let braked = self.braked(p, healthy);
                 let mut votes = self.counting(p, now).map(|(_, suspicion)| suspicion);
                 self.suspicion(p, braked).is_some_and(|own| {
                     !self.suspects_itself(now)
@@ -1511,7 +1644,7 @@ impl Watch {
             now,
             clock,
             suspecting: self.suspects_itself(now),
-            braked: self.braked(healthy),
+            healthy,
         };
         Some((p, self.nomination(p, target, at)))
     }

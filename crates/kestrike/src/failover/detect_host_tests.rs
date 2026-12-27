@@ -2858,7 +2858,7 @@ thread_local! {
 /// removes the brake on correlated declarations, `stale-declared` keeps a declared reading fresh across a healthy
 /// heartbeat, `gray-unread-after-quorum` reads no vote past the quorum's `k`-th counted one for gray evidence, and
 /// `stale-gray-counts` reads gray evidence from votes that do not count.
-const DEFECTS: [&str; 11] = [
+const DEFECTS: [&str; 16] = [
     "declared-as-gray",
     "declared-counts",
     "unbraked",
@@ -2870,6 +2870,11 @@ const DEFECTS: [&str; 11] = [
     "returning-reads-dead",
     "read-by-last-sent",
     "held-silent",
+    "dated-in-gap",
+    "held-uncounted",
+    "released-at-once",
+    "span-of-onset",
+    "ungrouped",
 ];
 
 /// Whether the running control planted `defect`.
