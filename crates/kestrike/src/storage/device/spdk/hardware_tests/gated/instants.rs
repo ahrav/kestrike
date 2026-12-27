@@ -412,12 +412,22 @@ pub(super) fn listed(reader: &str) {
 /// no ordinal and is neither a staging name nor a removal name, refuse the lookup at any ordinal, as the cell's
 /// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
+/// A start whose open record is gone leaves the lookup nothing to read, and an older start or none would answer
+/// for it. The endings record tells such a start: a gated owner creates it behind its accepted open, at the
+/// first fill or invalidation it ends, and no other command writes one. So the lookup lists the endings records
+/// beside the open records, by their names alone, and refuses an entry of a start below `ordinal` that holds no
+/// open record and that is later than the start it would answer, or where it would answer none. An entry beside
+/// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
+/// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
+/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
 /// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
 /// its read: an older start would then answer for a start whose open the lookup never read. An open record that
-/// stands and reads refused is passed over.
+/// stands and reads refused is passed over. It returns an error that names the endings entry that stands with no
+/// open record of its start, as stated above.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -427,10 +437,23 @@ pub(crate) fn earlier(
         launch: None,
         ..base.clone()
     };
-    let mut opens =
-        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    let listed_of = |kind: &str| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
+    let unopened = listed_of("endings")?
+        .into_iter()
+        .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
+        .max();
+    let opened_above = |answer: Option<u64>| match unopened {
+        Some(start) if answer.is_none_or(|before| before < start) => Err(format!(
+            "{} stands with no open record of its start",
+            record_name("endings", start)
+        )),
+        _ => Ok(()),
+    };
     listed("earlier");
     for before in opens.into_iter().rev() {
         let Some((opening, _)) = opening(dir, before, &any_launch)? else {
@@ -440,9 +463,11 @@ pub(crate) fn earlier(
             ));
         };
         if opening.open != Opened::Refused {
+            opened_above(Some(before))?;
             return Ok(Some((before, opening)));
         }
     }
+    opened_above(None)?;
     Ok(None)
 }
 

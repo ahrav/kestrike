@@ -328,7 +328,19 @@ list for its admission of an owner, which holds the same five. The cell's own re
 by its name: its admission of an owner, its search for the tenure ahead of a start, which `fill` and `check`
 read, and its refusal of a record above the last start, which `start`, `fill`, `check` and `stop` read. The
 reading holds a record's writer and the
-starts between the writer and itself by the same records. A wipe begins a cycle. The
+starts between the writer and itself by the same records. Three more readers read these names. The
+owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
+tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
+ahead of its launch and an owner ahead of its tenure, refuses a `cell-endings` entry of an earlier start
+that holds no `cell-open`, unless the accepted open of a later start answers it: only the owner of an
+accepted open writes that entry, and the record the lookup would answer with is gone. The lookup reads no
+other name beside `cell-open`: a start that left a tenure, took or end entry and no open is passed over
+as one whose owner ended ahead of an accepted open, and so is one that left a ready entry, which a gated
+owner also writes behind its accepted open alone. That last one is the lookup's open point: the crash
+cases' fixture lays a ready record ahead of an open, and three of those cases hold the lookup to pass
+it. And a successor's
+restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
+cases" states. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
