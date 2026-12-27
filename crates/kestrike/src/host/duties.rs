@@ -1900,6 +1900,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     pub(crate) fn inline_lane(&mut self) -> &mut super::lane::Inline<'l, S, L, P> {
         self.lane.inline_mut()
     }
+
+    #[cfg(test)]
+    pub(crate) fn lane(&self) -> &Lane<'l, S, L, P> {
+        &self.lane
+    }
 }
 
 /// The exit of a tenure whose coverage step failed: the exit the owner's authority names ([`super::serve::ended`]).

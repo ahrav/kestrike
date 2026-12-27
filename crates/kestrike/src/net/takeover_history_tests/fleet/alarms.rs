@@ -746,6 +746,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
     use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
+        HandoffFault::StoreDown => &["store-unavailable-rate"],
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",

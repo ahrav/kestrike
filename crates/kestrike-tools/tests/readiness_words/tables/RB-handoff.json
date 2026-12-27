@@ -400,7 +400,7 @@
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Reading a store record"}],
    "in": ["its version in `ver`. Read it strongly consistent, and take the item's `ver` and its `val` from the same reply",
-          "--consistent-read --key"]},
+          "--consistent-read --return-consumed-capacity TOTAL --key"]},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Reading a store record"}],
