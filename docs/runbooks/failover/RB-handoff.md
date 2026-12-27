@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -699,7 +699,13 @@
   whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts `load-damage`.
   `omitted` counts the entries the target's load left out at its conversion for an absent portable pair or for the
   tenure's fenced coverage. An entry whose own deadline had finally passed at the load, under a clock reading the
-  recovery trusts, counts in `expired` beside it and halts nothing, whatever its share of the load. Where `expired`
+  recovery trusts, counts in `expired` beside it and halts nothing, whatever its share of the load. The gate
+  therefore does not see a fault that ends most members early, or all of them where a client reads a refill, as a
+  trusted clock does that runs ahead on the target or ran behind on the host that wrote the members
+  ([RB-wave](RB-wave.md) step 5). Read `expired` beside `omitted` and record both: where the lifetimes that the
+  shard's clients set and the time since the shard's last writes do not explain `expired`, send no further
+  `Handoff` toward that target and no `Start`, and escalate to `{escalation_owner}` with the entry and the shard
+  record. Where `expired`
   reads null the count is unknown: `omitted` then holds those entries too, and above 0 it halts. So a target that reads `serving` with a
   served count and one of these is not released, and neither is a target whose warm load ended refused, which holds
   and serves nothing: read those eight fields with condition 4, and follow [RB-wave](RB-wave.md) step 5 for the
