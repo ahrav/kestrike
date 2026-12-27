@@ -125,24 +125,28 @@ impl Composes for Next {
     }
 }
 
-fn next_start(composed: Composed) -> Option<Box<dyn Composes>> {
-    let passes = match composed {
-        Composed::Absent => return None,
-        Composed::Admits(passes) => passes,
-        Composed::Reserving => u32::MAX,
-    };
+fn next_start(passes: u32) -> Box<dyn Composes> {
     let admitting = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| match composed {
-            Composed::Reserving => composition.limits = Some(limits()),
-            _ => composition.inputs = Some(limits()),
-        });
+        .changed(|composition| composition.inputs = Some(limits()));
     let refusing = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
         .changed(|composition| composition.storage.volume.read_commands = 8);
-    Some(Box::new(Next {
+    Box::new(Next {
         admitting,
         refusing,
         passes,
-    }))
+    })
+}
+
+fn reserving_start() -> Box<dyn Composes> {
+    let reserving = || {
+        Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+            .changed(|composition| composition.limits = Some(limits()))
+    };
+    Box::new(Next {
+        admitting: reserving(),
+        refusing: reserving(),
+        passes: u32::MAX,
+    })
 }
 
 struct Plan {
@@ -310,8 +314,10 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
         if let Some(least_us) = plan.rolls {
             duties = duties.rolling(deadline, least_us);
         }
-        if let Some(next) = next_start(plan.composed) {
-            duties = duties.composing(next);
+        match plan.composed {
+            Composed::Absent => {}
+            Composed::Admits(passes) => duties = duties.composing(next_start(passes)),
+            Composed::Reserving => duties = duties.composing(reserving_start()),
         }
         let mut duties = duties.linked(Linked {
             link,
