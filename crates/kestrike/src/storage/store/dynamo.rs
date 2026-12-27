@@ -6,7 +6,9 @@
 //!
 //! Replies map to outcomes by the classification the store qualification recorded for this class with one attempt
 //! per request: `ConditionalCheckFailedException`, `ValidationException` and `AccessDeniedException` in a 4xx reply
-//! never accompany a commit, so they are "not committed"; every other error code, throttling included, and every
+//! guarantee that the write remains uncommitted ([`Outcome::NotCommitted`]). `ThrottlingException`,
+//! `ProvisionedThroughputExceededException` and `RequestLimitExceeded` in a 4xx reply map to
+//! [`Outcome::Throttled`]. Every other error code and every
 //! timeout or transport failure of a call that may have written a request byte are unknown. The exchange makes at
 //! most one attempt per call, because a retried conditional write whose first attempt committed reports
 //! `ConditionalCheckFailedException`.
@@ -15,7 +17,7 @@
 //! request byte. [`Outcome::Unknown`] applies only when the write request may have reached the service
 //! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
-use super::{Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
+use super::{Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write};
 use crate::failover::records::Namespace;
 
 /// A call that returned no success.
@@ -74,7 +76,14 @@ pub struct Dynamo<X>(pub X);
 
 impl<X: Exchange> Store for Dynamo<X> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.0.get(&text(key)).map_err(|_| Unavailable)
+        self.read_cause(key).map_err(|_| Unavailable)
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.0.get(&text(key)).map_err(|fault| match fault {
+            Fault::Error(_) => ReadFailure::Other,
+            Fault::Transport | Fault::Unsent => ReadFailure::Lost,
+        })
     }
 
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
@@ -132,6 +141,9 @@ pub fn classify(code: &str) -> Outcome {
         "ConditionalCheckFailedException" => Outcome::NotCommitted(Refusal::Condition),
         "ValidationException" => Outcome::NotCommitted(Refusal::Rejected),
         "AccessDeniedException" => Outcome::NotCommitted(Refusal::Denied),
+        "ThrottlingException"
+        | "ProvisionedThroughputExceededException"
+        | "RequestLimitExceeded" => Outcome::Throttled,
         _ => Outcome::Unknown,
     }
 }

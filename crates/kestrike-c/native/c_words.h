@@ -44,9 +44,8 @@
 #define BOOTSTRAP_RETRY_US 5000
 #define CONFIRM_REPEATS 2
 #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
-/* The session policy: four opening times, and the larger retry time. */
 #define BACKOFF_CEILING_US (4 * (BOOTSTRAP_ATTEMPTS + 1) * BOOTSTRAP_RETRY_US)
-#define SILENCE_FLOOR_US UPLOAD_RETRY_US
+#define SILENCE_FLOOR_US 150000
 /* The request driver's bound on a client's batch. */
 #define INVALIDATED_INBOX 64
 /* The epoch a key file's key loads at, and the most bytes a key file holds. */
@@ -312,6 +311,7 @@ static int start_read(int count, char **given, struct start *start)
 	config->clients_count = 1;
 	config->slots = &start->slot;
 	config->slots_count = 1;
+	config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 	config->batch = read[BATCH];
 	config->recovery_us = read[RECOVERY_MS] * 1000;
 	config->teardown_us = read[TEARDOWN_MS] * 1000;

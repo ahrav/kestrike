@@ -2406,7 +2406,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 6;
+const COLD_STEPS: usize = 15;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
 #[test]
@@ -2641,7 +2641,7 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
 }
 
 super::binding::head_form! {
-    const DEEP_STEPS: usize = 199;
+    const DEEP_STEPS: usize = 200;
 
     /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
     fn deep_shape() -> Shape {

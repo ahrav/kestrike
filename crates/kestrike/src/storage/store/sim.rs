@@ -59,6 +59,11 @@ pub(crate) enum Arm {
     /// The exchange returns [`Fault::Unsent`], preserving store state. [`Dynamo`] maps the fault to its production
     /// reply.
     Unsent,
+    /// The exchange returns a throttling code for the write, and the store applies the write only when `commit` is
+    /// true. [`Dynamo`] maps the code to its production reply.
+    Throttled {
+        commit: bool,
+    },
     /// Contract arm: a read that overlaps a write's commit misses it and returns the record's previous version. A
     /// stale arm on a record with fewer than two committed versions panics, so a schedule that tests nothing fails.
     StaleRead,
@@ -355,6 +360,13 @@ impl SimStore {
             }
             Arm::Unavailable => Outcome::Unknown,
             Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
+            Arm::Throttled { commit } => {
+                if commit {
+                    self.apply(key, write, serial, false);
+                }
+                let code = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
+                Dynamo(Faulting(Fault::Error(code.to_owned()))).write(key, write)
+            }
             Arm::LostWrite => {
                 let next = self
                     .current(key)
@@ -371,7 +383,7 @@ impl SimStore {
 }
 
 /// `get` and `write` return the configured fault so simulated requests use [`Dynamo`]'s production fault mapping.
-struct Faulting(Fault);
+pub(crate) struct Faulting(pub(crate) Fault);
 
 impl Exchange for Faulting {
     fn get(&mut self, _key: &str) -> Result<Option<Item>, Fault> {
@@ -1008,9 +1020,6 @@ impl<S: Store> Store for AsReconciler<S> {
     }
 }
 
-/// A store as the shard-provisioning principal reaches it under the deployed table policy, which grants it shard
-/// records and coverage pages. A write of a volume record, a standby census or a replacement receipt is denied, and a
-/// read of one returns no value, since [`Store::read`] reports a refusal as unavailability.
 #[cfg(test)]
 pub(crate) struct AsProvisioner<S>(pub(crate) S);
 
@@ -1024,11 +1033,13 @@ impl<S: Store> Store for AsProvisioner<S> {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        match key {
-            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
+        match (key, write) {
+            (Key::Volume(_), Write::Exact { .. }) | (Key::Standbys(_) | Key::Replacement(_), _) => {
                 Outcome::NotCommitted(Refusal::Denied)
             }
-            Key::Shard(_) | Key::Page(..) => self.0.write(key, write),
+            (Key::Volume(_), Write::Create(_)) | (Key::Shard(_) | Key::Page(..), _) => {
+                self.0.write(key, write)
+            }
         }
     }
 

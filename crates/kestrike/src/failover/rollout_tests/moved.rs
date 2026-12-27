@@ -445,3 +445,49 @@ fn a_rebuilt_gate_releases_the_logged_handoff_and_admits_its_former_owner_s_host
     let next = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&next), [(1, 1)]);
 }
+
+/// The gate releases a completed transfer only once the target's entry counts a completed read.
+#[test]
+fn a_handoff_whose_target_completes_no_read_stays_unreleased_and_halts_the_zone_past_the_progress_bound()
+ {
+    for reads in [0, 1] {
+        let mut world = World::new();
+        let mut gate = gate_with(2, 2);
+        let command = handoff(&world, 5, 7);
+        let first = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&first), [(1, 5)]);
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        world.records.get_mut(&shard(5)).unwrap().standby = Some(host(2));
+        world.entry(5).served = Some(reads);
+        let graded = tick(&mut gate, &mut world, Vec::new());
+        let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        world.later(1);
+        let further = handoff(&world, 1, 8);
+        let early = tick(&mut gate, &mut world, vec![further]);
+        if reads > 0 {
+            assert_eq!(held, [], "{graded:?}");
+            assert_eq!(admitted_pairs(&early), [(1, 1)]);
+            continue;
+        }
+        assert_eq!(
+            (graded.state, &held[..]),
+            (State::Verifying, &[operation(7)][..])
+        );
+        assert_eq!(early.decisions, [Decision::Refused(Reason::Busy)]);
+        world.later(10_000 - 21);
+        let at_bound = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((at_bound.state, gate.halt()), (State::Verifying, None));
+        world.later(1);
+        let other = handoff(&world, 3, 9);
+        let past = tick(&mut gate, &mut world, vec![other]);
+        let halt = Some(Reason::ProgressUnverified);
+        assert_eq!(
+            (past.state, past.reason, gate.halt()),
+            (State::Halted, halt, halt)
+        );
+        assert_eq!(past.decisions, [Decision::Refused(Reason::Halted)]);
+        let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        assert_eq!(held, [operation(7)]);
+    }
+}

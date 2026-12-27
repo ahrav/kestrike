@@ -154,6 +154,7 @@ impl Bench {
             environ: &environ,
             cgroup: &self.cgroup,
             counted: &mut counted,
+            places: &[],
         };
         let complete = sweep.run(&mut swept);
         (complete, swept)
