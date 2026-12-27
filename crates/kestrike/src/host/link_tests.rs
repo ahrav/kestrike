@@ -849,7 +849,7 @@ fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
     );
 }
 
-const FORMER_STATUS: &str = include_str!("link_version_10_status.hex");
+const FORMER_STATUS: &str = include_str!("../failover/fixtures/link-version-10-status.hex");
 
 #[test]
 fn the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encoded() {

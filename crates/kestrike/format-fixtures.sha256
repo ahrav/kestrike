@@ -23,3 +23,5 @@ d35f14b0da34edf6f185fbb75f9b8148135ec0fb4d155817ec40264bd6e13f35  src/storage/re
 71a533a0196aac9b6170cbbd41458c548337415061c8d2af0605e7f926086f7b  src/storage/recovery/fixtures/delta-sealed-1.blocks
 fb73fc455c7b832058cf7e6ff170a7083ad5afbbbb91812e30c8db28e3e8f257  src/storage/store/fixtures/watermark-v2.marks
 e14945f1d060f37e68008a4bd4e9013692acafc8a80df43bb293724726ac0e21  src/storage/store/fixtures/watermark-v3.marks
+bd4c7ebf6d23241aa9f05ec389c2e1b9f4dd2bf46c52e19c19e7ea2e7142a578  src/failover/fixtures/report-schema-9-cases.json
+62708242ec171e1b3879f6de41e6b793839f36db1d7541afb8d897976fdab59c  src/failover/fixtures/link-version-10-status.hex

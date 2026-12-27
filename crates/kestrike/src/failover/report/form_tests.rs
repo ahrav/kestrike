@@ -442,7 +442,7 @@ fn a_full_schema_10_report_is_max_len_bytes_and_accepts_to_its_entries() {
     assert_eq!((report.schema, report.entries), (10, entries));
 }
 
-const FORMER: &str = include_str!("schema_9_cases.json");
+const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
 
 fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
     use serde_json::Value;
