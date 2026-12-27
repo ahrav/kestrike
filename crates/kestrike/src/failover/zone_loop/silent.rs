@@ -31,7 +31,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ShardRecords};
-use crate::failover::zone_loop::plan::refuses;
+use crate::failover::zone_loop::plan::{refuses, takes_over};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
@@ -39,6 +39,10 @@ use crate::storage::store::{Store, WatermarkLog};
 pub(crate) type Named = BTreeMap<Shard, Run>;
 
 pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
+
+/// NOMINATION-WAIT: each shard maps to the standby and the record's target whose takeover the unhealthy count
+/// waits for, with the loop time of the first survey that waited.
+pub(crate) type Taking = BTreeMap<Shard, (Host, Target, u64)>;
 
 /// A shard starts a new run when its standby, active volume, standby's live attach sequence number, or enrolled
 /// `Pair` changes. When a survey leaves the shard's records unread, `silent` judges `owner` and `standby` by that
@@ -61,6 +65,8 @@ thread_local! {
     pub(crate) static OWNER_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When `UNCOUNTED` is true, `refuses(stated, &records.record)` alone determines `yields` in SILENT-STANDBY.
     pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNWAITED` is true, `counts` makes `yields` true even during a takeover.
+    pub(crate) static UNWAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -83,6 +89,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let counted = !UNCOUNTED.get();
         #[cfg(not(test))]
         let counted = true;
+        #[cfg(test)]
+        let waited_for = !UNWAITED.get();
+        #[cfg(not(test))]
+        let waited_for = true;
+        let takeover_us = (self.bounds.fence_us()).saturating_add(self.bounds.silent_us());
         let fresh_us = self.bounds.fresh_us();
         let reports = &self.reports;
         let unlisted = !observation.complete.instances;
@@ -97,6 +108,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .is_ok()
         };
         runs.retain(|shard, _| listed(shard));
+        self.survey.taking.retain(|shard, _| listed(shard));
         let seen = |host: Host| {
             let at = (view.hosts)
                 .binary_search_by_key(&host, |seen| seen.entry.host)
@@ -140,6 +152,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = runs.get(&held.shard).copied();
             let Some((records, standby, enrolled)) = named else {
                 runs.remove(&held.shard);
+                self.survey.taking.remove(&held.shard);
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
@@ -153,8 +166,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
-            let yields = (counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS)
-                || refuses(stated, &records.record);
+            let counts = counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
+            let target = Target::of(&records.record);
+            let taking = counts
+                && waited_for
+                && seen(standby).is_some_and(|seen| takes_over(&self.bounds, seen, records));
+            let since_us = (self.survey.taking.get(&held.shard))
+                .filter(|&&(host, of, _)| (host, of) == (standby, target))
+                .map(|&(.., since_us)| since_us)
+                .or(taking.then_some(now_us));
+            match since_us.filter(|_| counts) {
+                Some(since_us) => {
+                    let waited = (standby, target, since_us);
+                    self.survey.taking.insert(held.shard, waited);
+                }
+                None => {
+                    self.survey.taking.remove(&held.shard);
+                }
+            }
+            let waits =
+                taking && since_us.is_some_and(|at_us| now_us.saturating_sub(at_us) <= takeover_us);
+            let yields = (counts && !waits) || refuses(stated, &records.record);
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
             }

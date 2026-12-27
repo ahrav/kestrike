@@ -1231,8 +1231,7 @@ fn a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predece
 }
 
 #[test]
-fn a_handoff_whose_exit_ended_while_no_loop_ran_halts_at_its_progress_bound_on_a_build_that_seals_no_ended_exit()
- {
+fn a_handoff_whose_exit_ended_while_no_loop_ran_releases_by_the_ended_exit_its_successor_reads() {
     for root in 1..=3 {
         for lost in (44..=50).step_by(2) {
             let report = lost_at(&Config::planned_handoff(root), &[lost]);
@@ -1242,19 +1241,16 @@ fn a_handoff_whose_exit_ended_while_no_loop_ran_halts_at_its_progress_bound_on_a
                 .filter(|(_, state, _)| *state == State::Halted);
             assert_eq!(
                 (halts.count(), states.last(), report.recon.restarts),
-                (
-                    1,
-                    Some(&(632, State::Halted, Some("ProgressUnverified"))),
-                    1
-                ),
+                (0, Some(&(lost + 46, State::Idle, Some("NoWave"))), 1),
                 "root {root}, the loop lost at round {lost}: the owner is draining when the loop is lost, and \
-                 the report with its exit's last status is sealed while no loop runs. A report of this \
-                 build's schema holds no ended exit, so no gate reads the exit and the handoff halts at its \
-                 progress bound: {states:?}"
+                 the report with its exit's last status is sealed while no loop runs. The owner's agent \
+                 seals that exit as the ended exit in the entry of the process behind it, so the successor \
+                 reads it and releases the handoff where the row's window of 40 rounds from the rebuild \
+                 ends. A gate that reads the present exit alone halts at the progress bound: {states:?}"
             );
             assert_eq!(
                 report.credit(),
-                Verdict::Unrun("witness planned-handoff-verified missing"),
+                Verdict::Pass,
                 "root {root}, lost at {lost}"
             );
         }

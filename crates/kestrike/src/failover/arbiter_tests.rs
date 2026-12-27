@@ -745,3 +745,30 @@ fn the_control_that_reads_stale_votes_refuses_on_a_stale_gray_vote() {
         "the control counts the stale gray vote"
     );
 }
+
+#[test]
+fn an_observer_that_suspects_itself_declines_a_declared_a_silent_and_a_gray_suspicion() {
+    for failure in [Failure::Declared, Failure::Silent, Failure::Gray] {
+        let mut votes = [one_class(1, failure), one_class(2, failure)];
+        votes[1].class = ObserverClass(2);
+        let hears = Nomination {
+            suspicion: suspicion_of(failure),
+            votes: &votes,
+            ..nomination(&[])
+        };
+        assert_eq!(
+            nominate(&bounds(), &hears),
+            Ok(FlipNomination { target: target() }),
+            "{failure:?}"
+        );
+        let suspecting = Nomination {
+            observer_healthy: false,
+            ..hears
+        };
+        assert_eq!(
+            nominate(&bounds(), &suspecting),
+            Err(Decline::ObserverUnhealthy),
+            "{failure:?}"
+        );
+    }
+}

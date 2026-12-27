@@ -68,7 +68,7 @@
    "region": [{"row": "Required access"}],
    "in": ["`{directory_file}`, its `zone` and its `version` for the target proof",
           "for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record."]},
-  {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal", "document": "docs/runbooks/failover/RB-census.md", "region": [{"row": "Revision"}], "equals": "46"},
+  {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal", "document": "docs/runbooks/failover/RB-census.md", "region": [{"row": "Revision"}], "equals": "47"},
   {"case": "a_committed_cap_raise_restores_the_previous_configuration_only_behind_the_line_of_a_check_its_edit_failed",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3", "field": "Deviation"}],

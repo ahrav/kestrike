@@ -1768,6 +1768,7 @@ fn the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_d
     let sent = Sent {
         at_us: returned,
         returned_us: Some(returned),
+        undated: false,
     };
     cell.zone.detached.insert((lost.active, dropped), sent);
     let counted = turn(&mut cell);

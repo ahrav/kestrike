@@ -1104,7 +1104,8 @@ fn a_run_starts_with_its_commit_a_bounded_key_count_and_the_burst_balance_of_an_
         if let Ok(given) = given {
             assert_eq!(given.commit, commit);
             let shape = shape(kind, (BYTES, given.keys), None);
-            assert_eq!(dry_checked(&shape, Arena::Cell), Ok(()), "{case:?}");
+            let checked = dry_checked(&shape, owner::ENGINE_BUDGET, Arena::Cell);
+            assert_eq!(checked, Ok(()), "{case:?}");
         }
     }
 }
