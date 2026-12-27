@@ -37,8 +37,9 @@
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
 //!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
 //!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a
-//!   function's bus mastering. A mark the admission refuses ends the run with its own status, with no
-//!   memory of the dataplane taken, no environment started and no claim of the device. The plan's storage
+//!   function's bus mastering. A mark the admission refuses, or a state directory it cannot list for one,
+//!   ends the run with its own status, with no memory of the dataplane taken, no environment started and no
+//!   claim of the device. The plan's storage
 //!   stands initialized, mapped and populated, ahead of the lock, since the endpoint's caps are judged
 //!   over it ahead of the lock: it is the engine's memory, which no device is given, and a refused start
 //!   has paid for its initialization. Where the plan's DMA policy admits a host without an IOMMU, the start
