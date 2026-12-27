@@ -2239,6 +2239,7 @@ fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_
     );
 }
 
+#[test]
 fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte() {
     crate::exact_child::run(
         "bind::mappings_tests::a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte",

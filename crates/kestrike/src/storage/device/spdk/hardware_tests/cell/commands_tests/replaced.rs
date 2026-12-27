@@ -311,4 +311,30 @@ fn a_replace_start_of_the_network_kind_is_refused_ahead_of_its_bind_with_nothing
         assert_eq!(stood.tenure(), former);
     }
 }
+
+#[test]
+fn a_gated_probe_of_an_owner_of_another_session_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic()
+ {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_PROBE";
+    if let Some(root) = stalled_child_root(ROOT) {
+        super::super::super::gated::boundary_tests::probed_an_owner_of_another_session(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::replaced::",
+        "a_gated_probe_of_an_owner_of_another_session_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || lifecycle(&state()?));
+    assert_eq!(text, "cell: the reply is of session 5\n");
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("1"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
+}
 }
