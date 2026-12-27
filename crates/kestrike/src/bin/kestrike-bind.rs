@@ -5806,7 +5806,7 @@ mod tests {
                         directory: 1002,
                     },
                 )),
-                "kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: 1001, directory: 1002 } })".into(),
+                "kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: 1001, directory: 1002 } }): the lock file bind.lock is owned by user 1001, not by user 1002, the owner of its directory".into(),
             ),
             (
                 BindError::RecordChanged {
