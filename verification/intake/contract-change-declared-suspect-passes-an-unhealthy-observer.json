@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-declared-suspect-passes-an-unhealthy-observer",
+  "kind": "contract-change",
+  "changed": "Three invariants of verification/obligations.json, with the arbiter's order of refusals in crates/kestrike/src/failover/arbiter.rs, the host detector in crates/kestrike/src/failover/detect/host.rs, the host agent in crates/kestrike/src/host/agent.rs and quint/detect.qnt. declared-hold-nominates-on-the-ordinary-quorum states that an observer whose own health bit is false nominates a declared owner and a silent one at the tick, the revalidation and the seal as a healthy observer does, that an observer which suspects itself does none of the three, that the observer's own declaration counts as one toward the brake, that a DEAD vote that reads declared counts toward no quorum beside a silent suspicion, that a target is kept from the owner's first unhealthy heartbeat that lists its tenure with a Report at most the restart grace old, and that an agent with no accepted sync holds no key of a peer and sends no heartbeat. agent-probe-reply-bound-to-its-request states that a prober answers UNKNOWN for a DEAD reading while it suspects itself or its clock is untrusted, whatever its own health bit reads, and for a silent DEAD reading with no observed close inside two windows while it hears the suspect. detect-declared-finite-models states NominationNeedsHearing, NominationNeedsTrustedClock, NominationNeedsQuorum and BrakedDeclarationNeedsSecondClass, and that the observer's own health bit bars no nomination.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "declared-hold-nominates-on-the-ordinary-quorum",
+    "reason": "The record states that the observer's own health bit bars neither a nomination nor a DEAD vote and that self-suspicion and an untrusted clock bar both, the brake's count of the observer's own declaration, the vote that confirms no silent suspicion, the kept target and the silence of an agent with no sync, and lists the detector, agent and fleet cases that hold each; the probe record states the prober's answer and lists its two cases and the three cases on agents that exchange their own messages, and the model record states the model's four properties with their witnesses and their controls."
+  }
+}
