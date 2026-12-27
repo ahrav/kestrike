@@ -8535,6 +8535,7 @@ fn a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_
 fn a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it() {
     use super::super::link::StatusCell;
     use super::super::recover::hand_over;
+    use crate::failover::restart::{Check, Failed, Lineage};
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
     let cases = [
@@ -8550,15 +8551,24 @@ fn a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agen
         ),
         ("a first start", vec![], None),
     ];
-    for (name, before, label) in cases {
+    let refusals = [
+        Check::FirstReport(Failed(None)),
+        Check::Lineage(Lineage::Preempt(Failed(None))),
+    ];
+    let each = cases
+        .iter()
+        .flat_map(|case| refusals.iter().map(move |check| (case, check)));
+    for ((name, before, label), check) in each {
+        let (name, label) = (format!("{name}, {check:?}"), *label);
         let starting = starting_behind(&records[0], 8, label);
-        let last = first_report(&records[0], 8);
+        let last = refused_final(&records[0], run(8), check.clone());
         let cell = StatusCell::default();
         assert!(cell.publish(starting), "{name}");
         assert_eq!(hand_over(&cell, last, 4), Ok(()), "{name}");
         let taken: Vec<Status> = std::iter::from_fn(|| cell.take()).collect();
-        let mut agent = synced(&records, &before);
-        let mut both = synced(&records, &before);
+        assert_eq!(taken, [starting, last], "{name}: the order of the takes");
+        let mut agent = synced(&records, before);
+        let mut both = synced(&records, before);
         sealed_entries(&mut agent, REPORT_US, &taken, None);
         sealed_entries(&mut both, REPORT_US, &[starting, last], None);
         let row = (agent.statuses.iter()).find(|kept| kept.status.volume == volume);
