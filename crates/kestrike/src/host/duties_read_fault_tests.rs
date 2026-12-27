@@ -3,13 +3,16 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
-use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::capture_tests::{CaptureDuties, owe_each_slot, policy_every, published, shard_record};
+use super::step_tests::power_cut_tests::{copied_media, copied_store};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
+use crate::failover::report::alarm_tests::entry_rows;
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
 use crate::host::incarnation::settle;
 use crate::host::lane::Lane;
@@ -289,14 +292,6 @@ fn body(n: u8, fill: u64) -> Vec<u8> {
     [&object_key(n)[..4], &body[..]].concat()
 }
 
-fn copied_store(store: &Shared) -> Shared {
-    Shared(Rc::new(RefCell::new(store.0.borrow().clone())))
-}
-
-fn copied_media(media: &Media) -> Media {
-    Rc::new(RefCell::new(media.borrow().clone()))
-}
-
 fn duties_of<'w>(
     stage: &Stage<'w>,
     plan: Plan,
@@ -503,6 +498,9 @@ fn live<'w>(
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
+            if plan.period_us != super::step_tests::NEVER {
+                owe_each_slot(&mut duties);
+            }
             tick_fills(storage, now);
             if let Some(status) = link.status.take() {
                 entries.extend(status.entry);
@@ -725,36 +723,8 @@ fn tally(ran: &Ran, held: &Held, ever: &BTreeSet<(u8, Vec<u8>)>) -> Tally {
     tally
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
+/// `ENTRY_ROWS` holds the IDs of entry-scoped catalog rows whose windows count reports.
+pub(super) static ENTRY_ROWS: LazyLock<Vec<String>> = LazyLock::new(|| entry_rows().0);
 
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     use crate::failover::report::alarm_tests::fired_on_entries;
@@ -764,8 +734,8 @@ fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
             let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
+                Ok(count) => Some((id.as_str(), count)),
+                Err(_) => Some((id.as_str(), usize::MAX)),
             }
         })
         .collect()
@@ -1032,6 +1002,14 @@ fn cold(held: &Held) -> Tally {
 
 const NONE: [(&str, usize); 0] = [];
 
+fn held_rows(end: &ShortEnd) -> Vec<(&'static str, usize)> {
+    let report = end.warm.as_ref();
+    let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
+    let rows = ["load-refused", "retention-damage"];
+    let fired = rows[..1 + usize::from(damaged)].iter();
+    fired.map(|id| (*id, 1)).collect()
+}
+
 const SEEDS: [u64; 3] = [1, 2, 3];
 
 fn issues(inc: &Inc, unit: u64) -> usize {
@@ -1064,7 +1042,7 @@ fn held_and_nothing_written(inc: &Inc, what: &str) {
     );
     assert_eq!(inc.wrote, Vec::<(u64, u64)>::new(), "{what}");
     let fired = firing(&inc.end().entries);
-    assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+    assert_eq!(fired, held_rows(inc.end()), "{what}");
 }
 
 fn serves_warm(inc: &Inc, base: &Base, what: &str) {
@@ -1262,10 +1240,7 @@ fn a_read_that_fails_at_every_start_holds_each_incarnation_of_the_owner_and_of_t
                 "unit {unit}: each start reads the unit once"
             );
             let fired = firing(&inc.end().entries);
-            assert!(
-                fired.contains(&("load-refused", 1)),
-                "unit {unit}: {fired:?}"
-            );
+            assert_eq!(fired, held_rows(inc.end()), "unit {unit}");
         }
         let after = shard_record(&world.volume.0);
         assert_eq!(after.attempts, before.attempts + 6, "unit {unit}");
@@ -1381,10 +1356,7 @@ fn a_second_read_that_fails_another_check_or_comes_back_short_holds_with_the_che
                 "unit {unit} {second:?}"
             );
             let fired = firing(&incs[0].end().entries);
-            assert!(
-                fired.contains(&("load-refused", 1)),
-                "unit {unit} {second:?}: {fired:?}"
-            );
+            assert_eq!(fired, held_rows(incs[0].end()), "unit {unit} {second:?}");
             let served = tally(incs[1].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "unit {unit} {second:?}");
         }
@@ -1497,6 +1469,20 @@ fn bytes_changed_at_rest_are_read_twice_and_one_changed_block_or_data_unit_still
         }
         assert_eq!(loads, [20, 5 * dropped.len() as u64, 0]);
     }
+}
+
+#[test]
+fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page() {
+    use crate::failover::report::alarm_tests::controls;
+    use crate::failover::report::{Coverage, Gauge};
+    let entry = VolumeEntry {
+        coverage: Coverage {
+            saturated: Gauge::known(0, 8),
+            largest: Gauge::known(9, 10),
+        },
+        ..controls::owner()
+    };
+    assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
 }
 
 #[path = "duties_read_span_tests.rs"]

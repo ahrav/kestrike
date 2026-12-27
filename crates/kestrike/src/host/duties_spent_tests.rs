@@ -14,6 +14,7 @@ use crate::host::lane::tests::bounds;
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::staged_over;
 use crate::host::serve::tests::warm_volume_at;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::checkpoint::WriteRefused;
@@ -141,7 +142,7 @@ fn duties_on<'w>(
 ) -> super::capture_tests::CaptureDuties<'w> {
     if capture {
         let duties = capture_duties_under(stage, policy_every(1_000_000));
-        return duties.rolling(super::roll_tests::deadline());
+        return duties.rolling(super::roll_tests::deadline(), 0);
     }
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let gates = (
@@ -554,7 +555,7 @@ fn restart_settled(
     let settled = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         let brought = crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attached,
             ended,
@@ -1222,7 +1223,7 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
     staged_over(spent_volume(), |mut stage| {
         let cap = super::roll_tests::deadline();
         let duties = capture_duties_under(&stage, policy_every(time_ceiling_ns));
-        let mut duties = duties.rolling(cap).requesting(key(), cap);
+        let mut duties = duties.rolling(cap, 0).requesting(key(), cap);
         let (store, storage) = (stage.store.clone(), stage.storage);
         super::roll_tests::reset();
         drop(bindings());

@@ -28,7 +28,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT,
     PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
-    StorageConfig, Volume, VolumeWatermarks,
+    StorageConfig, Volume,
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values. Its 16 read operations take 20 response
@@ -306,11 +306,8 @@ impl Plan {
         let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots);
         volume.record.chunk_len = CHUNK_LEN;
         volume.reserve_units = RESERVE_UNITS;
-        volume.maintenance = Some(VolumeWatermarks {
-            low_units: low_units(self.retired_units),
-            min_free_slots: 1,
-            retired_units: self.retired_units,
-        });
+        let retired = self.retired_units;
+        volume.maintenance = Some(host_form::watermarks(low_units(retired), retired));
         let values = shape.values();
         volume.read_ops = values.read_ops;
         volume.read_commands = values.read_commands;

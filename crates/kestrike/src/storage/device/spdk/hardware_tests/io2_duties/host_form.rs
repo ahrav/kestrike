@@ -1,4 +1,4 @@
-//! The three calls whose form differs between the trees the module is built in, in this tree's form.
+//! The six calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form.
 
 use std::io::Write;
@@ -8,11 +8,12 @@ use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
 use crate::host::serve::Handover;
-use crate::host::{HostGate, Lane};
+use crate::host::time_namespace::Source;
+use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
-use crate::storage::{CpuSet, Storage, VolumeConfig};
+use crate::storage::{CpuSet, Storage, VolumeConfig, VolumeWatermarks};
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
 /// [`Lane::start`] leaves it in its place, which ends here, and the start commit's takes it by value.
@@ -56,4 +57,35 @@ pub(super) fn handover<'w>(
         tries: 1,
         sink,
     }
+}
+
+/// The first argument of [`recover`](crate::host::recover()) and of [`bring_up`](crate::host::bring_up()).
+pub(super) type Gated<'g> = (&'g HostGate, &'g Source<'g>);
+
+/// The gate beside the constant reading of the initial time namespace, as the host's cases hand it, so the tenure holds
+/// its process to no time namespace on either tree: a caller that runs on a host and needs the product's check makes it
+/// itself, as the gated owner's command does with [`Source::host`].
+pub(super) fn gated(gate: &HostGate) -> Gated<'_> {
+    (gate, &Source::INITIAL)
+}
+
+/// The volume's watermarks, with one free slot kept. The start commit's [`VolumeWatermarks`] lacks the last three
+/// members. Their values here charge no unit that a read holds apart from the retired allowance, and hold none of an
+/// object's rights back.
+pub(super) fn watermarks(low_units: u64, retired_units: u64) -> VolumeWatermarks {
+    VolumeWatermarks {
+        low_units,
+        min_free_slots: 1,
+        retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    }
+}
+
+/// Owes the duties a publication, which makes their next start due. This tree's duties start no pass at the policy's
+/// time ceiling while the tenure's named checkpoint holds every change, and the start commit's start one at each
+/// ceiling.
+pub(super) fn owe<S: Store, L: WatermarkLog>(duties: &mut Duties<'_, S, L, TestPlatform>) {
+    duties.owe_publication();
 }

@@ -2262,6 +2262,21 @@ fn the_class_step_writes_rate_limited_true_for_a_rate_limit_alone() {
     );
 }
 
+/// GitHub Actions' default Bash invocation on Linux is `bash -e <file>` with the step's body as the
+/// file, so `$0` names the step's script file.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_class_step_s_body_runs_as_a_script_file() {
+    use children::{Execution, classed};
+    let body =
+        "printf '%s\\n' \"${0##*/}\"\nfalse | true\nprintf 'piped\\n'\nfalse\nprintf 'late\\n'\n";
+    let (run, _) = classed(body, Execution::Missing);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(1), "step.sh\npiped\n", "")
+    );
+}
+
 /// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a
 /// meaning to three code points: `"` closes the word, `\` takes the next code point as written, and `$`
 /// starts a variable's name; GitHub writes an expression that starts with `$` into the word first. A
@@ -2508,22 +2523,56 @@ fn each_line_of_the_agent_rules_fits_the_2000_characters_a_loader_keeps() {
     );
 }
 
-#[test]
-fn guidance_references_resolve() {
-    let root = root();
-    let broken: Vec<(PathBuf, Result<Vec<Text>, String>)> = guidance(&root)
-        .into_iter()
+fn broken(root: &Path, docs: Vec<PathBuf>) -> Vec<(PathBuf, Result<Vec<Text>, String>)> {
+    docs.into_iter()
         .map(|doc| {
-            let missing = std::panic::catch_unwind(|| unresolved(&doc, &root));
+            let missing = std::panic::catch_unwind(|| unresolved(&doc, root));
             let missing = missing.map_err(|_| "the check panicked".to_owned());
             let shown = doc
-                .strip_prefix(&root)
-                .expect("a guide stands under the root");
+                .strip_prefix(root)
+                .expect("a document stands under the root");
             (shown.to_path_buf(), missing)
         })
         .filter(|(_, missing)| !missing.as_ref().is_ok_and(Vec::is_empty))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn guidance_references_resolve() {
+    let root = root();
+    let broken = broken(&root, guidance(&root));
     assert!(broken.is_empty(), "{broken:?}");
+}
+
+#[test]
+fn runbook_references_resolve_but_for_the_readmes_placeholders() {
+    let root = root();
+    let entries = listed(&root.join("docs/runbooks/failover")).expect("the runbooks are listed");
+    let pages: Vec<PathBuf> = entries
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .collect();
+    let regular = |page: &PathBuf| {
+        matches!(
+            ownership::open_regular(page),
+            Ok(ownership::Opened::File(_))
+        )
+    };
+    assert!(pages.iter().all(regular), "{pages:?}");
+    let placeholders = [
+        "destination",
+        "destination",
+        "RB-name.md#anchor",
+        "crates/.../restart.rs",
+    ];
+    assert_eq!(
+        broken(&root, pages),
+        [(
+            PathBuf::from("docs/runbooks/failover/README.md"),
+            Ok(placeholders.map(Text::from).to_vec())
+        )]
+    );
 }
 
 #[test]

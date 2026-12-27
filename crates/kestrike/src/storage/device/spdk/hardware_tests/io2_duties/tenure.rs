@@ -161,6 +161,8 @@ pub(super) struct Turn<'t> {
     pub(super) session: u64,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
+    /// Set by a watch that asks the duties for a pass over a tenure that changed nothing ([`host_form::owe`]).
+    pub(super) owed: &'t Cell<bool>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
 }
 
@@ -403,7 +405,7 @@ fn seed<S: Store, L: WatermarkLog>(
             era: ERA,
             instance: Some(holder.instance),
         }],
-        shard: None,
+        shard: Some(shard),
     };
     let reached = Reached::of(&record, Execution::new([0; EXECUTION]));
     client
@@ -529,7 +531,7 @@ where
     let started = turns.own()?;
     turns.opened.set(Some(started));
     let recovered = crate::host::recover(
-        &gate,
+        host_form::gated(&gate),
         (Role::Fresh, reached),
         (&inputs, &[]),
         Sources {
@@ -581,7 +583,7 @@ where
     let hand_over = host_form::handover((holder, shard, run), (&handed, &mut unwritten), status);
     let bring_up = || {
         crate::host::bring_up(
-            &gate,
+            host_form::gated(&gate),
             *tenure,
             Attachment {
                 storage: &storage,
@@ -661,11 +663,16 @@ where
                         (_, Err(why)) => return Some(Exit::Fault(why)),
                     };
                     let exit = duties.turn(owner, now);
+                    let owed = Cell::new(false);
                     watch(&Turn {
                         session,
                         captures: duties.captures(),
+                        owed: &owed,
                         named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                     });
+                    if owed.get() {
+                        host_form::owe(duties);
+                    }
                     let stands = match (owner.authority_state(), duties.open()) {
                         (State::Withdrawn | State::Closed, _) => {
                             let cause = owner.authority_withdrawal();

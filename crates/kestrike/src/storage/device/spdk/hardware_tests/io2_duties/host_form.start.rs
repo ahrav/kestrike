@@ -1,4 +1,4 @@
-//! The three calls whose form differs between the trees the module is built in, in the form of the start commit.
+//! The six calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -8,13 +8,13 @@ use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
 use crate::host::serve::Handover;
-use crate::host::{HostGate, Lane};
+use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     CpuSet, HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits, Storage, TEST_CLOCK,
-    TEST_FEED, VolumeConfig, work_bound,
+    TEST_FEED, VolumeConfig, VolumeWatermarks, work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -84,4 +84,28 @@ pub(super) fn handover<'w>(
         recovery,
         tries: 1,
     }
+}
+
+/// The first argument of [`recover`](crate::host::recover()) and of [`bring_up`](crate::host::bring_up()).
+pub(super) type Gated<'g> = &'g HostGate;
+
+/// The gate alone, which is all that these calls take. The measured tree's form hands beside it the constant reading of
+/// the initial time namespace, so the tenure holds its process to no time namespace on either tree: a caller that runs
+/// on a host and needs the product's check makes it itself, as that tree's gated owner's command does.
+pub(super) fn gated(gate: &HostGate) -> Gated<'_> {
+    gate
+}
+
+/// The volume's watermarks, with one free slot kept.
+pub(super) fn watermarks(low_units: u64, retired_units: u64) -> VolumeWatermarks {
+    VolumeWatermarks {
+        low_units,
+        min_free_slots: 1,
+        retired_units,
+    }
+}
+
+/// Asks nothing of the duties: they start a pass at each time ceiling of the policy, over an unchanged tenure too.
+pub(super) fn owe<S: Store, L: WatermarkLog>(duties: &mut Duties<'_, S, L, TestPlatform>) {
+    let _ = duties;
 }

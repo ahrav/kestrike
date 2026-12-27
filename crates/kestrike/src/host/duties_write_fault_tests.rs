@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use super::capture::Pass;
 use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::read_fault_tests::ENTRY_ROWS;
 use super::roll_tests::Trigger;
 use super::step_tests::{
     Choices, Held, KEYS, NEVER, STEP_US, fill, tick_fills, warm_objects, wide,
@@ -34,6 +35,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
@@ -253,7 +255,7 @@ fn duties_of<'w>(
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
     if plan.rolling {
-        duties = duties.rolling(super::roll_tests::deadline());
+        duties = duties.rolling(super::roll_tests::deadline(), 0);
     }
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
@@ -730,37 +732,6 @@ fn tenure(
     })
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
-
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     use crate::failover::report::alarm_tests::fired_on_entries;
     if entries.is_empty() {
@@ -771,8 +742,8 @@ fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
             let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
+                Ok(count) => Some((id.as_str(), count)),
+                Err(_) => Some((id.as_str(), usize::MAX)),
             }
         })
         .collect()
@@ -1357,7 +1328,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     };
     let mut passes = BTreeMap::<&str, u64>::new();
     let (mut covered, mut given_up) = (0_usize, 0_usize);
-    const LAST: u64 = 29;
+    const LAST: u64 = 30;
     let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
     let behind = World::seeded(1).run(Identity::owner(), behind);
     assert_eq!(
@@ -1376,7 +1347,12 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         *passes.entry(pass).or_default() += 1;
         let (named, published) = ran.named_at_end.expect("the record at the end");
         assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
-        assert_eq!(ran.publications, published, "{from}: {pass}");
+        let adopted = u64::from(pass == "publishing");
+        assert_eq!(
+            ran.publications,
+            published + adopted,
+            "{from}: {pass}: the Publish in flight at the end is counted once adopted"
+        );
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
         let (again, [durable, prefix, applied]) = restarted.unwrap();
         assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
@@ -1389,7 +1365,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         "{passes:?}"
     );
     assert!(
-        passes.get("finishing").is_some_and(|runs| *runs >= 1),
+        passes.get("publishing").is_some_and(|runs| *runs >= 1),
         "{passes:?}"
     );
     assert!(
@@ -1531,7 +1507,7 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let mut world = World::seeded(1);
     let always = ROLLS.failing(Class::Journal, 1, Span::Burst { turns: 1 << 40 });

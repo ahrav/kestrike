@@ -72,11 +72,12 @@ fn doubled() -> Doubled {
     }
 }
 
-/// The limits that the double advertises, in microseconds of the turn clock. The timeouts are half the authority's
-/// window: the double's device ends a command at the owner's next turn, so a deadline passes only while a loaded host
-/// runs that thread not at all.
+/// The limits that the double advertises, in microseconds of the turn clock. The preempt's timeout is half the
+/// authority's window, and the Report's is the longest under it that the bounds take, since the window has to pass twice
+/// that timeout. The double's device ends a command at the owner's next turn, so a deadline passes only while a loaded
+/// host runs that thread not at all.
 pub(super) fn limits() -> ReservationLimits {
-    ReservationLimits::new(8, 2, WINDOW_US / 2, WINDOW_US / 2).unwrap()
+    ReservationLimits::new(8, 2, WINDOW_US / 2 - 1, WINDOW_US / 2).unwrap()
 }
 
 fn capped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
@@ -203,7 +204,8 @@ impl Drop for Cleared {
 /// While the tenure serves, the owner's report names a new checkpoint of the tenure's session twice, the second by a
 /// later capture, and the tenure then ends clean. The case calls no capture and no Publish: with no capture policy the
 /// report names none, and the case ends `WAIT` behind its first serving turn with none seen. The pool stays empty, so
-/// each pass publishes a cut with no entry.
+/// each pass publishes a cut with no entry. The passes behind the first come due by the time ceiling in the start
+/// commit's tree and by an owed publication in this one, where the duties start a pass at the ceiling only over a change.
 ///
 /// The first serving turn arms the scripted store's refusal of a write on this thread, the owner's. The refusal stands
 /// armed at the tenure's end, so no write that the store's client was asked for behind that turn ran on this thread. A
@@ -233,6 +235,7 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
                 && named.last() != Some(&checkpoint)
             {
                 named.push(checkpoint);
+                turn.owed.set(true);
             }
             if named.len() == 2 || since.elapsed() > WAIT {
                 stop.store(true, Ordering::Release);
@@ -265,6 +268,8 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
 /// freed. The start behind them finds no slot and is the tenure's one refused start. The tenure ends there as a fault,
 /// behind its driver's stop, where nobody asked it to stop. The store then names the last pass's checkpoint: the
 /// captures count from one, and none was abandoned. Three slots are the least that a layout holds, and four are not.
+/// The pool stays empty, so the passes behind the first come due by the time ceiling in the start commit's tree and by an
+/// owed publication in this one, where the duties start a pass at the ceiling only over a change.
 #[test]
 fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     let shape = shape();
@@ -283,6 +288,7 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             &stop,
             &mut |turn| {
                 captures = Some((turn.captures.refused, turn.captures.abandoned));
+                turn.owed.set(true);
                 if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
                     stop.store(true, Ordering::Release);
                 }

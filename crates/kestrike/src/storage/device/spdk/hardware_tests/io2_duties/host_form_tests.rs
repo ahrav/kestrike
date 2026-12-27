@@ -13,5 +13,15 @@ fn the_two_forms_of_the_host_s_calls_hold_one_set_of_functions_with_one_signatur
     .map(|form| form_functions(form).unwrap_or_else(|why| panic!("{why}")));
     assert_eq!(compiled, start);
     let names: Vec<&str> = compiled.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["lane", "volume_on", "handover"]);
+    assert_eq!(
+        names,
+        [
+            "lane",
+            "volume_on",
+            "handover",
+            "gated",
+            "watermarks",
+            "owe"
+        ]
+    );
 }
