@@ -1646,7 +1646,9 @@ pub(super) struct FakeKernel {
     pub(super) runs: RefCell<Vec<String>>,
     /// Each tool process the binder started, as its program and
     /// arguments, in order. A process that was started and never fed
-    /// stands here and not in `runs`.
+    /// stands here and not in `runs`. A settled listing run is one entry
+    /// here and in `processes`, however many times the system kernel
+    /// would start its program.
     pub(super) starts: RefCell<Vec<String>>,
     /// The length of `runs` when each tool process began, in order: the
     /// commands one process read are the `runs` from its entry up to the
@@ -1988,7 +1990,10 @@ impl Kernel for FakeKernel {
 
     /// The fake answers each listing from its one scripted table, which no
     /// other program writes between two answers, so one answer is whole: a
-    /// settled listing run is its plain listing run.
+    /// settled listing run is its plain listing run. It stands in `starts`
+    /// and in `processes` as one entry, which is one read and not one
+    /// process: the system kernel starts the program of a settled listing
+    /// run at least twice.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,

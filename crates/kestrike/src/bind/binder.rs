@@ -2256,7 +2256,8 @@ impl<K: Kernel> Binder<K> {
     /// Restores the recorded MTU, link state, addresses and routes on the
     /// device at interface index `index`. Every command that writes names
     /// the device as `if<index>`. One `ip -batch` sets the MTU, the link
-    /// state and the addresses; one `ip IP_SHOW` then reads the host's IPv4
+    /// state and the addresses; a settled listing run of `ip IP_SHOW` then
+    /// reads the host's IPv4
     /// routes ([`HostRoutes`]), the device's own by the same word, and one
     /// `ip LINKS` behind it lists the host's links again; and one
     /// more `ip -batch` writes the routes, where a route needs a command. Either

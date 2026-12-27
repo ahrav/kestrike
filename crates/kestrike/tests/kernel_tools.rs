@@ -410,8 +410,8 @@ impl Kernel for Forwarding {
     }
 }
 
-/// The three listing forms of a kernel are built on its one listing
-/// primitive, so a kernel that forwards that primitive alone to the real
+/// The three listing forms of a kernel are built on its plain listing
+/// primitive, so a kernel that forwards that primitive to the real
 /// runner has each form judged as a listing run, with the form's bound and
 /// its instant. Through such a kernel each form fails as `InvalidData` on
 /// the sentence `ip` prints for a listing the kernel flagged and on

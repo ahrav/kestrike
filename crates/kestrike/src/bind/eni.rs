@@ -1295,7 +1295,8 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. `ip` runs once, so a read the counter moved across
+    /// after the read. The pass is made once, each of its two programs a
+    /// settled listing run, so a read the counter moved across
     /// refuses and is not repeated.
     ///
     /// # Errors

@@ -154,10 +154,12 @@ pub trait Kernel {
     /// output, as [`run_within`](Self::run_within) takes it; `None` keeps
     /// that bound.
     ///
-    /// This is the one listing primitive: [`list`](Self::list),
+    /// This is the plain listing primitive: [`list`](Self::list),
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
-    /// answers one itself, does so here and in none of the three. An
+    /// answers one itself, does so here and in none of the three. A
+    /// capture's programs and a replay's route read start through
+    /// [`start_settled_listing`](Self::start_settled_listing) instead. An
     /// implementation that starts a process for a listing, or wraps one
     /// that does, overrides or forwards this method as well: with no bound,
     /// the provided
@@ -448,7 +450,11 @@ pub trait Fed {
     /// a listing run ([`Kernel::start_listing`]), or of a listing of which
     /// no two runs in a row agree and hold each line of the runs before
     /// them, for one started as a
-    /// settled listing run ([`Kernel::start_settled_listing`]).
+    /// settled listing run ([`Kernel::start_settled_listing`]). A settled
+    /// listing run starts each further run inside this call, so it also
+    /// returns the lookup or spawn error of such a run, behind a start that
+    /// succeeded. The system kernel answers a read that settled on no
+    /// listing as `InvalidData`; another implementation names its own kind.
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
 

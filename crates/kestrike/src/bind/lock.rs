@@ -115,8 +115,8 @@
 //!   source is that address, on whatever device, and refuses such a route
 //!   from then on. A route of another owner's replay that names such a
 //!   source therefore stands at that capture, which refuses the bind
-//!   where its listing shows the route (`HostRoutes` in `eni.rs` states
-//!   what a listing can leave out), or is asked of the kernel behind the
+//!   where its listings show the route (`HostRoutes` in `eni.rs` states
+//!   what two listings that agree can still leave out), or is asked of the kernel behind the
 //!   detach, which refuses it, and the replay then fails with its record
 //!   kept. The lock orders the replays and the binds that take it and is
 //!   no snapshot of the host's routes.
