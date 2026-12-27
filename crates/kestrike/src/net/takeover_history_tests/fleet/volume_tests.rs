@@ -8,6 +8,7 @@ use super::*;
 use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Gauge;
+use crate::failover::zone_loop::MOVES_UNCOUNTED;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -1083,10 +1084,14 @@ const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 
 const LED_HORIZON: u64 = 700;
 
-/// The zone loop takes the held-back replacement to each of its six hosts in turn, and each start is held back.
-/// The six host attempts determine the `Unformatted` blocker count, the last record, the carried blocker and the
-/// stall.
 fn a_led_replacement_is_held_back() {
+    a_led_replacement_walked((3, 4, 3, Blocker::MoveBound));
+}
+
+/// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
+/// starts, number of distinct owners in the shard's record history, attempt count in the last record, and final
+/// blocker.
+fn a_led_replacement_walked((held, hosts, attempts, blocker): (usize, usize, u32, Blocker)) {
     let config = Config::lost_alone(1);
     let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
     let _guards = guards(&config);
@@ -1124,21 +1129,21 @@ fn a_led_replacement_is_held_back() {
             held_back,
             volumes.cold.as_slice(),
             served.as_slice(),
-            (owners, last.attempts),
+            (owners.len(), last.attempts),
             fired.contains("first-format-held"),
             carried(&report, S3),
             stalled,
         ),
         (
-            6,
+            held,
             &[][..],
             &[3][..],
-            ((H0..=H5).collect(), 6),
+            (hosts, attempts),
             true,
-            Some(Blocker::AttachClosed),
+            Some(blocker),
             Some(("the host scenario's settle", true)),
         ),
-        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the loop takes it to each of six hosts, whichever of them it takes last, and a rule that stops that walk at the first held-back start turns the six blockers, the owners and attempts of the shard's records, the carried blocker and the stall"
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the bound on moves ends the loop's walk behind its second move, a loop that counts no move takes the volume to each of six hosts, whichever of them it takes last, and a rule that stops the walk at the first held-back start turns the blockers, the owners and attempts of the shard's records, the carried blocker and the stall"
     );
 }
 
@@ -1161,6 +1166,9 @@ fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serve
         "premise: the led root's first sector holds {zeros} zero bytes, 3 of its unit, 7 of its prefix and 24 of its payload words among them"
     );
     a_led_replacement_is_held_back();
+    MOVES_UNCOUNTED.set(true);
+    a_led_replacement_walked((6, 6, 6, Blocker::AttachClosed));
+    MOVES_UNCOUNTED.set(false);
     let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
     assert!(
         failed.contains(

@@ -2590,11 +2590,15 @@ holds no label of the volume's format. At a replacement by the zone loop the vol
 the loop's create step made, and the entry shows that it does not read as a new volume reads.
 
 Start no zeroing, format, detach or delete of your own, and escalate to `{escalation_owner}` with the entry, the
-shard record item and the volume's ID. A detach is the zone loop's alone to order, and the loop orders one at
-each host in turn: it reads a held-back owner as an owner that cannot serve, names a standby, fences the owner
+shard record item and the volume's ID. A detach is the zone loop's alone to order, and the loop takes the volume
+from host to host: it reads a held-back owner as an owner that cannot serve, names a standby, fences the owner
 and takes the volume to the next host, whose bring-up is held back as well, each move a detach with its two
 listings 300 seconds apart (`DETACH_SETTLE_US`), a new attach and a rise of
-the shard record's `E` with no data written, until every host that can take the shard has held the format back,
+the shard record's `E` with no data written. At its second move with no served tenure between the two the loop
+stops: it names no standby until 3,600 seconds have passed behind the last move (`MOVE_WINDOW_US`), the shard
+carries `MoveBound`, and `moved-unserved` tickets it through
+[RB-route-standby-capacity](RB-route-standby-capacity.md). Behind that time it goes on, at most two moves at a
+time, until every host that can take the shard has held the format back,
 the last owner's host alone still has an attach and the shard carries `AttachClosed`. The escalation can order a
 zeroing of the volume's first 262,144 bytes, which hold every place the three checks read, for the volume meant
 alone and behind a read of what it holds; [RB-bind-volume](RB-bind-volume.md) states that read, the checks and
