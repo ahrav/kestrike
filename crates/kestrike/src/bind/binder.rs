@@ -19,8 +19,8 @@
 //! THE RELEASE'S RECORD: a successful release reports, to its caller inside
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
 //! it decoded under the owner lock, taken in the call that decoded them, and
-//! of no earlier and no later read of the record. `release`, `release_kept`
-//! and `kestrike-bind` report no digest.
+//! of no earlier and no later read of the record. `release`, `release_kept`,
+//! `release_expecting` and `kestrike-bind` report no digest.
 //!
 //! A caller inside the crate can give that call the digest of the record it
 //! expects. The release compares it with the digest of its locked read
@@ -29,9 +29,12 @@
 //! device lock, driver write, network restore and the record's unlink: a
 //! release that is given an expected digest changes no driver, network
 //! state or record unless the record it decoded under the owner lock has
-//! that digest. `release`, `release_kept` and `kestrike-bind` give no
-//! expected digest, and each releases the record its state directory holds
-//! at its locked read.
+//! that digest. `release`, `release_kept`, `release_expecting` and
+//! `kestrike-bind` give no expected digest. `release`, `release_kept` and a
+//! `kestrike-bind` release with no `--volume` release the record their
+//! state directory holds at the locked read, while `release_expecting` and
+//! `kestrike-bind --release --volume` release it only where it names the
+//! volume the call names.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -161,7 +164,8 @@ pub struct DeviceState {
 /// digest, as 64 lowercase hexadecimal digits, of exactly the bytes the
 /// release decoded under the owner lock, taken in the call that decoded
 /// them, and of no earlier and no later read of the record. `release_kept`
-/// returns the outcome without the digest, and `release` returns neither.
+/// and `release_expecting` return the outcome without the digest, and
+/// `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
     /// Each recorded device present on the host has its recorded driver
@@ -243,8 +247,8 @@ pub enum BindError {
     /// owner lock has another SHA-256 (THE RELEASE'S RECORD). That release
     /// took no device lock, wrote no driver file, restored no network state
     /// and kept the record. No public call gives an expected digest, so
-    /// `release`, `release_kept` and `kestrike-bind` return the variant for
-    /// another owner's record alone.
+    /// `release`, `release_kept`, `release_expecting` and `kestrike-bind`
+    /// return the variant for another owner's record alone.
     RecordChanged {
         state_dir: PathBuf,
     },
@@ -301,6 +305,17 @@ pub enum BindError {
     NotRecorded(DeviceState),
     EarlierBoot(EarlierBoot),
     EarlierRecord(EarlierRecord),
+    /// A release that named the volume it expects
+    /// ([`Binder::release_expecting`]) read a record that names another
+    /// volume, or none, as the record of an ENI alone does. `expected` is
+    /// the volume the release named, in its `vol-` form where it has one,
+    /// and `recorded` the volume the record names. The refusal follows the
+    /// checks of the record's instance and boot and precedes every device
+    /// lock, driver write and command, and it keeps the record.
+    OtherVolume {
+        expected: String,
+        recorded: Option<String>,
+    },
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
     /// A bind failed with the first error, and restoring the devices it moved failed with the second; the record stays for `--release`.
@@ -385,6 +400,10 @@ impl fmt::Display for BindError {
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
             Self::EarlierRecord(unmet) => write!(f, "EarlierRecord({unmet:?})"),
+            Self::OtherVolume { expected, recorded } => write!(
+                f,
+                "OtherVolume {{ expected: {expected:?}, recorded: {recorded:?} }}"
+            ),
             Self::Network(state) => write!(f, "Network({state:?})"),
             Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
             Self::VfioInUse => f.write_str("VfioInUse"),
@@ -2622,10 +2641,32 @@ impl<K: Kernel> Binder<K> {
         (released.map(|(released, _)| released), kept)
     }
 
+    /// [`release_kept`](Self::release_kept) for a caller that names the volume it expects the record to
+    /// name. Behind the checks of the record's instance and boot and ahead of every device lock, the
+    /// release compares `volume`, in its `vol-` form, with the volume the record names, and goes on as
+    /// `release_kept` does only where the two are one: it restores a record of the running boot and
+    /// clears a record of an earlier boot.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`release`](Self::release), and `OtherVolume` where the record names another volume
+    /// than `volume`, or none, as the record of an ENI alone does, and where `volume` is no volume ID.
+    /// `OtherVolume` follows a refusal of the owner lock, of the record's read, of the host's instance or
+    /// boot ID and of the record's instance or boot, and precedes every device lock. It keeps the
+    /// record, takes no device lock, reads no other owner's record, writes no driver file and runs no
+    /// command.
+    pub fn release_expecting(
+        &self,
+        others: &[PathBuf],
+        volume: &str,
+    ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
+        let (released, kept) = self.release_naming(others, None, Some(volume));
+        (released.map(|(released, _)| released), kept)
+    }
+
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
-    /// outcome, for the record of the digest `expected` alone where the caller gives one. Every release
-    /// runs through this call; a caller that wants no digest drops it, and `release_kept` gives no
-    /// expected digest.
+    /// outcome, for the record of the digest `expected` alone where the caller gives one. `release_kept`
+    /// calls this with no expected digest and drops the returned digest.
     ///
     /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
     /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
@@ -2648,9 +2689,7 @@ impl<K: Kernel> Binder<K> {
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
-        let (ended, kept) = self.release_read(others, expected);
-        let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
-        (ended.and_then(|found| found.map_err(absent)), kept)
+        self.release_naming(others, expected, None)
     }
 
     /// `release_found` returns `Ok(None)` when the read of the mappings record and `link_metadata` on
@@ -2659,15 +2698,34 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        let (ended, kept) = self.release_read(others, None);
+        let (ended, kept) = self.release_read(others, None, None);
         let found = ended.map(|found| found.ok().map(|(released, _)| released));
         (found, kept)
     }
 
+    fn release_naming(
+        &self,
+        others: &[PathBuf],
+        expected: Option<&str>,
+        volume: Option<&str>,
+    ) -> (
+        Result<(Released, String), BindError>,
+        Vec<super::KeptStaging>,
+    ) {
+        let (ended, kept) = self.release_read(others, expected, volume);
+        let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
+        (ended.and_then(|found| found.map_err(absent)), kept)
+    }
+
+    /// The one release behind every entry: it takes the owner lock and releases under it, and compares
+    /// the digest `expected` and the volume `volume`, where the caller names one, as
+    /// [`release_digested`](Self::release_digested) and [`release_expecting`](Self::release_expecting)
+    /// state.
     fn release_read(
         &self,
         others: &[PathBuf],
         expected: Option<&str>,
+        volume: Option<&str>,
     ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
@@ -2677,7 +2735,7 @@ impl<K: Kernel> Binder<K> {
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
                     Ok((mappings, digest)) => self
-                        .released(others, expected, lock, mappings, digest)
+                        .released(others, expected, volume, lock, mappings, digest)
                         .map(Ok),
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
@@ -2696,6 +2754,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
         expected: Option<&str>,
+        volume: Option<&str>,
         lock: OwnerLock,
         mappings: Mappings,
         record_sha256: String,
@@ -2713,6 +2772,16 @@ impl<K: Kernel> Binder<K> {
         };
         if earlier && !(formed_boot_id(&mappings.boot) && formed_boot_id(&boot)) {
             return Err(BindError::EarlierBoot(EarlierBoot::BootId));
+        }
+        if let Some(volume) = volume {
+            let given = volume_id_of(volume);
+            let recorded = mappings.nvme.as_ref().map(|n| &n.volume);
+            if given.is_none() || given.as_ref() != recorded {
+                return Err(BindError::OtherVolume {
+                    expected: given.unwrap_or_else(|| volume.to_owned()),
+                    recorded: recorded.cloned(),
+                });
+            }
         }
         if !earlier {
             self.host
