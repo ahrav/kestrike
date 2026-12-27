@@ -1010,7 +1010,7 @@ pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
         return None;
     }
     let mut free = Free::new();
-    for name in pools.names_where(|_| true).ok()? {
+    for name in pools.names().ok()? {
         let size = name.to_str()?.strip_prefix("hugepages-")?;
         let size = number(size.strip_suffix("kB")?)?;
         let pool = pools.placed(&name).ok()?;
