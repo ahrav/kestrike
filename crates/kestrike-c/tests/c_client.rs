@@ -420,6 +420,35 @@ int main(int argc, char **argv)
 }
 ";
 
+/// `c_words.h` uses `fopen` to read `/proc/sys/kernel/overflowuid`.
+const OVERFLOW: &str = "#define _GNU_SOURCE
+#include <stdio.h>
+static const char *source;
+#define fopen(path, mode) fopen(source, mode)
+#include \"c_words.h\"
+int main(int argc, char **argv)
+{
+\tconst char *why;
+
+\tif (argc != 3)
+\t\treturn 2;
+\tsource = argv[1];
+\tputs(private_open(argv[2], S_IFREG, 077, &why) < 0 ? why : \"opened\");
+\treturn 0;
+}
+";
+
+fn probed(own: &Path, text: &str) -> PathBuf {
+    let (source, probe) = (own.join("probe.c"), own.join("probe"));
+    fs::write(&source, text).expect("the probe's source is written");
+    let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
+    compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
+    shipped::output(compile.arg(&probe));
+    probe
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod program {
@@ -433,8 +462,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        OTHER, PAST, PROBE, STATED, Scene, Served, bound, client, entries, keyed, ran, reload,
-        scripted, served, shipped, symlink, valued,
+        OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, bound, client, entries, keyed, probed,
+        ran, reload, scripted, served, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -755,13 +784,7 @@ mod program {
     #[test]
     fn the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words() {
         let scene = Scene::made();
-        let (source, probe) = (scene.own.join("probe.c"), scene.own.join("probe"));
-        fs::write(&source, PROBE).expect("the probe's source is written");
-        let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
-        let mut compile = Command::new("cc");
-        compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
-        compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
-        shipped::output(compile.arg(&probe));
+        let probe = probed(&scene.own, PROBE);
         let names =
             "read-response receive-write maintenance packet-receive packet-header reservation";
         let names = names.split(' ').collect::<Vec<_>>();
@@ -804,6 +827,23 @@ mod program {
                 .collect::<Vec<_>>();
             let printed = (Some(0), format!("{valid}\n"), String::new());
             assert_eq!(ran(&probe, &line), printed, "the C figure: {set}");
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    #[test]
+    fn the_overflow_user_id_in_c_is_read_from_a_proc_file_system_alone() {
+        let scene = Scene::made();
+        let probe = probed(&scene.own, OVERFLOW);
+        let (kernel, copy) = ("/proc/sys/kernel/overflowuid", scene.own.join("copy"));
+        let bytes = fs::read(kernel).expect("the kernel's overflow file is read");
+        fs::write(&copy, bytes).expect("the copy is written");
+        let path = |path: &Path| path.to_str().expect("the path is text").to_owned();
+        let refused = "the kernel's overflow user ID gives no rule of owner";
+        for (source, printed) in [(path(&copy), refused), (kernel.to_owned(), "opened")] {
+            let run = ran(&probe, &[source.clone(), path(&scene.key)]);
+            let expected = (Some(0), format!("{printed}\n"), String::new());
+            assert_eq!(run, expected, "the overflow source {source}");
         }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }

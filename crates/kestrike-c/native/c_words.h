@@ -414,7 +414,8 @@ static const char *refused(int entry, uid_t overflow, mode_t kind, mode_t closed
  * the last name either. THE RULE OF OWNER holds each directory of the walk
  * closed to the writes of its group and of others, and the entry to `closed`,
  * judged on the descriptor this returns. A caller that cannot read the
- * overflow user ID, or that reads as it, is refused. The last name's kind is
+ * overflow user ID, which it takes only from a file that reads as a proc file
+ * system, or that reads as it, is refused. The last name's kind is
  * read ahead of its open, so no special file is opened but one that root or
  * this user puts at the name between the two, and a separator behind a regular
  * file's name refuses it. Returns -1 with the refusal's reason in `why`.
@@ -425,12 +426,13 @@ static int private_open(const char *path, mode_t kind, mode_t closed, const char
 	int above = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC), entry = -1;
 	unsigned long overflow = 0;
 	char name[NAME_MAX + 1];
+	struct statfs source;
 	struct stat last;
 	size_t length;
 
 	*why = "the kernel's overflow user ID gives no rule of owner";
-	if (id == NULL || fscanf(id, "%lu", &overflow) != 1 || overflow == 0 ||
-	    overflow == geteuid())
+	if (id == NULL || fstatfs(fileno(id), &source) != 0 || source.f_type != PROC_SUPER_MAGIC ||
+	    fscanf(id, "%lu", &overflow) != 1 || overflow == 0 || overflow == geteuid())
 		path = "";
 	if (id != NULL)
 		fclose(id);
