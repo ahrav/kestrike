@@ -8629,7 +8629,7 @@ fn successor(shard: u32, above: u32) -> Status {
 #[test]
 fn the_exit_of_an_ended_process_seals_in_each_entry_of_its_successor_and_in_none_of_its_own() {
     use crate::failover::report::{ExitStatus, Restart, Resume};
-    let records = [record(1, OWN, Some(11))];
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let rows = [
         (ExitStatus::Received, false),
         (ExitStatus::Draining, false),
@@ -8640,20 +8640,29 @@ fn the_exit_of_an_ended_process_seals_in_each_entry_of_its_successor_and_in_none
         (ExitStatus::Restarting(Restart::Planned), true),
         (ExitStatus::Overtaken, true),
     ];
+    let beside = Status {
+        incarnation: incarnation(9),
+        ..reporting_status(2)
+    };
     for (status, kept) in rows {
         let (leaving, left) = leaving(1, status);
-        let mut agent = synced(&records, &[leaving]);
+        let mut agent = synced(&records, &[leaving, beside]);
         let own = sealed_entries(&mut agent, REPORT_US, &[], None);
         let exits: Vec<_> = own.iter().map(|e| (e.exit, e.ended_exit)).collect();
-        assert_eq!(exits, [(leaving.entry.unwrap().exit, None)], "{status:?}");
+        let expected = [(leaving.entry.unwrap().exit, None), (None, None)];
+        assert_eq!(exits, expected, "{status:?}");
         let next = successor(1, 1);
         for round in 2..5 {
-            let entries = sealed_entries(&mut agent, round * REPORT_US, &[next], None);
+            let statuses = [next, beside];
+            let entries = sealed_entries(&mut agent, round * REPORT_US, &statuses, None);
             let read: Vec<_> = (entries.iter())
-                .map(|e| (e.exit, e.ended_exit, e.tenure))
+                .map(|e| (e.shard.get(), e.exit, e.ended_exit, e.tenure))
                 .collect();
-            let expected = (None, kept.then_some(left), next.tenure);
-            assert_eq!(read, [expected], "{status:?} in report {round}");
+            let expected = [
+                (1, None, kept.then_some(left), next.tenure),
+                (2, None, None, beside.tenure),
+            ];
+            assert_eq!(read, expected, "{status:?} in report {round}");
         }
     }
 }
@@ -8688,7 +8697,16 @@ fn a_kept_exit_ends_at_its_volume_s_next_exit_at_a_record_past_the_next_tenure_a
             ..record(1, owner, Some(11))
         }]
     };
+    let generation = records[0].generation.get();
+    let of_generation = |generation: u64, attempts: u32| {
+        [ShardRecord {
+            generation: ShardGeneration::new(generation).unwrap(),
+            attempts,
+            ..record(1, OWN, Some(11))
+        }]
+    };
     let (leaving, left) = leaving(1, ExitStatus::Exited);
+    assert_eq!(left.tenure.0.get(), generation);
     let next = successor(1, 1);
     let carried = |agent: &mut Agent, now: u64, statuses: &[Status], records: &[ShardRecord]| {
         let entries = sealed_entries(agent, now, statuses, Some(records));
@@ -8706,6 +8724,24 @@ fn a_kept_exit_ends_at_its_volume_s_next_exit_at_a_record_past_the_next_tenure_a
         (
             "another owner past it",
             at_attempts(11, exited + 2),
+            Some(left),
+        ),
+        (
+            "the next generation at no attempt",
+            of_generation(generation + 1, 0),
+            None,
+        ),
+        (
+            "an earlier generation past its attempts",
+            of_generation(generation - 1, exited + 2),
+            Some(left),
+        ),
+        (
+            "another shard alone past it",
+            [ShardRecord {
+                attempts: exited + 2,
+                ..record(2, OWN, Some(11))
+            }],
             Some(left),
         ),
     ];
