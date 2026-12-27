@@ -217,21 +217,25 @@ enum Hidden {
     ByASecondProc,
 }
 
-/// A file mounted over the boot ID and a descriptor opened on it, then the
-/// mount of `hidden`. The entry is the descriptor's link below
-/// `proc/thread-self/fd`, which prints the boot ID's own path and leads to
-/// the file mounted over it.
+/// A file mounted over the boot ID, a descriptor opened on it and one on
+/// the directory that holds it, then the mount of `hidden`. The entry is
+/// the file descriptor's link below `proc/thread-self/fd`, which prints
+/// the boot ID's own path and leads to the file mounted over it. Under the
+/// second `proc` a second entry has such a link on its way: the boot ID
+/// named below the link of the directory's descriptor, which a plain read
+/// follows to the same file.
 fn through_a_descriptor_link(boot: &str, hidden: Hidden) -> i32 {
-    let held = || -> Result<File, i32> {
+    let held = || -> Result<(File, File), i32> {
         bound("/cover", BOOT_ID)?;
         let held = File::open(BOOT_ID).map_err(|_| NO_LAYOUT)?;
+        let above = File::open("/proc/sys/kernel/random").map_err(|_| NO_LAYOUT)?;
         match hidden {
             Hidden::ByTheBind => bound("/proc/sys", "/proc/sys")?,
             Hidden::ByASecondProc => fresh_proc("/proc")?,
         }
-        Ok(held)
+        Ok((held, above))
     };
-    let held = match held() {
+    let (held, above) = match held() {
         Ok(held) => held,
         Err(code) => return code,
     };
@@ -251,7 +255,18 @@ fn through_a_descriptor_link(boot: &str, hidden: Hidden) -> i32 {
         Hidden::ByTheBind => COVERED,
         Hidden::ByASecondProc => HELD,
     };
-    refused(&host, &link, why)
+    let answered = refused(&host, &link, why);
+    if answered != 0 || !matches!(hidden, Hidden::ByASecondProc) {
+        return answered;
+    }
+    let below = PathBuf::from(format!(
+        "/proc/thread-self/fd/{}/boot_id",
+        above.as_raw_fd()
+    ));
+    if plain(&below).as_deref() != Some(COVER) {
+        return NO_COVER;
+    }
+    refused(&host, &below, HELD)
 }
 
 /// A lookup through a descriptor link is refused where the link leads to
@@ -262,7 +277,10 @@ fn through_a_descriptor_link(boot: &str, hidden: Hidden) -> i32 {
 /// the probe refuses the entry on the kernel's word. Under the bind of
 /// `proc/sys` on itself, which hides the file mount below it, the cover
 /// rules refuse the link by its absolute text. The boot ID by its own
-/// path reads under both layouts.
+/// path reads under both layouts. A descriptor link on the way of an
+/// entry is refused as one at its end is: under the second `proc`, the
+/// boot ID named below the link of a descriptor held on its directory
+/// reads as the file mounted over it, and the probe refuses it.
 #[test]
 fn a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused() {
     run_body(
@@ -351,8 +369,8 @@ fn below_a_held_lower_base(boot: &str, held: Held) -> i32 {
 /// `a_base_link_that_leaves_the_directory_its_table_walks_from_is_covered`
 /// holds the first check by itself. The boot ID below `/proc` reads, and
 /// so does the boot ID below the working directory once that directory is
-/// the upper mount's root. The base spelled through a descriptor's link
-/// has no such control: the probe refuses every entry below it.
+/// the upper mount's root. The case holds no such control for the base
+/// spelled through a descriptor's link: its one row is the refusal.
 #[test]
 fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
     run_body(

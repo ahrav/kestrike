@@ -9783,6 +9783,14 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
 /// layout holds its own refusal by the error's text. The boot ID by its own path and through an ordinary link
 /// reads under both, an absent name and a name below a file pass as the kernel's own absence, and an entry
 /// under `sys` is not opened: the asset tag reads through the same kind of link.
+///
+/// A descriptor link on the way of an entry is refused as one at its end is. The link `held/directory` names a
+/// descriptor held on the directory of the boot ID. The boot ID named below it reads by a plain read, which is
+/// the premise that the refusal is no absence, and the rule refuses it by the same rule as the link at an
+/// entry's end, in each layout. A name absent below the same link, which the plain lookup finds absent in the
+/// held directory, is refused the same way: where the kernel answers, the rule's call meets the link ahead of
+/// the absent name. The boot ID below an ordinary link to the same directory reads, so a rule that refuses
+/// every link on the way fails the case.
 #[test]
 fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
     const HELD: &str = "the entry's lookup passes a link that leads to a held place";
@@ -9798,6 +9806,27 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
     symlink(descriptor(&held_boot), &link).unwrap();
     symlink("../sys/kernel/random/boot_id", host.proc.join("held/text")).unwrap();
     symlink(descriptor(&held_tag), host.sys.join("held")).unwrap();
+    let held_random = File::open(boot.parent().unwrap()).unwrap();
+    let directory = host.proc.join("held/directory");
+    symlink(descriptor(&held_random), &directory).unwrap();
+    symlink(
+        "../sys/kernel/random",
+        host.proc.join("held/text-directory"),
+    )
+    .unwrap();
+    let (below, lacking) = (directory.join("boot_id"), directory.join("absent"));
+    assert_eq!(
+        fs::read_to_string(&below).ok(),
+        Some(format!("{BOOT}\n")),
+        "premise: the boot ID reads below the link of a descriptor held on its directory"
+    );
+    assert_eq!(
+        fs::metadata(&lacking)
+            .map(drop)
+            .map_err(|absent| absent.kind()),
+        Err(io::ErrorKind::NotFound),
+        "premise: the plain lookup finds a name absent below that link"
+    );
     assert_eq!(
         fs::read_to_string(&link).ok(),
         Some(format!("{BOOT}\n")),
@@ -9816,17 +9845,31 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
         let mounts = super::identity::Mounts::of(&text, host).unwrap_or_else(|refused| {
             panic!("premise: the table's check passes {rows:?}: {refused}")
         });
-        let refused = host
-            .shown(&mounts, &link)
-            .map_err(|refused| (refused.kind(), refused.to_string()));
-        assert_eq!(
-            refused,
-            Err((io::ErrorKind::Other, why.to_owned())),
-            "the boot ID through a descriptor link, under {layout}"
-        );
+        let refused = |entry: &Path| {
+            let shown = host.shown(&mounts, entry).map(drop);
+            shown.map_err(|refused| (refused.kind(), refused.to_string()))
+        };
+        for (entry, what) in [
+            (&link, "the boot ID through a descriptor link"),
+            (&below, "the boot ID below a directory's descriptor link"),
+            (
+                &lacking,
+                "an absent name below a directory's descriptor link",
+            ),
+        ] {
+            assert_eq!(
+                refused(entry),
+                Err((io::ErrorKind::Other, why.to_owned())),
+                "{what}, under {layout}"
+            );
+        }
         for (entry, way) in [
             (&boot, "its own path"),
             (&host.proc.join("held/text"), "an ordinary link"),
+            (
+                &host.proc.join("held/text-directory/boot_id"),
+                "an ordinary link to its directory",
+            ),
         ] {
             assert_eq!(
                 host.kernel_text(entry).as_deref(),
