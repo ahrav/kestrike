@@ -2311,6 +2311,87 @@ lane's label, the job stays queued, the gate stays unsuccessful, and the run sta
 it after a day; `hardware.yml` cannot start and the next scheduled run waits
 behind it. A manual run confirms that a new registration takes jobs.
 
+### A Kani proof by hand
+
+The `kani` job stands in the workflow `agent-checks` alone, so while that
+workflow is switched off, as item 3 of [Fast tier](#fast-tier) states, no
+runner runs the lane's harnesses. A change to code that a harness reads then
+meets the harness only where its writer runs it.
+`bash scripts/tool.sh judge-kani cases --profile scheduled` prints each
+declared harness by its path, a harness of
+`crates/kestrike/src/net/driver/table_kani.rs` as
+`net::driver::table_kani::verification::a_stale_ticket_of_a_reused_entry_reads_gone`,
+and `verification/kani/subjects.json` lists, under each harness file, the
+source files that [the subject rule](#the-kani-subject-list) names from it. A
+run by hand tells its writer whether a harness still verifies. It credits no
+record: credit is of a lane's receipt alone, as
+[the lane evidence rules](#lane-evidence-and-flaky-tests) state.
+
+The host is one that builds the crate, as `README.md` states under "Build".
+From the checkout's root:
+
+```sh
+STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+KANI=$(sed -n 's/^ *KANI: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+STABLE=$STABLE KANI=$KANI bash scripts/rust-lane.sh kani-toolchain
+export KANI_HOME="$HOME/.cache/kestrike-kani/$KANI/home" PATH="$HOME/.cache/kestrike-kani/$KANI/bin:$PATH"
+cargo kani -p kestrike --lib --exact --harness NAME --output-format terse \
+  -Z unstable-options --cbmc-args $(bash scripts/tool.sh judge-kani arguments)
+```
+
+- The third line is the lane's own provision. The lane script takes the
+  workflow's pins from its environment and ends at `STABLE: unbound variable`
+  or `KANI: unbound variable` where one is unset. The provision installs
+  `cargo-kani` of the pinned version under `$HOME/.cache/kestrike-kani`, and
+  Kani's setup then fetches the release's bundle there and has rustup install
+  the nightly toolchain that the release names. Where that install stands, the
+  line does nothing. The lane script makes its evidence directory, `evidence`
+  below the starting directory where `EVIDENCE` names no other, and the
+  provision writes nothing into it.
+- The fourth line sets, as the lane does for its own run, where the shell
+  finds `cargo-kani` and where `cargo-kani` finds the bundle.
+- `NAME` is a harness as `cases` prints it. `--cbmc-args` and the
+  declaration's arguments stand last, as in the lane's command, since Kani
+  passes on every word behind `--cbmc-args`. Without `--exact`, `--harness`
+  takes a part of a name: `--harness net::driver::table_kani` runs each
+  harness of that module, and `-j N` ahead of `-Z` runs N of them at a time.
+- The build stands under `target/kani` of the checkout, apart from the lane's
+  own target directory.
+- A harness that verifies prints `VERIFICATION:- SUCCESSFUL`. The last line
+  of the run reads
+  `Complete - N successfully verified harnesses, 0 failures, N total.`, and
+  the command exits 0. Those lines stand behind the warnings of the crate's
+  build under Kani. A harness that fails prints each failed check with its
+  file and line under `Failed Checks:`, then `VERIFICATION:- FAILED`, and the
+  command exits 1.
+
+The AArch64 bundle of Kani 0.68.0 holds a driver, `bin/kani-driver`, that
+needs glibc 2.39; the x86-64 bundle's needs 2.34. On an AArch64 host with an
+older C library, as Amazon Linux 2023 with its glibc 2.34 is, the provision
+ends 0 all the same. Each `cargo kani` then ends at once with the loader's
+line, ``cargo-kani: /lib64/libc.so.6: version `GLIBC_2.39' not found (required by cargo-kani)``,
+and the lane `kani` ends at its step `list` with that line in `list.txt`. The
+bundle's compiler and its CBMC start on such a host. The driver of the
+release's source, built with the release's toolchain, takes the bundle's
+place. From a directory outside the checkout, in the shell that holds `KANI`
+and the two exports:
+
+```sh
+git clone --depth 1 --branch "kani-$KANI" https://github.com/model-checking/kani kani-source
+git -C kani-source submodule update --init --depth 1 charon
+cargo "+$(cat "$KANI_HOME/kani-$KANI/rust-toolchain-version")" build --release --locked \
+  --manifest-path kani-source/Cargo.toml -p kani-driver
+cp kani-source/target/release/kani-driver "$KANI_HOME/kani-$KANI/bin/kani-driver"
+```
+
+No line of the block enters the clone. The clone holds a toolchain file that
+lists four components beyond the release's toolchain, and for a `cargo`
+started in the clone without the `+` form, a `cargo kani` among them, rustup
+adds those components to the release's toolchain, whose tree the lane's
+identity records. `cargo kani --version` then prints the version in the place
+of the loader's line. The lane's identity records the bundle's tree with that
+driver in it, under another digest than the release's.
+
 ### The Kani subject list
 
 The check of the cases under `crates/kestrike-tools/tests/kani_subjects/`
