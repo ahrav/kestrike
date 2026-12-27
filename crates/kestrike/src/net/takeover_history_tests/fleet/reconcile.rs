@@ -2261,7 +2261,11 @@ impl Fleet<'_> {
     }
 
     pub(super) fn drop_loop(&mut self, r: usize) {
-        let until = self.round + RESTART_ROUNDS;
+        let down = match self.config.scenario {
+            Scenario::Replace(cell) => cell.down_rounds(),
+            _ => RESTART_ROUNDS,
+        };
+        let until = self.round + down;
         let actor = &mut self.reconcilers[r];
         actor.zone_loop = None;
         actor.status = Status::Down { until };
