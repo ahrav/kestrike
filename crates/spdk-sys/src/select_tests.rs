@@ -1356,6 +1356,30 @@ fn the_build_s_digest_is_sha256sum_s_for_every_length_through_two_blocks_and_a_b
     }
 }
 
+/// The build script takes each of its modules from the crate's own directory: its `#[path]`
+/// lines name these three files, each a file of `native`. A build that holds the crate's package
+/// and not the repository's tree, as the copy that `cargo vendor` writes of a service's
+/// dependencies, compiles the script from the package alone. A script that took a module from a
+/// parent directory, as one that included a file of another crate would, ends that build at the
+/// script, and fails here.
+#[test]
+fn the_build_script_takes_each_module_from_the_crate_s_own_directory() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = std::fs::read_to_string(manifest.join("build.rs")).unwrap();
+    let taken: Vec<&str> = script
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("#[path = \""))
+        .map(|rest| rest.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(
+        taken,
+        ["native/metadata.rs", "native/select.rs", "native/sha256.rs"]
+    );
+    for file in taken {
+        assert!(manifest.join(file).is_file(), "{file}");
+    }
+}
+
 /// The build takes the commit's patch set by the rule of the word `patches` of the tool
 /// `native-install` on every name. Over one scratch crate directory, the compiled build script,
 /// run as a bindings-only build, and the word, started through the checkout's launcher, each

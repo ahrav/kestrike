@@ -17,8 +17,8 @@ use crate::text::Text;
 
 pub(crate) const REVISION: &str = "0000000000000000000000000000000000000000";
 
-/// A tracked file outside the judge's packages, as a record names one that a file of
-/// `crates/spdk-sys` takes by `#[path]`: first as Cargo's record spells it below the top, then
+/// A tracked file outside the judge's packages, spelled as a record would name one that a file
+/// of `crates/spdk-sys` took by `#[path]`: first as Cargo's record spells it below the top, then
 /// as Git tracks it.
 pub(crate) const TAKEN: [&str; 2] = [
     "crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs",
