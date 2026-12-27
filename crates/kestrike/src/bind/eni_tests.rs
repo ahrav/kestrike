@@ -5459,7 +5459,9 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// fourth listing, of root entries alone, stands behind those three, and
 /// the case reads it itself behind the capture: a capture that took one
 /// listing more would judge that one and return the record, or leave the
-/// case the mark that stands past the last. A
+/// case the mark that stands past the last. Root entries alone under a
+/// census that moves across every listing are not believed either: the
+/// capture takes its six listings of the routes and refuses. A
 /// route the ENI gains while the IPv6 program runs refuses as well, in two
 /// rows. In the first the scripted program runs whole where the capture
 /// feeds it, so the row tells the capture's read from one ahead of that
@@ -5525,6 +5527,20 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         "the capture took those three listings and left the fourth, of root entries alone"
     );
     listings.all_taken();
+    let (fixture, kernel) = namespace();
+    // The address table settles in two listings under a still census. Each of the six listings of the
+    // routes then stands across a deletion the census counts.
+    let mut moved = vec![(0, 0), (0, 0)];
+    moved.extend(EVERY_LISTING_MOVED);
+    let moved = censuses(&moved);
+    let census: Vec<&str> = moved.iter().map(String::as_str).collect();
+    let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        tables,
+        "root entries alone in every listing, each across a deletion the census counts"
+    );
+    stats.all_taken();
     let (fixture, kernel) = namespace();
     let (listing, gained) = (fixture.root.join(LISTING), closing.clone());
     let gain = Box::new(move || fs::write(listing, gained).unwrap());
