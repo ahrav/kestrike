@@ -124,11 +124,6 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::connect(trid, opts) }
     }
 
-    fn kept_controllers() -> u64 {
-        passed();
-        N::kept_controllers()
-    }
-
     fn one_controller() -> bool {
         N::one_controller()
     }

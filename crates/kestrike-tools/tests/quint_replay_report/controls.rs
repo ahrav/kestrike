@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::state::{Run, State};
 use super::{
-    CLEAN, FAMILIES, Family, MEMBERS, OVER, PYTHON, RUNNER, STEP, array, checked, frozen, member,
-    object, over_of, overlay, parsed, probes, replay, string, text,
+    CLEAN, FAMILIES, Family, MEMBERS, OVER, PYTHON, RUNNER, STEP, array, checked, member, object,
+    over_of, overlay, parsed, probes, replay, string, swept, text,
 };
 
 /// `changed` is `document` with `change` applied to its head and its rows.
@@ -322,22 +322,22 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused() {
     });
     assert_eq!(
         refusal(family, &agreed),
-        "over.blobs is not the frozen sources'"
+        "over.blobs is not the sweep recording's"
     );
     assert_eq!(
         over(&|over| over.insert("changed", Value::Array(vec![Value::String(model.into())]))),
-        "over.changed is not the frozen sources'"
+        "over.changed is not the sweep recording's"
     );
     let other = flipped(family.recorded);
     for (key, value) in [
         ("commit", Value::String(other.as_str().into())),
         ("paths", Value::Array(vec![Value::String(model.into())])),
     ] {
-        let mut moved = frozen().unwrap().clone();
+        let mut moved = swept().unwrap().clone();
         moved.insert(key, value);
         assert_eq!(
             overlay(family, head, &moved),
-            Err(format!("over.{key} is not the frozen sources'"))
+            Err(format!("over.{key} is not the sweep recording's"))
         );
     }
     let command = |value: &str| {
@@ -399,20 +399,28 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused() {
 }
 
 #[test]
-fn the_frozen_sources_over_is_read_once_and_a_document_without_one_is_refused() {
-    let first = frozen().expect("the frozen sources hold their over");
-    let second = frozen().expect("the frozen sources hold their over");
+fn the_sweep_recording_s_over_is_read_once_and_a_recording_without_one_is_refused() {
+    let first = swept().expect("the sweep recording holds its over");
+    let second = swept().expect("the sweep recording holds its over");
     assert!(std::ptr::eq(first, second));
-    for (sources, sentence) in [
-        ("[]", "the frozen sources are no JSON object"),
+    for (recording, sentence) in [
+        ("[]", "the sweep recording is no JSON object"),
         (
-            "{\"over\": {}, \"over\": {}}",
-            "the frozen sources are no JSON object",
+            "{\"recorded\": 1, \"recorded\": 2}",
+            "the sweep recording is no JSON object",
         ),
-        ("{}", "the frozen sources hold no over"),
-        ("{\"over\": []}", "the frozen sources hold no over"),
+        ("{}", "the sweep recording holds no head"),
+        ("{\"recorded\": []}", "the sweep recording holds no head"),
+        (
+            "{\"recorded\": {}}",
+            "the sweep recording's head holds no over",
+        ),
+        (
+            "{\"recorded\": {\"over\": []}}",
+            "the sweep recording's head holds no over",
+        ),
     ] {
-        assert_eq!(over_of(sources), Err(sentence.into()), "{sources}");
+        assert_eq!(over_of(recording), Err(sentence.into()), "{recording}");
     }
 }
 

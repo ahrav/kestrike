@@ -333,10 +333,9 @@ impl Scene {
         }
     }
 
-    /// The words, the six added variables and the reservation's presence the run's start of the case
+    /// The words, the five added variables and the reservation's presence the run's start of the case
     /// names: the lane's words, `run`, the lane profile and role, the episode and the directories as
-    /// given, and the hardware manifest. The sixth variable hands the case the first volume of the
-    /// scene's contract.
+    /// given, and the hardware manifest.
     pub(crate) fn launch(&self) -> Started {
         let profile = member(
             &self.profiles,
@@ -382,12 +381,6 @@ impl Scene {
             shown(self.mark("ended")),
             shown(self.mark("abandoned")),
         );
-        let volume = contract
-            .volumes()
-            .first()
-            .expect("the scene's contract names a volume")
-            .to_str()
-            .expect("UTF-8");
         Started::of(
             &words,
             &[
@@ -396,7 +389,6 @@ impl Scene {
                 ("KESTRIKE_FIS_ENDED", &ended),
                 ("KESTRIKE_FIS_ABANDONED", &abandoned),
                 ("KESTRIKE_FIS_DEADLINE_SECONDS", &deadline),
-                ("KESTRIKE_FIS_EXPECTED_VOLUME", volume),
             ],
             self.reservation.is_some() || self.reserves,
         )

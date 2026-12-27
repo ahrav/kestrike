@@ -6,7 +6,7 @@
 use kestrike_tools::host_stop::Signal;
 
 use super::plane::{ALARMS, CALLER, STATUS};
-use super::steps::{Step, links};
+use super::steps::{Step, links, syncs};
 use super::{COPY, Case, listing};
 use crate::host_stop_support::free_lock;
 
@@ -75,8 +75,7 @@ fn a_signal_beside_a_failure_before_the_roles_mark_stands_is_the_same_refusal() 
         "Input/output error before roles.json stood",
     );
     assert!(
-        case.output()
-            .contains(&format!("is removed{}", super::spent_clause(&case))),
+        case.output().contains("is removed; nothing written"),
         "{}",
         case.output()
     );
@@ -133,7 +132,16 @@ fn an_injection_directory_that_cannot_be_removed_or_whose_removal_is_unsynced_is
 #[test]
 fn a_roles_mark_that_stands_with_its_durability_unknown_takes_the_abort_path() {
     let mut case = Case::new("stands");
-    super::abort_marks::unsynced(&case, "roles.json");
+    let mut count = 0;
+    case.plant(Box::new(move |_, step| {
+        if syncs(step) {
+            count += 1;
+            if count == 3 {
+                return Some(super::steps::errno(libc::EIO));
+            }
+        }
+        None
+    }));
     case.fail_once(
         libc::EACCES,
         |step| matches!(step, Step::Unlink(name) if *name == "roles.json"),
