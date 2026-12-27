@@ -70,9 +70,11 @@
 //!   function by a port of the environment's ENA driver at its recorded
 //!   address, the volume's controller by the caller's stage, which says
 //!   that it holds its device claim of it ([`CallerStage::holds`]). Such a
-//!   function is cleared, and the clear's read-back is the proof. A
+//!   function is cleared, and the clear's read-back is the proof once the
+//!   function shows no request pending behind it. A
 //!   function with no control shown takes no write and counts as stopped
-//!   only where its bus mastering reads off. The
+//!   only where its bus mastering reads off and it then shows no request
+//!   pending. The
 //!   dataplane's stop ([`stop_allowed`]) says which recorded function
 //!   is opened at all. A stop that gives no proof holds the release there
 //!   as unproven, so nothing is undone,
@@ -109,10 +111,11 @@
 //!   nothing mapped.
 //! - The inventory is checked ahead of everything: a start whose mappings
 //!   are another instance's or another boot's, or on a host whose identity
-//!   is unreadable, returns [`StartError::Inventory`] with nothing reserved
-//!   and nothing acquired. The environment's probe maps, enables and
-//!   resets each device the inventory names, so the check stands ahead of
-//!   it; the port's attach checks again.
+//!   is unreadable or stands under a mount, or whose mount table cannot be
+//!   read or fails its check, returns [`StartError::Inventory`] with
+//!   nothing reserved and nothing acquired. The environment's probe maps,
+//!   enables and resets each device the inventory names, so the check
+//!   stands ahead of it; the port's attach checks again.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -133,6 +136,7 @@ use super::dataplane::{
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
 use super::recovery::RecoveryWatch;
@@ -230,9 +234,11 @@ pub enum ReleaseStage {
     /// the environment was
     /// allowed that stands on `vfio-pci` or on no driver: it
     /// clears the bus mastering of each that the start is shown to control,
-    /// and each clear's read-back is that function's proof; one with no
+    /// and each clear's read-back is that function's proof once the function
+    /// shows no request pending behind it; one with no
     /// control shown takes no write and passes only where its bus mastering
-    /// reads off. A function on a UIO driver makes the stop unproven, with
+    /// reads off and it then shows no request pending. A function on a UIO
+    /// driver makes the stop unproven, with
     /// nothing opened.
     PortStop,
     ReceivePool,
@@ -253,8 +259,9 @@ pub enum ReleaseStage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError<E> {
     /// The inventory is another instance's or another boot's, or the
-    /// host's identity is unreadable; no stage ran and this start reserved
-    /// nothing.
+    /// host's identity is unreadable or stands under a mount, or the
+    /// calling thread's mount table cannot be read or fails its check; no
+    /// stage ran and this start reserved nothing.
     Inventory(DataplaneError),
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
@@ -371,9 +378,10 @@ pub enum Cause<E> {
     /// was allowed gave no proof: its clear failed or did not read back, it
     /// did not open, its driver could not be read, it stands on a UIO
     /// driver, which the stop does not open, the bind module
-    /// refused its recorded address or its `config` path, or the start was
+    /// refused its recorded address or its `config` path, the start was
     /// not shown to control it and its bus mastering read on or could not
-    /// be read. It may
+    /// be read, or its bus mastering read off and its Transactions Pending
+    /// stayed set through the stop's wait or could not be read. It may
     /// still reach memory, and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report. `outstanding` is
@@ -762,7 +770,7 @@ pub(crate) trait Stages<P: Platform> {
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function's bus mastering off for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere. Its release clears a function's bus mastering through an attached port's stop, and for a start that claimed nothing, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
+    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this nowhere. Its release clears a function's bus mastering through an attached port's stop, and for a start that claimed nothing, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///
@@ -1130,6 +1138,16 @@ impl<P: Platform> Stages<P> for Native {
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
 ///
+/// `lines` is the caller's writer for the log the port's driver writes at a
+/// re-initialization, which a recovery of the transport runs on the thread
+/// that polls it: the port offers that log to `lines` a line a write, and
+/// `lines` takes a line whole or refuses it without a wait, so the polling
+/// thread writes that log to no descriptor and waits on no reader of it.
+/// The handoff counts each line it refuses, and the caller reads its tally.
+/// The environment's own log of its initialization is not offered to
+/// `lines`: the environment's stage echoes it to the environment's stream
+/// on the calling thread, ahead of the port.
+///
 /// `_lock` is the caller's to pair with `mappings`: the lock of the state
 /// directory the mappings were read from, as
 /// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
@@ -1169,12 +1187,14 @@ impl<P: Platform> Stages<P> for Native {
 /// life of the process, as behind a held release.
 ///
 /// THE DIRECT CALLER'S RULE: a caller of this function lets its process
-/// end only with the network function's bus mastering shown off, or on a
-/// host whose IOMMU contains the function. Shown off is one of two
-/// readings: a clear with its read-back, where a port of the start's own
+/// end only with the network function shown stopped, or on a
+/// host whose IOMMU contains the function. Shown stopped is bus mastering
+/// shown off by one of two
+/// readings, a clear with its read-back, where a port of the start's own
 /// environment shows the start to control the function, and one read of
 /// the command register that finds bus mastering off, with nothing
-/// written, where none does. The rule binds a
+/// written, where none does, and, read behind either, the function
+/// showing no request of its own pending. The rule binds a
 /// start that entered its environment's native initialization: the probe
 /// there turns the function's bus mastering on, and the release clears it
 /// through an attached port's stop, or, for a start whose caller claimed
@@ -1186,7 +1206,7 @@ impl<P: Platform> Stages<P> for Native {
 /// that holds ahead of that proof, and an unwind out of this call can each
 /// leave the function's bus mastering on, and neither the call's return
 /// nor the process's exit shows the device's writes stopped. The caller
-/// then shows the function's bus mastering off itself, and where it
+/// then shows the function stopped itself, and where it
 /// cannot, it keeps its process until the device is contained from
 /// outside. A hosted start ([`hosted`](super::hosted)) is the example for
 /// a call that returns: it reads the function's stop behind the return,
@@ -1204,6 +1224,7 @@ pub fn bring_up<P, C, B, R>(
     mappings: &Mappings,
     _lock: &OwnerLock,
     supervisor: Arc<dyn Supervisor>,
+    lines: &Handoff,
     platform: P,
     budget: &mut EngineBudget,
     caller: &mut C,
@@ -1220,6 +1241,7 @@ where
         mappings,
         None,
         supervisor,
+        Some(lines),
         platform,
         budget,
         caller,
@@ -1238,6 +1260,12 @@ where
 /// bring-up then uses that reservation and takes none of its own. A
 /// reservation handed over is given back where a stale inventory ends the
 /// start ahead of it.
+///
+/// `lines` is the start's writer for its port's reset log, where the
+/// caller lends one: the port the start attaches then offers each
+/// re-initialization's log to it ([`EnaPort::replay_to`]). A start that
+/// lends none leaves its port the environment's replay, whose write waits
+/// on the environment's stream.
 #[expect(
     clippy::too_many_arguments,
     reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
@@ -1248,6 +1276,7 @@ pub(crate) fn run<P, S, C, B, R>(
     mappings: &Mappings,
     reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
+    lines: Option<&Handoff>,
     platform: P,
     budget: &mut EngineBudget,
     caller: &mut C,
@@ -1325,6 +1354,7 @@ where
         config,
         mappings,
         supervisor,
+        lines,
         ran: Vec::new(),
         platform: PhantomData,
     };
@@ -1413,6 +1443,8 @@ struct Start<'s, P, S> {
     config: &'s DataplaneConfig<'s>,
     mappings: &'s Mappings,
     supervisor: Arc<dyn Supervisor>,
+    /// The writer the start's caller lent for the port's reset log.
+    lines: Option<&'s Handoff>,
     ran: Vec<ReleaseStage>,
     platform: PhantomData<fn(P)>,
 }
@@ -1435,7 +1467,7 @@ macro_rules! stage {
     };
 }
 
-impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
+impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// The stages from the registration to the burst, the body, and the
     /// release through the caller's detach: everything that borrows the
     /// environment, which finishes once this returns. `view` receives the
@@ -1465,6 +1497,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         Result<Option<Watchdog>, Refused<C::Error>>,
     )
     where
+        's: 'e,
         C: CallerStage<P>,
         B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
     {
@@ -1504,6 +1537,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
+        // The port gets this bring-up's writer behind its attach and ahead of the port's own start, so each recovery it runs replays to that writer.
+        if let Some(lines) = self.lines {
+            port.replay_to(lines);
+        }
         caller.completed(Stage::PortAttach);
         // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
         let leased = port.device_lease().map(DeviceLease::device);

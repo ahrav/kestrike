@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-enrollment-actuation-a-pending-receipt-parks-a-first-record",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record zone-loop-enrollment-actuation in its clause on the plan's one answer about a host's first record, Zone::parks of crates/kestrike/src/failover/zone_loop/plan.rs. The clause parked a record whose successor under the listing has no row for a mark the takeover fence owes only while the owner holds no live attach. It now parks such a record also while a replacement receipt of a later generation is pending, under a live attach of the owner as well, since the flip of that receipt displaces the volume with a mark of its own. The clause named two functions that selected the entry to remove and counted the mark's row; it names reconcile::shed_of, which gives both answers and which the writer asks of the record it writes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-enrollment-actuation",
+    "reason": "Its invariant states the clause in \"while the owner holds no live attach or a replacement receipt of a later generation is pending\". failover::zone_loop::tests::survey::a_slot_s_first_record_beside_a_pending_receipt_is_parked_while_a_listed_gone_entry_holds_the_mark_s_row holds it: with the pending receipt taken out of the plan's question, that case alone of the target failover_unit failed, in one run. LIMITS: the case plans one observation and runs no step."
+  }
+}

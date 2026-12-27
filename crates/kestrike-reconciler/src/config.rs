@@ -21,11 +21,11 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
-use crate::directory::{self, DirectoryError, LayoutFile, Object};
+use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
-use crate::state::LockedState;
+use crate::state::{LockedState, StateError};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 64 << 10;
 
 /// A validated configuration with the status key it names.
@@ -78,24 +78,18 @@ impl Service {
     /// name the service writes there, as a bind mount of that entry or a hard link to it is. It takes the walks
     /// of `load` out of the service, compares all of them ahead of its own, so an input that `load` found there
     /// is refused as such where a walk of this call fails, and closes them on every return.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::Unguarded`] where the service holds no walk of `load`: an earlier call took them, or
-    /// [`load_unguarded`] made the service. [`ConfigError::InState`] for such an input, and
-    /// [`ConfigError::Lookup`] where this call's walk of an input's path, or a lookup of a written name, fails.
-    pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+    pub fn outside(&self, state: &LockedState) -> Result<(), GuardError> {
         let [config, ..] = &self.inputs;
         let unread = |input: &Input, error| {
             let refused = (input.unread)(&input.path, error);
             ConfigError::Lookup(config.path.clone(), Box::new(refused))
         };
         let outside = |input: &Input, walk: &file::Walked| {
-            let written = (state.writes(walk.file.place()))
-                .map_err(|error| unread(input, FileError::Io(error)))?;
+            let written = state.writes(walk.file.place()).map_err(GuardError::State)?;
             let passed = walk.passed.iter().any(|held| state.holds(held.place()));
+            let refused = ConfigError::InState(input.field, self.state.clone());
             match written || passed {
-                true => Err(ConfigError::InState(input.field, self.state.clone())),
+                true => Err(GuardError::Input(refused)),
                 false => Ok(()),
             }
         };
@@ -111,6 +105,12 @@ impl Service {
             outside(input, &walk)?;
         }
         Ok(())
+    }
+
+    pub fn opening(&self) -> String {
+        let zone = self.bounds.config().zone.0;
+        let writer = self.writer.get();
+        format!("zone={zone} writer={writer}; {}", self.times())
     }
 
     pub fn times(&self) -> String {
@@ -132,7 +132,6 @@ impl Service {
             attach_window_us,
             zone: _,
             name: _,
-            replacement: _,
             directory: _,
             controller: _,
             fresh_periods: _,
@@ -141,8 +140,8 @@ impl Service {
             loss_ticks: _,
             replacements_inflight_max: _,
             create_attempts_max: _,
-            enroll_inflight_max: _,
-            attach_starts_per_window: _,
+            enroll_inflight_max,
+            attach_starts_per_window,
             host_hold: _,
             standbys_per_host_max: _,
             population_cap: _,
@@ -177,7 +176,9 @@ impl Service {
             ("fence", self.bounds.fence_us()),
         ]);
         format!(
-            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; owner, in the owners' \
+            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; limits: \
+             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}; \
+             owner, in the owners' \
              unit: window={}, report_deadline={}, report_period={}, clock_error={}",
             owner.window, owner.report_deadline, owner.report_period, owner.clock_error
         )
@@ -219,6 +220,27 @@ pub enum ConfigError {
     /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
     /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
     Lookup(PathBuf, Box<ConfigError>),
+}
+
+#[derive(Debug)]
+pub enum GuardError {
+    Input(ConfigError),
+    State(StateError),
+}
+
+impl From<ConfigError> for GuardError {
+    fn from(refused: ConfigError) -> Self {
+        Self::Input(refused)
+    }
+}
+
+impl fmt::Display for GuardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(refused) => write!(f, "{refused}"),
+            Self::State(error) => write!(f, "{error}"),
+        }
+    }
 }
 
 fn named(
@@ -301,7 +323,7 @@ struct FractionFile {
 
 /// A present optional field: its value decoded as `T`, so an explicit `null` is refused like any other value outside
 /// `T`. An absent field takes `#[serde(default)]`'s `None`.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -330,7 +352,6 @@ macro_rules! config_file {
             directory: PathBuf,
             report_period_us: u64,
             owner: Object<OwnerFile>,
-            replacement: Object<LayoutFile>,
             $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
             #[serde(default, deserialize_with = "present")]
             host_hold: Option<Object<FractionFile>>,
@@ -342,7 +363,6 @@ macro_rules! config_file {
                     zone: _,
                     name: _,
                     owner: _,
-                    replacement: _,
                     directory: _,
                     controller: _,
                     report_period_us: _,
@@ -424,16 +444,38 @@ fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
     serde_json::from_slice(bytes).map_err(syntax)
 }
 
+#[derive(Debug)]
+pub struct Target {
+    pub zone: Zone,
+    pub directory: PathBuf,
+    pub state: PathBuf,
+    pub capped: bool,
+}
+
 /// `target` can return the configured `directory` path even when that path is unreadable.
 ///
 /// # Errors
 ///
 /// Like [`load`], `target` propagates errors from parsing the entire `ConfigFile`, including fields other than
 /// `zone` and `directory`.
-pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
+pub fn target(path: &Path) -> Result<Target, ConfigError> {
     let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
     let parsed = parse(&bytes)?;
-    Ok((Zone(parsed.zone), parsed.directory))
+    printable("state", &parsed.state)?;
+    printable("directory", &parsed.directory)?;
+    Ok(Target {
+        zone: Zone(parsed.zone),
+        directory: parsed.directory,
+        state: parsed.state,
+        capped: parsed.population_cap.is_some(),
+    })
+}
+
+fn printable(field: &'static str, path: &Path) -> Result<(), ConfigError> {
+    match path.to_string_lossy().chars().any(char::is_control) {
+        true => Err(ConfigError::Value(field)),
+        false => Ok(()),
+    }
 }
 
 /// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
@@ -443,8 +485,8 @@ pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
 ///
 /// The first failed check, in order: the file read ([`ConfigError::File`]), the `format` field, read alone
 /// ([`ConfigError::Format`], or [`ConfigError::Syntax`] without one), the JSON shape ([`ConfigError::Syntax`]), the
-/// `region`, `table`, `state` and `writer` values ([`ConfigError::Value`]), the directory file
-/// ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
+/// `region`, `table`, `state`, `writer`, `directory` and `status_key` values ([`ConfigError::Value`]), the directory
+/// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
 /// ([`ConfigError::Zone`]), the status key file ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
@@ -480,7 +522,10 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     if !parsed.state.is_absolute() {
         return Err(ConfigError::Value("state"));
     }
+    printable("state", &parsed.state)?;
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
+    printable("directory", &parsed.directory)?;
+    printable("status_key", &parsed.status_key)?;
     let directory_file: fn(&Path, FileError) -> ConfigError =
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
@@ -504,13 +549,11 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         report_period: o.report_period,
         clock_error: o.clock_error,
     };
-    let replacement = parsed.replacement.0.layout();
     let mut config = ZoneConfig::defaults(
         zone,
         parsed.name.clone(),
         directory.shards().len(),
         owner,
-        replacement,
         parsed.directory.clone(),
         parsed.report_period_us,
         // The service opens no deploy phase and no deploy controller calls its loop.

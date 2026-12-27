@@ -18,6 +18,7 @@ use crate::failover::takeover::tests::{
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
@@ -92,6 +93,7 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+    pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -227,7 +229,7 @@ impl Rounds<'_> {
     }
 
     /// The lines `serve` wrote to its record sink so far.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
         record.lines().map(str::to_owned).collect()
     }
@@ -292,13 +294,16 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(
-        Role::Restart,
-        registry,
-        volume,
-        (make, 0, TRUSTED),
-        |staged| live(staged, body),
-    )
+    staged_short_on(volume, registry, make, |staged| live(staged, body))
+}
+
+pub(crate) fn staged_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -536,6 +541,7 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
 }
 
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
@@ -631,7 +637,8 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     };
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
-    let (tenure, control) = recover(&arena, &lent, Box::new(serving));
+    let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
+    tenure.capturing(CAPTURES.get());
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
@@ -672,7 +679,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock,
@@ -692,6 +699,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
                 unbrought,
                 rounds,
                 given,
+                arena: &arena,
             }));
         }
     };
@@ -926,9 +934,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 11] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
             ("suffix-damage", warm.suffix_damage.into()),

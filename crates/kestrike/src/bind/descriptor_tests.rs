@@ -17,7 +17,7 @@ const ENDED: Duration = Duration::from_secs(10);
 /// A sleeper's `Child` until the case has reaped the sleeper through its descriptor and taken the `Child` out.
 /// Dropped while it holds the `Child`, as at a failed assertion, it reaps a sleeper that has ended and kills
 /// and reaps one that runs, through the `Child` and not through the calls under test.
-struct Pending(Option<Child>);
+pub(crate) struct Pending(pub(crate) Option<Child>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -27,6 +27,20 @@ impl Drop for Pending {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+impl std::ops::Deref for Pending {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("the case holds its child")
+    }
+}
+
+impl std::ops::DerefMut for Pending {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the case holds its child")
     }
 }
 

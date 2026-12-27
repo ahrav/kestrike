@@ -217,6 +217,9 @@ pub(super) struct AttemptRecord<'s> {
     /// The key's route fingerprint from the grant, so publication rederives
     /// the route without a second hash pass.
     pub(super) fingerprint: u64,
+    /// `KeyHasher::installed` as `begin_fill` read it ahead of the route's
+    /// hash pass.
+    pub(super) installed: bool,
 }
 
 /// The position of `state` in `states`, the table's state words.
@@ -350,7 +353,9 @@ impl<P: Platform> Storage<P> {
     /// invalidation of `key` commits after the origin change it reports. Under
     /// those conditions REVOKE closes the stale-fill race: an invalidation
     /// that returns `Ok` and commits after the grant and before the fill's
-    /// publication revokes the attempt; a reservation or publication whose
+    /// publication revokes the attempt unless its version test spares it; a
+    /// spared attempt rests on the order of the key's versions. Behind a
+    /// revocation, a reservation or publication whose
     /// gate-held `check` passes its cutoff read, visit debit and record
     /// decode then refuses
     /// [`FillReserveError::Superseded`](super::writable::FillReserveError::Superseded)
@@ -380,6 +385,7 @@ impl<P: Platform> Storage<P> {
         if self.closed().load(Ordering::Relaxed) {
             return Err(BeginError::Closed);
         }
+        let installed = index.hasher.installed();
         let route = index.hasher.route(key, &index.geometry, budget)?;
         let shard = route.shard();
         let Some(table) = self.fill_table(shard) else {
@@ -421,6 +427,7 @@ impl<P: Platform> Storage<P> {
                         key: *key,
                         version,
                         fingerprint: route.fingerprint(),
+                        installed,
                     },
                 })
             }

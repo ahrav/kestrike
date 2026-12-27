@@ -12,13 +12,13 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{BufRead, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,14 +26,14 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
     self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
 };
-use super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
+use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, mappings, written_with};
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
-    ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
-    Slot, Start, StartError, Step, Stream, Streams, Unserved, answered, check,
-    credential as credential_of, free_hugepages, native, native_stages, notified, parse,
-    run_client, served_run, within,
+    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELPERS, Kind, Locked,
+    PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream, Streams, UNBLOCKED, Unserved,
+    answered, check, credential as credential_of, free_hugepages, native, native_stages, notified,
+    parse, printed, run_client, served_run, within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -41,9 +41,15 @@ use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
+mod judged_directory;
+mod two_mounts;
+mod unread_causes;
+
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
+const INTERRUPTED: &str = "native::hosted_tests::a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
+const HUNG_UP: &str = "native::hosted_tests::a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
@@ -60,6 +66,10 @@ const UNENDED: &str =
 const DRAINED: &str = "native::hosted_tests::a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero";
 const LOGGED: &str =
     "native::hosted_tests::the_environment_s_native_log_goes_out_behind_the_end_record";
+const MASKED: &str =
+    "native::hosted_tests::a_served_start_writes_each_line_with_the_write_signals_blocked";
+/// The libtest ID of the case that reads the list of the lines' helpers' handles, under which a child process runs its body, so the list holds that case's helpers alone.
+const KEPT_HELPERS: &str = "native::hosted_tests::a_lines_helper_s_handle_is_kept_from_its_start_and_no_call_joins_a_helper_inside_its_write";
 /// The libtest IDs of the cases with a start that parks its thread for good, or that a wrong form of the rule parks, under which a child process runs each body, so a parked thread ends with that process.
 const HELD_SERVE: &str =
     "native::hosted_tests::a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one";
@@ -72,6 +82,7 @@ const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopp
 const STOPPED: &str = "native::hosted_tests::a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns";
 const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice";
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
+const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -318,6 +329,8 @@ struct Scene {
     readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
+    /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
+    table: Option<Option<String>>,
 }
 
 impl Scene {
@@ -469,6 +482,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
+            process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
         }
@@ -506,8 +520,9 @@ fn run_scene(
 }
 
 /// A start's words give every field of the bring-up cases' configuration,
-/// and each step refuses a missing, repeated, unknown or malformed word and
-/// a state directory or mappings file that is no absolute path.
+/// and each step refuses a missing, repeated, unknown or malformed word, a
+/// deadline word of zero and a state directory or mappings file that is no
+/// absolute path.
 #[test]
 fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -583,6 +598,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         ("--engine-bytes", "16M"),
         ("--port", "70000"),
         ("--recovery-ms", "1s"),
+        // A watched deadline of zero, which each of the two words refuses as the hosted configuration refuses its field.
+        ("--recovery-ms", "0"),
+        ("--teardown-ms", "0"),
         ("--no-iommu", "maybe"),
     ] {
         let refused = with(name, value).expect_err("a word outside its grammar");
@@ -622,11 +640,101 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
 }
 
-/// Each value a word admits gives its own field: the largest batch, the
-/// 1 GiB page, a host that may run without an IOMMU, each pool kind by its
-/// name, the receive ring's bound from the packet receive pool wherever it
-/// stands among the pools and zero where the words name none, and the
-/// peers in the order given.
+fn parsed_with(name: &str, value: &str) -> Result<Step, String> {
+    let mut words = words("serve", Path::new("/var/lib/kestrike/client/state"), ROUTED);
+    let at = words.iter().position(|word| word == name).unwrap();
+    words[at + 1] = value.into();
+    parse(words)
+}
+
+#[test]
+fn each_deadline_word_takes_one_second_to_one_day_and_refuses_a_value_outside_that_range() {
+    type Field = fn(&Start) -> Duration;
+    let fields: [(&str, Field); 2] = [
+        ("--recovery-ms", |start| start.recovery),
+        ("--teardown-ms", |start| start.teardown),
+    ];
+    for (name, field) in fields {
+        for outside in ["0", "1", "999", "86400001", "18446744073709551615"] {
+            assert_eq!(
+                parsed_with(name, outside),
+                Err(format!("{name} does not take \"{outside}\""))
+            );
+        }
+        for (inside, millis) in [("1000", 1_000), ("86400000", 86_400_000)] {
+            let Ok(Step::Start(Kind::Serve, start)) = parsed_with(name, inside) else {
+                panic!("{name} takes {inside}");
+            };
+            assert_eq!(
+                field(&start),
+                Duration::from_millis(millis),
+                "{name} {inside}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
+    let numbers = [
+        ("--shard", "7"),
+        ("--principal", "3089"),
+        ("--endpoint", "14745601"),
+        ("--slots", "1"),
+        ("--idle-sleep-us", "50000"),
+        ("--node", "0"),
+        ("--reserve", "2"),
+        ("--descriptors", "6"),
+        ("--batch", "4"),
+        ("--port", "7000"),
+        ("--engine-bytes", "16777216"),
+        ("--recovery-ms", "60000"),
+        ("--teardown-ms", "45000"),
+    ];
+    for (name, canonical) in numbers {
+        assert!(parsed_with(name, canonical).is_ok(), "{name} {canonical}");
+        for other in [format!("+{canonical}"), format!("0{canonical}")] {
+            assert_eq!(
+                parsed_with(name, &other),
+                Err(format!("{name} does not take \"{other}\""))
+            );
+        }
+    }
+    let Ok(Step::Start(_, start)) = parsed_with("--idle-sleep-us", "0") else {
+        panic!("--idle-sleep-us takes 0");
+    };
+    assert_eq!(start.idle_sleep_us, 0);
+    let parts = [
+        ("--pool", "read-response:+8x16384"),
+        ("--pool", "read-response:8x+16384"),
+        ("--pool", "read-response:08x16384"),
+        ("--pool", "read-response:8x016384"),
+        ("--peer", "10.0.2.7:+9000"),
+        ("--peer", "10.0.2.7:09000"),
+        ("--peer", "+10.0.2.7:9000"),
+        ("--peer", "010.0.2.7:9000"),
+    ];
+    for (name, other) in parts {
+        assert_eq!(
+            parsed_with(name, other),
+            Err(format!("{name} does not take \"{other}\""))
+        );
+    }
+    let request = |seed: &str, limit: &str| {
+        let words = ["fill", "--state", "/s", "--seed", seed, "--limit-ms", limit];
+        parse(words.map(OsString::from))
+    };
+    assert!(matches!(request("7", "1000"), Ok(Step::Ask { .. })));
+    for (seed, limit, named) in [
+        ("+7", "1000", "--seed does not take \"+7\""),
+        ("07", "1000", "--seed does not take \"07\""),
+        ("7", "+1000", "--limit-ms does not take \"+1000\""),
+        ("7", "01000", "--limit-ms does not take \"01000\""),
+    ] {
+        assert_eq!(request(seed, limit), Err(named.to_owned()));
+    }
+}
+
 #[test]
 fn each_admitted_value_of_a_word_gives_its_own_field() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -634,12 +742,20 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
         ("--batch", "65535"),
         ("--page", "1G"),
         ("--no-iommu", "allowed"),
+        ("--recovery-ms", "1000"),
+        ("--teardown-ms", "1000"),
     ];
     let (_, start) = start_with("serve", state, ROUTED, &changed);
     assert_eq!(start.batch, 65535);
     assert_eq!(start.page, HugepageSize::OneGiB);
     assert!(start.dma.allow_no_iommu);
     assert!(!start_of("serve", state, ROUTED).1.dma.allow_no_iommu);
+    assert_eq!(start.recovery, Duration::from_millis(1000));
+    assert_eq!(start.teardown, Duration::from_millis(1000));
+    // The configuration a start launches with holds both deadlines as the words gave them.
+    let dataplane = start.hosted(&credential()).dataplane;
+    assert_eq!(dataplane.recovery, Duration::from_millis(1000));
+    assert_eq!(dataplane.teardown, Duration::from_millis(1000));
 
     let good = words("serve", state, ROUTED);
     let pools_at = good.iter().position(|word| word == "--pool").unwrap();
@@ -898,6 +1014,8 @@ struct Parked {
     creates: usize,
     /// Whether the start's ready step had been entered.
     readied: bool,
+    /// Whether SIGINT, SIGHUP and SIGQUIT each read ignored at the parking thread's last create step.
+    ignored: Option<bool>,
 }
 
 /// How a start ended that a rule may park.
@@ -946,10 +1064,18 @@ fn started_over(
         let scene = Arc::new(given);
         let (seen, parks) = (Arc::clone(&scene), told.clone());
         // The steps of each record's writer on this thread, the starter's, which makes the attempt at the end record.
+        let at_create = Rc::new(std::cell::Cell::new(None));
+        let read = Rc::clone(&at_create);
         let steps = Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
-            observe: Box::new(|_| {}),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Create {
+                    let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+                    let ignored = terminal.map(handler_of) == [libc::SIG_IGN; 3];
+                    read.set(Some(ignored));
+                }
+            }),
         };
         SCRIPT.set(Some(steps));
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
@@ -962,6 +1088,7 @@ fn started_over(
                 notice: why.to_owned(),
                 creates: reached.iter().filter(|step| create(step)).count(),
                 readied: seen.readied.load(Ordering::SeqCst),
+                ignored: at_create.get(),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -1709,6 +1836,38 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
     });
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on() {
+    crate::exact_child::run(ARMED, DEADLINE, || {
+        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+            crate::exact_child::default_action(signal);
+        }
+        let state = scratch("armed");
+        let [(_, script, counts, _, _, _), ..] = unstopped();
+        let parked = parked_over(
+            Some(0),
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            script,
+            &counts,
+        );
+        assert!(parked.stood, "premise: the starter wrote its end record");
+        assert_eq!(
+            parked.ignored,
+            Some(true),
+            "the polling thread set the three signals ignored where it armed the hold, ahead of the \
+             starter's attempt at its end record"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
 /// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
 /// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed.
@@ -1892,30 +2051,40 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
     other.instance = "i-0fffffffffffffff0".into();
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
-    for (step, stale) in [("serve", &other), ("start-fail", &earlier)] {
+    let rows = [
+        ("serve", &other, true),
+        ("start-fail", &earlier, false),
+        ("serve", &earlier, false),
+        ("start-fail", &other, true),
+    ];
+    for (step, stale, instance) in rows {
         let state = scratch("stale");
         let (kind, start) = start_of(step, &state, ROUTED);
         let two = [free(10), free(10)];
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
-        let typed = match step {
-            "serve" => "Inventory(\\\"instance\\\")",
-            _ => "Inventory(\\\"boot\\\")",
+        let typed = match instance {
+            true => "Inventory(\\\"instance\\\")",
+            false => "Inventory(\\\"boot\\\")",
         };
         let file = "/var/lib/kestrike/client/mappings";
         let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
-        let failed = match step {
-            "serve" => format!(
+        let failed = match instance {
+            true => format!(
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
-            _ => format!(
-                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
+            false => format!(
+                "the start failed: the mappings: \"{file}\": the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
             ),
         };
-        let said = shown.said.first().expect("the failed start's line");
-        assert_eq!(said, &failed, "{step}");
+        let unmet = match step {
+            "serve" => "the start ended otherwise than at 0: ready went unreported",
+            _ => "the start ended otherwise than at 0: the start did not fail at its stations",
+        };
+        assert_eq!(shown.said, [failed.as_str(), unmet], "{step}");
         for command in ["--release", "bind again"] {
+            let said = shown.said.concat();
             assert!(!said.contains(command), "{step}: {said}");
         }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
@@ -1928,6 +2097,45 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         assert_eq!(facts, expected, "{step}");
         let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
         assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_cannot_read_its_host_s_identities_says_which_reading_failed() {
+    let file = "/var/lib/kestrike/client/mappings";
+    let failed = format!(
+        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
+    );
+    let unmet = "the start ended otherwise than at 0: ready went unreported";
+    let tables = COVERS.map(|(_, cover)| Some(format!("{MOUNTS}{cover}")));
+    for table in tables.into_iter().chain([None]) {
+        let state = scratch("unidentified");
+        let (kind, start) = start_of("serve", &state, ROUTED);
+        let two = [free(10), free(10)];
+        let what = format!("{table:?}");
+        let scene = Arc::new(Scene {
+            table: Some(table),
+            ..Scene::default()
+        });
+        let planted = (None, None);
+        let held = held(&state);
+        let shown = run_scene(
+            &scene,
+            (kind, &start),
+            &held,
+            &mappings(false),
+            planted,
+            &two,
+            true,
+        );
+        assert!(!shown.ok && !shown.reported, "{what}");
+        assert_eq!(shown.said, [failed.as_str(), unmet], "{what}");
+        assert_eq!(shown.reads, [(0, 0), (0, 0)], "{what}: no stage called");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
@@ -1979,7 +2187,7 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
         let shown = run_in(kind, &start, &held(&state), script, &two, true);
         assert!(!shown.ok && !shown.reported, "{asked}");
         let sentence = format!(
-            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}; reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
+            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, or raise that limit, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
         );
         let said = shown.said.first().expect("the failed start's line");
         assert!(said.starts_with(&sentence), "{said}");
@@ -2027,6 +2235,36 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
         "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
     ];
     assert_eq!(facts, expected);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A `serve` whose recovery worker cannot start publishes no ready record:
+/// the burst stage's own check refuses the start ahead of its body, so its
+/// ready step does not run, the release runs to its end behind the port's
+/// proven stop, nothing asks for containment, and the end record names the
+/// burst as the stage that failed.
+///
+/// The case rejects a start that takes a watch with no worker: it comes
+/// up, publishes the ready record and runs its ready step.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_whose_recovery_worker_cannot_start_publishes_no_ready_and_fails_at_its_burst() {
+    let state = scratch("no-recovery-worker");
+    let counts = no_share(free(10), free(6), free(10));
+    let script = (None, Some(Plant::NoRecoveryWorker));
+    let shown = run_start("serve", &state, ROUTED, script, &counts, true);
+    assert!(
+        !state.join("ready").exists(),
+        "a refused start publishes no ready record"
+    );
+    assert!(!shown.ok && !shown.reported);
+    assert_eq!(failed_and_held(&state), ["Burst", "none", "false"]);
+    assert_eq!(value(&record(&state, "end"), "ready"), "false");
+    let stopped = (shown.function, shown.clears, shown.contained);
+    assert_eq!(stopped, (Some(QUIET), 0, 0), "the port's own stop alone");
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -3684,6 +3922,23 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+#[test]
+fn a_start_names_the_mount_table_s_file_and_the_error_of_its_failed_read() {
+    let client = Client::new("serve", false);
+    let host = Host {
+        proc: client.root.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::hosted::admitted_on(&host, &client.start, Duration::ZERO).map(drop);
+    let line = format!(
+        "--state: the mount table: the mount table is unreadable: {}: {}",
+        host.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line));
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+}
+
 /// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
@@ -3707,8 +3962,26 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     let refused = admit().map(drop);
     crate::bind::STAND_IN_TYPE.set(None);
     let rule = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
-    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    let line = format!("--state: {:?} {rule}: {unread}", client.state);
+    assert_eq!(refused, Err(line));
     assert_eq!(names(&client.bound), [""; 0], "no lock");
+    fn vanished(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+    }
+    crate::bind::STAND_IN_TYPE.set(Some(vanished));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!(
+        "--state: {:?} {rule}: fstatfs of / behind its open: {absent}",
+        client.state
+    );
+    assert_eq!(
+        refused,
+        Err(line),
+        "a read behind the open that answers ENOENT is a failed read of a standing entry, and the walk reads the root first"
+    );
     let admitted = admit().map(drop);
     let went_on = admitted
         .as_ref()
@@ -4034,43 +4307,74 @@ fn stop_the_unit() {
 )]
 #[test]
 fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
-    crate::exact_child::run(SERVED, DEADLINE, || {
-        let state = scratch("served");
-        let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
-        let address = SocketAddr::from_abstract_name(&name).unwrap();
-        let manager = UnixDatagram::bind_addr(&address).unwrap();
-        manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
-        let (released, release) = mpsc::channel();
-        let stop = std::thread::spawn(move || {
-            let mut datagram = [0; 64];
-            let read = manager.recv(&mut datagram).expect("the unit reports ready");
-            assert_eq!(&datagram[..read], b"READY=1");
-            let early = release.recv_timeout(Duration::from_millis(400));
-            assert!(early.is_err(), "the start waits for the stop");
-            stop_the_unit();
-        });
-        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let read = move || {
-            if counts.len() == 1 {
-                // The third read stands behind the release.
-                let _ = released.send(());
-            }
-            counts.pop_front().expect("a count the case scripted")
-        };
-        let served = serve_guarded(&state, read, Some(&format!("@{name}")));
-        stop.join()
-            .expect("the manager's thread saw ready, the wait and sent the stop");
-        let lines = served.lines;
-        assert_eq!(served.status, 0);
-        assert_eq!(served.said, [], "a start that met its rule says nothing");
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        let ready = format!("READY format=1 word=serve run={RUN} first=");
-        assert!(lines[0].starts_with(&ready), "{lines:?}");
-        let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
-        assert!(lines[1].starts_with(&end), "{lines:?}");
-        assert!(lines[1].contains(" ok=true"), "{lines:?}");
-        assert_eq!(value(&record(&state, "end"), "ok"), "true");
-        let _ = std::fs::remove_dir_all(&state);
+    crate::exact_child::run(SERVED, DEADLINE, || served_until("served", stop_the_unit));
+}
+
+fn served_until(scratch_name: &str, stop_the_unit: fn()) {
+    let state = scratch(scratch_name);
+    let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    let manager = UnixDatagram::bind_addr(&address).unwrap();
+    manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+    let (released, release) = mpsc::channel();
+    let stop = std::thread::spawn(move || {
+        let mut datagram = [0; 64];
+        let read = manager.recv(&mut datagram).expect("the unit reports ready");
+        assert_eq!(&datagram[..read], b"READY=1");
+        let early = release.recv_timeout(Duration::from_millis(400));
+        assert!(early.is_err(), "the start waits for the stop");
+        stop_the_unit();
+    });
+    let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
+    let read = move || {
+        if counts.len() == 1 {
+            // The third read stands behind the release.
+            let _ = released.send(());
+        }
+        counts.pop_front().expect("a count the case scripted")
+    };
+    let served = serve_guarded(&state, read, Some(&format!("@{name}")));
+    stop.join()
+        .expect("the manager's thread saw ready, the wait and sent the stop");
+    let lines = served.lines;
+    assert_eq!(served.status, 0);
+    assert_eq!(served.said, [], "a start that met its rule says nothing");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let ready = format!("READY format=1 word=serve run={RUN} first=");
+    assert!(lines[0].starts_with(&ready), "{lines:?}");
+    let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
+    assert!(lines[1].starts_with(&end), "{lines:?}");
+    assert!(lines[1].contains(" ok=true"), "{lines:?}");
+    assert_eq!(value(&record(&state, "end"), "ok"), "true");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+fn sent_to_the_process(signal: libc::c_int) {
+    // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(INTERRUPTED, DEADLINE, || {
+        crate::exact_child::default_action(libc::SIGINT);
+        served_until("interrupted", || sent_to_the_process(libc::SIGINT));
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(HUNG_UP, DEADLINE, || {
+        crate::exact_child::default_action(libc::SIGHUP);
+        served_until("hung-up", || sent_to_the_process(libc::SIGHUP));
     });
 }
 
@@ -4214,11 +4518,22 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     crate::exact_child::run(UNGUARDED, DEADLINE, || {
         let state = scratch("unguarded");
         let standing = Serving::try_installed().expect("the case's own guard");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
         let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
         let Served { status, lines, .. } = serve_guarded(&state, read, None);
+        super::hosted::HEARD.set(None);
         drop(standing);
         assert_eq!(status, 1);
         assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            *heard.borrow(),
+            ["the stop signals: one serving loop owns SIGTERM at a time"],
+            "the refusal names the guard's signals, of which the install can refuse each"
+        );
         assert!(
             !state.join("end").exists(),
             "no record of a start that did not begin"
@@ -4230,13 +4545,12 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     });
 }
 
-/// The handler of SIGTERM's action as the kernel reads it: the two fields of the action are read through
-/// raw pointers, so no byte the call left unwritten is moved.
-fn sigterm_handler() -> libc::sighandler_t {
+/// `handler_of` reads only `sa_sigaction` through a raw pointer, so no byte the call left unwritten is moved.
+fn handler_of(signal: libc::c_int) -> libc::sighandler_t {
     let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
     // SAFETY: a null new action changes nothing, and `found` is writable storage for the one action the call writes.
-    let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
-    assert_eq!(read, 0, "the action of SIGTERM reads");
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), found.as_mut_ptr()) };
+    assert_eq!(read, 0, "the action of signal {signal} reads");
     // SAFETY: the storage was zeroed and the call that returned 0 wrote the handler's field; the read goes through a raw pointer to that field alone.
     unsafe { (&raw const (*found.as_ptr()).sa_sigaction).read() }
 }
@@ -4250,7 +4564,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
     crate::exact_child::run(SECOND, DEADLINE, || {
         let state = scratch("second-start");
         let standing = Serving::try_installed().expect("the first start's guard");
-        let ahead = sigterm_handler();
+        let ahead = handler_of(libc::SIGTERM);
         let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
         let listener = Rc::clone(&heard);
         super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
@@ -4258,7 +4572,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
         })));
         let status = run_client(words("serve", &state, ROUTED), None);
         super::hosted::HEARD.set(None);
-        let behind = sigterm_handler();
+        let behind = handler_of(libc::SIGTERM);
         let left = names(&state);
         drop(standing);
         let _ = std::fs::remove_dir_all(&state);
@@ -4276,7 +4590,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
 
 /// A pipe of the case's own, apart from the test's output: its read end
 /// and its write end.
-fn pipe() -> (File, File) {
+pub(super) fn pipe() -> (File, File) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
     (File::from(reader), File::from(writer))
@@ -4299,7 +4613,7 @@ fn full(pipe: &File) -> bool {
 }
 
 /// Fills `pipe` until it has room for no byte.
-fn fill(pipe: &File) {
+pub(super) fn fill(pipe: &File) {
     let mut filler = unwaiting(pipe);
     for piece in [&[b'.'; 4096][..], b"."] {
         while filler.write(piece).is_ok() {}
@@ -4499,6 +4813,548 @@ fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
     };
     assert_eq!(within(Duration::MAX, job), None);
     assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+}
+
+const TERMINAL: &str = "native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer";
+const SHOWN: Duration = Duration::from_secs(10);
+const LINE: &str = "a line from a background group\n";
+const WRITER_STOPPED: i32 = 21;
+const PREMISE_FAILED: i32 = 22;
+const WRITER_OVERDUE: i32 = 23;
+const WRITER_FAILED: i32 = 24;
+const LINE_UNSHOWN: i32 = 25;
+
+fn plainly_written(mut terminal: File) -> i32 {
+    i32::from(terminal.write_all(LINE.as_bytes()).is_err())
+}
+
+fn written_by_the_helper(terminal: File) -> i32 {
+    let written = within(SHOWN, move || {
+        let mut terminal = terminal;
+        terminal.write_all(LINE.as_bytes())
+    });
+    i32::from(!matches!(written, Some(Ok(()))))
+}
+
+fn on_standard_error(terminal: &File) -> bool {
+    // SAFETY: `terminal` is an open descriptor, and `dup2` repoints descriptor 2 of the calling process alone.
+    unsafe { libc::dup2(terminal.as_raw_fd(), 2) == 2 }
+}
+
+fn written_by_the_park(terminal: File) -> i32 {
+    use crate::storage::device::connect::{HELD, hold};
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    // SAFETY: `_exit` takes its status by value and ends the calling process.
+    HELD.set(Some(Box::new(|_| unsafe { libc::_exit(0) })));
+    hold(LINE.trim_end())
+}
+
+fn written_by_the_echo(terminal: File) -> i32 {
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    super::env::echo(LINE);
+    0
+}
+
+type BackgroundWriter = fn(File) -> i32;
+
+fn written_from_a_background_group(write: BackgroundWriter, shown: &str) -> i32 {
+    crate::exact_child::child_only();
+    let mut name = [0 as libc::c_char; 64];
+    // SAFETY: `name` is writable for the length `ptsname_r` is given and holds a NUL-terminated path where the
+    // call returns 0, `modes` is a writable `termios`, and each descriptor is one the calls above it opened.
+    let (master, terminal) = unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let led = libc::setsid() != -1
+            && libc::signal(libc::SIGHUP, libc::SIG_IGN) != libc::SIG_ERR
+            && master >= 0
+            && libc::grantpt(master) == 0
+            && libc::unlockpt(master) == 0
+            && libc::ptsname_r(master, name.as_mut_ptr(), name.len()) == 0
+            && libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+        let terminal = if led {
+            libc::open(name.as_ptr(), libc::O_RDWR)
+        } else {
+            -1
+        };
+        let mut modes = std::mem::zeroed::<libc::termios>();
+        let stops = terminal >= 0 && libc::tcgetattr(terminal, &mut modes) == 0 && {
+            modes.c_lflag |= libc::TOSTOP;
+            libc::tcsetattr(terminal, libc::TCSANOW, &modes) == 0
+        };
+        if !stops || libc::tcgetpgrp(terminal) != libc::getpgrp() {
+            return PREMISE_FAILED;
+        }
+        (File::from_raw_fd(master), File::from_raw_fd(terminal))
+    };
+    // SAFETY: the child calls `write` only if `armed` and passes either branch's status to `_exit`.
+    let writer = unsafe { libc::fork() };
+    if writer == 0 {
+        // SAFETY: `sigemptyset` initializes `set` ahead of `sigaddset` and `pthread_sigmask`, which read it, and a
+        // null old mask is valid.
+        let armed = unsafe {
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            libc::setpgid(0, 0) == 0
+                && libc::sigemptyset(&mut set) == 0
+                && libc::sigaddset(&mut set, libc::SIGTTOU) == 0
+                && libc::signal(libc::SIGTTOU, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
+        };
+        let status = if armed {
+            write(terminal)
+        } else {
+            PREMISE_FAILED
+        };
+        // SAFETY: `_exit` takes its status by value and ends the calling process.
+        unsafe { libc::_exit(status) }
+    }
+    if writer < 0 {
+        return PREMISE_FAILED;
+    }
+    let until = Instant::now() + SHOWN;
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is a writable `c_int`, and `writer` is this process's unreaped child.
+        let waited = unsafe { libc::waitpid(writer, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+        let stopped = waited == writer && libc::WIFSTOPPED(status);
+        if waited == writer && !stopped {
+            break;
+        }
+        if waited == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        if waited >= 0 {
+            // SAFETY: `writer` is positive and names this process's unreaped child.
+            unsafe {
+                libc::kill(writer, libc::SIGKILL);
+                libc::waitpid(writer, &mut status, 0);
+            }
+        }
+        return if stopped {
+            WRITER_STOPPED
+        } else {
+            WRITER_OVERDUE
+        };
+    }
+    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return WRITER_FAILED;
+    }
+    let (mut master, until, mut seen) = (master, Instant::now() + SHOWN, Vec::new());
+    loop {
+        let mut part = [0; 4096];
+        if let Ok(taken) = std::io::Read::read(&mut master, &mut part) {
+            seen.extend_from_slice(&part[..taken]);
+        }
+        if String::from_utf8_lossy(&seen).replace("\r\n", "\n") == shown {
+            return 0;
+        }
+        if Instant::now() >= until {
+            return LINE_UNSHOWN;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer() {
+    crate::exact_child::run(TERMINAL, DEADLINE, || {
+        let notice = format!(
+            "kestrike: {}; custody stays held until the host is contained\n\
+             kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of \
+             them proves the device contained\n",
+            LINE.trim_end()
+        );
+        let rows: [(&str, BackgroundWriter, &str, i32); 4] = [
+            ("a plain write", plainly_written, LINE, WRITER_STOPPED),
+            ("the lines' helper", written_by_the_helper, LINE, 0),
+            ("the park's notice", written_by_the_park, &notice, 0),
+            ("the native log's echo", written_by_the_echo, LINE, 0),
+        ];
+        for (writer, write, shown, ends) in rows {
+            let until = Instant::now() + 3 * SHOWN;
+            let led = || written_from_a_background_group(write, shown);
+            let ended = crate::bind::configfs_pin_tests::in_a_copy_by(until, led);
+            assert_eq!(
+                ended, ends,
+                "{writer}: status 21 is a writer that SIGTTOU stopped, 22 a failed premise of the terminal, of \
+                 the group or of the signal, 23 a writer past its bound, 24 a writer that ended otherwise than \
+                 at 0, 25 a terminal that shows other bytes than the writer's line"
+            );
+        }
+    });
+}
+
+/// Whether `reached` became true inside [`DEADLINE`], asked once a
+/// millisecond.
+pub(crate) fn reaches(mut reached: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while !reached() {
+        if began.elapsed() >= DEADLINE {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// The signals a write can be answered with, which a lines' helper blocks
+/// on itself.
+const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+
+/// Which of [`WRITE_SIGNALS`] the calling thread's mask blocks, in their
+/// order.
+fn write_signals_masked() -> [bool; 3] {
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: with a null new set `pthread_sigmask` only reads the calling thread's mask into `mask`, which is writable storage for one `sigset_t`, and `sigismember` reads that storage behind the read.
+    unsafe {
+        let read = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr());
+        assert_eq!(read, 0, "the thread's mask reads");
+        WRITE_SIGNALS.map(|signal| libc::sigismember(mask.as_ptr(), signal) == 1)
+    }
+}
+
+/// What a masked stream took: the bytes of each write, with which of
+/// [`WRITE_SIGNALS`] the writing thread's mask blocked inside that write.
+type Masks = Arc<Mutex<Vec<(Vec<u8>, [bool; 3])>>>;
+
+/// A stream that keeps what it is written and reads, inside each write,
+/// the mask of the thread that makes it.
+struct Masked(Masks);
+
+impl std::io::Write for Masked {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let write = (bytes.to_vec(), write_signals_masked());
+        self.0.lock().unwrap().push(write);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// In a process of its own, a served start whose starter has SIGXFSZ,
+/// SIGPIPE and SIGTTOU unblocked makes each write of a line with all
+/// three blocked on the writing thread: the ready line, on its helper,
+/// and the end line, on the helper of the last lines. Each stream reads
+/// the mask inside its `write`, and the starter reads its own mask behind
+/// the start: the three are as open on it as they were.
+///
+/// The case rejects a helper that keeps the mask it was started with,
+/// which is its starter's: its write of a line is then answered with a
+/// signal whose default action stops or ends the process. It rejects a
+/// start that blocks the three on its starter for its helpers to inherit
+/// as well: a host's own thread would keep them blocked behind the start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_writes_each_line_with_the_write_signals_blocked() {
+    crate::exact_child::run(MASKED, DEADLINE, || {
+        let state = scratch("masked");
+        let (manager, socket) = manager(&state);
+        for signal in WRITE_SIGNALS {
+            let open = crate::net::serving::only(signal);
+            // SAFETY: `open` is an initialized set and a null old mask is valid.
+            let opened =
+                unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) };
+            assert_eq!(opened, 0, "signal {signal} is open on the starter");
+        }
+        let unblocked = write_signals_masked();
+        assert_eq!(unblocked, [false; 3], "the premise: the starter's mask");
+        let stop = std::thread::spawn(move || {
+            let mut datagram = [0; 64];
+            let read = manager.recv(&mut datagram).expect("the unit reports ready");
+            assert_eq!(&datagram[..read], b"READY=1");
+            stop_the_unit();
+        });
+        let taken = Masks::default();
+        let stream = || -> Stream { Box::new(Masked(Arc::clone(&taken))) };
+        let (out, err) = (stream(), stream());
+        let read = scripted(&served_counts());
+        let status = serve_over(&state, read, Some(&socket), Streams { out, err });
+        let behind = write_signals_masked();
+        assert_eq!(behind, [false; 3], "the starter's mask behind the start");
+        stop.join().expect("the manager's thread saw ready");
+        assert_eq!(status, 0);
+        let taken = taken.lock().unwrap();
+        let line = |(bytes, masked): &(Vec<u8>, [bool; 3])| {
+            let word = bytes.split(|byte| *byte == b' ').next();
+            (
+                String::from_utf8_lossy(word.unwrap_or_default()).into_owned(),
+                *masked,
+            )
+        };
+        let lines: Vec<(String, [bool; 3])> = taken.iter().map(line).collect();
+        let blocked = [
+            ("READY".to_owned(), [true; 3]),
+            ("END".to_owned(), [true; 3]),
+        ];
+        assert_eq!(lines, blocked, "each line's word and its writer's mask");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A line whose helper cannot block the write signals is not written and
+/// counts as one that did not go out: `printed` answers `TimedOut`, the
+/// stream took no byte and does not come back. The seam `UNBLOCKED`
+/// refuses the block for the first call's helper alone, so the second
+/// call is the control: its helper blocks the three, writes the line
+/// whole with them blocked and gives the stream back.
+///
+/// The case rejects a helper that writes whatever its mask is.
+#[test]
+fn a_line_whose_helper_cannot_block_the_write_signals_is_not_written() {
+    let taken = Masks::default();
+    let stream = || -> Option<Stream> { Some(Box::new(Masked(Arc::clone(&taken)))) };
+    let line = || "READY\n".to_owned();
+    let mut slot = stream();
+    UNBLOCKED.set(true);
+    let unwritten = printed(&mut slot, line(), DEADLINE).map_err(|error| error.kind());
+    assert_eq!(unwritten, Err(std::io::ErrorKind::TimedOut));
+    assert!(slot.is_none(), "the stream does not come back");
+    assert_eq!(*taken.lock().unwrap(), [], "nothing is written");
+    let mut slot = stream();
+    let written = printed(&mut slot, line(), DEADLINE).map_err(|error| error.kind());
+    assert_eq!(
+        written,
+        Ok(()),
+        "the control: a helper that blocks the three"
+    );
+    assert!(slot.is_some(), "the control's stream comes back");
+    let whole = [(line().into_bytes(), [true; 3])];
+    assert_eq!(*taken.lock().unwrap(), whole, "the control's line");
+}
+
+/// What the two steps of a handoff's case share.
+#[derive(Default)]
+struct Order {
+    /// The kernel's ID of the helper's thread, and 0 until its write ran.
+    helper: AtomicI32,
+    /// The thread that ran the stream's write.
+    writer: Mutex<Option<std::thread::ThreadId>>,
+    /// Whether the helper came to its send inside the bound.
+    sending: AtomicBool,
+    /// Whether the starter's wait has ended.
+    waited: AtomicBool,
+}
+
+/// A stream that takes every byte and tells, where it is dropped, which
+/// thread dropped it. With an `order`, its write sets its helper's step
+/// of the handoff: the helper says that it came to its send and holds
+/// that send until the starter's wait has ended. It stays runnable while
+/// it holds, so its thread reads as sleeping only inside its send.
+struct Handed {
+    order: Option<Arc<Order>>,
+    dropped: mpsc::Sender<std::thread::ThreadId>,
+}
+
+impl std::io::Write for Handed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let Some(order) = self.order.clone() else {
+            return Ok(bytes.len());
+        };
+        *order.writer.lock().unwrap() = Some(std::thread::current().id());
+        // SAFETY: `gettid` takes no argument.
+        let helper = unsafe { libc::gettid() };
+        order.helper.store(helper, Ordering::SeqCst);
+        HANDOFF.set(Some(Box::new(move || {
+            order.sending.store(true, Ordering::SeqCst);
+            let began = Instant::now();
+            while !order.waited.load(Ordering::SeqCst) && began.elapsed() < DEADLINE {
+                std::thread::yield_now();
+            }
+        })));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        // The case has gone on where it failed: its end of the channel is closed then.
+        let _ = self.dropped.send(std::thread::current().id());
+    }
+}
+
+/// The state of this process's thread `thread` as `/proc` shows it: the
+/// letter behind the thread's name in its `stat`, and `None` for a thread
+/// that has exited.
+fn thread_state(thread: i32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).ok()?;
+    let state = stat.rsplit_once(") ")?.1.chars().next()?;
+    (!matches!(state, 'Z' | 'X')).then_some(state)
+}
+
+/// The starter's step of a handoff's case: it says that its wait has
+/// ended, which lets the helper go on to its send, and returns, which
+/// drops the starter's end of the channel, only once that send has come:
+/// the helper's thread sleeps inside a send that waits for its taker, or
+/// has exited behind a send that returned. A helper that came to its
+/// send past the bound sends nothing and exits as well.
+fn waited(order: &Arc<Order>) -> Box<dyn FnOnce()> {
+    let order = Arc::clone(order);
+    Box::new(move || {
+        order.waited.store(true, Ordering::SeqCst);
+        let sent = reaches(|| {
+            let helper = order.helper.load(Ordering::SeqCst);
+            let sending = order.sending.load(Ordering::SeqCst);
+            helper != 0 && thread_state(helper).is_none_or(|state| sending && state == 'S')
+        });
+        assert!(sent, "the helper neither stands in its send nor has exited");
+    })
+}
+
+/// A stream whose result the helper sends behind the end of the starter's
+/// wait and ahead of the drop of the starter's end of the channel is
+/// dropped by the helper, the thread that wrote it, and not by the
+/// starter, which waits on a stream inside its bound alone.
+///
+/// The two steps of the seam `HANDOFF` hold the order. The helper comes
+/// to its send inside the bound and holds there until the starter says
+/// that its wait has ended; the starter then keeps its end of the channel
+/// until the helper's thread sleeps inside its send or has exited
+/// ([`waited`]). Where a helper came to its send past its bound, it sent
+/// nothing, and the case tries again with twice the bound.
+///
+/// The case rejects a channel with a buffered place: the send then
+/// returns with no taker, the helper exits, and the starter drops the
+/// stream with its end of the channel.
+#[test]
+fn a_stream_whose_result_is_sent_behind_the_wait_s_end_is_dropped_by_its_helper() {
+    let starter = std::thread::current().id();
+    let mut bound = Duration::from_millis(50);
+    let (writer, dropper) = loop {
+        let order = Arc::new(Order::default());
+        let (dropped, drops) = mpsc::channel();
+        let handed = Handed {
+            order: Some(Arc::clone(&order)),
+            dropped,
+        };
+        let mut slot: Option<Stream> = Some(Box::new(handed));
+        HANDOFF.set(Some(waited(&order)));
+        let untaken = printed(&mut slot, "READY\n".to_owned(), bound).map_err(|error| error.kind());
+        assert_eq!(untaken, Err(std::io::ErrorKind::TimedOut));
+        assert!(slot.is_none(), "the stream does not come back");
+        let dropper = drops.recv_timeout(DEADLINE).expect("the stream's drop");
+        if order.sending.load(Ordering::SeqCst) {
+            break (*order.writer.lock().unwrap(), dropper);
+        }
+        bound *= 2;
+        assert!(bound < DEADLINE, "no helper came to its send in time");
+    };
+    assert_ne!(dropper, starter, "the starter dropped the stream");
+    assert_eq!(Some(dropper), writer, "the helper that wrote it drops it");
+}
+
+/// The control of the handoff: a stream whose write and flush returned
+/// and whose result the starter's wait took inside the bound is back with
+/// the starter, undropped, and the starter drops it.
+#[test]
+fn a_stream_whose_result_the_starter_took_inside_the_bound_is_the_starter_s_to_drop() {
+    let (dropped, drops) = mpsc::channel();
+    let handed = Handed {
+        order: None,
+        dropped,
+    };
+    let mut slot: Option<Stream> = Some(Box::new(handed));
+    let taken = printed(&mut slot, "READY\n".to_owned(), DEADLINE).map_err(|error| error.kind());
+    assert_eq!(taken, Ok(()));
+    assert!(slot.is_some(), "the stream is back with the starter");
+    let undropped = Err(mpsc::TryRecvError::Empty);
+    assert_eq!(drops.try_recv(), undropped, "no thread dropped it");
+    drop(slot);
+    let starter = std::thread::current().id();
+    assert_eq!(drops.try_recv(), Ok(starter), "the starter drops it");
+}
+
+/// A stream whose write says that it began and then returns only on its
+/// case's word or once the case has dropped the word's sender, as a case
+/// that failed does. The write has no clock of its own: a call that
+/// waited for it stays with it, and the case then ends at the deadline of
+/// its process.
+struct Held {
+    began: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+    returned: Arc<AtomicBool>,
+}
+
+impl std::io::Write for Held {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // A case that failed has dropped its ends: the write then returns at once.
+        let _ = self.began.send(());
+        let _ = self.release.recv();
+        self.returned.store(true, Ordering::SeqCst);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// In a process of its own, whose list of helpers' handles holds this
+/// case's helpers alone: the handle of a lines' helper stands in the list
+/// behind the call that started it, for a helper whose job has returned
+/// and for one that still stands inside its write. No call joins a helper
+/// inside its write: the call that started it returns at its bound and a
+/// later call returns as well, each while the write stands. Once the
+/// write has returned, a join takes both handles the list still holds.
+///
+/// The case rejects a handle dropped where its thread starts, which
+/// detaches a thread that may be exiting, and a call that joins every
+/// handle it holds.
+#[test]
+fn a_lines_helper_s_handle_is_kept_from_its_start_and_no_call_joins_a_helper_inside_its_write() {
+    crate::exact_child::run(KEPT_HELPERS, DEADLINE, || {
+        let line = || "READY\n".to_owned();
+        let taking = || -> Option<Stream> { Some(Box::new(Masked(Masks::default()))) };
+        assert_eq!(HELPERS.keep([]), 0, "the premise: the list is empty");
+        let mut slot = taking();
+        printed(&mut slot, line(), DEADLINE).expect("the line goes out");
+        assert_eq!(HELPERS.keep([]), 1, "a helper whose job has returned");
+        assert!(reaches(|| HELPERS.unfinished() == 0), "that helper ends");
+        let (began, entered) = mpsc::channel();
+        let (word, release) = mpsc::channel();
+        let returned = Arc::new(AtomicBool::new(false));
+        let held = Held {
+            began,
+            release,
+            returned: Arc::clone(&returned),
+        };
+        let mut slot: Option<Stream> = Some(Box::new(held));
+        let late =
+            printed(&mut slot, line(), Duration::from_millis(50)).map_err(|error| error.kind());
+        assert_eq!(late, Err(std::io::ErrorKind::TimedOut));
+        let inside = entered.recv_timeout(DEADLINE);
+        assert_eq!(inside, Ok(()), "the helper stands inside its write");
+        let mut slot = taking();
+        printed(&mut slot, line(), DEADLINE).expect("a later line goes out");
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "both calls returned while the write stood"
+        );
+        // The first helper had ended, so the second call joined it; the list holds the second and the third.
+        assert_eq!(HELPERS.keep([]), 2, "the helper inside its write is kept");
+        assert!(HELPERS.unfinished() >= 1, "and it has not finished");
+        drop(word);
+        assert!(reaches(|| HELPERS.unfinished() == 0), "both helpers end");
+        let mut joined = 0;
+        HELPERS.join_finished(|outcome| {
+            joined += 1;
+            kept_threads::forget_payload(outcome);
+        });
+        assert_eq!(joined, 2, "a join takes each finished helper's handle");
+        assert_eq!(HELPERS.keep([]), 0, "the list is empty behind the join");
+    });
 }
 
 /// A served start whose ready goes unreported while its error stream is a
@@ -4846,11 +5702,13 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// alone and an end record that reads no stage: more than one peer, a base
 /// port whose source ports pass the port numbers, a relative hugepage
 /// directory, a budget of one byte, which the entries' debit passes, no
-/// `read-response` pool, a recovery or a teardown deadline of zero, and a
+/// `read-response` pool, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// the bring-up names an invalid arena, with no stage called either. A
+/// deadline word of zero is no row here: the words' reader refuses it, so
+/// it reaches no check of the configuration.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4866,7 +5724,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 12] = [
+    let rows: [(&str, Words, &str, &str); 10] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "a shard number of zero",
@@ -4928,18 +5786,6 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
-        ),
-        (
-            "a recovery deadline of no time",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--recovery-ms", "0")])),
-            "unstarted",
-            "Config(Recovery)",
-        ),
-        (
-            "a teardown deadline of no time",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
-            "unstarted",
-            "Config(Teardown)",
         ),
         (
             "no valid arena",

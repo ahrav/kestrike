@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-pages-a-shard-that-nobody-serves-past-its-bound",
+  "kind": "contract-change",
+  "changed": "The invariant of one obligation record changes, and the units of two fields of the status contract with it. zone-loop-pages-a-shard-that-nobody-serves-past-its-bound: a survey reads the shard only where every record it asks for the shard and the zone's census read, where the record named the shard's record alone; a tick that leaves the shard unread counts no alarm in zones.events.alarms.unserved, where it counted one while the clock stood past the bound; an entry in phase serving that names no serving state serves nobody, where it counted as service; and the clause on the deploy gate names the case in which the survey names no device hold. The status contract states the reads that zones.events.alarms.unserved asks for and the blocker foreign-volume beside an unheld later receipt under zones.flags.store.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-pages-a-shard-that-nobody-serves-past-its-bound",
+    "reason": "The record states which reads a survey needs to judge a shard, that a tick without them counts no alarm, and what an entry has to read to serve. The cases of failover::zone_loop::tests::unserved_page pin the count over unread stretches, the entry with no serving state, two shards that pass the bound on one tick, a fence and a service alarm that begin on one survey, and the pair cap under another shard's name. The clause on the deploy gate states what Zone::assess names first and has no case of its own."
+  }
+}

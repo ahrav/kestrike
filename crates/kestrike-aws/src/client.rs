@@ -72,15 +72,26 @@ impl fmt::Debug for Fault {
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} failed at {:?} after {:?}: {}",
-            self.action, self.stage, self.elapsed, self.kind
-        )
+        write!(f, "{} failed at {:?}", self.action, self.stage)?;
+        if let Some(step) = self.step {
+            write!(f, " (step: {step})")?;
+        }
+        write!(f, " after {:?}: {}", self.elapsed, self.kind)
     }
 }
 
 impl error::Error for Fault {}
+
+pub(crate) fn once_more<T, E>(
+    mut call: impl FnMut() -> Result<T, E>,
+    fault: impl Fn(&E) -> Option<Fault>,
+) -> Result<T, E> {
+    let first = call();
+    let waited = first.as_ref().err().and_then(fault).is_some_and(|fault| {
+        fault.stage == Stage::Credentials && fault.kind == io::ErrorKind::TimedOut
+    });
+    if waited { call() } else { first }
+}
 
 /// `Client` sends calls to one AWS service endpoint, signed with the
 /// instance role's credentials and dated by its `Clock`.

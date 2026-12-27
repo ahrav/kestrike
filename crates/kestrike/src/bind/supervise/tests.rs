@@ -32,8 +32,8 @@ use super::child::{Child, Launch, launch};
 use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision,
-    supervise, word,
+    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, Waited,
+    newest, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -41,6 +41,7 @@ use crate::failover::report::Ended;
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::link::Incarnation;
 use crate::host::supervise::{Policy, Terms};
+use crate::host::time_namespace::Source;
 use crate::oracle::guard_tests::tokens;
 use crate::storage::{BootClock, ServingClock};
 
@@ -173,18 +174,18 @@ fn policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
-/// The cases' table of exit codes: 0 a stop, 4 a hold, 9 the volume's last end, as a fault, 1 the label the
-/// start carried, and no label for any other code.
 fn exited(code: i32, carried: Option<Ended>) -> Exited {
     let label = match code {
         0 => Some(Ended::Stopped),
         1 => carried,
         4 => Some(Ended::Held),
         9 => Some(Ended::Fault),
+        11 => Some(Ended::Rerun),
         _ => None,
     };
     Exited {
         label,
+        planned: code == 11,
         last: code == 9,
     }
 }
@@ -195,6 +196,21 @@ struct Stops<'s>(&'s AtomicBool);
 impl Drop for Stops<'_> {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
+    }
+}
+
+/// An error stream that keeps each write apart.
+#[derive(Default)]
+struct Writes(Vec<Vec<u8>>);
+
+impl io::Write for Writes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -244,6 +260,7 @@ fn supervised_with(
                 exited: &exited,
             },
             policy: policy(),
+            time: &Source::INITIAL,
             stop: &stop,
             err: &mut err,
         })
@@ -397,7 +414,8 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
 /// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
 /// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
-/// second start's words. The stop then ends the second child, whose exit names its label. The first start's
+/// second start's words. The stop then ends the second child, whose exit names its label, and the record's
+/// reader returns that start and that end as the newest. The first start's
 /// line holds the tick its process started in and its command line. A shell that started the second child
 /// and reaped the first right behind it would pass the holder mark and fail the read at the start.
 #[test]
@@ -468,6 +486,15 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert_eq!(one_at_a_time(&stage), Ok(()));
             assert_eq!(reaped_first, Ok(()), "the first child at the second start");
             assert_eq!(no_child_stands(&stage), Ok(()));
+            // The reader takes the same record for its newest start and its newest end.
+            let reading = newest(&stage.state).unwrap();
+            let started = reading
+                .start
+                .map(|start| (start.incarnation.get(), start.pid));
+            assert_eq!(started, Some((second.incarnation, second.pid)));
+            let ended = (reading.end).map(|end| (end.incarnation.get(), end.waited, end.label));
+            let stop = (second.incarnation, Waited::Exit(0), Some(Ended::Stopped));
+            assert_eq!(ended, Some(stop));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
             let line = format!(
                 "open volume=vol-0a incarnation={} opened-cold tenure=1.1\n",
@@ -600,6 +627,96 @@ fn control_a_shell_that_exits_ahead_of_its_child_s_end_fails_a_stop_leaves_no_ch
     );
 }
 
+/// The judge of a child at its starter's end (ORPHAN-ENDS): inside `bound`, `child` ends with exit 0, the
+/// stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is sent its
+/// `SIGTERM` through its descriptor, so that no stub is left, and is told.
+fn ended_with_its_starter(child: &Child, bound: Duration) -> Result<(), String> {
+    let process = [(Some(child.descriptor.as_raw_fd()), libc::POLLIN)];
+    let until = Instant::now() + bound;
+    let ended = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let polled = descriptor::poll(process, left);
+        let [ended] = polled.map_err(|error| format!("the poll of the child: {error}"))?;
+        if ended || left.is_zero() {
+            break ended;
+        }
+    };
+    if !ended {
+        let sent = descriptor::signal(&child.descriptor, libc::SIGTERM);
+        sent.map_err(|error| format!("the stop of a child that outlived its starter: {error}"))?;
+    }
+    let waited = descriptor::wait(&child.descriptor, true);
+    let status = waited.map_err(|error| format!("the wait for the child's end: {error}"))?;
+    match (ended, status.and_then(|status| status.code())) {
+        (false, _) => Err("the child outlived the thread that started it".to_owned()),
+        (true, Some(0)) => Ok(()),
+        (true, _) => Err(format!(
+            "the child ended otherwise than by its answer to `SIGTERM`: {status:?}"
+        )),
+    }
+}
+
+/// The history of a starter's end: a second thread launches the stub with its serving act, under `plant`,
+/// lives until the stub's start line stands, which the stub writes behind its trap of `SIGTERM`, and ends
+/// with the child handed back. The case's thread then judges the child's end inside `bound`
+/// ([`ended_with_its_starter`]).
+fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), String> {
+    let dir = stage.dir.as_os_str().to_owned();
+    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+    let own = ["1", "none", "serve"].map(OsString::from);
+    let words: Vec<OsString> = words.chain([dir]).chain(own).collect();
+    let child = std::thread::scope(|scope| {
+        let starter = scope.spawn(|| {
+            PLANT.set(plant);
+            let first = Incarnation::new(1).unwrap();
+            let launched = launch(Path::new("/bin/sh"), &words, first, None);
+            let Launch::Started(child) = launched else {
+                panic!("the stub's launch: {launched:?}");
+            };
+            until("the start", || stage.starts().first().cloned());
+            child
+        });
+        starter.join().expect("the thread that started the child")
+    });
+    ended_with_its_starter(&child, bound)
+}
+
+/// A child takes `SIGTERM` at the end of the thread that started it (ORPHAN-ENDS): a thread launches the
+/// stub, which serves until it is stopped, and ends once the stub's trap stands; no stop is forwarded and
+/// no descriptor is signalled, and the wait through the child's descriptor returns exit 0, the stub's answer
+/// to `SIGTERM`. A launch whose hook asked the kernel for no signal would leave the stub serving behind its
+/// starter.
+#[test]
+fn a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-orphan");
+            assert_eq!(orphaned(&stage, None, REACHED), Ok(()));
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+/// Control: a launch whose hook leaves out the request for a signal at its starter's end starts a child
+/// that serves on behind the thread that started it, and the judge refuses the run at its bound. The judge
+/// then stops the stub itself, so the control leaves no process either.
+#[test]
+fn control_a_hook_that_asks_for_no_signal_leaves_its_child_behind_its_starter_s_end() {
+    exact_child::run(
+        "bind::supervise::tests::control_a_hook_that_asks_for_no_signal_leaves_its_child_behind_its_starter_s_end",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unasked");
+            let judged = orphaned(&stage, Some(Plant::AsksNoSignal), Duration::from_secs(1));
+            let refusal = "the child outlived the thread that started it".to_owned();
+            assert_eq!(judged, Err(refusal));
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
 /// An exit code names the label the caller's table gives it, the next start carries that label, an exit
 /// code the table reads under the carried label keeps it, and behind the exit the table reads as the
 /// volume's last end the shell starts no child, says which exit ended it, and ends by itself: the script
@@ -643,51 +760,102 @@ fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
     );
 }
 
+#[test]
+fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_that_ends_as_planned_starts_again_behind_the_first_backoff",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-planned");
+            let planned = "exit-11";
+            let acts = [
+                planned, planned, planned, planned, planned, planned, planned, planned, "serve",
+            ];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                until("the ninth start", || stage.starts().get(8).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let record = stage.record();
+            let ends: Vec<&String> = (record.iter())
+                .filter(|line| line.starts_with("end "))
+                .collect();
+            let starts = stage.starts();
+            assert_eq!((ends.len(), starts.len()), (9, 9), "{record:#?}");
+            for end in &ends[..8] {
+                assert!(end.ends_with(" exit=11 label=rerun"), "{end}");
+            }
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels[1..], ["rerun"; 8], "{starts:?}");
+            let waits_us: Vec<u64> = (ends.iter().zip(&starts[1..]))
+                .map(|(end, next)| next.incarnation - field(end, "at_us=").parse::<u64>().unwrap())
+                .collect();
+            assert!(
+                waits_us.iter().all(|wait| *wait >= BACKOFF_US),
+                "{waits_us:?}"
+            );
+            let least_behind_the_fourth_end = waits_us[3..].iter().min().unwrap();
+            assert!(
+                *least_behind_the_fourth_end < 4 * BACKOFF_US,
+                "{waits_us:?}"
+            );
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, Writes) {
+    let stage = Stage::new(name);
+    let program = stage.dir.join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let stop = AtomicBool::new(false);
+    let asked = RefCell::new(Vec::new());
+    let words = |incarnation: Incarnation, ended: Option<Ended>| {
+        let mut asked = asked.borrow_mut();
+        asked.push((incarnation.get(), ended));
+        if asked.len() == 2 {
+            fs::remove_file(&program).unwrap();
+        }
+        if asked.len() >= starts {
+            stop.store(true, Ordering::Release);
+        }
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let incarnation = incarnation.get().to_string();
+        let own = [&incarnation, word(ended), first].map(OsString::from);
+        words.chain([dir]).chain(own).collect()
+    };
+    let mut err = Writes::default();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: &program,
+            words: &words,
+            exited: &exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        stop: &stop,
+        err: &mut err,
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    (stage, asked.into_inner(), err)
+}
+
 /// A start that makes no child is answered with that start's end under the label the start carried: the
 /// first child ends held, the program is gone at each later start, and every later start still carries the
 /// hold's label, with a greater incarnation each time and a line of the shell for each start that made no
-/// child.
+/// child. The case's error stream keeps each write apart, as a writer that takes a line whole or refuses it
+/// does: each of the shell's lines reaches it in one write, its line feed with it. A shell that handed a
+/// line over in parts would make more writes than lines.
 #[test]
 fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
     exact_child::run(
         "bind::supervise::tests::a_start_that_makes_no_child_is_answered_under_the_label_it_carried",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("supervise-unstarted");
-            let program = stage.dir.join("sh");
-            std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
-            let stop = AtomicBool::new(false);
-            let asked = RefCell::new(Vec::new());
-            let words = |incarnation: Incarnation, ended: Option<Ended>| {
-                let mut asked = asked.borrow_mut();
-                asked.push((incarnation.get(), ended));
-                match asked.len() {
-                    1 => {}
-                    2 => fs::remove_file(&program).unwrap(),
-                    3 => {}
-                    _ => stop.store(true, Ordering::Release),
-                }
-                let dir = stage.dir.as_os_str().to_owned();
-                let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                let incarnation = incarnation.get().to_string();
-                let own = [&incarnation, word(ended), "exit-4"].map(OsString::from);
-                words.chain([dir]).chain(own).collect()
-            };
-            let mut err = Vec::new();
-            let ended = supervise(Supervision {
-                state: &stage.state,
-                volume: VolumeId::new("vol-0a").unwrap(),
-                program: Program {
-                    path: &program,
-                    words: &words,
-                    exited: &exited,
-                },
-                policy: policy(),
-                stop: &stop,
-                err: &mut err,
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-            let asked = asked.into_inner();
+            let (stage, asked, writes) = unstarted("supervise-unstarted", "exit-4", 4);
             let labels: Vec<Option<Ended>> = asked.iter().map(|(_, ended)| *ended).collect();
             let held = Some(Ended::Held);
             assert_eq!(labels, [None, held, held, held]);
@@ -695,14 +863,16 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 asked.is_sorted_by(|(earlier, _), (later, _)| earlier < later),
                 "{asked:?}"
             );
-            let said = String::from_utf8(err).unwrap();
-            let lines: Vec<&str> = said.lines().collect();
-            assert_eq!(lines.len(), 3, "{said}");
+            let lines: Vec<&str> = (writes.0.iter())
+                .map(|write| std::str::from_utf8(write).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 3, "{lines:?}");
             for (line, (incarnation, _)) in lines.iter().zip(&asked[1..]) {
                 let opening = format!(
                     "kestrike-owner: supervise: incarnation {incarnation} did not start, and no child stands: "
                 );
                 assert!(line.starts_with(&opening), "{line}");
+                assert_eq!(line.find('\n'), Some(line.len() - 1), "{line:?}");
             }
             let record = stage.record();
             let [start, end] = &record[..] else {
@@ -713,6 +883,36 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 "{start}"
             );
             assert!(end.ends_with(" exit=4 label=held"), "{end}");
+        },
+    );
+}
+
+#[test]
+fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
+    exact_child::run(
+        "bind::supervise::tests::starts_that_make_no_child_behind_a_planned_end_double_their_backoff",
+        CHILD_DEADLINE,
+        || {
+            let (stage, asked, writes) = unstarted("supervise-planned-unstarted", "exit-11", 6);
+            let labels: Vec<Option<Ended>> = asked.iter().map(|(_, ended)| *ended).collect();
+            let rerun = Some(Ended::Rerun);
+            assert_eq!(labels, [None, rerun, rerun, rerun, rerun, rerun]);
+            assert_eq!(
+                writes.0.len(),
+                5,
+                "one line for each start that made no child"
+            );
+            let record = stage.record();
+            let end = record.last().expect("the first child's end");
+            assert!(end.ends_with(" exit=11 label=rerun"), "{record:#?}");
+            let waits_us: Vec<u64> = asked[1..]
+                .windows(2)
+                .map(|two| two[1].0 - two[0].0)
+                .collect();
+            for (wait, least) in waits_us.iter().zip([1, 2, 4, 8]) {
+                assert!(*wait >= least * BACKOFF_US, "{waits_us:?}");
+            }
+            assert_eq!(waits_us.len(), 4);
         },
     );
 }
@@ -830,6 +1030,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                         exited: &exited,
                     },
                     policy: policy(),
+                    time: &Source::INITIAL,
                     stop: &stop,
                     err: &mut err,
                 });
@@ -848,6 +1049,38 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
             drop(first);
         },
     );
+}
+
+/// The core refuses a supervisor whose time source reads another namespace before `Record::open`: the state
+/// directory stays empty and supervision ends before `supervise` calls `Program::words`.
+#[test]
+fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
+    let stage = Stage::new("supervise-time");
+    let stop = AtomicBool::new(false);
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: Path::new("/bin/sh"),
+            words: &|_, _| panic!("a refused supervisor starts no child"),
+            exited: &exited,
+        },
+        policy: policy(),
+        time: &Source::reading(4_026_531_835),
+        stop: &stop,
+        err: &mut err,
+    });
+    let said = match ended {
+        Err(refused @ Failed::TimeNamespace(_)) => refused.to_string(),
+        ended => panic!("the supervision ended {ended:?}"),
+    };
+    assert_eq!(
+        said,
+        "refused: time_namespace::Refused::Other inode=4026531835 initial=4026531834 rule=ONE-TIME-NAMESPACE"
+    );
+    assert_eq!(err, b"");
+    assert_eq!(fs::read_dir(&stage.state).unwrap().count(), 0);
 }
 
 /// At the record's name the open takes a regular file of the state directory alone (HELD-STATE): a link to
@@ -1216,6 +1449,7 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused => "refused",
         Ended::Retired => "retired",
         Ended::Fault => "fault",
+        Ended::RoleChanged | Ended::Takeover => "none",
     };
     let labels = [
         Ended::Stopped,
@@ -1226,6 +1460,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused,
         Ended::Retired,
         Ended::Fault,
+        Ended::RoleChanged,
+        Ended::Takeover,
     ];
     for label in labels {
         assert_eq!(word(Some(label)), spelled(label));
@@ -1261,7 +1497,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 }
 
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
-/// three sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
+/// four sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
 /// the hook's signal set, in its reset of the action, in its request and in the forward. A planted source
 /// that waits by process ID through the descriptor module and through the C library, and kills by process
 /// ID, is told word for word.
@@ -1269,6 +1505,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     let sources = [
         include_str!("child.rs"),
+        include_str!("reader.rs"),
         include_str!("record.rs"),
         include_str!("shell.rs"),
     ];
@@ -1288,5 +1525,53 @@ fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     assert_eq!(
         signals_by_id(planted),
         ["wait_by_pid", "waitpid", "kill", "SIGKILL"]
+    );
+}
+
+/// Each count covers token-sequence matches in production Rust code; the tokenizer skips comments.
+fn named_outside_tests(sequence: &[&str]) -> Vec<(String, usize)> {
+    let files = crate::clients_closed_tests::workspace();
+    let counted = files.iter().filter_map(|(path, source)| {
+        let tested = path.ends_with("tests.rs") || path.contains("_tests/");
+        if tested || !path.ends_with(".rs") {
+            return None;
+        }
+        let tokens = tokens(source);
+        let (inactive, _) = crate::sim::chaos_guard_tests::test_only(source, &tokens);
+        let active = |at: &usize| !inactive.iter().any(|range| range.contains(at));
+        let starts = (0..tokens.len()).filter(|at| tokens[*at..].starts_with(sequence));
+        let count = starts.filter(active).count();
+        (count > 0).then(|| (path.clone(), count))
+    });
+    counted.collect()
+}
+
+#[test]
+fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone() {
+    let rows = |rows: &[(&str, usize)]| -> Vec<(String, usize)> {
+        let owned = |(path, count): &(&str, usize)| ((*path).to_owned(), *count);
+        rows.iter().map(owned).collect()
+    };
+    assert_eq!(
+        named_outside_tests(&["Rerun", "::", "Planned"]),
+        rows(&[
+            ("crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs", 1),
+            ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/serve.rs", 1),
+        ])
+    );
+    assert_eq!(
+        named_outside_tests(&["Cause", "::", "Planned"]),
+        rows(&[
+            ("crates/kestrike/src/failover/report.rs", 1),
+            ("crates/kestrike/src/failover/serving.rs", 1),
+            ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/serve.rs", 1),
+            ("crates/kestrike/src/net/owner.rs", 1),
+        ])
+    );
+    assert_eq!(
+        named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
+        rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
     );
 }

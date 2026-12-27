@@ -1751,11 +1751,21 @@ fn a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_s
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
     fleet.former_ends = true;
+    fleet.held_rerun_rounds = Some(hosts::HELD_RERUN_ROUNDS);
     let _inline = Inline::set();
     let report = fleet.play_script(draws).expect("a run inside the limits");
     let transferred = handed(&report).round;
     let shard = &report.shards[HANDOFF_CELL];
-    assert_eq!(shard.blockers, ["Unfenced"], "the target's restart");
+    let (last, held_runs) = shard
+        .blockers
+        .split_last()
+        .expect("the target's incarnations");
+    assert_eq!(
+        (held_runs, last.as_str()),
+        (&["Unfenced"; 5].map(String::from)[..], "Local"),
+        "the target's restart holds at each rerun until H2 takes the shard, and its next incarnation refuses its \
+         local record"
+    );
     let held: Vec<(u64, u64)> = (report.hosts.held.iter())
         .filter(|&&(_, _, shard)| shard == S6)
         .map(|&(round, host, _)| (round, host))
