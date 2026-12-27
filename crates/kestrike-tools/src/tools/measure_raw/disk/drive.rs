@@ -1,0 +1,189 @@
+//! `Drive` is a whole block device whose serial the caller named. While a `Drive` lives, the command
+//! holds the device open with `O_EXCL` and holds its `flock`.
+
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Read};
+use std::mem::MaybeUninit;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use super::super::bounded::until;
+use crate::measure::fio;
+use crate::tools::measure_judge::{self, DeviceHold};
+
+const TEXT_MAX_BYTES: u64 = 1 << 16;
+const LOCKED_WITHIN: Duration = Duration::from_secs(10);
+
+/// `root` is the parent of `sys` and `proc`. Tests supply the tree, the device numbers and the open
+/// that claims the device.
+pub(super) struct Host {
+    pub(super) root: PathBuf,
+    pub(super) number: fn(&Path) -> Result<u64, String>,
+    pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
+}
+
+impl Host {
+    pub(super) fn own() -> Host {
+        Host {
+            root: PathBuf::from("/"),
+            number: block_device,
+            hold: measure_judge::admitted,
+        }
+    }
+
+    pub(super) fn line(&self, name: &str) -> Result<String, String> {
+        line(&self.root.join(name))
+    }
+}
+
+fn line(path: &Path) -> Result<String, String> {
+    let mut text = String::new();
+    File::open(path)
+        .and_then(|file| file.take(TEXT_MAX_BYTES).read_to_string(&mut text))
+        .map_err(|error| format!("{path:?} does not read: {error}"))?;
+    match text.trim() {
+        "" => Err(format!("{path:?} states nothing")),
+        stated => Ok(stated.to_owned()),
+    }
+}
+
+/// udev reads a drive again when a writer closes it, unless another process holds the drive's
+/// `flock`. `locked` waits up to `LOCKED_WITHIN` for a lock that udev holds during such a read.
+fn locked(path: &str) -> Result<File, String> {
+    let named = |error: io::Error| format!("{path:?} takes no lock: {error}");
+    let file = File::open(path).map_err(named)?;
+    let taken = until(Instant::now() + LOCKED_WITHIN, &|| false, || {
+        match file.try_lock() {
+            Ok(()) => Ok(Some(())),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    });
+    match taken.map_err(named)? {
+        Some(()) => Ok(file),
+        None => Err(format!("{path:?} stays locked by another program")),
+    }
+}
+
+pub(super) fn block_device(path: &Path) -> Result<u64, String> {
+    let status = fs::metadata(path).map_err(|error| format!("{path:?}: {error}"))?;
+    match status.file_type().is_block_device() {
+        true => Ok(status.rdev()),
+        false => Err(format!("{path:?} is no block device")),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Facts {
+    node: PathBuf,
+    pub(super) serial: String,
+    pub(super) nsid: u64,
+    pub(super) write_cache: String,
+    pub(super) queue_entries: u64,
+    discard_max_bytes: u64,
+}
+
+impl Facts {
+    fn of(host: &Host, path: &Path) -> Result<Facts, String> {
+        let number = (host.number)(path)?;
+        let (major, minor) = (libc::major(number), libc::minor(number));
+        let node = host.root.join(format!("sys/dev/block/{major}:{minor}"));
+        match node.join("partition").try_exists() {
+            Ok(false) => {}
+            Ok(true) => return Err(format!("{path:?} is a partition, and a drive is whole")),
+            Err(error) => return Err(format!("{node:?} does not read: {error}")),
+        }
+        let stated = |name: &str| line(&node.join(name)).map_err(|why| format!("{path:?}: {why}"));
+        let counted = |name: &str| {
+            let text = stated(name)?;
+            let read = text.parse::<u64>();
+            read.map_err(|_| format!("{path:?}: its {name} reads {text:?}, which is no count"))
+        };
+        Ok(Facts {
+            serial: stated("device/serial")?,
+            nsid: counted("nsid")?,
+            write_cache: stated("queue/write_cache")?,
+            queue_entries: counted("device/sqsize")?.saturating_add(1),
+            discard_max_bytes: counted("queue/discard_max_bytes")?,
+            node,
+        })
+    }
+}
+
+pub(super) struct Drive {
+    pub(super) path: String,
+    pub(super) word: String,
+    pub(super) facts: Facts,
+    pub(super) bytes: u64,
+    hold: DeviceHold,
+    _lock: File,
+}
+
+impl Drive {
+    pub(super) fn marked(host: &Host, path: &str, serial: &str) -> Result<Drive, String> {
+        let word = fio::device_word(path)
+            .ok_or_else(|| format!("{path:?} gives fio no word that names one device"))?;
+        let facts = Facts::of(host, Path::new(path))?;
+        if facts.serial != serial {
+            return Err(format!(
+                "{path:?} is the drive of serial {:?}, and --drive names {serial:?}",
+                facts.serial
+            ));
+        }
+        let (hold, bytes) = (host.hold)(Path::new(path))?;
+        let drive = Drive {
+            path: path.to_owned(),
+            word,
+            facts,
+            bytes,
+            hold,
+            _lock: locked(path)?,
+        };
+        drive.unchanged(host).map(|()| drive)
+    }
+
+    pub(super) fn discards(&self) -> bool {
+        self.facts.discard_max_bytes > 0
+    }
+
+    pub(super) fn unchanged(&self, host: &Host) -> Result<(), String> {
+        let texts = ["at the hold", "at this read"];
+        self.hold.read_again("behind the command's hold", texts)?;
+        let now = Facts::of(host, Path::new(&self.path))?;
+        match now == self.facts {
+            true => Ok(()),
+            false => Err(format!(
+                "{:?} is another drive than the one held: {:?} then, {now:?} now",
+                self.path, self.facts
+            )),
+        }
+    }
+
+    pub(super) fn sectors(&self) -> Result<[u64; 2], String> {
+        let text = line(&self.facts.node.join("stat"))?;
+        let fields = text.split_ascii_whitespace().map(str::parse::<u64>);
+        let fields: Vec<u64> = fields.collect::<Result<_, _>>().unwrap_or_default();
+        match [2, 6, 13].map(|at: usize| fields.get(at)) {
+            [Some(read), Some(written), Some(trimmed)] => {
+                Ok([read.wrapping_add(*written), *trimmed])
+            }
+            _ => Err(format!("{:?}: its I/O counters read {text:?}", self.path)),
+        }
+    }
+}
+
+/// `reaped_sectors` returns the 512-byte sectors that the process's reaped children read from and
+/// wrote to block devices, summed over all devices.
+pub(super) fn reaped_sectors() -> io::Result<u64> {
+    let mut usage = MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` is writable storage for one `rusage` that outlives the call.
+    if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `getrusage` returned 0, so it filled `usage`.
+    let usage = unsafe { usage.assume_init() };
+    let moved = usage.ru_inblock.checked_add(usage.ru_oublock);
+    let moved = moved.and_then(|sectors| u64::try_from(sectors).ok());
+    moved.ok_or_else(|| io::Error::other("the children's count of blocks is no count"))
+}

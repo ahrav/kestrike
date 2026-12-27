@@ -1,0 +1,137 @@
+use super::*;
+
+const DRIVE: &str = "/dev/nvme1n1=AWS1";
+
+fn words(line: &str) -> Vec<OsString> {
+    line.split(' ').map(OsString::from).collect()
+}
+
+fn refused(word: Word, line: &str) -> String {
+    read(word, &words(line)).expect_err(line)
+}
+
+#[test]
+fn a_list_of_processors_names_each_once() {
+    assert_eq!(processors("0-2,8"), Some(vec![0, 1, 2, 8]));
+    assert_eq!(processors("8,4"), Some(vec![8, 4]));
+    for list in [
+        "",
+        "1,",
+        "3-1",
+        "1,1",
+        "0-2,2",
+        "a",
+        "-1",
+        "1-",
+        "4096",
+        "0-99999999999",
+    ] {
+        assert_eq!(processors(list), None, "{list:?}");
+    }
+}
+
+#[test]
+fn a_point_reads_whole_and_states_no_condition_as_found() {
+    let line = format!(
+        "--drive {DRIVE} --load mixed-95-5 --size 8192 --drive /dev/a=b=2 --depth 16 --queues 2 \
+         --cpus 4-7 --limit-s 60 --fio /usr/bin/fio --record out.json"
+    );
+    let asked = read(Word::Point, &words(&line)).expect("the line reads");
+    let drives = [("/dev/nvme1n1", "AWS1"), ("/dev/a=b", "2")];
+    assert_eq!(
+        asked.drives,
+        drives.map(|(path, serial)| (path.to_owned(), serial.to_owned()))
+    );
+    assert_eq!(asked.condition, Condition::AsFound);
+    let point = Point {
+        load: Load::Mixed,
+        size: 8192,
+        depth: 16,
+        queues: 2,
+    };
+    assert_eq!((asked.point, asked.cpus), (Some(point), vec![4, 5, 6, 7]));
+}
+
+#[test]
+fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
+    let rest = "--cpus 1 --limit-s 60 --fio /f --record r";
+    let made = format!("--drive {DRIVE} {rest} --condition");
+    let read = format!("--drive {DRIVE} {rest} --load random-read");
+    let cases = [
+        (
+            Word::Condition,
+            format!("{made} as-found"),
+            "--condition is fresh or",
+        ),
+        (
+            Word::Condition,
+            format!("{made} fresh --depth 4"),
+            "condition takes no --depth",
+        ),
+        (
+            Word::Condition,
+            format!("{made} fresh --span 4096"),
+            "--span is no multiple of 1048576",
+        ),
+        (
+            Word::Condition,
+            format!("{made} fresh --condition fresh"),
+            "\"--condition\" repeats",
+        ),
+        (
+            Word::Condition,
+            format!("{rest} --condition fresh"),
+            "takes one --drive or more",
+        ),
+        (
+            Word::Condition,
+            format!("--drive /dev/b {rest}"),
+            "'=' and a serial, not",
+        ),
+        (
+            Word::Condition,
+            format!("--drive /dev/b= {rest}"),
+            "'=' and a serial, not",
+        ),
+        (
+            Word::Condition,
+            format!("--drive dev/b=1 {rest}"),
+            "'=' and a serial, not",
+        ),
+        (
+            Word::Point,
+            format!("--drive {DRIVE} {rest} --load discard"),
+            "\"discard\" is no load",
+        ),
+        (Word::Point, read.clone(), "point needs --size"),
+        (
+            Word::Point,
+            format!("{read} --size 100"),
+            "--size is no multiple of 4096",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 2097152"),
+            "--size 2097152 is outside 1 to 1048576",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --depth 512"),
+            "--depth 512 is outside 1 to 256",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --depth 0"),
+            "--depth 0 is outside 1 to 256",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096"),
+            "point needs --depth",
+        ),
+    ];
+    for (word, line, cause) in cases {
+        let refusal = refused(word, &line);
+        assert!(refusal.contains(cause), "{line}: {refusal}");
+    }
+}
