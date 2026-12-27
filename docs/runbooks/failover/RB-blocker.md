@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 124 |
+| Revision | 125 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -939,9 +939,13 @@ the engine budget, whose line reads `OpenReason::Unfit`.
 The drop is issued exactly when all of these hold (`decide` and `fall_back`, module `host::fallback`):
 
 - the recorded cause is `Saved` (the build and configuration that wrote the state can produce the refusal on a
-  healthy device) or `Limit` (another build or a changed limit of this storage can, and so can one build under
-  one engine budget once the warm plan outgrows it:
-  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold)); the cause
+  healthy device) or `Limit` (the state passes a limit of the reader's storage or stands in a form the reader
+  does not restore: another build or a changed limit of this storage can produce it, and so can one build on one
+  storage, under one engine budget once the warm plan outgrows it:
+  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold), and under a
+  wider clock reading, where a load restores an entry that an earlier load of the same build omitted as expired
+  and the restored units, that entry's beside the fills that took the room its omission freed, pass the capacity,
+  which refuses `units`); the cause
   `Clock` and an end with no cause, the code `Limits` included, hold;
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
@@ -2176,7 +2180,7 @@ While the remedy is open, the operator does not:
   `entries.retention` reads `first_damage` null and `failed_units` 0 and counts `suffix_damage` above 0 can come
   from a suffix insert, or the new entry of a REPLACE, of the incarnation 0 or of an expiry pair that is neither
   absent nor well-formed: the load refuses it with the cause `saved` where that insert is the first failed record
-  of its block, and its block passes its identity and
+  of its block and that block holds its suffix's first hole, and its block passes its identity and
   checksum checks, so a read of the device shows no damaged block behind it. Read the device's persistence
   unit where it can be read, and escalate to `{escalation_owner}` with the label, both readings and, for a
   `stale-write` entry, `entries.load_cause` and the `entries.retention` account as read or unread. Where the last
