@@ -121,6 +121,15 @@
 //!   refusal for a lost device with a command outstanding, and every refusal of another reason, ends the
 //!   case in a panic as before, under the caller's abort. The case asks the driver nothing for this: no
 //!   page, no poll and no read of its state enters a part.
+//! - INPUTS: the case reads each launcher's file whole, inside a bound it holds the file's length to ahead of
+//!   the read: a file that reports more bytes than its bound is refused with none of its bytes held. Both
+//!   bounds are working values. A plan's file holds [`PLAN_BYTES`] at the most. A tape's file holds at the
+//!   most what [`tape_bytes`] states from the plan's `population_objects`, so the plan is read and judged
+//!   ahead of the tape's load: the header's line, the three sections' opening lines, a row of the load and
+//!   of the saturation section for each object of the population, and 2^25 rows of the open section, since
+//!   the plan holds neither the rate nor the open section's count, each line at the widest form the case's
+//!   readers take. The read of a file inside its bound stays whole, a stated limit: the text of a tape and
+//!   the rows read from it stand in memory together until the tape is read.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` the device's block, the longest command, the
@@ -239,6 +248,18 @@ const UNCLASSED: &str = "the tape holds an empty section or a row of no class of
 /// What the samples file's second name adds to its final name. The file stands under the second name while the
 /// case runs, and takes the final name once the case passed.
 const PENDING: &str = ".pending";
+/// INPUTS: the most bytes a plan's file holds, a working value above the longest text a plan's form writes,
+/// fewer than 11,000 bytes for eight lines of which two hold 255 numbers of 20 digits.
+const PLAN_BYTES: u64 = 16 << 10;
+/// INPUTS: the most bytes of a tape's header line and of its three sections' opening lines together, each
+/// with its line feed, at the widest form [`identity`] and [`opened`] read: 166 for a header of a kind of 32
+/// bytes and a seed of 20 digits, and 47, 75 and 53 for the openings of the load, the open and the
+/// saturation section, each count and the open section's rate of 20 digits.
+const TAPE_LINES_BYTES: u64 = 341;
+/// INPUTS: the most bytes of a row of a tape's load, open and saturation sections, in that order and each
+/// with its line feed, at the widest form [`request`] reads of a row that [`Shape::of`] takes: an offset
+/// and a key of 20 digits and a class of three, of a plan's 255 classes at the most.
+const TAPE_ROW_BYTES: [u64; 3] = [41, 56, 40];
 /// The names of the plan's lines, in the plan's order.
 const PLAN: [&str; 8] = [
     "object_bytes",
@@ -2024,10 +2045,28 @@ unsafe fn timed<D: Disk>(
     synced.map_err(|error| format!("the samples file is not synced: {error}"))
 }
 
+/// INPUTS: the most bytes the file of the tape holds that a plan of `population` objects runs, a working
+/// value: [`TAPE_LINES_BYTES`], a row of the load and of the saturation section for each object, and
+/// [`PART_ROWS_MAX`] rows of the open section, each row at its [`TAPE_ROW_BYTES`].
+///
+/// # Errors
+///
+/// A population whose bound passes 64 bits.
+fn tape_bytes(population: u64) -> Result<u64, String> {
+    let [load, open, saturation] = TAPE_ROW_BYTES;
+    let rows = population.checked_mul(load + saturation);
+    let fixed = TAPE_LINES_BYTES + PART_ROWS_MAX as u64 * open;
+    let bound = rows.and_then(|rows| rows.checked_add(fixed));
+    bound.ok_or_else(|| {
+        format!("the plan's population_objects of {population} gives its tape's file no bound in 64 bits")
+    })
+}
+
 /// What the case reads, checks and reserves ahead of the attach, apart from the samples path: the plan, the tape
 /// the plan runs, the commands it asks the driver to hold, [`queue`] of the plan's concurrency, and the rows'
 /// storage of [`part_rows`] for that tape, plan and queue. `plan` and `tape` load the two texts, as [`loaded`]
-/// does. The plan's text is loaded, read and judged ahead of the tape's load, so a plan out of form is refused
+/// does, the tape's by the bound it is handed: [`tape_bytes`] of the plan's population. The plan's text is
+/// loaded, read and judged ahead of the tape's load, so a plan out of form is refused
 /// whatever stands at the tape's path, and each text is dropped where its reading ends, the tape's ahead of the
 /// reservation of the rows' storage. READS-ONLY: for an `arm` that writes nothing the tape is the one
 /// [`Tape::without_writes`] leaves, and the rows' storage is reserved for its open section. The cut drops rows
@@ -2036,20 +2075,21 @@ unsafe fn timed<D: Disk>(
 ///
 /// # Errors
 ///
-/// In this order: a plan's text that `plan` does not load and what [`Plan::read`] refuses of it, a tape's text
+/// In this order: a plan's text that `plan` does not load and what [`Plan::read`] refuses of it, a population
+/// that gives the tape's file no bound, a tape's text
 /// that `tape` does not load and what [`Tape::of`] refuses of it, a `commit` that is not 40 lowercase
 /// hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, in an arm that writes
 /// nothing a tape whose open section holds a row of no class of the plan, and no memory for the rows.
 fn admitted(
     plan: impl FnOnce() -> Result<String, String>,
-    tape: impl FnOnce() -> Result<String, String>,
+    tape: impl FnOnce(u64) -> Result<String, String>,
     commit: &str,
     arm: Arm,
 ) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
     // Each text lives to the end of its statement: the plan's is read and dropped ahead of the tape's load, and
     // the tape's ahead of the reservation below.
     let plan = Plan::read(&plan()?)?;
-    let tape = Tape::of(&tape()?, &plan)?;
+    let tape = Tape::of(&tape(tape_bytes(plan.population_objects)?)?, &plan)?;
     if !hexadecimal(commit, 40) {
         return Err("KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits".to_owned());
     }
@@ -2072,29 +2112,28 @@ fn admitted(
     Ok((plan, tape, depth, rows))
 }
 
-/// Loads the text of the regular file at `path`, which the environment value `name` names: a tape's file whole
-/// where `whole` is set, and else a plan's file of 16,384 bytes at the most, above the longest text a plan's
-/// form writes, fewer than 11,000 bytes for eight lines of which two hold 255 numbers of 20 digits.
+/// Loads the text of the regular file at `path`, which the environment value `name` names and which holds
+/// `limit` bytes at the most: [`PLAN_BYTES`] for a plan's file, and for a tape's file what [`tape_bytes`]
+/// states from its plan.
 ///
 /// The open waits for no writer and takes no controlling terminal, and the opened file is judged ahead of any
-/// read: a FIFO, a directory or a device at the path is refused by its type. Of a plan's file the loader reads
-/// one byte more than the bound at the most, so a longer file, one that grows under the read among them, costs
-/// that memory and no more, and none of its bytes reaches [`Plan::read`] or a digest. A tape's file has no bound
-/// of its own: a tape is as long as the sections of its workload, and the case reads it whole and digests it
-/// whole, so a tape that is refused costs the memory of its length.
+/// read: a FIFO, a directory or a device at the path is refused by its type, and a file that reports more
+/// bytes than the bound by its length, with none of its bytes read or held. Of a file inside the bound the
+/// loader reads one byte more than the bound at the most, so a file that yields more bytes than it reports,
+/// one that grows under the read among them, costs that memory and no more, and none of its bytes reaches a
+/// reader or a digest. A file inside its bound is read whole and digested whole, so a tape that is refused
+/// behind its load costs the memory of its length.
 ///
 /// # Errors
 ///
 /// Each with `name`: the error of the open, of the opened file's metadata or of the read; an opened file that
-/// is no regular file; a plan's file of more bytes than the bound, by the length it reports or by the bytes it
+/// is no regular file; a file of more bytes than the bound, by the length it reports or by the bytes it
 /// yields; a length whose bytes find no memory; and bytes that are no UTF-8 text.
-fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
+fn loaded(name: &str, path: &Path, limit: u64) -> Result<String, String> {
     use std::io::Read as _;
-    const PLAN_BYTES: u64 = 16 << 10;
-    let limit = if whole { u64::MAX } else { PLAN_BYTES };
     let failed = |error: std::io::Error| format!("{name}: {error}");
     let longer =
-        || format!("{name}: the file holds more than the {limit} bytes a plan's text is read to");
+        || format!("{name}: the file holds more than the {limit} bytes its text is read to");
     // `O_NONBLOCK` opens a FIFO with no writer at once, and `O_NOCTTY` keeps a terminal from becoming the
     // process's controlling one. A read of a regular file is the same under both.
     let mut options = std::fs::OpenOptions::new();
@@ -2195,8 +2234,8 @@ fn the_raw_volume_is_timed() {
     // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
     // of the reservation of the rows' storage and of the attach.
     let inputs = admitted(
-        || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan), false),
-        || loaded("KESTRIKE_RAW_TAPE", Path::new(&tape), true),
+        || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan), PLAN_BYTES),
+        |bound| loaded("KESTRIKE_RAW_TAPE", Path::new(&tape), bound),
         &commit,
         arm,
     );

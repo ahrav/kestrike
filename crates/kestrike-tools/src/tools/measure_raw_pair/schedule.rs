@@ -25,8 +25,9 @@
 //! tape that passes its bound with the writer's error, so the command refuses the run at exit status 1
 //! where an allocation that cannot fail would end the process. The stated limits: a host that overcommits
 //! its memory seldom refuses a reservation and ends the process by a kill, which no code catches, when the
-//! reserved pages are written; at its caps the tool holds the stated bytes of the tape's text; and the raw
-//! volume's and the raw wire's cases, which write the files the tool reads, each read a launcher's tape whole.
+//! reserved pages are written; at its caps the tool holds the stated bytes of the tape's text; and of the two
+//! cases that write the files the tool reads, the raw volume's reads a launcher's file whole inside the bound
+//! it holds the file's length to, and the raw wire's reads a launcher's tape whole.
 
 use std::fmt;
 use std::io::{self, Write};

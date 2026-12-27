@@ -13,10 +13,11 @@ use super::super::super::disk_tests::{
 use super::super::super::limits::NamespaceFacts;
 use super::super::super::stop_tests::unproven_registers;
 use super::{
-    Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
-    Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal, identity,
-    length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
-    reserved, run, sha256, stopped, timed, vacant, write_start,
+    Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, PLAN_BYTES, Pages, Plan, Request, Rig,
+    Settled, Shape, Stamp, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, admitted, arena, concluded,
+    created, durable, hexadecimal, identity, length, loaded, named, opened, part, part_rows,
+    patch_sets, placed, placed_below, queue, read_start, request, reserved, run, sha256, stopped,
+    tape_bytes, timed, vacant, write_start,
 };
 use crate::native::{Environment, Unregistered, registration_tests};
 use crate::storage::device::loss_pairing::unlatched;
@@ -2944,7 +2945,7 @@ fn admitted_of(
     commit: &str,
 ) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
     let arm = Arm::default();
-    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit, arm)
+    admitted(|| Ok(plan.to_owned()), |_| Ok(tape.to_owned()), commit, arm)
 }
 
 /// What the case fixes ahead of the attach, beside the samples path: it reads the plan and the tape the plan
@@ -3001,9 +3002,9 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
     let absent = dir.join("absent.tape");
     let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
     let called = Cell::new(0);
-    let tape = || {
+    let tape = |bound| {
         called.set(called.get() + 1);
-        loaded("KESTRIKE_RAW_TAPE", &absent, true)
+        loaded("KESTRIKE_RAW_TAPE", &absent, bound)
     };
     let refused = admitted(|| Ok(unbounded), tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
@@ -3018,7 +3019,7 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
         format!("KESTRIKE_RAW_TAPE: {unloaded}")
     );
     assert_eq!(called.get(), 1);
-    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), PLAN_BYTES);
     let refused = admitted(plan, tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
         refused.unwrap_err(),
@@ -3038,8 +3039,8 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
 /// the kernel's table of symbols, which reports no byte, where the host gives it, and where not the case
 /// writes that this part did not run. A FIFO with no writer, at the plan's path and at the tape's, is refused
 /// by its type: each load runs on a thread of its own, and one that waited for a writer would stand past the
-/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file longer than the
-/// plan's bound is loaded whole, byte for byte.
+/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file above the plan's
+/// bound is loaded whole, byte for byte, at a bound of its own length.
 #[test]
 fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_s_reader() {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -3047,11 +3048,11 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let (plan, fifo, tape) = (dir.join("plan"), dir.join("fifo"), dir.join("tape"));
     let padded = |bytes: usize| format!("{PLAN_TEXT}{}", "9".repeat(bytes - PLAN_TEXT.len()));
     let called = Cell::new(0);
-    let uncalled = || {
+    let uncalled = |_| {
         called.set(called.get() + 1);
         Err("the tape's loader is called".to_owned())
     };
-    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
+    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, PLAN_BYTES);
     std::fs::write(&plan, padded(16_384)).unwrap();
     assert_eq!(load().map(|text| text.len()), Ok(16_384));
     let refused = admitted(load, uncalled, COMMIT, Arm::default()).map(drop);
@@ -3060,8 +3061,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
         "the plan's lines or classes are outside its form"
     );
     std::fs::write(&plan, padded(16_385)).unwrap();
-    let past =
-        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
+    let past = "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes its text is read to";
     let refused = admitted(load, uncalled, COMMIT, Arm::default()).map(drop);
     assert_eq!(refused.unwrap_err(), past);
     assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
@@ -3081,7 +3081,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     if matches!(reported, Ok((true, 0))) && yielded > 1 << 20 {
         crate::instrument::reset_peak();
         let before = crate::instrument::live_bytes();
-        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, false);
+        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, PLAN_BYTES);
         let grown = crate::instrument::peak_bytes().wrapping_sub(before);
         assert_eq!(refused.unwrap_err(), past);
         assert!(
@@ -3095,10 +3095,13 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `path` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", u64::MAX),
+    ] {
         let (sent, ended) = std::sync::mpsc::channel();
         let at = fifo.clone();
-        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, whole)));
+        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, limit)));
         let read = ended.recv_timeout(std::time::Duration::from_secs(20));
         while read.is_err() && !loader.is_finished() {
             let mut writer = std::fs::OpenOptions::new();
@@ -3121,7 +3124,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let long = long_tape(1024);
     assert!(long.len() > 16_385, "{} bytes", long.len());
     std::fs::write(&tape, &long).unwrap();
-    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
+    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, long.len() as u64);
     assert_eq!(whole.as_deref(), Ok(long.as_str()));
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
@@ -3163,6 +3166,122 @@ fn the_tape_s_text_is_dropped_ahead_of_the_rows_reservation() {
         "{grown} bytes live at the most, with a storage of {storage} and a text of {}",
         tape.len()
     );
+}
+
+/// INPUTS: a file that reports more bytes than the bound its loader is handed is refused by its length, with
+/// none of its bytes held, and a file at its bound is read whole. The case hands the loader bounds of its own.
+/// A tape's file of 50,000 open rows, above a megabyte, is read byte for byte at a bound of its length, with
+/// its bytes live on the case's thread, and is refused at a bound one byte below, with fewer than 4,096 bytes
+/// live at the most: the loader's sentence and the path, and no byte of the file. A file one byte above a
+/// plan's bound is refused the same way. A loader that judged the length only behind its read would refuse
+/// each file as well, with the file's bytes live.
+#[test]
+fn a_file_above_its_bound_is_refused_by_its_length_with_none_of_its_bytes_held() {
+    let dir = scratch("raw-volume-length");
+    let path = dir.join("launched");
+    let long = long_tape(50_000);
+    let bytes = long.len() as u64;
+    assert!(bytes > 1 << 20, "a tape of {bytes} bytes");
+    std::fs::write(&path, &long).unwrap();
+    let live = |name: &str, limit: u64| {
+        crate::instrument::reset_peak();
+        let before = crate::instrument::live_bytes();
+        let text = loaded(name, &path, limit);
+        let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+        (text, grown as u64)
+    };
+    let (whole, grown) = live("KESTRIKE_RAW_TAPE", bytes);
+    assert_eq!(whole.as_deref(), Ok(long.as_str()));
+    assert!(grown >= bytes, "{grown} bytes live for a file of {bytes}");
+    drop(whole);
+    let (refused, grown) = live("KESTRIKE_RAW_TAPE", bytes - 1);
+    let past = |name: &str, limit: u64| {
+        Err(format!(
+            "{name}: the file holds more than the {limit} bytes its text is read to"
+        ))
+    };
+    assert_eq!(refused, past("KESTRIKE_RAW_TAPE", bytes - 1));
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    std::fs::write(&path, "9".repeat(16_385)).unwrap();
+    let (refused, grown) = live("KESTRIKE_RAW_PLAN", PLAN_BYTES);
+    assert_eq!(refused, past("KESTRIKE_RAW_PLAN", 16_384));
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// INPUTS: the tape's bound is stated from the plan's population at the widest lines the case's readers take.
+/// A header of a kind of 32 bytes and a seed of 20 digits is read, and so is each section's opening with
+/// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
+/// section with a key and an offset of 20 digits and the class 254, the last of a plan's 255, is read: 41, 56
+/// and 40 bytes. For a population of 64 the bound is 1,879,053,717 bytes: the 341, 64 rows of 41 and of 40
+/// bytes, and 33,554,432 open rows of 56. The case admits its inputs with that bound of the plan's population
+/// handed to the tape's loader, and a plan whose population gives no bound in 64 bits is refused ahead of the
+/// tape's load.
+#[test]
+fn the_tape_s_bound_is_stated_from_the_plan_s_population_at_the_widest_lines_read() {
+    let most = u64::MAX;
+    let (kind, digest) = ("k".repeat(32), "0".repeat(64));
+    let header = format!(
+        "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":{most},\"workload_sha256\":\"{digest}\"}}"
+    );
+    assert!(identity(&header).is_some(), "{header}");
+    let openings = [
+        ("load", format!("{{\"section\":\"load\",\"rows\":{most}}}")),
+        (
+            "open",
+            format!("{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}"),
+        ),
+        (
+            "saturation",
+            format!("{{\"section\":\"saturation\",\"rows\":{most}}}"),
+        ),
+    ];
+    for (name, line) in &openings {
+        assert!(opened(line, name).is_some(), "{line}");
+    }
+    let lengths =
+        [&header, &openings[0].1, &openings[1].1, &openings[2].1].map(|line| line.len() + 1);
+    assert_eq!(lengths, [166, 47, 75, 53]);
+    assert_eq!(TAPE_LINES_BYTES, 166 + 47 + 75 + 53);
+    let rows = [
+        (
+            format!("[null,\"fill\",{most},254,1]"),
+            ("load", most, 0, 0),
+        ),
+        (
+            format!("[{most},\"get\",{most},254,1]"),
+            ("open", most, 1_000_000, 0),
+        ),
+        (
+            format!("[null,\"get\",{},254,1]", most - 1),
+            ("saturation", 0, 0, most),
+        ),
+    ];
+    let mut written = String::new();
+    for ((line, place), bytes) in rows.iter().zip(TAPE_ROW_BYTES) {
+        let row = request(line, *place, &mut written);
+        assert_eq!(row.map(|row| row.class), Some(254), "{line}");
+        assert_eq!(line.len() as u64 + 1, bytes, "{line}");
+    }
+    assert_eq!(TAPE_ROW_BYTES, [41, 56, 40]);
+    assert_eq!(tape_bytes(64), Ok(341 + 64 * (41 + 40) + 33_554_432 * 56));
+    assert_eq!(tape_bytes(64), Ok(1_879_053_717));
+    let unbounded = "the plan's population_objects of 18446744073709551615 gives its tape's file no bound in 64 bits";
+    assert_eq!(tape_bytes(most), Err(unbounded.to_owned()));
+    let handed = Cell::new(0);
+    let tape = |bound| {
+        handed.set(bound);
+        Ok(TAPE_TEXT.to_owned())
+    };
+    admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT, Arm::default()).unwrap();
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
+    let crowded = PLAN_TEXT.replace(
+        "population_objects 4",
+        &format!("population_objects {most}"),
+    );
+    let refused = admitted(|| Ok(crowded), tape, COMMIT, Arm::default()).map(drop);
+    assert_eq!(refused.unwrap_err(), unbounded);
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
@@ -4165,7 +4284,10 @@ fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
 /// holds a read takes the tape whole, as the default run does.
 #[test]
 fn a_run_that_writes_nothing_takes_the_open_section_s_reads_alone() {
-    let texts = (|| Ok(PLAN_TEXT.to_owned()), || Ok(TAPE_TEXT.to_owned()));
+    let texts = (
+        || Ok(PLAN_TEXT.to_owned()),
+        |_: u64| Ok(TAPE_TEXT.to_owned()),
+    );
     let (read, cut, depth, storage) = admitted(texts.0, texts.1, COMMIT, READS).unwrap();
     assert_eq!((read, depth, storage.capacity()), (plan(), 64, 300_000));
     let kept = [
@@ -4266,7 +4388,7 @@ fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
     let three = PLAN_TEXT
         .replace(" 8076\n", "\n")
         .replace(" 48 0\n", " 48\n");
-    let texts = (|| Ok(three.clone()), || Ok(TAPE_TEXT.to_owned()));
+    let texts = (|| Ok(three.clone()), |_: u64| Ok(TAPE_TEXT.to_owned()));
     let unclassed = "the tape holds an empty section or a row of no class of the plan";
     let refused = admitted(texts.0, texts.1, COMMIT, READS).map(drop);
     assert_eq!(refused.unwrap_err(), unclassed);
