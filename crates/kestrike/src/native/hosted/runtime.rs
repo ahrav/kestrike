@@ -2,7 +2,8 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, each endpoint's row, the port's last read and its recoveries under the lock of the turn's report, and the note a call of the counters leaves; the starter alone shares the start's one word with it; and nothing else is shared.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, each endpoint's row, the count of the finished turns, the port's last read and its recoveries under the lock of the turn's report, and the note a call of the counters leaves; the starter alone shares the start's one word with it; and nothing else is shared.
+//! - THE THREAD'S WRITE SIGNALS ARE BLOCKED: the polling thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body, in [`spawn`], ahead of the rig it builds and of every stage, and nothing lifts the block: the thread is the library's own and lives until the stop. So a line it writes while the client holds its port, or has initialized its environment, ends or stops no thread of the process, whatever the process's dispositions are: the native log of the port driver's reset, which a recovery of the port in place writes to the error stream where it gets to the driver's re-initialization, a line a native library writes on this thread, and a park's notice. Past the process's file size limit or into a pipe whose reader has closed, such a write fails as a write; from the background of a terminal that has `TOSTOP` set, it goes to the terminal. A thread this one creates starts with its mask. A thread that cannot block the three builds no rig and calls no stage: its start is refused at [`Stage::Thread`], unspent.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry, the entry's generation and the number of that dispatch, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, in that order, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is an admission, a terminal or a retirement whose key names no start its entry holds or that its entry does not owe, a second terminal or retirement among them, and a terminal over another buffer than its start's, which it hands back. An admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
@@ -49,6 +50,7 @@ use super::super::burst::{Burst, Link, Port, PortCounts};
 use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
+use super::super::write_signals_blocked;
 use super::config::{Charged, Config, ConfigError, Valid};
 #[cfg(test)]
 use super::handle::LeftBehind;
@@ -80,7 +82,7 @@ pub const PORT_READ_INTERVAL_US: u64 = 1_000_000;
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it.
+    /// The polling thread itself: the operating system refused it, or refused it the block of its three write signals, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it.
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
@@ -93,7 +95,7 @@ pub enum Stage {
 /// Why a stage of a hosted start refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// The operating system refused the polling thread.
+    /// The operating system refused the polling thread: its creation, with the kind of that refusal, or the block of `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` that is the first act of the thread's body, which reads `Other`.
     Spawn(std::io::ErrorKind),
     /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so does a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
@@ -345,7 +347,9 @@ impl Drop for Unwound<'_> {
     }
 }
 
-/// Spawns the polling thread over `polling`, which gets the shell and its end of the word to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal is joined here. A refusal told behind the bring-up stands behind the bring-up's release, and one told ahead of it, a rig's, has no release to run; a refused spawn has no thread to join. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
+/// Spawns the polling thread over `polling`, which gets the shell and its end of the word to its starter and returns the release's outcome, and waits for what it tells. A thread that tells a refusal is joined here. A refusal told behind the bring-up stands behind the bring-up's release, and one told ahead of it, the thread's own or a rig's, has no release to run; a refused spawn has no thread to join. ADMISSION CLOSES WITH THE THREAD: a thread that unwinds closes admission as its frames go.
+///
+/// THE THREAD'S WRITE SIGNALS ARE BLOCKED: the thread's body first blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on its thread, by the one call of [`write_signals_blocked`], and only then calls `polling`. Each of the three answers a write the thread can make with what it holds: `SIGXFSZ` a log written past the process's file size limit and `SIGPIPE` one written into a pipe whose reader has closed, each of which ends the process under its default action, and `SIGTTOU` one written from the background of a terminal that has `TOSTOP` set, which stops every thread with the port held. The block is the thread's and changes no disposition of the process, and it is never lifted, so a signal that a refused write left pending on the thread is not delivered. A thread whose block is refused does not call `polling`: it tells a refusal at the thread's stage, with the cause of a refused thread and a release that ran no stage, and drops `polling` with what it holds, so the start is unspent. That is the rule of the lines' helper and of a park, that a thread which cannot block the three writes nothing: what this thread writes is its stages' and the native libraries' to write, so it runs neither.
 ///
 /// THE START'S WORD: the wait is the word's own, a condition under a lock, so the start's wait leaves nothing on its calling thread, whichever runtime started that thread. The thread's closure owns the word's ending, so a closure that ends with no word wakes the starter too. A thread that unwinds through the closure's body closes admission, in a frame of that body, ahead of that wake. A closure that its thread drops uncalled wakes the starter with admission as it stands, and the starter then unwinds and gives out no handle. A refused spawn drops the closure on the starter's thread ahead of the wait, and the start returns the thread's refusal.
 ///
@@ -357,20 +361,33 @@ pub(crate) fn spawn(
     polling: impl FnOnce(&Shell, &Ending<Told>) -> Release<Infallible> + Send + 'static,
 ) -> Result<Runtime, StartError> {
     let tell = Arc::new(Tell::new());
+    // The thread's own refusal: no stage ran, so its release holds none and no stage has a time.
+    let refused = |kind| {
+        let (cause, release) = (Failure::Spawn(kind), Ok(ReleaseReport::default()));
+        StartError::stage(Stage::Thread, cause, release, Vec::new())
+    };
+    let blocked = write_signals_blocked;
+    #[cfg(test)]
+    let blocked = {
+        let unblocked = super::UNBLOCKED.take();
+        move || !unblocked && blocked()
+    };
     let spawned = {
         let (shell, ending) = (Arc::clone(&shell), tell.ending());
         thread::Builder::new()
             .name("kestrike-client".to_owned())
             .spawn(move || {
+                // THE THREAD'S WRITE SIGNALS ARE BLOCKED: the body's first act, ahead of `polling`, which builds the rig and runs every stage. A thread that cannot block the three writes nothing, so it runs nothing: it tells the thread's refusal and drops `polling` uncalled.
+                if !blocked() {
+                    ending.send(Err(refused(std::io::ErrorKind::Other)));
+                    return Ok(ReleaseReport::default());
+                }
                 // `ending` stays the closure's own and is borrowed here, so it is dropped behind this body's frames, and with a closure that never runs.
                 let _unwound = Unwound(&shell);
                 polling(&shell, &ending)
             })
     };
-    let thread = spawned.map_err(|error| {
-        let (cause, release) = (Failure::Spawn(error.kind()), Ok(ReleaseReport::default()));
-        StartError::stage(Stage::Thread, cause, release, Vec::new())
-    })?;
+    let thread = spawned.map_err(|error| refused(error.kind()))?;
     match tell.told() {
         Some(Ok(times)) => Ok(Runtime {
             shell,
@@ -549,7 +566,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. The program panics on every other refusal, the operating system's refusal of the thread and a stage refused behind the thread's among them: a stage's refusal that returns lets the process end, as the text above says. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything. It holds its process nowhere: a start or a stop that cannot show the network function's bus mastering off does not return, so each answer the program reads lets its process end. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread, or refuses it the block of its three write signals, or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the last of those refusals and returns as well. The program panics on every other refusal, the operating system's refusal of the thread or of its block and a stage refused behind the thread's among them: a stage's refusal that returns lets the process end, as the text above says. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything. It holds its process nowhere: a start or a stop that cannot show the network function's bus mastering off does not return, so each answer the program reads lets its process end. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -1605,7 +1622,7 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them and, where the turn could have changed one, each endpoint's row, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them and, where the turn could have changed one, each endpoint's row, in a report that counts the turn, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(

@@ -27,6 +27,7 @@ use super::gated::{
     started_at, wait_status,
 };
 use super::{KIND, Local, SERIAL, VOLUME};
+use crate::failover::records::Reach;
 
 const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const OTHER_BOOT: &str = "fedcba98-7654-3210-fedc-ba9876543210";
@@ -593,11 +594,13 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
     let cache = (VOLUME, "vol-0a1b2c3d4e5f60718");
     let serial = (SERIAL, "AWS1F2E3D4C5B6A7980");
     let direct = var(&[cache, serial, (KIND, "hdd")]);
-    let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid for a directly attached disk") };
+    let unlaid =
+        |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid for a directly attached disk") };
     assert_eq!(prepare_by(&direct, &host, unlaid), 2);
     let st1 = (VOLUME, "vol-0123456789abcdef0");
     for unstated in [&[cache, serial][..], &[st1][..]] {
-        let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid with no stated kind") };
+        let unlaid =
+            |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid with no stated kind") };
         assert_eq!(prepare_by(&var(unstated), &host, unlaid), 2, "{unstated:?}");
         let refused = kind_stated(&var(unstated)).unwrap_err();
         assert!(
@@ -605,14 +608,14 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
             "{refused}"
         );
     }
-    let rows: [(&[(&str, &str)], &str); 2] = [
-        (&[cache, serial, (KIND, "nvme")], cache.1),
-        (&[st1, (KIND, "hdd")], st1.1),
-    ];
-    for (pairs, volume) in rows {
-        let laid = |stated: Var<'_>| {
+    let nvme: (&[(&str, &str)], _, _) =
+        (&[cache, serial, (KIND, "nvme")], cache.1, Reach::Instance);
+    let hdd: (&[(&str, &str)], _, _) = (&[st1, (KIND, "hdd")], st1.1, Reach::Attached);
+    for (pairs, volume, reach) in [nvme, hdd] {
+        let laid = |stated: Var<'_>, signed: Reach| {
             let named = stated(&Reader::name(VOLUME));
             assert_eq!(named, Some(OsString::from(volume)), "{pairs:?}");
+            assert_eq!(signed, reach, "{pairs:?}");
             7
         };
         assert_eq!(prepare_by(&var(pairs), &host, laid), 7, "{pairs:?}");

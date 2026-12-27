@@ -2,7 +2,7 @@
 //!
 //! The transaction first checks the runtime page size against the
 //! configuration, reads the clock resolution, validates the placement
-//! against the kernel's topology and lays out every control mapping. It
+//! against the kernel's topology and sizes every control mapping. It
 //! then charges the envelope: `E_used` (the root and volume control extents,
 //! the volume handle, and with an index its mapping, geometry tables, hash
 //! state, bucket runs and shard placement records) and `E_init_peak`
@@ -519,7 +519,23 @@ impl StorageCharges {
     ///
     /// `ControlLayoutOverflow` for an unrepresentable root or control image.
     pub fn of(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<Self, InitError> {
-        layouts(config, index).map(|layouts| layouts.charges)
+        let page_size = config.page_size();
+        let overflow = |region| InitError::ControlLayoutOverflow { region };
+        let fills = index.map_or(&[][..], ValidatedIndex::fills);
+        fill_records(index).ok_or_else(|| overflow(Region::Root))?;
+        let root = RootImage::extent_of(page_size, config.reader_limit(), fills)
+            .map_err(|_| overflow(Region::Root))?;
+        let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;
+        let control = image
+            .extent
+            .checked_add(std::mem::size_of::<Pool>())
+            .ok_or_else(|| overflow(Region::Control))?;
+        Ok(Self {
+            root,
+            control,
+            index: index.map_or(0, |geometry| geometry.inventory().total),
+            startup: RESIDENCY_CHUNK_PAGES,
+        })
     }
 
     /// `charge` takes the root, control and index charges from `engine` and returns a copy of `engine` that also
@@ -544,7 +560,6 @@ struct Layouts {
     image: PoolImage,
     index_image: Option<IndexImage>,
     fill_records: usize,
-    charges: StorageCharges,
 }
 
 /// `fill_records` returns the total fill count as `Some(total)`. An `index` of `None` contributes zero; a total
@@ -564,26 +579,15 @@ fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<L
     let root_image = RootImage::layout(page_size, config.reader_limit(), fills)
         .map_err(|_| overflow(Region::Root))?;
     let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;
-    let control = image
-        .extent
-        .checked_add(std::mem::size_of::<Pool>())
-        .ok_or_else(|| overflow(Region::Control))?;
     let index_image = index
         .map(|geometry| IndexImage::layout(geometry, config.reader_limit(), page_size))
         .transpose()
         .map_err(|_| overflow(Region::Index))?;
-    let charges = StorageCharges {
-        root: root_image.extent,
-        control,
-        index: index.map_or(0, |geometry| geometry.inventory().total),
-        startup: RESIDENCY_CHUNK_PAGES,
-    };
     Ok(Layouts {
         root_image,
         image,
         index_image,
         fill_records,
-        charges,
     })
 }
 
@@ -591,11 +595,14 @@ pub(crate) struct Admitted {
     page_size: usize,
     clock_resolution: u64,
     placement: ValidatedPlacement,
-    layouts: Layouts,
     engine: EngineBudget,
     peak: EngineBudget,
 }
 
+/// # Errors
+///
+/// `PageSizeUnavailable`, `PageSizeMismatch`, `ClockUnavailable`, `TopologyUnavailable`, `Placement`,
+/// `ControlLayoutOverflow` for the root or control image, then `Envelope`.
 pub(crate) fn admitted<P: Platform>(
     config: &ValidatedConfig,
     index: Option<&ValidatedIndex>,
@@ -620,14 +627,13 @@ pub(crate) fn admitted<P: Platform>(
     let placement = placement
         .validate(&config.volume().nodes, &topology)
         .map_err(InitError::Placement)?;
-    let layouts = layouts(config, index)?;
+    let charges = StorageCharges::of(config, index)?;
     let mut engine = config.engine_budget();
-    let peak = layouts.charges.charge(&mut engine)?;
+    let peak = charges.charge(&mut engine)?;
     Ok(Admitted {
         page_size,
         clock_resolution,
         placement,
-        layouts,
         engine,
         peak,
     })
@@ -653,7 +659,6 @@ pub(crate) fn initialize<P: Platform>(
         page_size,
         clock_resolution,
         placement,
-        layouts,
         engine,
         peak,
     } = admitted(config, index.as_ref(), placement, &platform)?;
@@ -662,8 +667,7 @@ pub(crate) fn initialize<P: Platform>(
         image,
         index_image,
         fill_records,
-        charges: _,
-    } = layouts;
+    } = layouts(config, index.as_ref())?;
     if let (Some(geometry), Some(image)) = (&index, &index_image) {
         let inventory = geometry.inventory();
         debug_assert_eq!(image.extent, inventory.mapping_bytes);

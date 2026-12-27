@@ -2891,6 +2891,140 @@ fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() 
     }
 }
 
+#[test]
+fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_shared_restart_opens_cold_under_the_higher_root_s_id()
+ {
+    use crate::host::serve::tests::bound_unit;
+    use crate::storage::Slot;
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::warm_sim::object_key;
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let gate = HostGate::qualified();
+    let (clean_store, clean_media, _) = warm_volume_with(false);
+    let clean = (&clean_store, &own_holds(), &clean_media);
+    incarnation(clean, |brought, _, warm, _| {
+        assert!(brought.is_ok(), "premise: the undamaged volume opens warm");
+        for n in 1..=4 {
+            assert!(
+                bound_unit(warm, &object_key(n)).is_some(),
+                "premise: a warm open binds object {n}"
+            );
+        }
+    });
+    for stale in [Slot::A, Slot::B] {
+        let (store, media, _) = warm_volume_with(true);
+        let before = shard_now(&store);
+        assert_eq!(before.reach, Reach::Shared, "premise: shared reach");
+        let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+            panic!("premise: both nominal slots hold a root");
+        };
+        assert!(in_b == id && id != LOWER, "premise: one format ID");
+        crate::storage::place_lower_root(&media, LOWER, stale);
+        let planted = media.borrow().clone();
+        let in_a = if stale == Slot::A { LOWER } else { id };
+        let registry = own_holds();
+        let world = (&store, &registry, &media);
+        let fallen = incarnation(world, |brought, _, _, given| {
+            let Err(unbrought) = brought else {
+                panic!("{stale:?}: the damaged load reached Live");
+            };
+            let owner = owner(unbrought);
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::StaleWrite cause=Saved",
+                "{stale:?}"
+            );
+            assert_eq!(
+                owner.volume_format_id(),
+                Some(in_a),
+                "{stale:?}: the warm open reports slot A's ID"
+            );
+            assert!(
+                owner.recovery_report().warm.cold_root,
+                "{stale:?}: the cold decision over the pair resets"
+            );
+            let at = commits(&store);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
+                crate::failover::report::RecoveryStatus::NO_ATTEMPT
+            });
+            assert_eq!(commits(&store), at + 1, "{stale:?}: the drop is one write");
+            fallen
+        });
+        assert!(
+            matches!(fallen, Fallback::Dropped(_)),
+            "{stale:?}: {fallen:?}"
+        );
+        assert_eq!(
+            shard_now(&store),
+            cleared(before, before.attempts + 1),
+            "{stale:?}: the drop clears the checkpoint, the cut and the ancestry alone"
+        );
+        assert!(
+            *media.borrow() == planted,
+            "{stale:?}: the refused load and its drop leave the media as they stood"
+        );
+        let cold = incarnation(world, |brought, read, cold, _| {
+            let read = read.expect("a restart returns its committed read");
+            let Ok(owner) = brought else {
+                panic!("{stale:?}: the cold incarnation ended short of Live");
+            };
+            assert_eq!(
+                (owner.readiness(), owner.volume_metadata_outcome()),
+                (Readiness::Live, MetadataOutcome::Open),
+                "{stale:?}"
+            );
+            assert_eq!(owner.volume_format_id(), Some(id), "{stale:?}");
+            assert_eq!(owner.recovery_report().warm.installed, 0, "{stale:?}");
+            assert_eq!(
+                crate::storage::owner_fixture::residents(cold),
+                0,
+                "{stale:?}"
+            );
+            for n in 1..=4 {
+                assert_eq!(
+                    bound_unit(cold, &object_key(n)),
+                    None,
+                    "{stale:?}: object {n} of the dropped checkpoint is bound"
+                );
+            }
+            *read.value()
+        });
+        assert_eq!(cold, cleared(before, before.attempts + 2), "{stale:?}");
+        assert_eq!(
+            root_formats(&media, 4096),
+            [Some(id); 2],
+            "{stale:?}: both slots hold the higher root's ID"
+        );
+    }
+}
+
+#[test]
+fn an_invalidation_acknowledged_ahead_of_a_cold_start_over_two_format_ids_blocks_its_fill() {
+    use crate::storage::Slot;
+    use crate::storage::volume_fixture::root_formats;
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let (store, media, _) = warm_volume_with(true);
+    let [Some(id), _] = root_formats(&media, 4096) else {
+        panic!("premise: slot A holds a root");
+    };
+    crate::storage::place_lower_root(&media, LOWER, Slot::A);
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(LOWER), Some(id)],
+        "premise: two format IDs"
+    );
+    let volume = (store.clone(), std::rc::Rc::clone(&media));
+    assert_eq!(
+        a_prior_invalidation_blocks_a_later_fill(volume, ColdCoverage::Fenced),
+        Ok(())
+    );
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(id); 2],
+        "the cold start reset both slots under the higher root's ID"
+    );
+}
+
 fn sealed_volume(wide: bool) -> ((Shared, Media), u32) {
     let (volume, _) = removal_block(crate::storage::device::BlockWrite::Atomic);
     if wide {
