@@ -2662,17 +2662,23 @@ fn churned(mix: &Mix) -> Churned {
     counts.used.2 = 1_000;
     for turn in 0.. {
         let counted = turn >= mix.settle;
-        let named = volume.shard().checkpoint.map(|named| named.session);
+        let last = |record: &ShardRecord| {
+            record
+                .ancestry
+                .as_slice()
+                .last()
+                .map(|suffix| suffix.session)
+        };
+        let before = last(&volume.shard());
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
         let (mut reading, mut putting, mut rest) = (None::<u32>, None::<u32>, 0_u32);
-        let (mut first, mut late) = (None::<u64>, Vec::new());
+        let (mut first, mut late, mut filled) = (None::<u64>, Vec::new(), 0_u32);
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
             if !open && rounds % 50 == 0 {
                 let record = volume.shard();
-                let own = record.checkpoint.map(|named| named.session);
-                open = own.is_some() && own != named && !record.ancestry.as_slice().is_empty();
+                open = last(&record).is_some() && last(&record) != before;
             }
             if !open && rounds == CEILING_ROUNDS + 1_000 {
                 round.stop.store(true, Ordering::Relaxed);
@@ -2687,7 +2693,7 @@ fn churned(mix: &Mix) -> Churned {
                     counts.kept.push(domain.kept_run);
                 }
             }
-            if refused == 2 || left == 0 {
+            if refused == 2 || left == 0 || filled == 1_027 {
                 if left == 0 || journal_at_rest(round) {
                     round.control.cut(7);
                     cut = Some(volume.copied());
@@ -2713,6 +2719,7 @@ fn churned(mix: &Mix) -> Churned {
                         return;
                     }
                     UploadOutcome::Published => {
+                        filled += 1;
                         let free = round.storage.domain_report().expect("a live storage");
                         let used = (mix.payload - free.free_units) * 1_000 / mix.payload;
                         if counted {
