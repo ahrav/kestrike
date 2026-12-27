@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -246,33 +246,47 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     where this tree's builds write format 1. The page write needs a third: the table policy grants the
     reconciler a write of coverage page 0, which the deployed policy denies. A loop with the first two and
     without the third stops at the page write with its spare named, page 0 unchanged and no flip. No build
-    outside the tests meets the first two, so none writes this cause, and the rows `replacement-held` and
-    `fence-overdue` fire for it in none.
+    outside the tests meets the first two, so none writes this cause. A receipt of this cause that the store
+    retains reads by its own state under every build: a held one turns its shard's row to `ReplacementHeld`, and
+    `replacement-held` pages for it.
   - The same cause with `run` at 2 or above: the generation that the earlier such replacement made lost its
     first owner ahead of its fence as well. The receipt starts with `held: true` and the loop creates nothing
     under it. Before a release, read why two first owners in a row were lost ahead of their fence: each host's
     instance state and status checks over the stretch, and the first acquisition's refusals in each host's last
     reports. The decision is a person's: release only where the two losses have separate, explained causes, by
-    [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold); otherwise keep the hold and
-    escalate with both hosts' evidence.
+    [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold), whose Precondition and Target
+    proof take this step's diagnosis and the receipt's `cause:` line in place of a lost volume; otherwise keep
+    the hold and escalate with both hosts' evidence.
   - The same cause with `run 1` and `held: true`: another volume of the zone read impaired or lost, on the
     tick that started the receipt or on a later tick while it was pending, or a host other than `<host>` that
     owns a shard of the zone read lost on the tick that started it. A second shard of the same lost host
-    holds nothing. [RB-correlated-hold](RB-correlated-hold.md) diagnoses and releases it.
+    holds nothing. [RB-correlated-hold](RB-correlated-hold.md) diagnoses the zone's volumes, and its step 4
+    releases the receipt by its request and this `cause:` line; the active volume of such a shard can read
+    available throughout.
   - The same cause with `phase: open` and `attempt:` above `create_attempts_max` (default 3): the loop retired
     each volume it created under the receipt and sends no further create. Decode coverage page 0 as step U2
     does. A `fence:` whose quotient is the receipt's `generation:` with remainder 0 is this replacement's page
     write: every session of the record's generation is refused at page 0 from then on, so the record's owner
     does not serve the shard again, also where its host returns, and the shard has no owner until a flip
-    stands. The way on is a person's decision:
-    read each retired volume's record and attachment listing for why the loop rejected it, and then raise
-    `create_attempts_max` to the receipt's `attempt:` or above in the reconciler's zone configuration, which lets the
-    loop create one more volume under the same receipt. Any other `fence:` beside such a receipt: record both
+    stands. The way on is a person's decision and no part of this step, which reads alone:
+    read each retired volume's record and attachment listing for why the loop rejected it, and escalate to
+    `{escalation_owner}` with those reads. `create_attempts_max` bounds the creates of every replacement of the
+    zone; a raise of it to the receipt's `attempt:` or above lets the loop create one more volume under this
+    receipt and under every other receipt of the zone at its bound, and is a change of the reconciler's zone
+    configuration that `{escalation_owner}` decides. Any other `fence:` beside such a receipt: record both
     and escalate.
-  - Two limits of these reads. The count `part.owners_lost_unfenced` leaves a shard out from the tick that
-    plans its replacement, so a receipt of this cause can stand beside a count of 0. And a receipt of this
-    cause at `phase: issued` whose record's owner serves again waits at that phase: the loop reads no volume
-    that the provider made under the receipt's `token:`, so record the token and add it to the escalation.
+  - Two limits of these reads. The count `part.owners_lost_unfenced` leaves a shard out while its row reads
+    `Replacing` or `ReplacementHeld`: on the tick that plans the receipt's start, while the receipt is held,
+    while the active volume reads other than available, and from the tick that reads the receipt's created
+    volume named spare. An unheld receipt over an available volume with no spare named leaves the shard in the
+    count, so one shard's receipt of this cause stands beside the shard's own count on some ticks and beside
+    none on others. And a receipt of this cause at
+    `phase: issued` takes one of two roads. Where the loop reads the record's owner fenced, or the cause's owner
+    replaced, it settles the receipt's `token:` by the provider's read: it records the volume the token made,
+    retires it, and the receipt then reads `cause: loss` at the next attempt; a read that lists no volume twice,
+    a settle time apart, raises the attempt the same way. Where the layout of an issued receipt is one the
+    provider refuses, the same read settles it under every cause. An issued receipt whose owner serves again
+    with page 0 unread waits at that phase: record the token and add it to the escalation.
 - **Expected invariant:** the read changes nothing.
 - **Timeout:** none.
 - **Deviation:** `no item:` under the key, or a receipt at a generation below the record's: the candidate stands
