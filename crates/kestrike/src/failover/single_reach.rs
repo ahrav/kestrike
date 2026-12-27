@@ -118,11 +118,20 @@ pub const GENERATION_WAIT_US: u64 = 20_000_000;
 /// The wait's length assumes that each serving clock runs within this many parts per million of true time.
 const CLOCK_RATE_PPM: u64 = 226_000;
 
+/// `WAIT_VERSION` identifies the (`WINDOW_MAX_US`, `GENERATION_WAIT_US`) pair.
+pub(crate) const WAIT_VERSION: u32 = 1;
+
+/// `WAIT_COVERS` is the inclusive range of pair versions whose `WINDOW_MAX_US` this build's `GENERATION_WAIT_US`
+/// outlasts.
+pub(crate) const WAIT_COVERS: (u32, u32) = (1, 1);
+
 // Within `CLOCK_RATE_PPM`, `GENERATION_WAIT_US` on the fastest clock outlasts this build's `WINDOW_MAX_US` on the
 // slowest clock.
 const _: () = assert!(
     GENERATION_WAIT_US * (1_000_000 - CLOCK_RATE_PPM)
         > WINDOW_MAX_US * (1_000_000 + CLOCK_RATE_PPM)
+        && WAIT_COVERS.0 <= WAIT_VERSION
+        && WAIT_VERSION <= WAIT_COVERS.1
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

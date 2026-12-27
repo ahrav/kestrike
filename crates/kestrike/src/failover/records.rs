@@ -5255,6 +5255,11 @@ mod tests {
     fn fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails()
      {
         use EventKind::{Attach, Detach, Ended, Force, Gone};
+        let fence = crate::failover::takeover::FENCE;
+        assert_eq!(
+            fence, 2,
+            "the table holds the answers of takeover fence 2: write the answers of the version this build keeps"
+        );
         let (own, other, third) = (host(11), host(12), host(13));
         let event = |seq: u32, kind: EventKind, host: Host, instance| AttachmentEvent {
             seq,
@@ -5408,7 +5413,12 @@ mod tests {
                 Ok(&held),
                 "{what}"
             );
-            assert_eq!(held.fenced_beside(own), expected, "{what}");
+            assert_eq!(
+                held.fenced_beside(own),
+                expected,
+                "{what}: the fence's rule changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
             assert_eq!(
                 held.fenced_beside(other),
                 Err(Unmarked::Host(own)),

@@ -42,13 +42,12 @@ const LANDED: &[Row] = &[
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
-];
-
-/// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (1, u32::MAX), (1, 1)),
 ];
+
+/// `ENTERED` records the initial row for each family introduced in this build.
+const ENTERED: &[Row] = &[("GenerationWait", (1, 1), (1, 1))];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -75,6 +74,7 @@ const TABLE: &[Row] = &[
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("GenerationWait", (1, 1), (1, 1)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,7 +474,9 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
                 continue;
             }
         };
-        let refused = compatible(&landed_set, &current, false).is_err()
+        let kept = landed_set.reads(&current, family) && current.reads(&landed_set, family);
+        let refused = (family.loop_rule() && !kept)
+            || compatible(&landed_set, &current, false).is_err()
             || compatible(&current, &landed_set, true).is_err();
         let pair = (versions(row), current.versions(family));
         let recorded = (breaks.iter()).any(|each| each.family == name && each.rows() == Some(pair));
@@ -863,5 +865,50 @@ fn the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing(
     assert!(
         step.contains(stop),
         "the wave runbook holds the road's stop behind the clear of an earlier boot's record"
+    );
+}
+
+#[test]
+fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
+    let rule = |version: u32| Versions {
+        reads: (version, u32::MAX),
+        writes: (version, version),
+    };
+    let moved = |name: &'static str, version: u32| {
+        with_rows(name, rule(version).reads, rule(version).writes)
+    };
+    let fence = moved("TakeoverFence", 1);
+    assert_eq!(
+        unrecorded(&fence, &BREAKS),
+        ["TakeoverFence 1 to 2 is refused with no break that holds its two rows"]
+    );
+    assert_eq!(
+        unrecorded(&moved("WaveGrade", 2), &BREAKS),
+        ["WaveGrade 2 to 1 is refused with no break that holds its two rows"]
+    );
+    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 1)] {
+        assert_eq!(
+            unrecorded(&moved(name, version), &BREAKS),
+            [""; 0],
+            "{name}"
+        );
+    }
+    let mut recorded = BREAKS.to_vec();
+    recorded.push(Break {
+        family: "TakeoverFence",
+        change: "takeover-fence-marks",
+        migration: Migration::Crossing {
+            before: rule(1),
+            after: rule(2),
+            road: "the zone's reconciler runs the later build ahead of the first Start",
+        },
+    });
+    assert_eq!(unrecorded(&fence, &recorded), [""; 0]);
+    assert_eq!(
+        unrecorded(&with_row("GenerationWait", 2), &BREAKS),
+        [
+            "GenerationWait holds a landed row and an entered row",
+            "GenerationWait 2 to 1 is refused with no break that holds its two rows"
+        ]
     );
 }
