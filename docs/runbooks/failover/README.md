@@ -1273,13 +1273,13 @@ refusal=$(mktemp) &&
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
-# 5. The install, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends.
+# 5. The install and, behind its exit 0 or 10 alone, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends.
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
-echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
+ended=$?; echo "exit $ended candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
-date -u +%s
-echo "read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
+[ "$ended" = 0 ] || [ "$ended" = 10 ] && date -u +%s
+[ "$ended" = 0 ] || [ "$ended" = 10 ] && echo "read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
   first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
   unit=$(systemctl show -p InvocationID --value kestrike-reconciler) &&
   journalctl -o cat _SYSTEMD_INVOCATION_ID="$unit" | grep -q -m 1 '^tick=[0-9][0-9]* zone=' && echo published &&
@@ -1399,7 +1399,9 @@ over the same candidate finds the first run's file at the name: its line, and it
 former file held the same bytes, and a copy of it stands as` and names a copy of the new file with no digest. That copy
 is none for `$kept`, which stays the copy that the first run's line names, and it goes with `$new`. Exit 2, 6, 7 or 9 of
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
-`$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
+`$new`. Part 5 prints its clock and its reading behind exit 0 or 10 of its `install` alone, so behind a stop its last
+two lines are the exit status and the counts. Behind exit 10 the new file stands and its rename is not shown durable:
+record as `$kept` the copy that its
 line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
 ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as
 `{reconciler_user}`, against the digest of part 4, recorded outside the shell, ahead of any removal or second run.
