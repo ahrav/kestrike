@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2213,10 +2213,13 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   run's last receipt line or an earlier one did not reach the receipt. A failure raised behind a withdrawal on a volume that served, an operation it refused
   or the close's own reading of it, reads `Withdrawn`
   with the withdrawal's cause, where the run recorded no other failure or one whose act is a rerun.
-- A second failure inside the close: the first failure a run records is the run's, with one rule for its
+- A second failure inside the close: the first failure a run records is the run's, with two rules for its
   close. Where the recorded failure's act is a rerun (`Interrupted`, `Inconclusive`, or a failed receipt line
   with no withdrawal beside it) and the close then meets a failure whose act names a step or keeps the volume,
-  the later failure is the run's, and its act is the one to follow. The lifecycle line names the earlier one
+  the later failure is the run's, and its act is the one to follow. Where the recorded failure is a format
+  mismatch or a stale session (`Metadata` with `FormatMismatch` or `StaleSession`), whose act names a step,
+  and the run's authority withdrew by the end of the volume's close, the run fails `Withdrawn`, and its act,
+  which keeps the volume, is the one to follow. The lifecycle line names the earlier one
   under `replaced`, and a fourth line, `kestrike-soak: replaced:`, names it with its cause ahead of the three
   lines of the failure. A failure that a volume that never served explains replaces nothing, and as the
   recorded failure it gives way as a rerun does. Ahead of the
@@ -2229,8 +2232,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   as `occupied_bytes` beside the volume's size, `volume_bytes`, and holds at most 32 records of up to 200,000
   bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, inside
   that span or behind it, and of its speed only that each fill the run published took at most 30 seconds and
-  that each read had ended by the first poll behind its 30 seconds. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
-  by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
+  that each read had ended by the first poll behind its 30 seconds. A run whose authority withdrew
+  by the end of the volume's close fails `Withdrawn`, whether it served or not, where it recorded no other
+  failure, one whose act is a rerun, one that a volume that never served explains, or a format mismatch or
+  a stale session, and whether the
+  withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
   read-back's end fails
@@ -2312,7 +2318,10 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   watermark that opens and has another owner or mode, a record that is a FIFO or another file that is not
   regular, a record cut short, zeroed or too long, and a store directory that is not private, each with its
   act. A line that ends at an open's own error, as for a symbolic link at a record's name or a file this user
-  cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. The store
+  cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. On a line
+  `kestrike-soak: soak store: Refused(Condition)` and on a line
+  `kestrike-soak: soak watermark: the record's name is taken, and the entry under it stands as it stood`, keep
+  `soak-store` as it stands, start no run, and escalate to `{escalation_owner}` with the line. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
