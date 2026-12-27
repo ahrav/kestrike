@@ -18318,7 +18318,7 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
         fleet.faults.windows = windows;
         fleet.watched.clear();
         fleet.watch(&live, &episode);
-        let [watch] = fleet.watched[..] else {
+        let [(watch, _)] = fleet.watched[..] else {
             panic!("one watch: {:?}", fleet.watched);
         };
         (watch, oracles::untouched(&[watch], &served, 1))
@@ -18414,6 +18414,7 @@ fn a_neighbour_get_is_judged_against_its_own_loss_watch() {
     let shard = fleet.cells[at].placement.shard;
     let settled = |loss: Option<usize>, served: bool| super::Settled {
         at,
+        round: 0,
         served,
         inside: true,
         beside: false,
