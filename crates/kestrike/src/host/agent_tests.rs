@@ -8529,30 +8529,37 @@ fn a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_en
         Check::Lineage(Lineage::Preempt(Failed(None))),
     ];
     for check in checks {
-        let last = refused_final(&records[0], run(8), check);
-        let shape = last.entry.unwrap().held_shape();
         let fresh = [reporting_status(1), reporting_status(2)];
-        let mut agent = synced(&records, &fresh);
-        let inputs = Inputs {
-            statuses: &[last],
-            clock: clock(REPORT_US),
-            ..Inputs::NONE
-        };
-        let out = agent.turn(REPORT_US, inputs);
-        assert_eq!(out.seal_refused, None, "{shape:?}: the report seals");
-        let report = out.report.expect("a report is due");
-        let report = Reader::default().accept(&report, reader_key).unwrap();
-        let mut shapes: Vec<_> = (report.entries.iter())
-            .map(|entry| (entry.shard.get(), entry.held_shape()))
-            .collect();
-        shapes.sort_by_key(|&(shard, _)| shard);
-        assert_eq!(shapes, [(1, shape), (2, None)], "one entry a volume");
+        // The refusal of the fresh row's own run leaves that row beside the latch at the seal; the refusal of a
+        // later run leaves the latch as the volume's only entry at the seal.
+        for (of, kept) in [(fresh[0].run(), true), (run(8), false)] {
+            let last = refused_final(&records[0], of, check.clone());
+            let shape = last.entry.unwrap().held_shape();
+            let mut agent = synced(&records, &fresh);
+            let inputs = Inputs {
+                statuses: &[last],
+                clock: clock(REPORT_US),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(REPORT_US, inputs);
+            let row = (agent.statuses.iter()).find(|row| row.status.volume == records[0].active);
+            let beside = row.is_some_and(|row| row.status.entry.is_some());
+            assert_eq!(beside, kept, "{shape:?}: the row's entry beside the latch");
+            assert_eq!(agent.latched, [last], "{shape:?}");
+            assert_eq!(out.seal_refused, None, "{shape:?}: the report seals");
+            let report = out.report.expect("a report is due");
+            let report = Reader::default().accept(&report, reader_key).unwrap();
+            let mut shapes: Vec<_> = (report.entries.iter())
+                .map(|entry| (entry.shard.get(), entry.held_shape()))
+                .collect();
+            shapes.sort_by_key(|&(shard, _)| shard);
+            assert_eq!(shapes, [(1, shape), (2, None)], "one entry a volume");
+        }
     }
 }
 
 #[test]
-fn a_final_refusal_whose_starting_status_the_cell_lost_leaves_the_row_that_status_would_have_left()
-{
+fn a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_status() {
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
     let closing = Status::idle(records[0].shard, volume, run(7), Phase::Closing);
@@ -8582,6 +8589,57 @@ fn a_final_refusal_whose_starting_status_the_cell_lost_leaves_the_row_that_statu
             !agent.healthy(2 * RESTART_GRACE_US),
             "{with_row}: silent past the grace"
         );
+    }
+}
+
+#[test]
+fn a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it() {
+    use super::super::link::StatusCell;
+    use super::super::recover::hand_over;
+    use crate::failover::restart::{Check, Failed, Lineage};
+    let records = [record(1, OWN, Some(11))];
+    let volume = records[0].active;
+    let cases = [
+        (
+            "a held predecessor that left no latch",
+            vec![starting_behind(&records[0], 7, None)],
+            Some(Ended::Held),
+        ),
+        (
+            "a rerun behind an older latch",
+            vec![first_report(&records[0], 6)],
+            Some(Ended::Rerun),
+        ),
+        ("a first start", vec![], None),
+    ];
+    let refusals = [
+        Check::FirstReport(Failed(None)),
+        Check::Lineage(Lineage::Preempt(Failed(None))),
+    ];
+    let each = cases
+        .iter()
+        .flat_map(|case| refusals.iter().map(move |check| (case, check)));
+    for ((name, before, label), check) in each {
+        let (name, label) = (format!("{name}, {check:?}"), *label);
+        let starting = starting_behind(&records[0], 8, label);
+        let last = refused_final(&records[0], run(8), check.clone());
+        let cell = StatusCell::default();
+        assert!(cell.publish(starting), "{name}");
+        assert_eq!(hand_over(&cell, last, 4), Ok(()), "{name}");
+        let taken: Vec<Status> = std::iter::from_fn(|| cell.take()).collect();
+        assert_eq!(taken, [starting, last], "{name}: the order of the takes");
+        let mut agent = synced(&records, before);
+        let mut both = synced(&records, before);
+        sealed_entries(&mut agent, REPORT_US, &taken, None);
+        sealed_entries(&mut both, REPORT_US, &[starting, last], None);
+        let row = (agent.statuses.iter()).find(|kept| kept.status.volume == volume);
+        assert_eq!(row.map(|kept| kept.status), Some(starting), "{name}");
+        assert_eq!(agent.latched, [last], "{name}");
+        for now in [REPORT_US, 2 * REPORT_US, RESTART_GRACE_US] {
+            assert_eq!(agent.healthy(now), both.healthy(now), "{name} at {now}");
+        }
+        let held = label == Some(Ended::Held);
+        assert_eq!(agent.healthy(REPORT_US), !held, "{name}");
     }
 }
 

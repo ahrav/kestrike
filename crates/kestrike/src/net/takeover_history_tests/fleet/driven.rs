@@ -513,7 +513,9 @@ fn a_store_request_a_tenure_that_stops_or_a_moved_route_on_an_untouched_shard_fa
                     fault(&mut fleet);
                 }
                 fleet.fleet.watch(&fleet.live, &episode);
-                let rows: Vec<Watched> = fleet.fleet.watched.clone();
+                let rows: Vec<Watched> = (fleet.fleet.watched.iter())
+                    .map(|&(watch, _)| watch)
+                    .collect();
                 let shard = fleet.shard(2);
                 (rows, shard, fleet.judged().verdicts.untouched)
             },
@@ -557,7 +559,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
                 fleet.assert_serves(2);
                 fleet.fleet.watch(&fleet.live, &episode);
                 let views: Vec<u64> = (fleet.fleet.watched.iter())
-                    .map(|watch| watch.views.shard)
+                    .map(|(watch, _)| watch.views.shard)
                     .collect();
                 let shard = fleet.shard(2);
                 (views, shard, fleet.judged().verdicts.untouched)

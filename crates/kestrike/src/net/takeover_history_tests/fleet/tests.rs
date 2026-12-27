@@ -339,6 +339,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v119-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
         b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
         b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held",
+        b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -3189,6 +3190,48 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     fleet.settle(1, (Purpose::Neighbour, None), got);
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
+}
+
+#[test]
+fn a_neighbour_get_counts_inside_a_recovery_only_while_another_cell_s_rise_is_in_progress() {
+    let config = Config::six(1);
+    let mut fleet = seeded(&config);
+    let got = Got {
+        served: true,
+        whole: true,
+        ..Got::default()
+    };
+    let member = fleet.cells[1].holder;
+    let rise = |active_at| owners::Rise {
+        at: 1,
+        tenure: Tenure { g: 1, a: 4 },
+        member,
+        since: 0,
+        opened: true,
+        booted_at: Some(0),
+        active_at,
+        then: owners::Then::Fresh { lost_at: 0 },
+    };
+    let inside = |fleet: &mut Fleet<'_>, at: usize| {
+        fleet.settle(at, (Purpose::Neighbour, None), got);
+        fleet.neighbours.last().expect("the settled GET").inside
+    };
+    assert!(!fleet.window, "the loss window is closed");
+    assert!(!inside(&mut fleet, 0), "no rise listed");
+    fleet.rises.push(rise(None));
+    assert!(inside(&mut fleet, 0), "another cell's rise in progress");
+    fleet.rises[0] = rise(Some(fleet.round));
+    assert!(
+        !inside(&mut fleet, 0),
+        "a listed rise whose session read active"
+    );
+    fleet.rises[0] = rise(None);
+    assert!(!inside(&mut fleet, 1), "the rise of the GET's own cell");
+    fleet.cells[1].holder = (member + 1) % fleet.topology.members.len();
+    assert!(
+        !inside(&mut fleet, 0),
+        "a rise whose cell another member has taken"
+    );
 }
 
 #[test]
