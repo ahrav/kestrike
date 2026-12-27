@@ -80,7 +80,7 @@ pub(super) fn row(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Crossing {
-    Attach(Host, InstanceId),
+    Attach((Host, u32), InstanceId),
     Supersede(Host),
     Abandon,
     Wait(Blocker),
@@ -90,7 +90,7 @@ pub(crate) enum Crossing {
 impl Crossing {
     pub(super) fn host(self) -> Option<Host> {
         match self {
-            Self::Attach(host, _) | Self::Supersede(host) => Some(host),
+            Self::Attach((host, _), _) | Self::Supersede(host) => Some(host),
             Self::Abandon | Self::Wait(_) | Self::Unfit(_) => None,
         }
     }
@@ -181,7 +181,11 @@ pub(crate) fn crossing(
     let shown = || view.listing(volume).unwrap_or_default();
     let alone = || matches!(shown(), [listed] if listed == instance.as_str());
     match event {
-        None => Crossing::Attach(disk.host, instance),
+        None => match host.report.as_ref().map(|report| report.host.build.era) {
+            None => Crossing::Wait(Blocker::LossUnconfirmed),
+            Some(era) if era < MIN_ERA => Crossing::Unfit(NoDisk::Era(disk.host)),
+            Some(era) => Crossing::Attach((disk.host, era), instance),
+        },
         Some(_) if record.reach == Reach::Attached && view.volumes.is_ok() && !alone() => {
             Crossing::Unfit(NoDisk::Elsewhere(volume))
         }
@@ -328,20 +332,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let crossed = match next {
             Crossing::Wait(_) => return (Verdict::Wait(Reason::Attacher), None),
             Crossing::Unfit(none) => return (Verdict::Wait(Reason::NoDisk(none)), None),
-            Crossing::Attach(host, instance) => {
-                let view = tick.view.hosts.iter().find(|view| view.entry.host == host);
-                let Some(report) = view.and_then(|view| view.report.as_deref()) else {
-                    return (Verdict::Wait(Reason::Unreported), None);
-                };
-                let era = report.host.build.era;
-                if era < MIN_ERA {
-                    return (Verdict::Alarm(Reason::Era), None);
-                }
+            Crossing::Attach(at, instance) => {
                 if !budget.spend_write() {
                     return (Verdict::Wait(Reason::Budget), None);
                 }
                 let steps = &mut self.reconciler;
-                let recorded = steps.record_attach_bound(shard, volume, (host, era), instance);
+                let recorded = steps.record_attach_bound(shard, volume, at, instance);
                 if recorded.is_ok() {
                     self.telemetry.events.attached(AttachOutcome::Recorded);
                 }

@@ -1731,3 +1731,14 @@ fn every_correlated_hold_latches_on_the_tick_that_reads_it_under_a_budget_of_one
     let held = written(&cell).map(|receipt| receipt.is_some_and(|receipt| receipt.held));
     assert_eq!(held, [true; 2]);
 }
+
+#[test]
+fn a_host_below_the_era_floor_takes_no_attach_event_and_its_row_names_the_block() {
+    let below = crate::failover::records::MIN_ERA - 1;
+    for reach in SINGLE {
+        let waits = ("an early build", NoDisk::Era(host(4)));
+        waits_then_moves(marked_disk(reach), waits, |cell, on| {
+            cell.fixture.eras = on.then_some((4, below)).into_iter().collect();
+        });
+    }
+}

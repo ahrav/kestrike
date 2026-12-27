@@ -37,6 +37,7 @@ pub enum NoDisk {
     /// The host of the volume's attach event lives at another instance than the event binds.
     Rebound(Host),
     Draining(Host),
+    Era(Host),
     Elsewhere(VolumeId),
     Failed(VolumeId),
     /// Other replacements hold every unit of `replacements_inflight_max`.
@@ -52,9 +53,11 @@ impl NoDisk {
     pub(super) fn blocker(self) -> Option<Blocker> {
         match self {
             Self::Unread(_) => Some(Blocker::StoreUnavailable),
-            Self::Unfit { .. } | Self::Draining(_) | Self::Elsewhere(_) | Self::Failed(_) => {
-                Some(Blocker::NoEligibleHost)
-            }
+            Self::Unfit { .. }
+            | Self::Era(_)
+            | Self::Draining(_)
+            | Self::Elsewhere(_)
+            | Self::Failed(_) => Some(Blocker::NoEligibleHost),
             Self::Rebound(_) => Some(Blocker::OwnerNotReady),
             Self::Unit => None,
         }
