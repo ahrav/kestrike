@@ -1402,6 +1402,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn collect(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) {
+        let now = self.gather(records, maintains);
+        // Terminals retire obligations before the same boundary sweeps deadlines.
+        self.overdue(now);
+    }
+
+    /// One poll of the volume at one reading of the soak's clock, which it returns: the events the poll gives and
+    /// the checks behind them, with no sweep of the reads' deadlines.
+    fn gather(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) -> u64 {
         #[cfg(test)]
         if let Some(device) = &self.device {
             device.tick(64);
@@ -1439,8 +1447,40 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         // The replay inside `check_metadata` can take the authority to `Serving`.
         self.witness_serving();
         self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
-        // Terminals retire obligations before the same boundary sweeps deadlines.
-        self.overdue(now);
+        now
+    }
+
+    /// One poll of the read-back and the sweep of the reads' deadlines, at the later of `limit` and the poll's
+    /// reading of the clock. Where a live read's deadline has come by then, the sweep waits for further polls, up
+    /// to [`ready_polls`](Self::ready_polls) in all, so a read whose completion stood ready at the device is
+    /// credited and its bytes checked. The count is taken ahead of the first poll and no poll waits: a read whose
+    /// completion has not come by the last of them ends Stalled.
+    fn collect_due(&mut self, limit: Option<u64>) {
+        let polls = self.ready_polls();
+        let now = self.gather(None, false);
+        let at = limit.map_or(now, |limit| limit.max(now));
+        let due = |read: &Read| at >= read.deadline && !read.stalled;
+        if self.reads.iter().any(due) {
+            for _ in 1..polls {
+                if self.reads.is_empty() {
+                    break;
+                }
+                self.gather(None, false);
+            }
+        }
+        self.overdue(at);
+    }
+
+    /// The polls that apply every command the table holds and verify every live read's buffer, under the budgets
+    /// of [`bound::TICK`], the tick every volume of a soak run is attached with. A poll applies `terminal_burst`
+    /// terminals, the ones an earlier poll took and left among them, and verifies `validate_bytes` bytes of the
+    /// reads that arrived; a read of one command arrives in one read-response buffer.
+    fn ready_polls(&self) -> usize {
+        let burst = bound::TICK.terminal_burst as usize;
+        let commands = self.volume.table_report().pending as usize;
+        let buffer = self.volume.read_shape().response_buffer_len as usize;
+        let bytes = self.reads.len().saturating_mul(buffer);
+        (commands + burst).div_ceil(burst) + bytes.div_ceil(bound::TICK.validate_bytes)
     }
 
     fn now(&self) -> u64 {
@@ -1717,16 +1757,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 #[cfg(test)]
                 true,
             );
-            // After patience expires, the loop polls before calling `overdue` so it can credit read completions
-            // already waiting at the device: on every pass while `owed` holds a read, and on one pass for a
-            // workload read still in `reads`.
+            // After patience expires, the loop polls before the sweep, up to the count `ready_polls` gives, so
+            // it can credit read completions already waiting at the device: on every pass while `owed` holds a
+            // read, and on one pass for a workload read still in `reads`.
             if let Some((_, limit)) = begun
                 && expired
                 && (!owed.is_empty() || !(swept || self.reads.is_empty()))
             {
                 swept = true;
-                self.collect(None, false);
-                self.overdue(limit);
+                self.collect_due(Some(limit));
                 continue;
             }
             let mut blocked = false;
@@ -1788,7 +1827,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     hook();
                 }
             });
-            self.collect(None, false);
+            // A read's deadline can come between the pass's check of the patience and this poll's reading of the
+            // clock, so this poll holds its sweep to the same polls.
+            self.collect_due(None);
         }
     }
 
