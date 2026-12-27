@@ -29,6 +29,7 @@
 //! - The stored record: the slot it names, its tenure under an offset of three attempts, its cut, and its version as an
 //!   order: it rises at a step where the model's rises or where the driver makes the two writes above, and at no other.
 //!   The read the tenure holds stands to that version as the model's known version does.
+//!   An `ackId` retry stores and returns the successor of the version it read.
 //! - The possible slots, and the Publishes the set holds pending, by their count, also between the retry and the log's
 //!   opening.
 //! - The parked writes, each by the capture whose Publish it is, its slot and its expected version against the stored
@@ -152,12 +153,14 @@ const BLOCKS: u64 = 2;
 /// The attempts of the store's record at the model's tenure 0.
 const ATTEMPTS: i64 = 3;
 
-/// How the replay drives the tenure: as the table of the module doc says, or with the one step a control drops.
+/// `Faithful` drives each step as the module doc's table states. Each other variant changes one step, for a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Driver {
     Faithful,
     /// An `ackId` step does not retry its Publish.
     AckDropped,
+    /// The store acknowledges the retry of an `ackId` step while keeping its stored record and version.
+    RetryUnapplied,
     /// A `capture` step does not read this written unit back.
     ReadBackDropped(u32),
 }
@@ -488,6 +491,8 @@ impl Replay {
 
     /// Reads the record that names the capture of Publish `p` and retries that Publish over it, which must settle the
     /// set as the model state `after` holds it. Then opens the tenure's suffix log over the settled record.
+    ///
+    /// The retry must store and return the successor of the version read from that record.
     fn acknowledge(
         &mut self,
         tenure: &mut Tenure<'_, '_>,
@@ -499,6 +504,9 @@ impl Replay {
         let mut read = read.map_err(|error| format!("ack {error:?}"))?;
         let known = (Target::of(read.value()), tenure.read.value().checkpoint);
         if self.driver != Driver::AckDropped {
+            if self.driver == Driver::RetryUnapplied {
+                tenure.records.schedule(Arm::LostWrite);
+            }
             let retried = publish(
                 &mut tenure.host,
                 &mut tenure.possible,
@@ -507,7 +515,11 @@ impl Replay {
                 (&captured.proof, tenure.storage.capture_epoch()),
                 &mut captured.stage,
             );
-            read = retried.map_err(|error| format!("ack {error:?}"))?;
+            let retried = retried.map_err(|error| format!("ack {error:?}"))?;
+            let written = stored(&tenure.records).0;
+            let wrote = Some(written) == read.version().next() && retried.version() == written;
+            holds("ack: the retry writes no record", wrote)?;
+            read = retried;
         }
         self.publishes_agree(tenure, after)?;
         // The clock repeats one sample, so a block under an interval above 0 would never fall due.
@@ -951,6 +963,17 @@ fn a_driver_that_drops_an_acknowledgment_or_a_read_back_fails_at_that_state() {
     ] {
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
     }
+}
+
+/// The store double acknowledges the `ackId` retry while retaining the prior record.
+#[test]
+fn a_retry_that_the_store_never_applies_fails_at_its_ack() {
+    let run = run("warmTakeover");
+    let replayed = replay(run, run.json, Driver::RetryUnapplied);
+    assert_eq!(
+        replayed.unwrap_err(),
+        "state 5: ack: the retry writes no record"
+    );
 }
 
 /// Under the standing defect that takes a write of unknown outcome out of the possibly named set, the set lacks the slot

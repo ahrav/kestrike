@@ -3630,7 +3630,9 @@ removal record as durable or pending with the journal's next position,
 which is the log's head, plus one while its open block holds a record;
 and that every coverage page is empty. The version is compared as an
 order, since the retry and the log's opening move it with no step of the
-model. The units are one set because the model quarantines a released
+model. The retry alone is held to its count: it stores and returns the
+version one above the one it read. The units are one set because the
+model quarantines a released
 payload unit until a barrier or a recovery and `reusable` returns it once
 the removal's block is durable and the slot holds no right: at state 7 of
 `tombCompleted` the model holds unit 0 quarantined and the allocator holds
@@ -3649,6 +3651,8 @@ and removal's LSN is 0, the tenure is 1 and no row slot is quarantined. A
 driver that does not retry an acknowledged Publish fails `warmTakeover` at
 state 5 on the pending Publishes, one that leaves either of the stage's two
 units unread fails it at state 3, where the Publish is refused `Unverified`,
+a store double that acknowledges the retry of that Publish and keeps its
+record fails it at state 5 on the retry's write, ahead of the log's opening,
 a planted defect that takes a Publish of unknown outcome out of the set
 fails `slotsExhausted` at state 2, and each of fifty edits to a
 recorded state, one or more for each compared variable, fails its trace
