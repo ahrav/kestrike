@@ -2557,7 +2557,7 @@ fn barred_ahead_of_the_fence(ahead: Ahead) {
     barred_ahead_of_the_fence_by(ahead, Seen::Bound, false);
 }
 
-fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
+fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) -> (Cell, Lost) {
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
     for _ in 0..FLIP_TICKS {
@@ -2627,6 +2627,118 @@ fn barred_ahead_of_the_fence_by(ahead: Ahead, seen: Seen, stale: bool) {
         "{ahead:?} {seen:?} {stale}: the parked write commits behind a relisting the held step saw"
     );
     assert!(!flipped(&cell, &lost), "{ahead:?}");
+    (cell, lost)
+}
+
+fn barred_under_an_operator_hold() -> (Cell, Lost) {
+    let (mut cell, lost) = flip_tick();
+    operator_holds(&mut cell);
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let before = commits(&cell);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), None, "the hold schedules no Replace step");
+    assert_eq!(commits(&cell), before.map(|count| count + 1));
+    (cell, lost)
+}
+
+fn barred_beside_unread_records() -> (Cell, Lost) {
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    cell.faults.borrow_mut().unread = Some(spare_of(&cell));
+    let before = commits(&cell);
+    let barred = turn(&mut cell);
+    assert_eq!(
+        verdict(&barred),
+        None,
+        "the plan holds no step for the shard"
+    );
+    assert_eq!(commits(&cell), before.map(|count| count + 1));
+    (cell, lost)
+}
+
+fn barred_again_behind_a_peer_s_write(cell: &mut Cell, lost: &Lost, case: &str, receipt: usize) {
+    let stood = commits(cell);
+    turn(cell);
+    assert_eq!(
+        commits(cell),
+        stood,
+        "{case}: an equal tick behind the barrier writes neither record"
+    );
+    written_back(cell.store().clone(), Key::Shard(shard(1)))();
+    parked_shard_write(cell.store().clone());
+    let moved = commits(cell);
+    let again = turn(cell);
+    assert_eq!(again.detaches, [], "{case}");
+    assert_eq!(
+        commits(cell),
+        [moved[0] + 1, moved[1] + receipt],
+        "{case}: the same listing behind a peer's write of the shard record takes a barrier of its own"
+    );
+    refuses_the_parked_write(cell, lost, case);
+    let barred = commits(cell);
+    turn(cell);
+    assert_eq!(
+        commits(cell),
+        barred,
+        "{case}: an equal tick behind the second barrier writes neither record"
+    );
+}
+
+#[test]
+fn a_peer_s_write_of_the_shard_record_behind_a_loop_s_barrier_takes_a_barrier_from_the_same_listing()
+ {
+    for ahead in [Ahead::Unhealthy, Ahead::Unconfirmed] {
+        let (mut cell, lost) = barred_ahead_of_the_fence_by(ahead, Seen::Bound, false);
+        barred_again_behind_a_peer_s_write(&mut cell, &lost, &format!("{ahead:?}"), 1);
+    }
+    let (mut cell, lost) = barred_under_an_operator_hold();
+    barred_again_behind_a_peer_s_write(&mut cell, &lost, "an operator hold", 1);
+}
+
+#[test]
+fn a_peer_s_write_of_the_shard_record_behind_a_barrier_beside_unread_records_takes_one_write_back()
+{
+    let (mut cell, lost) = barred_beside_unread_records();
+    barred_again_behind_a_peer_s_write(&mut cell, &lost, "unread records", 0);
+}
+
+#[test]
+fn a_failed_read_of_the_shard_record_behind_a_loop_s_barrier_stands_for_no_barrier() {
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
+    let store_errors =
+        |cell: &Cell| cell.zone.telemetry.events.errors[slot(STEP_ERRORS, StepError::Store)];
+    for unread in [false, true] {
+        let (mut cell, lost) = match unread {
+            true => barred_beside_unread_records(),
+            false => barred_under_an_operator_hold(),
+        };
+        let surveyed = cell.faults.borrow().unread;
+        let (stood, errors) = (commits(&cell), store_errors(&cell));
+        let survey = cell.survey();
+        cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+        cell.actuate(&survey);
+        cell.faults.borrow_mut().unread = surveyed;
+        cell.after_actuate();
+        assert_eq!(
+            commits(&cell),
+            stood,
+            "unread {unread}: a tick whose reads of the shard record fail writes neither record"
+        );
+        assert!(
+            store_errors(&cell) > errors,
+            "unread {unread}: the write-back behind the failed read reports the store's error"
+        );
+        turn(&mut cell);
+        assert_eq!(
+            commits(&cell),
+            stood.map(|count| count + 1),
+            "unread {unread}: the same listing behind a failed read of the shard record takes the barrier again"
+        );
+        assert!(!flipped(&cell, &lost), "unread {unread}");
+    }
 }
 
 #[test]
