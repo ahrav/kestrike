@@ -32,8 +32,8 @@
   {
     "id": "replacement-issued",
     "earlier_ticks": null,
-    "names": "no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store",
-    "first_act": "decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart"
+    "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Issued\")` for a receipt that no hold keeps, and naming every counted shard takes each listed shard's receipt and shard record from the store",
+    "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
   },
   {
     "id": "replacement-exhausted",

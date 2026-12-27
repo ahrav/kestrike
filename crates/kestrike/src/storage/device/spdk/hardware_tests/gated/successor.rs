@@ -649,7 +649,7 @@ impl Taking {
                 crate::host::link::tests::run(std::process::id()),
                 &mut crate::host::Settling::new(false),
             ),
-            (inputs, &|_| None),
+            (inputs, &|_| None, &mut |_, _, _, _| Ok(())),
             (client, &mut plane, local),
             Device {
                 connect,

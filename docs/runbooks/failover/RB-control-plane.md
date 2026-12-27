@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -810,7 +810,28 @@
   can be running on the zone. Where the file stands as a hold because it cannot be read, also record
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
-  read, and escalate to `{escalation_owner}`. Ahead of the branches
+  read, and escalate to `{escalation_owner}`. Ahead of
+  each start that a responder issues in this step, behind the read of step R1's evidence that stands ahead of
+  that start, read whether another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
+  ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
+  directory's lock refuses a second run on the same directory alone. Read the deployment's record of the
+  zone's reconciler units, which names each unit by its host and its unit name, and for each unit it names
+  other than this one, a second unit of this host among them, read that unit on its host by the name the
+  record gives: `systemctl show -p LoadState -p ActiveState <unit>` prints `LoadState=loaded` and
+  `ActiveState=inactive` or `ActiveState=failed` for a unit that does not run. Where another reconciler of
+  the zone runs, by an `ActiveState` of `active`, `activating`, `reloading` or `deactivating`, start nothing:
+  this unit stays as it is, and which of the two serves the zone is `{escalation_owner}`'s to rule, with the
+  record and each unit's state. Where the read shows no answer, because the deployment's record cannot be
+  read or does not name this unit among the zone's, because a host it names cannot be reached, because a unit
+  reads another `LoadState` than `loaded`, as a unit its host does not know does, or because a unit reads an
+  `ActiveState` outside those six, start nothing and escalate to
+  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. A
+  restart that the service manager makes by itself takes no such read, and this step issues none. Two
+  reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
+  under the `writer` of its configuration and the boot nonce of its start, so under two writer numbers they
+  show as two writer hosts that each seal the zone's part at every tick, and under one writer number as two
+  boots of that writer whose sequences advance in turn. Under one writer number the two share one series,
+  which hides a silenced one: `status-absent` does not fire while the other still seals. Ahead of the branches
   by exit status, read which file the next start runs: hold the SHA-256 of the file at
   the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, which `sha256sum` prints
   for it, against the zone's latest running-file record
@@ -1423,6 +1444,23 @@
     and keep the unit stopped. The build that wrote the file reads it or names its damage
     ([the reconciler guide](../../agents/reconciler.md#state-directory)); this step installs no build, so
     escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and, behind it, an act that opens
+    `with the service stopped, move each kept staging entry aside by hand`: the open's sweep found an entry
+    at the watermark's staging name, or under another spelling of it, that it could not show to be the
+    service's own whole or empty leftover, and left that entry and the `watermark` as they stood
+    ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line that ends otherwise is not this
+    branch's: one whose cause names a mount, one whose act opens `with the service stopped, keep the` and
+    one that names a format version of the `watermark` each go by their own branch above, and each moves
+    nothing. Keep the unit
+    stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Each start
+    of the unit ends at exit 4 with this line while the entry stands, and this branch's act holds over the
+    act the line gives. Move nothing:
+    the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry
+    with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory
+    holds none. Escalate to `{escalation_owner}` with the journal's line.
+    Put no file in the place of `watermark` and none under a staging name.
+    A line `removed the staging entry "<name>" in <directory>: <proof>` of the same run reports an entry the
+    sweep removed and asks no act.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`

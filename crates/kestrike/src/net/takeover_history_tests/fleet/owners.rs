@@ -701,7 +701,7 @@ where
             host::incarnation::standby(
                 (&gate, &standby, &Source::INITIAL),
                 (&link, run, settling),
-                (&inputs, &fleet_instance),
+                (&inputs, &fleet_instance, &mut |_, _, _, _| Ok(())),
                 (client, plane, local),
                 device,
                 Box::new(clock),
@@ -1662,6 +1662,14 @@ impl Drop for AheadRun {
     fn drop(&mut self) {
         AHEAD.with(|run| *run.borrow_mut() = None);
     }
+}
+
+pub(super) fn refuse_armed(entry: &str) {
+    let armed = AHEAD.with(|run| run.borrow().is_some());
+    assert!(
+        !armed,
+        "a wait-ahead run is armed, and {entry} stands for a run under no case"
+    );
 }
 
 fn unattached(cell: &Cell, host: Host) -> bool {

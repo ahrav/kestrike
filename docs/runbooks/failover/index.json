@@ -176,7 +176,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub(crate) fn run",
+     "symbol": "pub(crate) fn run_vetted",
      "sha256": null
     },
     {
@@ -760,6 +760,7 @@
     }
    ],
    "alarms": [
+    "first-format-held",
     "fresh-refused",
     "metadata-unsupported",
     "owner-ended-fault",
@@ -1248,7 +1249,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub(crate) fn run",
+     "symbol": "pub(crate) fn run_vetted",
      "sha256": null
     },
     {
@@ -4001,7 +4002,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub(crate) fn run",
+     "symbol": "pub(crate) fn run_vetted",
      "sha256": null
     },
     {

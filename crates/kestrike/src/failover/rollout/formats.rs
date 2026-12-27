@@ -271,7 +271,7 @@ impl FormatSet {
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_JUDGED_VERSION),
+                    version(loss::RECEIPT_CAUSE_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),

@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
 | Entry conditions | A deploy alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{directory_file}` on `{reconciler_host}` for the directory's entry that the `handoff-due` row's escalation carries; `{store_read_role}` for the shard record that the `exit-stuck` row reads and that the `handoff-due` row's escalation carries where it is read. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{directory_file}` on `{reconciler_host}` for the directory's entry that the `handoff-due` row's escalation carries; `{store_read_role}` for the shard record that the `exit-stuck` row reads and that the `handoff-due` row's escalation carries where it is read. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -63,7 +63,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   its entry in phase `starting`, for a fresh first acquisition that refused and reruns and for a bring-up's setup
   fault, and `unsupported_status` builds it in phase `recovering`, `withdrawn` or `closing`, with
   `entries.metadata` `unsupported` and `entries.ended` `held`, for a bring-up that held over a root of an
-  unsupported version. Such an entry shows neither a missing capture policy nor a repair. Phase `held` or `parked`:
+  unsupported version, and `held_back_status` builds it the same way with `entries.metadata` `unformatted`, for a
+  bring-up whose first format the volume's guard held back. Such an entry shows neither a missing capture policy nor a repair. Phase `held` or `parked`:
   the reconciler reads an owner's entry of that phase at the record's tenure as class `blocked` (`entry_class` in
   `failover/report/status/build.rs`); record it and open
   [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard. If its row is missing,
