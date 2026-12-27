@@ -1466,7 +1466,8 @@ fn the_own_keys_record_names_its_form_and_the_standing_headers_keep_their_words(
     );
     let counted = "the own key's form records, for each stamped write of the sender's own registration that its \
                    host had set up and whose terminal no poll had returned when it sent a Preempt-and-Abort of \
-                   its own key over the attach that carries them, the status with which that write ended, with \
+                   its own key over the attach that carries them, the status with which that write ended or, \
+                   for a write that no poll answered inside the collection's bound, that it had no terminal, with \
                    no controller disable ahead of the fence; a counted trial holds an identified earlier write \
                    of the sender's own whose terminal the side received with the status of an abort by a \
                    preempt, status type 0 and code 0x1b; it shows neither that the service held no further \

@@ -255,8 +255,9 @@ pub(super) const LIMITS: [&str; 4] = [
 
 /// What the restart's form shows and what it does not, written behind [`LIMITS`] into that form's header.
 const RESTART_LIMITS: [&str; 2] = [
-    "the restart's form shows what the device does with writes outstanding at a controller disable, a successor's \
-     connect and a completed self Preempt-and-Abort; between the disable and the self-preempt stand the reset the \
+    "the restart's form records, for each write outstanding at a controller disable, the status with which that \
+     write ended or, where the disable ended it with no status, that it had no end there, a successor's connect \
+     and a completed self Preempt-and-Abort; between the disable and the self-preempt stand the reset the \
      disable is, the detach, the connect, the ready check, the first Report and the epoch's bump",
     "the restart's form shows no abrupt death: the time from a process's death to the reset the kernel makes for \
      it, in which the device goes on with what it holds; a successor in a new process with a new attach; and a \
@@ -267,7 +268,8 @@ const RESTART_LIMITS: [&str; 2] = [
 const OWN_KEY_LIMITS: [&str; 3] = [
     "the own key's form records, for each stamped write of the sender's own registration that its host had set \
      up and whose terminal no poll had returned when it sent a Preempt-and-Abort of its own key over the attach \
-     that carries them, the status with which that write ended, with no controller disable ahead of the fence; \
+     that carries them, the status with which that write ended or, for a write that no poll answered inside the \
+     collection's bound, that it had no terminal, with no controller disable ahead of the fence; \
      a counted trial holds an identified earlier write of the sender's own whose terminal the side received \
      with the status of an abort by a preempt, status type 0 and code 0x1b; it shows neither that the service \
      held no further attempt, nor that no byte of that write reached the medium, nor a time at the device",
