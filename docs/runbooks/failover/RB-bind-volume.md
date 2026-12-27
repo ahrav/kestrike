@@ -1478,7 +1478,11 @@ What the read does not see:
        behind a bind that met its Expected invariant. Exit 0 with three lines, the last
        `record: of another boot: no read of a device`: go on at 3. Any other answer: make no release, start no
        bind in that directory, and escalate.
-    3. Only under the conditions the Rollback sets ahead of every release, with the hold of item 2 kept, and
+    3. First meet the two prerequisites that the sentences behind this list state for this release, and run
+       no release without both: the checks of the unit `kestrike-bind.service`, where it is installed, and
+       the vouch that the directory, its record and the device's assignment stand unreplaced from item 2's
+       read through the release's return.
+       Only under the conditions the Rollback sets ahead of every release, with the hold of item 2 kept, and
        as the next command of this shell:
        `kestrike-bind --release --state-dir {bind_state_dir}`, with `--other-state-dir {other_state_dir}` for
        each other owner as in the bind.
