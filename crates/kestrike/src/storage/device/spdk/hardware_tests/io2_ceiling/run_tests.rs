@@ -305,19 +305,23 @@ fn a_table_that_no_run_can_print_is_refused_ahead_of_the_admission() {
     assert_eq!(table_admitted(every), Ok(()));
 }
 
-/// The stand-in opens a name for writing only where it is one of a run's own in the state directory, so words handed in another order write no other file, the device among them.
+/// The stand-in opens a name for writing only where it is one of a run's own in the state directory, so words handed in another order write no other file, the device among them. Words in their own order end with exit 0, so no other step gave the refusal.
 #[test]
 fn the_stand_in_writes_no_name_that_is_not_the_run_s_own() {
     let dir = Dir::new();
     let (inputs, tools) = StandIn::WHOLE.written(dir.path());
+    // The script keeps a copy of the run's mark, so it takes no run without one.
+    std::fs::write(inputs.state.join("cell-unstopped"), BOOT).unwrap();
     let device = dir.path().join("node");
     std::fs::write(&device, "kept").unwrap();
     let own =
         ["job", "output", "receipt"].map(|name| inputs.state.join(format!("cell-raw-{name}")));
     let limit_us = clock_us().unwrap() + 600_000_000;
-    for changed in 0..own.len() {
+    for (changed, exit) in [(Some(0), 9), (Some(1), 9), (Some(2), 9), (None, 0)] {
         let mut handed = own.each_ref().map(|path| path.as_os_str());
-        handed[changed] = device.as_os_str();
+        if let Some(at) = changed {
+            handed[at] = device.as_os_str();
+        }
         let [job, output, receipt] = handed;
         let words: [&OsStr; 14] = [
             "measure-judge".as_ref(),
@@ -325,7 +329,7 @@ fn the_stand_in_writes_no_name_that_is_not_the_run_s_own() {
             "--workload".as_ref(),
             inputs.workload.as_os_str(),
             "--device".as_ref(),
-            own[changed].as_os_str(),
+            device.as_os_str(),
             "--fio".as_ref(),
             "fio".as_ref(),
             "--job".as_ref(),
@@ -337,7 +341,7 @@ fn the_stand_in_writes_no_name_that_is_not_the_run_s_own() {
         ];
         let staged = ("cell-raw", MEASURES_BYTES);
         let ran = tool((&inputs, &tools), &words, staged, (&mut clock_us, limit_us));
-        assert_eq!(ran, Ok((9, String::new())));
+        assert_eq!(ran, Ok((exit, String::new())), "{changed:?}");
         assert_eq!(std::fs::read_to_string(&device).unwrap(), "kept");
     }
 }
