@@ -90,21 +90,19 @@ pub enum Format {
 
 impl Format {
     pub fn line(&self) -> String {
-        let (name, Versions { reads, writes }, access) = match *self {
+        let (name, versions, access) = match *self {
             Self::Family(family, access) => {
                 let declared = FormatSet::current().versions(family);
                 (format!("{family:?}"), declared, access)
             }
             Self::Own(name, versions, access) => (name.to_owned(), versions, access),
         };
-        let mut line = format!("family={name}");
-        if access != Access::Writes {
-            let _ = write!(line, " reads={}-{}", reads.0, reads.1);
+        let Versions { reads, writes } = versions;
+        match access {
+            Access::Both => family_row(&name, versions),
+            Access::Reads => format!("family={name} reads={}-{}", reads.0, reads.1),
+            Access::Writes => format!("family={name} writes={}-{}", writes.0, writes.1),
         }
-        if access != Access::Reads {
-            let _ = write!(line, " writes={}-{}", writes.0, writes.1);
-        }
-        line
     }
 }
 
@@ -155,8 +153,19 @@ pub(crate) fn form_line() -> String {
     format!("format-set={SET_FORM}")
 }
 
+/// The family row of `family` with `versions`, with no line feed: `family=<name> reads=<low>-<high>
+/// writes=<low>-<high>`, the row of a printed set and of a file of sets. The name is written as given and
+/// not checked.
+pub fn family_row(family: &str, versions: Versions) -> String {
+    let Versions { reads, writes } = versions;
+    format!(
+        "family={family} reads={}-{} writes={}-{}",
+        reads.0, reads.1, writes.0, writes.1
+    )
+}
+
 pub fn set_text(digest: &[u8; 32]) -> String {
-    let mut text = format!("format-set={SET_FORM}\n{DIGEST}");
+    let mut text = format!("{}\n{DIGEST}", form_line());
     for byte in digest {
         let _ = write!(text, "{byte:02x}");
     }

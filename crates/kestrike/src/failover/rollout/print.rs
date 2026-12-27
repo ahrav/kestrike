@@ -41,17 +41,6 @@ use super::formats::Versions;
 use crate::failover::report::BuildIdentity;
 use crate::version;
 
-/// The family row of `family` with `versions`, with no line feed, in the bytes a row of
-/// [`set_text`](crate::version::set_text) has. The caller gives the family's name, which is written as given
-/// and not checked.
-pub fn row(family: &str, versions: Versions) -> String {
-    let Versions { reads, writes } = versions;
-    format!(
-        "family={family} reads={}-{} writes={}-{}",
-        reads.0, reads.1, writes.0, writes.1
-    )
-}
-
 /// One set of a file: the build its digest line states and the family rows under that line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -81,7 +70,7 @@ impl fmt::Display for Entry {
         writeln!(f, "{}", version::form_line())?;
         writeln!(f, "{}", self.digest_line())?;
         for (family, versions) in &self.rows {
-            writeln!(f, "{}", row(family, *versions))?;
+            writeln!(f, "{}", version::family_row(family, *versions))?;
         }
         Ok(())
     }

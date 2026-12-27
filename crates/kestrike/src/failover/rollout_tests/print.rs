@@ -2,9 +2,9 @@
 //! error and line, and one entry of the declared set held to the text [`set_text`] writes and to the reader
 //! of one set, [`Declared::read`].
 
-use crate::failover::rollout::print::{Entry, RowRefusal, entries, row};
+use crate::failover::rollout::print::{Entry, RowRefusal, entries};
 use crate::failover::rollout::{Family, FormatSet, Versions};
-use crate::version::{Declared, SetRefusal, set_text};
+use crate::version::{Declared, SetRefusal, family_row, set_text};
 
 const FORM: &str = "format-set=1";
 const DIGEST: &str =
@@ -84,7 +84,7 @@ fn an_entry_of_the_declared_set_is_the_text_set_text_writes_and_reads_back_throu
     assert_eq!(entries(&text), Ok(vec![entry]));
     let digest = digest();
     assert_eq!(Declared::read(&text), Ok(Declared { digest, set }));
-    assert_eq!(row("Census", versions([13, 33, 23, 28])), CENSUS);
+    assert_eq!(family_row("Census", versions([13, 33, 23, 28])), CENSUS);
 }
 
 /// A form line with its digest line opens an entry and each row belongs to the entry opened last. An entry

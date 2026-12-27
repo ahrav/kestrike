@@ -808,6 +808,7 @@ mod formats {
     use kestrike::failover::rollout::Family;
     use kestrike::failover::rollout::print::{self, Entry};
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
+    use kestrike::version;
 
     const USAGE: &str =
         "give formats listed <file> or formats compare <listed file> <printed file>";
@@ -882,7 +883,10 @@ mod formats {
             .or_else(|| further.map(|(name, _)| name).find(differs))?;
         let row = |side: &str, entry: &Entry| {
             let versions = held(entry, family)?;
-            Some(format!("\n{side} {}", print::row(family, versions)))
+            Some(format!(
+                "\n{side} {}",
+                version::family_row(family, versions)
+            ))
         };
         let (listed, printed) = (row("listed", listed), row("printed", printed));
         let holder = match (&listed, &printed) {
