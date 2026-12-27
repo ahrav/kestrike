@@ -1155,7 +1155,7 @@
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"row": "Revision"}],
-   "equals": "45"},
+   "equals": "46"},
   {"case": "the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4"}, {"after": "- **Expected invariant:**"}, {"before": "- **Timeout:**"}],
