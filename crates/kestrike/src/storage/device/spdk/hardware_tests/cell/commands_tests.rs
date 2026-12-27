@@ -8848,7 +8848,7 @@ fn stalled_child_reaped(
 
 const STALLED_CHILD_MARK: &str = "stalled-child";
 
-fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let root = std::path::PathBuf::from(std::env::var_os(name)?);
     let passed = std::fs::metadata("/proc/self/fd/0").ok()?;
@@ -8887,7 +8887,7 @@ pub(crate) fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
     wrote
 }
 
-fn stalled<L>(
+pub(super) fn stalled<L>(
     case: &str,
     env: (&str, &Path),
     take: impl Fn() -> std::io::Result<L>,
@@ -11664,7 +11664,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (
             "a socket",
             |path, _| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
-            os(libc::ENXIO),
+            data,
         ),
     ];
     fn settled(dir: &Path) -> Tree {
@@ -21311,10 +21311,10 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(tenure.matches("Deferred::begin").count(), 1, "{tenure}");
     let scopes = source.matches("let _said = super::said::Deferred::begin();");
-    assert_eq!(scopes.count(), 3, "commands.rs");
+    assert_eq!(scopes.count(), 4, "commands.rs");
     let outer = "    let said = super::said::Deferred::begin();\n";
     assert_eq!(held.matches(outer).count(), 1, "{held}");
-    assert_eq!(source.matches("Deferred::begin").count(), 5, "commands.rs");
+    assert_eq!(source.matches("Deferred::begin").count(), 7, "commands.rs");
     assert_eq!(source.matches("flushed(").count(), 0, "commands.rs");
     let said = include_str!("said.rs");
     assert_eq!(said.matches("fn flushed(").count(), 0, "said.rs");
