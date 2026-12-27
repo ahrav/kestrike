@@ -119,8 +119,8 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
-    Members, Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
-    held_tenure, producer_missing,
+    Members, Phase, RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, SealError,
+    VolumeEntry, Writer, held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -1257,19 +1257,25 @@ impl Agent {
     /// restart that parked ahead of any served tenure on a refusal for want of a holder (`recover::unheld_status`)
     /// or of a shard record that no host can complete on (`recover::uncompletable_status`). It reads `Parked` with
     /// the label `refused`, and its own entry holds the role `Owner`, no tenure and a refused recovery whose check
-    /// is `unheld`, `named` or `coverage`. A park that stands publishes the status every status period, so the
+    /// is `unheld`, or is `named` or `coverage` under the recovery kind `restart`. A park that stands publishes the
+    /// status every status period, so the
     /// agent's last receipt of it grows older than the restart grace only where the process hangs, is suspended
     /// or has ended, or where one park call and the role read behind it together outlast the grace. The agent
     /// cannot tell these apart, and it reads no record for a repair. A parked refusal of any other check stays
     /// outside the silence rule.
     fn refused_park(status: &Status) -> bool {
         let refused = |entry: VolumeEntry| {
+            let part = entry.recovery;
+            let check = match part.check {
+                Some(RecoveryCheck::Unheld) => true,
+                Some(RecoveryCheck::Named | RecoveryCheck::Coverage) => {
+                    part.kind == Some(RecoveryKind::Restart)
+                }
+                _ => false,
+            };
             entry.tenure.is_none()
-                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                && matches!(
-                    entry.recovery.check,
-                    Some(RecoveryCheck::Unheld | RecoveryCheck::Named | RecoveryCheck::Coverage)
-                )
+                && part.outcome == Some(RecoveryOutcome::Refused)
+                && check
                 && entry.role == Some(RecordedRole::Owner)
         };
         status.phase == Phase::Parked

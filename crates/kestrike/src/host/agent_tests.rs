@@ -6945,7 +6945,9 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
 /// as long as it arrives and for one grace behind its last receipt, so the age counts from the last receipt and
 /// not from the first, and a receipt behind a silence of more than a grace turns the bit back, so the silence
 /// does not latch. The same status with a tenure on it and on its entry is no park ahead of a tenure and stays
-/// exempt at ten graces. Both grounds are read ahead of the one assertion.
+/// exempt at ten graces, and so does the same status whose entry reads another recovery kind than `restart`:
+/// a takeover and a fresh first acquisition refuse under the same two labels, and the rule reads a restart's
+/// alone. Both grounds are read ahead of the one assertion.
 #[test]
 fn the_parked_status_of_a_record_no_host_can_complete_on_reads_silent_once_its_receipt_is_older_than_the_restart_grace()
  {
@@ -6994,18 +6996,36 @@ fn the_parked_status_of_a_record_no_host_can_complete_on_reads_silent_once_its_r
             ..parked
         };
         let tenured = health(&named, &[tenured], 10 * grace);
-        (ground, once, no_standby, stopped, apart, tenured)
+        let own = parked.entry.expect("the park's entry");
+        let kinds = [
+            RecoveryKind::Takeover,
+            RecoveryKind::Fresh,
+            RecoveryKind::Lineage,
+        ]
+        .map(|kind| {
+            let recovery = Recovery {
+                kind: Some(kind),
+                ..own.recovery
+            };
+            let other = Status {
+                entry: Some(VolumeEntry { recovery, ..own }),
+                ..parked
+            };
+            health(&named, &[other], 10 * grace)
+        });
+        (ground, once, no_standby, stopped, apart, tenured, kinds)
     });
     let aged = |ground| {
         let (once, stopped, apart) = ([true, false], [true, true, false], [false, true]);
-        (ground, once, true, stopped, apart, true)
+        (ground, once, true, stopped, apart, true, [true; 3])
     };
     assert_eq!(
         read,
         [aged("named"), aged("page cap")],
         "for each ground: received once, at the grace and past it; with no standby named, past the grace; \
          received each status period, while it arrives, one grace behind its last receipt and past that; two \
-         receipts more than a grace apart, in the gap and at the second; and with a tenure, at ten graces"
+         receipts more than a grace apart, in the gap and at the second; with a tenure, at ten graces; and \
+         with the recovery kind of a takeover, a fresh acquisition and a lineage restart, at ten graces"
     );
 }
 
