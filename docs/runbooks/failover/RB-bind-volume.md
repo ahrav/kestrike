@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
-| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
+| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
 | Entry conditions | Each line of [the entry conditions](#the-entry-conditions) holds: each read of that list whose line states a print printed it, and no read of a hosted client bars. A record that an earlier build published under a staging name is moved by [step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock) before an upgraded process first takes the directory's owner lock. |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. A stop of a hosted client reads unresolved on the present boot of `{bind_host}`, by the Entry conditions' rule, or the client use of the host since the boot began cannot be established, at any step. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1 to 4). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}` (steps 1 and 3), the checkout `{bind_checkout}` (step 2), `{bind_state_dir}` (steps 3, 4 and U1), each other owner's `{other_state_dir}` (steps 3 and 4) and the units `{lock_units}` (step U1); the owner's error stream or its unit's journal, through the owner's operator (step 4); `{ec2_read_role}`, for step 1's read of the volume's type and its Multi-Attach setting: through the profile `{ec2_read_profile}` for the read's first form, which runs where the operator holds that profile, and without that profile for its second form, which runs where the operator holds the role and not that profile. |
@@ -16,7 +16,7 @@
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the read of the record and its devices, `kestrike-inspect bind-record`, printed the lines of step 3's Expected invariant, each `driver:` line ending in `/vfio-pci`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. A planned action behind that bind, the owner's attach of the bound volume: every refusal of an owner's attach that is known behind a bind of `{bind_state_dir}`, whatever that bind printed, opens step 4 for its reads and its escalation, and that step makes a release only behind a bind that printed `bound` and exited 0, with step 3's verification. A line that ends `see RB-bind-volume step 3`, printed by `kestrike-bind` for a bind or a release, by `kestrike-soak` or by `kestrike-client`: it opens the item on a kept staging entry in step 3's Deviation, which asks a release, a `kestrike-soak` run and a client for no other step of this runbook. A planned action: an upgrade of the binaries over a state directory that holds an earlier build's record under a staging name, which opens step U1 alone. A planned action: the install or the removal of the unit `kestrike-bind.service`. That unit in a state other than `active` behind a boot of `{bind_host}`, as `failed`, or `inactive` where the tool made no run, which the deployment's monitoring reports, or a run of that unit that the monitoring reports whatever state the unit reads (the install's item 6). Each of the three opens the section The bind at boot. |
-| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, the Entry conditions' reads of a hosted client as run, with their output and time, a `kestrike-client` line kept up to its `--` as the Entry conditions state, the operator's account of the client use of the host since the boot began, each read of step 2 with its time, output and exit status, the tool's output and exit status, for a hand-back by step 1's Rollback each service, each volume's ID beside its block's lines, each other owner's operator's agreement with its time and the time of the report that discharged it, and for an owner's refused attach what step 4's Evidence names, in `{evidence_store}`. |
+| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, the Entry conditions' reads of a hosted client as run, with their output and time, a `kestrike-client` line kept up to its `--` as the Entry conditions state, the operator's account of the client use of the host since the boot began, the Entry conditions' read of the controller's pair as run, with its output, each read of step 2 with its time, output and exit status, the tool's output and exit status, for a hand-back by step 1's Rollback each service, each volume's ID beside its block's lines, each other owner's operator's agreement with its time and the time of the report that discharged it, and for an owner's refused attach what step 4's Evidence names, in `{evidence_store}`. |
 
 ## The precondition
 
@@ -126,7 +126,12 @@ last open, unless another process set the block size in the instant between the 
   with several gigabytes of memory; or a task moves onto a copy of its table by `unshare` behind the check's last
   read of that task;
 - a ring holds the file registered and no task holds the ring as a descriptor, or the file was registered through
-  a node of another name;
+  a node that the kernel prints under another name than the device's: a node made under another name, on every
+  kernel, and, from Linux 6.14, the device's own node bound over a file of another name and opened there, for
+  which that kernel prints the file's path while the mount stays attached. Through Linux 6.13 the kernel prints
+  such a bound node by the node's own name, where the name fits the kernel's buffer, and the check reports it.
+  The count stands behind the block device and its partitions alone: no count stands behind the two character
+  devices;
 - a process mapped the namespace into its memory and closed the descriptor: the check reads no mapping;
 - a descriptor on the namespace is in flight between two processes over a socket, in no table.
 
@@ -163,6 +168,17 @@ Each line below holds before step 1. A line that holds a command is a read and c
   A name that the listing shows as anything but a regular file, as a symbolic link, to a file or to nothing, a FIFO, a socket, a device or a directory, is an entry whose read cannot be made, and it is not read.
   An `end` record that the listing shows as a regular file and whose read prints no line of `ok=`, the field that the record's reader requires as its last, is a read that cannot be made.
   Where both records are absent, they bar nothing and show nothing of a client.
+- **The controller's pair.**
+  Ahead of every stop of a service that opens the volume's namespace, read the PCI pair of the controller that carries the volume's serial, as root on `{bind_host}`, in the shell that Required access asks for steps 1 to 4: `for s in $(grep -lx "$(printf %s '{volume_id}' | tr -d -) *" /sys/class/nvme/nvme*/serial); do cat "${s%serial}device/vendor" "${s%serial}device/device"; done`.
+  The read prints two lines, the two halves of the pair `1d0f:8061`, the vendor first and the device behind it, each as four hexadecimal digits behind `0x`.
+  It finds the controller as step 1's first block does, by the serial that a controller of the EBS model reports, `{volume_id}` without its hyphen, among the names of `/sys/class/nvme`, and it keeps no name: step 1 names the controller.
+  `{volume_id}` is the planned bind's volume ID as step 1 takes it, and step 1's block holds it to its form.
+  For a bind that follows a release, as in [RB-wave](RB-wave.md) step 9, whose item 3 stops the services while the controller stands on `vfio-pci`, the read is made behind that release, where the controller stands on `nvme` again, and ahead of step 1.
+  Where the read prints anything else, stop no service and run no bind.
+  Two lines with another value: the controller reports another pair, so `{bind_host}` stands outside this runbook (Applies to), and step 3 would refuse a controller of the EBS model there with `identity: kind-pci`; escalate to `{escalation_owner}` with the read's output.
+  No line, with or without a `grep:` line that ends `No such file or directory`: no controller on `nvme` carries that serial, and step 1's Deviation states that case, with its two reads and its escalation. First compare the ID with the planned bind's: an empty ID and one in braces print no line as well.
+  More than two lines: two or more controllers carry the serial, for which the tool refuses with `identity: duplicate`; escalate to `{escalation_owner}` with the read's output.
+  Any other print: escalate to `{escalation_owner}` with it.
 - **The volume and its services.**
   The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns; where an owner's attach then refuses, through step 4; and where the attempt is abandoned, or step 4 ended it with a release that printed `released` and exited 0 and with no escalation, until step 1's Rollback hands the service back.
   Where step 4 ended in an escalation, the service stays stopped, and its hand-back is `{escalation_owner}`'s.
@@ -594,17 +610,25 @@ sh {bind_checkout}/scripts/bind-holders.sh "$ctrl"
   controller's name, refuses a controller that does not list exactly one namespace, and prints two headings: the
   names and the device numbers it looks for. Behind its two headings it prints one line for each descriptor and each
   memory mapping that is open on one of those devices, by device number, with the process it belongs to; one line
-  for each mapping of a file of one of those names, for each thread; and one line for each file of one of those
-  names that a ring holds registered. Each of those lines starts with a mark, by the scan that printed it. A line of
+  for each mapping of a file of one of those names, for each thread; one line for each file of one of those
+  names that a ring holds registered; and one line for each slot of a ring's table of registered files that shows
+  no name to match, for each thread. Each of those lines starts with a mark, by the scan that printed it. A line of
   the scan by device number starts `device confirmed: `: the descriptor or the mapping is open on one of the device
   numbers of the second heading. A line of the two scans by name, of a thread's mappings and of a ring's registered
   files, starts `name match only: `: in `maps` the line ends in a name of the first heading behind a `/` or a space,
   with or without ` (deleted)` behind it. In a ring's slot the path is that name alone or ends in `/` and that name,
   with or without `\040(deleted)` behind it. Both scans compare text, not link state or device number, so a file of
-  that name on another device can print with the same mark. Behind its mark, each byte outside printable ASCII
-  prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:` and `name match only:`
-  print as `device?confirmed:` and `name?match?only:`. A process can choose a file's name. The script makes no read
-  of its own to confirm a name match, and a line of either mark ends it with exit 1. Behind those it prints one line
+  that name on another device can print with the same mark. A line of a ring's slot that shows no name to match
+  starts `no name shown: `: the slot's text is `/` and no more, or `/\040(deleted)` and no more, as the kernel
+  prints a root. The file of such a slot can be
+  any, a node of the volume among them, and step 3's tool refuses each bind beside it under `rings-unread`,
+  whichever volume the bind names. The tool refuses as well beside a slot whose last part, behind its last `/`,
+  is longer than 4,096 bytes, and the script prints no line for that slot. Behind the mark of a line of the scans
+  by text, each byte outside printable ASCII
+  prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:`, `name match only:`
+  and `no name shown:` print as `device?confirmed:`, `name?match?only:` and `no?name?shown:`. A process can choose
+  a file's name. The script makes no read
+  of its own to confirm a name match, and a line of any of the three marks ends it with exit 1. Behind those it prints one line
   for each error of a scan, which carries no mark and starts with the name of the program that failed (`find:`,
   `stat:`, `grep:`, `sed:` or `xargs:`). It leaves out the two errors that a process which ended during the read
   produces under its own `/proc/PID`: no such file or directory, and no such process. No scan opens a directory
@@ -653,7 +677,8 @@ sh {bind_checkout}/scripts/bind-holders.sh "$ctrl"
   for other devices than step 1 named, and no line behind them shows a holder of step 1's namespace or its absence.
   Do not bind, and stop no process on such a read; run step 1 and this step again, and where the headings still
   differ, escalate to `{escalation_owner}` with both outputs. Behind headings that hold step 1's device lines, a
-  line behind the two headings: a scan by device number matched, a scan by name matched, or the error filter kept a
+  line behind the two headings: a scan by device number matched, a scan by name matched, a ring's slot showed no
+  name to match, or the error filter kept a
   line. Do not bind. A holder's line starts with its mark and names the process by its path
   (`/proc/PID/task/TID/...`, or `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the
   start of a line of the script's output alone, and a terminal can wrap a line that is longer than its row. No
@@ -730,7 +755,15 @@ sh {bind_checkout}/scripts/bind-holders.sh "$ctrl"
   the read of the path out, a read prints an error, or a read does not return within `{bind_wait}`, the read cannot
   be made. For every line by name that the read of its mapping did not confirm, whatever a read of its path printed:
   stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the reads'
-  output. An error's line names what a scan could not read, and the read shows nothing for it: a process the read
+  output. A line that starts `no name shown: ` shows a slot of a ring's table whose text shows no name to match,
+  in the ring that the line's `/proc/PID/task/TID/fdinfo/<descriptor>` names. The slot's file can be any file: the
+  line shows neither that the ring holds a device of the namespace nor that it holds none. Step 3's tool refuses
+  each bind on the host beside that slot under `rings-unread`, until the ring's table no longer holds the file or
+  the slot prints a name the tool reads: the process unregisters the file, closes the ring or exits. On that line
+  alone stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with the line and the output of
+  `ps -o pid,user,lstart,comm -p <pid>` and of `readlink /proc/<pid>/exe`, as for a line by device number. Which
+  of the three the process is brought to is the escalation's to decide, and this step is run again from its start
+  behind it. An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace with
   the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
   `{escalation_owner}` with the read's output. A line that ends `Permission denied` or `Operation not permitted` is
@@ -798,8 +831,14 @@ What the read does not see:
   namespace, so the read prints no line for one. The Entry conditions' rule holds the reads of a
   client's stop, and this step's read stands in for none of them;
 - a task the host is still starting, which has its copy of a table and is not yet listed;
-- a ring that no task holds as a descriptor, a file a ring holds registered through a node of another name, and
-  the files of a ring that is submitting while the read runs, which can print its count alone;
+- a ring that no task holds as a descriptor, a file a ring holds registered through a node that the kernel
+  prints under another name than the device's, and the files of a ring that is submitting while the read runs,
+  which can print its count alone. The kernel prints another name for a node made under one, on every kernel,
+  and, from Linux 6.14, for the device's own node bound over a file of another name and opened there: it prints
+  that file's path while the mount stays attached, whose last part the read does not match. Through Linux 6.13
+  it prints such a bound node by the node's own name, where the name fits the kernel's buffer, and the read
+  prints its line. The tool's count stands behind the block device and its partitions alone, and no count stands
+  behind the two character devices;
 - a mapping made through a node of another name, in a process whose first thread has exited while others run;
 - a descriptor in flight between two processes over a socket;
 - a mount, a swap area, a holding device and the other kernel-side users. The tool's check reads those and
@@ -810,7 +849,7 @@ What the read does not see:
   a second;
 - what a scan's program left unread where a signal ended it: the script reads no program's exit status, and a
   killed program prints no error;
-- anything, on a host without the GNU tools: the patterns rest on the GNU forms of `find`, `stat`, `grep`,
+- anything, on a host without the GNU tools: the patterns rest on the GNU forms of `find`, `stat`, `grep`, `sed`,
   `xargs` and `paste`;
 - an error that the filter drops: it drops every error line under a `/proc/PID` that ends in one of its two
   texts, whatever raised it;
@@ -1066,16 +1105,23 @@ What the read does not see:
     unreadable count of entered tasks does; take the required access, which step 2 tests, and run step 2 and
     this step again. These two lines also stand for a wait between two passes that the host refused the tool, as
     a system call policy over it can, and for a wait that eight interrupts in a row each left no shorter, as a
-    policy that interrupts the tool's sleep and runs none can. The rings' line of the two also stands for a slot
+    policy that interrupts the tool's sleep and runs none can. The rings' line of the two stands as well for a
+    ring's record that the tool cannot read as a table: a record that is no regular file, which the tool does
+    not read, and a malformed one, whose count of registered files is no number the tool reads or which ends
+    inside a line behind that count. The rings' line of the two also stands for a slot
     of a ring's table that shows the tool no name to tell the volume's node by: a registered file whose last
     path component is above 4,096 bytes as the kernel prints it, which a FUSE mount allows, and a slot the
     kernel prints as `/` or as `/\040(deleted)` and no more. Through Linux 6.13 the kernel prints `/` for a file
     system's root directory, for a namespace's file and, from Linux 6.9, for a pidfd, and an empty text for an
     unnamed pipe, which does not refuse; from Linux 6.14, by the kernel's source, it prints `/` for what stands
     at the root of a detached mount, which can be a device's node. So a registration that has nothing to do with
-    the volume refuses too, whichever volume the bind names, and step 2 prints no line for such a slot: each
-    bind that reads the slot refuses until the ring's table no longer holds the file or the slot prints a name
-    the tool reads.
+    the volume refuses too, whichever volume the bind names: through Linux 6.13 a ring that holds a file
+    system's root directory or a namespace's file registered, on Linux 6.9 to 6.13 one that holds a pidfd, and
+    from Linux 6.14 one that holds the root directory the tool itself runs under,
+    refuses every bind on the host until the ring's table no longer holds that file or the slot prints a name
+    the tool reads. Step 2 prints a line for a slot printed as `/` or as `/\040(deleted)` behind `no name shown: `,
+    with the ring's process, and no line for a last component above 4,096 bytes: run
+    step 2, follow its Deviation for that line, and run this step again once step 2 prints no line.
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
     sent a device event between the check's two readings of the loop devices, which stand ahead of the three
@@ -1139,14 +1185,19 @@ What the read does not see:
     three, and the time of up to 900 passes comes on top, which the check's code does not bound. A pass's time
     follows the host's table: in the rows of What has been run a ring pass, which the first and the third reading
     make, took about 10 microseconds for each process and 4.7 for each open descriptor, and the walk's pass about 40
-    for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
+    for each process. By the later run recorded there, the walk's closing pass over processes of one thread follows
+    the descriptors as well: it took 26.3 ms on 405 processes with 8,800 descriptors and 193.6 ms on 1,005 with
+    70,000, where 40 microseconds a process give 16.2 ms and 40.2 ms. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
-    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
+    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. With the walk's 300 passes at the
+    later run's times, the first two of those are 3 s and 46 s longer; the later run did not time the third
+    table and gives no rate for a table beyond those two. The tool makes that check again
     where a device event fell between its two loop readings or a reading of the processes ended on a listing,
     through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
     waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
     check's closing windows, where each of its four checks runs to its last window, is four times those times,
-    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s; with four times the 3 s and
+    46 s that the later run's times for the walk add, the first two are 530 s and 1,442 s. The first check, which makes
     no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
     reading and the bind's other steps come on top, and no run timed them. For a bind that takes the ENI the
     waits for the host's route-step lock come on top as well. 180 s is the bound of one acquisition: the bind
@@ -1160,10 +1211,13 @@ What the read does not see:
     does not return keeps that lock, and each release of another owner on `{bind_host}` that restores an ENI
     then waits its 180 s and fails its `network` step with its record kept, as each bind of an ENI by another
     owner fails that step with its ENI unmoved. A site sets `{bind_wait}` at or above
-    the fit of the second check's four checks and three waits for the largest table of its
+    the fit of the second check's four checks and three waits, with what the later run's times for the walk add
+    to it, for the largest table of its
     hosts, with the 30 s of the first check's three waits on top, and 360 s above that where its binds take the
     ENI, for the lock's wait ahead of the ENI's second check and the wait of one replay of a rollback, since a
-    shorter wait escalates a bind that can still answer; the fit holds no reading of the first check, it is no run,
+    shorter wait escalates a bind that can still answer. For a table beyond the first two the later run gives no
+    such addition, and a site measures the check's time on a host of that table before it sets the wait. The fit
+    holds no reading of the first check, it is no run,
     no run timed a check made again, and the longest refusal timed took 232.7 s. The 360 s cover no further replay of a rollback: a
     replay that fails behind its lock runs again where the ENI's device stands under another name by then, and
     can then wait 180 s for the lock again. Read: `ls -d /proc/[0-9]* | wc -l` prints the host's count
@@ -1967,7 +2021,9 @@ What the read does not see:
       is of a controller of the EBS model on a pair that no row of any kind names, as one bare-metal instance
       showed `1d0f:0065` on its data volume: this build binds that model under kind `ebs` on the pair `1d0f:8061`
       alone, no `--kind` and no other option changes that, and where `--volume` named `{volume_id}` the act is
-      the same stop and escalation, with the output.
+      the same stop and escalation, with the output. A `kind-model` line whose remedy opens `stop, and escalate`
+      is of a controller whose model no row of any kind names: no option binds it, and where `--volume` named
+      `{volume_id}` the act is the same stop and escalation.
     - `kestrike-bind: identity: serial-stated kind=<kind>` and
       `kestrike-bind: identity: serial-missing kind=<kind>`: they answer `--serial` or `--kind`, which this step's
       command carries neither of. Give the command as the Action writes it.
@@ -3463,6 +3519,10 @@ What explains each line of [the entry conditions](#the-entry-conditions), in tha
   Every error of a read of a record that is not absent is a read that cannot be made, and so is a listing that prints no line of `.`.
   The reads of the records can bar and they clear nothing.
   Some of these cases are ordinary, and they escalate because this runbook reads no client's end and not because the host is shown faulty: a client that ran once on the boot and ended by its own exit with nothing held; a start refused for its words or its mappings; a unit that started more than once on the boot; a client of another directory; and a held record of an earlier boot.
+- **The controller's pair.**
+  Under kind `ebs` the tool binds a controller of the EBS model on the pair `1d0f:8061` and on no other (Applies to), and in this procedure it first reads the pair in the bind of step 3, behind the stop of the services: this read shows the pair while they still run.
+  The read judges the pair alone: it reads no model, so a refusal with `identity: kind-model` stays step 3's, and it reads once, so step 3's refusal stays the guard at the bind.
+  It shows the `/sys` of the shell it runs in, and for an ID that is another attached volume's it prints that volume's pair.
 - **The volume and its services.** The list holds the whole of this condition.
 - **The manifest.**
   The tool refuses a manifest on another type, as on an NFS mount, with `Manifest("file system")`, ahead of any driver write (step 3's Deviation).
@@ -3521,6 +3581,18 @@ statements, and what does not:
   meant. The repository records 0 binds, 0 releases and 0 device acceptances on a controller of the EBS model on
   another pair than `1d0f:8061`, so no run shows whether a bind, an attach and a soak hold there, and 0 runs on
   a host of the remedy that this build prints for such a pair.
+- The read of the controller's pair ([Entry conditions](#the-entry-conditions)): the read ran 12 times, on
+  2026-12-27, on one aarch64 host (Linux 6.12), a virtualized instance, as an unprivileged user, in a user
+  namespace and a PID namespace of that user's session, outside a run of this runbook and with no bind behind
+  it: over each of four IDs under bash, under bash started as `sh` and under dash 0.5.12. With the ID of that
+  host's own root volume, whose controller reports the EBS model, each of the three runs printed two lines,
+  the two halves of the pair `1d0f:8061`, each as four hexadecimal digits behind `0x`, and exited 0. With an
+  ID that no controller of that host carries, with an empty ID and with the placeholder as written in braces,
+  each of the nine runs printed no line and exited 0. The read ran 0 times as root, 0 times ahead of a bind,
+  0 times on a host with no controller on `nvme` or with two controllers of one serial, and 0 times on a
+  controller of another pair: no run shows two lines of another value, a `grep:` line or more than two lines,
+  and the pairs `1d0f:0065` and `1d0f:0061` of the item above are what the tool's refusal and one bare-metal
+  instance showed, by no run of this read.
 - The volume type for a bind of kind `hdd` (Entry conditions, step 1): step 1's read ran 0 times against an `st1` or
   an `sc1` volume, so no run shows the line step 1 expects for that bind. That the owner of kind `hdd` sends no
   reservation command is the acceptance table's code, which gives that kind the mechanism of a single reach in the
@@ -3591,7 +3663,19 @@ statements, and what does not:
   1,000 processes and 282 s for each 100,000 descriptors above the 90. That is a fit and no run: the longest row
   that answered took 83.5 s, and the longest refusal 232.7 s. The two counts step 3 names for it,
   `cat /proc/sys/fs/file-nr` and `ls -d /proc/[0-9]* | wc -l`, ran once each on one aarch64 host (Linux 6.12) as an
-  unprivileged user and printed `1632 0 9223372036854775807` and `411`; they ran 0 times on a cache host.
+  unprivileged user and printed `1632 0 9223372036854775807` and `411`; they ran 0 times on a cache host. A later
+  run timed one closing pass of each reading with the check's code as it stands in the revision that adds this
+  sentence, and no wait and no
+  bind: on one aarch64 host with 16 vCPUs (Linux 6.12), as an unprivileged user, over the process table of a PID
+  namespace of that user's session planted with sleeping processes of one thread whose descriptors stood on
+  `/dev/null`, with no ring, 20 passes a row. At 405 processes with 8,800 planted descriptors a ring pass's closing
+  pass took 43.1 ms at the middle of its 20 passes, 42.7 to 47.0, and the walk's 26.3 ms, 26.2 to 26.4; at 1,005
+  with 70,000 they took 315.1 ms, 312.9 to 325.2, and 193.6 ms, 188.7 to 196.1. The ring pass's 43.1 ms and
+  315.1 ms stand under the fit above, 45.4 ms and 339.1 ms, and the first row's longest pass, 47.0 ms, above it.
+  The walk's stand
+  above it: a closing pass of the walk reads the table under the ID of a process that shows no thread from before
+  the walk once more, so over processes of one thread its time follows the descriptors too, which the fit's 40
+  microseconds a process leave out.
 - The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
   ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
   aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
@@ -3657,6 +3741,14 @@ statements, and what does not:
   device it printed one line of each mark and exited 1, and it exited 1 beside either entry alone. From
   that session's `/proc` it printed the case's own process by its descriptor on `/dev/zero` behind
   `device confirmed: `, and by its mapping and by its ring's registered file behind `name match only: `.
+  The line of a ring's slot that shows no name to match came behind those runs. Its rows ran over the trees
+  alone, on one aarch64 host (Linux 6.12) as an unprivileged user in a user namespace and a PID namespace of
+  that user's session: behind `no name shown: ` the read printed a slot whose text was `/` and one whose text was
+  `/\040(deleted)`, and exited 1 beside each; it printed no line
+  for a file under a root, for that mark of an unlinked file with a byte behind it and for a last part of
+  4,097 bytes, and it printed a ring's file whose path held the words `no name shown:` twice behind
+  `name match only: `, with `no?name?shown:` for those words at both places. The read printed a line behind
+  `no name shown: ` from a real ring's record 0 times.
   Before
   the script refused another user than root, it ran once for an NVMe namespace, the root volume of that host,
   as an unprivileged user: it printed its two headings, 6,429 error lines and no holder's line, and exited 1.

@@ -17,6 +17,7 @@ use std::io;
 use std::path::Path;
 
 use super::input::Inputs;
+use super::judges::list_of;
 use super::summaries::{
     EXECUTION_MISMATCH, Error, Refusal, Summary, TOOL_FAILURE, executable_of, quoted, target_of,
 };
@@ -106,9 +107,9 @@ fn outcomes(file: &str, record: &Text) -> Result<[Vec<String>; 3], Error> {
         let at = match word {
             "ok" if name == rest => 0,
             "failed" if name == rest => 1,
-            "failed:" => 1,
+            "failed:" if name != rest => 1,
             "ignored" if name == rest => 2,
-            "ignored:" => 2,
+            "ignored:" if name != rest => 2,
             _ => names.len(),
         };
         if at == names.len() || name.is_empty() {
@@ -132,9 +133,9 @@ fn outcomes(file: &str, record: &Text) -> Result<[Vec<String>; 3], Error> {
 ///
 /// [`Error::Refused`] with [`TOOL_FAILURE`] where listing `directory` or reading a record fails, and with
 /// [`EXECUTION_MISMATCH`] for an `.outcomes` name outside the form `<program>.<digits>.outcomes`, for a
-/// record whose program the kept headers lack, for a kept header's program with zero or several records,
-/// and for a record with a lone surrogate, an unterminated last line, a line outside the five forms or one
-/// name on two lines.
+/// record whose program the kept headers lack, for two programs of one target, for a kept header's program
+/// with zero or several records, for a failed outcome of a target that has no summary, and for a record with
+/// a lone surrogate, an unterminated last line, a line outside the five forms or one name on two lines.
 pub fn recorded(
     run: &Text,
     summaries: &mut [(String, Summary)],
@@ -159,7 +160,12 @@ pub fn recorded(
         }
     }
     let mut unread = Vec::new();
-    for (target, program) in &programs {
+    for (at, (target, program)) in programs.iter().enumerate() {
+        let mut earlier = programs[..at].iter();
+        if let Some((_, first)) = earlier.find(|(of, started)| of == target && started != program) {
+            let both = text!(target, ": the programs ", first, " and ", program);
+            return Err(mismatch(text!(both, " are both started for one target")));
+        }
         let mut files = records.iter().filter(|(of, _)| of == program);
         let (Some((_, file)), None) = (files.next(), files.next()) else {
             let files: Vec<&str> = records
@@ -175,8 +181,14 @@ pub fn recorded(
             return Err(mismatch(text!(named, " in ", directory)));
         };
         let names = outcomes(file, &*inputs(&directory.join(file))?)?;
-        if let Some((_, summary)) = summaries.iter_mut().find(|(name, _)| name == target) {
-            unread.push((target.clone(), summary.take_record(names)));
+        match summaries.iter_mut().find(|(name, _)| name == target) {
+            Some((_, summary)) => unread.push((target.clone(), summary.take_record(names))),
+            None if names[1].is_empty() => {}
+            None => {
+                let failed = list_of(names[1].iter().map(String::as_str));
+                let found = text!(target, " reports failed outcomes ", failed);
+                return Err(mismatch(text!(found, " and produced no summary")));
+            }
         }
     }
     Ok(unread)

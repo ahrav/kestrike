@@ -43,6 +43,7 @@ use super::super::cell::commands::{Var, own_euid, pinned, ruled, told};
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{persisted_by, state_rule, tagged};
 use super::super::cell::owner::Overlap;
+use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{demanded, usage};
 use crate::bind::{ASSIGNMENT_NAME, HOST_KEY_NAME, Mappings};
@@ -108,6 +109,10 @@ pub(crate) struct Assigned {
 impl Assigned {
     pub(crate) fn new(zone: String, reach: Reach) -> Option<Self> {
         (is_az(&zone) && reach != Reach::Shared).then_some(Self { zone, reach })
+    }
+
+    pub(crate) fn zone(&self) -> &str {
+        &self.zone
     }
 
     /// For `Reach::Attached`, the assignment requests volume retention with
@@ -181,13 +186,56 @@ pub(crate) fn assigned(
     (signed, key): (&Assigned, &[u8; 32]),
 ) -> Result<(), Unlaid> {
     absent(lock)?;
+    filed(lock, HOST_KEY_NAME, key)?;
+    signed_over(lock, record, (signed, key))
+}
+
+fn filed(lock: &crate::bind::OwnerLock, name: &str, bytes: &[u8]) -> Result<(), Unlaid> {
+    Mappings::write_private_in(lock.directory(), OsStr::new(name), bytes)
+        .map_err(|error| Unlaid::Unassigned(format!("{name}: {:?}", error.kind())))
+}
+
+fn signed_over(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+    (signed, key): (&Assigned, &[u8; 32]),
+) -> Result<(), Unlaid> {
     let assignment = (signed.assignment(record).sign(key))
         .map_err(|error| Unlaid::Unassigned(format!("{ASSIGNMENT_NAME}: {error:?}")))?;
-    for (name, bytes) in [(HOST_KEY_NAME, &key[..]), (ASSIGNMENT_NAME, &assignment)] {
-        Mappings::write_private_in(lock.directory(), OsStr::new(name), bytes)
-            .map_err(|error| Unlaid::Unassigned(format!("{name}: {:?}", error.kind())))?;
-    }
+    filed(lock, ASSIGNMENT_NAME, &assignment)?;
     written(lock, record)
+}
+
+pub(crate) fn standing_key(lock: &crate::bind::OwnerLock) -> Result<[u8; 32], String> {
+    let unread = |why: String| format!("{HOST_KEY_NAME}: {why}");
+    (lock.verified_assignment()).map_err(|error| format!("the standing assignment: {error:?}"))?;
+    let read = state::read_bounded(&lock.directory().anchored(), HOST_KEY_NAME, 32)
+        .map_err(|error| unread(format!("{:?}", error.kind())))?;
+    read.and_then(|key| key.try_into().ok())
+        .ok_or_else(|| unread("no key of 32 bytes stands".to_owned()))
+}
+
+pub(crate) fn rewritten(unlaid: &Unlaid) -> String {
+    match unlaid {
+        Unlaid::Unassigned(why) => format!("the assignment's write: {why}"),
+        Unlaid::Unwritten(why) => format!("the host-local record's write: {why}"),
+        Unlaid::Unread(why) => format!("a record that does not read back as written: {why}"),
+        Unlaid::Directory(_) | Unlaid::Standing(_) => reason(unlaid),
+    }
+}
+
+pub(crate) fn relaid(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+    (signed, key): (&Assigned, &[u8; 32]),
+) -> Result<(), Unlaid> {
+    signed_over(lock, record, (signed, key))?;
+    let unread = |why: String| Unlaid::Unread(format!("{ASSIGNMENT_NAME}: {why}"));
+    match lock.verified_assignment() {
+        Ok(read) if *read.fields() == signed.assignment(record) => Ok(()),
+        Ok(_) => Err(unread("another assignment".to_owned())),
+        Err(error) => Err(unread(format!("{error:?}"))),
+    }
 }
 
 pub(crate) fn written(
