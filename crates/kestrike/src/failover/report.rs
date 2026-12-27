@@ -218,6 +218,18 @@ const fn entry_schema(len: usize) -> u16 {
     }
 }
 
+const _: () = {
+    let mut schema = READS.0;
+    while schema <= READS.1 {
+        assert!(
+            entry_schema(entry_len(schema)) == schema,
+            "an entry's reader selects its label tables by the entry's length, so each schema of `READS` has an \
+             entry length of its own; a schema that shares a length takes a reader that selects by the schema"
+        );
+        schema += 1;
+    }
+};
+
 const _: () = assert!(
     AUTHORITY_LEN == 189
         && ENTRY_9 == 518
