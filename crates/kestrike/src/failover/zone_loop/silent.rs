@@ -39,7 +39,9 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::{HostEvidence, instance_healthy};
 use crate::failover::zone_loop::observe::{HostView, Observation, Reports, ShardRecords};
-use crate::failover::zone_loop::plan::{refuses, retiring, suspects_itself, takes_over};
+use crate::failover::zone_loop::plan::{
+    refuses, retiring, suspects_itself, takes_over, unlisted_standby,
+};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
@@ -104,7 +106,8 @@ pub(crate) struct Run {
     /// The loop time of the first survey on which `Reports::whole_beside` held for the standby's host since the
     /// last survey on which it failed, `None` when it failed on the last survey.
     whole_us: Option<u64>,
-    stepped: bool,
+    /// `slot` retains the census slot host from the latest survey that read the shard's record.
+    slot: Option<Host>,
     since_us: u64,
     stood_us: u64,
 }
@@ -160,15 +163,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         self.survey.returned.marks.retain(unmet);
         self.reports.expire_waits(bound_us);
-        let mut paused = BTreeSet::new();
+        let stuck_us = self.bounds.config().attach_stuck_us;
+        self.survey.slots.expire(now_us, stuck_us);
+        let (mut doubted, mut paused) = (BTreeSet::new(), BTreeSet::new());
         let Ok(view) = &observation.zone else {
             for (&shard, run) in &mut self.survey.named {
                 run.keep(false, now_us);
-                if run.quiet && run.stepped {
+                if run.quiet && run.slot.is_some() {
                     paused.insert(shard);
                 }
             }
-            self.survey.slots.pause(paused);
+            self.survey.slots.pause(doubted, paused);
             return (silent, stalled, due, awaited);
         };
         #[cfg(test)]
@@ -227,6 +232,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
         let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
+        let gone = |host: Host| verdict(host) == Some(HostEvidence::Lost) || retiring(view, host);
         // A survey with a complete instance listing retains only marks whose standby host has a `Live` verdict.
         (returns.marks).retain(|_, ((_, standby, ..), _)| unlisted || live(*standby));
         let quiet_beside = |owner: Option<HostEvidence>, standby: Host| {
@@ -249,7 +255,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 match runs.get_mut(&held.shard) {
                     Some(run) if kept => {
                         run.keep(reports.whole_beside(run.standby), now_us);
-                        if run.quiet && run.stepped {
+                        if run.quiet && run.slot.is_some_and(|host| !gone(host)) {
                             paused.insert(held.shard);
                         }
                     }
@@ -357,20 +363,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let quiet = quiet_beside(owner, standby) && records.active.live(holder).is_some();
             let whole = reports.whole_beside(standby);
             let slot = census.and_then(|census| census.slot(held.shard));
-            let timed_out = self.survey.slots.failed(held.shard, standby);
-            let stepped = slot.is_some_and(|slot| {
-                let other = slot.host != standby && slot.host != holder;
-                let gone =
-                    verdict(slot.host) == Some(HostEvidence::Lost) || retiring(view, slot.host);
-                other && records.active.enrolled(slot.host).is_none() && !gone && !timed_out
-            });
+            let slot = slot.filter(|slot| slot.host != standby && slot.host != holder);
+            let older = self.survey.slots.failed(held.shard, standby)
+                && unlisted_standby(view, records, standby, waits);
+            let withheld = slot.is_some() && !older;
+            let slot = slot.filter(|slot| records.active.enrolled(slot.host).is_none());
+            let slot = slot.map(|slot| slot.host);
+            let stepped = withheld && slot.is_some_and(|host| !gone(host));
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
                 _ if orphaned || quiet => {}
                 (owner, named) if run.is_some() && stands(owner) && stands(named) => {
                     if let Some(run) = runs.get_mut(&held.shard) {
                         run.keep(whole, now_us);
-                        run.stepped = stepped;
+                        run.slot = slot;
+                        if run.quiet && withheld {
+                            doubted.insert(held.shard);
+                        }
                         if run.quiet && stepped {
                             paused.insert(held.shard);
                         }
@@ -420,11 +429,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 quiet,
                 proven: quiet && past,
                 whole_us,
-                stepped,
+                slot,
                 since_us,
                 stood_us: now_us,
             };
             runs.insert(held.shard, stood);
+            if quiet && !past && withheld {
+                doubted.insert(held.shard);
+            }
             if quiet && !past && stepped {
                 paused.insert(held.shard);
             }
@@ -445,7 +457,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.reports.retain_waits(named);
         // Pausing a slot excludes the preceding survey interval from both the slot's elapsed time and the age of its
         // host's attach request.
-        self.survey.slots.pause(paused);
+        self.survey.slots.pause(doubted, paused);
         (silent, stalled, due, awaited)
     }
 

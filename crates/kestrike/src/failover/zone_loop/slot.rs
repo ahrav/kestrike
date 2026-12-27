@@ -95,6 +95,7 @@ pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
     passed: BTreeMap<(Shard, Host), Passed>,
     walks: BTreeMap<Shard, Walk>,
+    doubted: BTreeSet<Shard>,
     paused: BTreeSet<Shard>,
 }
 
@@ -140,12 +141,20 @@ impl Slots {
         }
     }
 
-    pub(super) fn pause(&mut self, shards: BTreeSet<Shard>) {
-        self.paused = shards;
+    pub(super) fn pause(&mut self, doubted: BTreeSet<Shard>, paused: BTreeSet<Shard>) {
+        (self.doubted, self.paused) = (doubted, paused);
     }
 
-    pub(super) fn paused(&self, shard: Shard) -> bool {
-        self.paused.contains(&shard)
+    pub(super) fn doubted(&self, shard: Shard) -> bool {
+        self.doubted.contains(&shard)
+    }
+
+    pub(super) fn expire(&mut self, now_us: u64, stuck_us: u64) {
+        let out_us = stuck_us.saturating_mul(2);
+        for passed in self.passed.values_mut() {
+            let young = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us) < out_us;
+            passed.out &= passed.timed.as_ref().is_some_and(young);
+        }
     }
 
     pub(super) fn owner_waits(&mut self, shard: Shard, host: Host) {
@@ -225,6 +234,7 @@ impl Slots {
             clocks: BTreeMap::new(),
             passed: passed.collect(),
             walks: BTreeMap::new(),
+            doubted: BTreeSet::new(),
             paused: BTreeSet::new(),
         }
     }
@@ -252,6 +262,7 @@ impl Slots {
             clocks: BTreeMap::new(),
             passed: marked.collect(),
             walks: walk.map(|walk| (shard, walk)).into_iter().collect(),
+            doubted: BTreeSet::new(),
             paused: BTreeSet::new(),
         }
     }
@@ -332,11 +343,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let requests = &self.requests;
         let reports = &self.reports;
         let fresh_us = self.bounds.fresh_us();
+        self.survey.slots.expire(now_us, stuck_us);
         let Slots {
             clocks,
             passed,
             walks,
             paused: silenced,
+            ..
         } = &mut self.survey.slots;
         let stand = |clock: &mut Clock| {
             clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
@@ -356,15 +369,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 stood.insert(shard);
             }
         }
-        let out_us = stuck_us.saturating_mul(2);
         for walk in walks.values_mut() {
             if now_us.saturating_sub(walk.last_us) >= MOVE_WINDOW_US {
                 walk.count = 0;
             }
-        }
-        for passed in passed.values_mut() {
-            let young = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us) < out_us;
-            passed.out &= passed.timed.as_ref().is_some_and(young);
         }
         settle(passed, walks, |_, _| true);
         let Ok(view) = &observation.zone else {
