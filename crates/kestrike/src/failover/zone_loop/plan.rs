@@ -926,11 +926,16 @@ pub(crate) fn nominated(
     elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
 }
 
-/// NOMINATION-WAIT: `takes_over` returns `true` when the owner's attach of the active volume has ended, or when
-/// the named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
-pub(super) fn takes_over(bounds: &ZoneBounds, view: &HostView, records: &ShardRecords) -> bool {
+/// `takes_over` returns `true` when the owner's active-volume attach has ended and `waits` is true, or when the
+/// named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
+pub(super) fn takes_over(
+    bounds: &ZoneBounds,
+    view: &HostView,
+    records: &ShardRecords,
+    waits: bool,
+) -> bool {
     let owner = records.record.owner;
-    records.active.ended(owner) || nominated(bounds, view, records, owner, 0)
+    (waits && records.active.ended(owner)) || nominated(bounds, view, records, owner, 0)
 }
 
 fn refusals<'a>(
@@ -1748,10 +1753,10 @@ impl<'a> Zone<'a> {
         records.entries.iter().find(owned).map(|(_, entry)| entry)
     }
 
-    /// The host-side blocker: the owner's hold ([`owner_side`]) over `owner`, the owner's entry, then the named
-    /// standby's `SelfSuspect`.
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        owner_side(records, owner).or_else(|| self.standby_side(records))
+        owner_side(records, owner)
+            .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
+            .or_else(|| self.standby_side(records))
     }
 
     /// The named standby's host-side blocker: `SelfSuspect` while its fresh report shows a self-suspicion dwell and
@@ -2101,7 +2106,8 @@ impl<'a> Zone<'a> {
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
-        if need == Need::Standby && self.device_guard(records, owner) {
+        let guarded = || records.unformatted || self.device_guard(records, owner);
+        if need == Need::Standby && guarded() {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
         }
         if need == Need::Standby && self.slots.short(shard) {
@@ -2796,12 +2802,17 @@ impl<'a> Zone<'a> {
         if record.attempts == 0 || !shared || foreign(volume, shard) {
             return Vec::new();
         }
+        if records.unformatted && volume.live(owner).is_some() {
+            return Vec::new();
+        }
         self.awaits(records);
         let Some(standby) = (record.standby).filter(|&host| volume.enrolled(host).is_some()) else {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let acts = live && !self.silent.contains(&shard);
+        let unmoved = self.slots.bound(shard) || self.slots.short(shard);
+        let succeeded = self.silent.contains(&shard) && !unmoved;
+        let acts = live && !succeeded;
         let deposes = |host| acts && self.nominated(records, standby, host);
         if volume.live(owner).is_some() && !deposes(owner) {
             return Vec::new();

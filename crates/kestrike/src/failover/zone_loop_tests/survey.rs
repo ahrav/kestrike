@@ -182,6 +182,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         entries: vec![(record.owner, serves(&record))],
         held: false,
         unsent: false,
+        unformatted: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -1430,6 +1431,32 @@ fn a_held_owner_still_gets_a_standby_enrollment() {
         state_of(&plan, 1),
         (enrolling, Some(Blocker::DeviceFailureHold))
     );
+}
+
+#[test]
+fn a_shard_whose_owner_holds_its_first_format_reserves_no_standby_and_names_the_hold() {
+    let mut scene = Scene::standby_needs(1);
+    assert_eq!(reserves(&scene.plan()), [(1, 12)], "the control");
+    scene.shards[0].unformatted = true;
+    let plan = scene.plan();
+    assert!(guarded(&plan), "{:?}", plan.steps);
+    assert!(plan.steps.is_empty(), "{:?}", plan.steps);
+
+    scene.shards[0].held = true;
+    assert_eq!(
+        state_of(&scene.plan(), 1),
+        (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
+        "beside a held restart"
+    );
+
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
+    assert_eq!(state_of(&scene.plan(), 1), (ShardState::Protected, None));
+    scene.shards[0].unformatted = true;
+    let named = (ShardState::Protected, Some(Blocker::DeviceFailureHold));
+    assert_eq!(state_of(&scene.plan(), 1), named);
+    scene.shards[0].held = true;
+    let restart = (ShardState::Protected, Some(Blocker::RestartHeld));
+    assert_eq!(state_of(&scene.plan(), 1), restart);
 }
 
 /// HELD-RESTART: a shard whose owner's report matches a held restart's diagnostic entry, and whose owner entry holds
@@ -12385,6 +12412,48 @@ fn plan_moved(scene: &Scene, count: u32, owners: &[u64]) -> Plan {
         (&BTreeSet::new(), &slots),
         &units,
     )
+}
+
+#[test]
+fn a_standby_read_silent_deposes_its_owner_at_the_move_bound_and_nowhere_else() {
+    use super::takeover_fence::{FRESH_US, nominating};
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
+    let nomination = nominating(&scene.shards[0].record, FRESH_US);
+    scene.reports.get_mut(&12).unwrap().entries.push(nomination);
+    let units = counted(&scene.observation());
+    let bounds = bounds_with(|_| {});
+    let mut observed = scene.observation();
+    let views = &mut observed.zone.as_mut().unwrap().hosts;
+    let standby = views.iter_mut().find(|view| view.entry.host == host(12));
+    standby.unwrap().gap_us = Some(0);
+    let starts = BTreeMap::new();
+    let ends = |silent: &BTreeSet<Shard>, slots: &Slots| {
+        let marks = (silent, slots);
+        let plan = plan_seen(
+            &observed,
+            &bounds,
+            &starts,
+            marks,
+            &units,
+            (&Moves::NONE, &[]),
+        );
+        let end =
+            |step: &Step| matches!(step, Step::End { host: ended, .. } if *ended == host(OWNER));
+        plan.steps.iter().any(end)
+    };
+    let heard = BTreeSet::new();
+    let silent: BTreeSet<Shard> = [shard(1)].into();
+    let free = Slots::default();
+    let bound = Slots::moved_to((shard(1), volume(1)), MOVES_MAX, &[host(14), host(OWNER)]);
+    let short = Slots::moved_to((shard(1), volume(1)), 1, &[host(OWNER)]).shown_short(shard(1));
+    assert!(ends(&heard, &free), "a standby that nominates");
+    assert!(!ends(&silent, &free), "read silent, a successor comes");
+    assert!(ends(&silent, &bound), "read silent at the move bound");
+    assert!(
+        ends(&silent, &short),
+        "read silent behind one takeover whose successor reads short of service"
+    );
+    assert!(ends(&heard, &bound), "at the move bound");
 }
 
 #[test]
