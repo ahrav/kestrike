@@ -3684,12 +3684,12 @@ fn built_in_layout_driver(table: &Path) -> Option<bool> {
 /// that sysfs lists under its controller, the kernel uses the controller
 /// number in all three names and the namespace number in both namespace
 /// device names. Both numbers must use canonical decimal spelling and fit
-/// in an `i32`.
+/// in an `i32`, and the namespace number must be at least 1.
 fn character_names(namespace: &str) -> Option<(String, String)> {
     let numbers = namespace.strip_prefix("nvme")?;
     let (controller, id) = numbers.split_once('n')?;
-    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes()).is_some();
-    (spelled(controller) && spelled(id))
+    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes());
+    (spelled(controller).is_some() && spelled(id).is_some_and(|id| id >= 1))
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 

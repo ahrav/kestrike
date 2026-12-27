@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -265,10 +265,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   tenure. Save the reply as it came, decide nothing from it, and take step 2's Deviation for that reply.
   For `unknown-recovery-write`, the entry now reads another class in `entries.recovery.store`, as where a later entry of the writer superseded
   the one that fired the alarm: keep the alarm record as the evidence of the unknown write, and route the later
-  entry by its own labels. An entry of kind `fresh` and check `confirm` goes to
-  [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request), whose `log` branch
-  escalates. Every other entry leaves this runbook for the
-  [store hold](RB-blocker.md#a-restart-held-on-a-store-error). For the blocker: where the deciding item and the
+  entry by its own labels through [step 3 of RB-blocker](RB-blocker.md#step-3-open-the-section-of-the-check),
+  whose table reads the shard record's reach and the entry's `entries.recovery.next` beside its check and its kind
+  and takes the first row that matches. An entry of kind `fresh` and check `confirm` takes one of three rows there.
+  Beside a shard record of single reach, with `next` `stop` or `restart`, it is that sequence's failed reread or
+  Confirm and goes to [a single-reach sequence that refused](RB-blocker.md#a-single-reach-sequence-that-refused).
+  With `next` `flip` it asks for a retirement and goes to [RB-retirement](RB-retirement.md). On a shard of shared
+  reach with `next` `stop` or `restart` it goes to
+  [a fresh acquisition that refused with no retirement request](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
+  whose `log` branch escalates. Every other entry takes the row of that table that its labels match: the
+  [store hold](RB-blocker.md#a-restart-held-on-a-store-error) is the row of a store class other than `unknown`
+  with `next` `hold`. For the blocker: where the deciding item and the
   saved evidence of the held attempt establish a third host or a later generation, take step 3's Deviation.
   For the former-standby branch the saved evidence must tie the deciding item to a direct takeover from the
   held writer by its named standby on that shard and active volume, at the same generation and a later `E`.
