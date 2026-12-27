@@ -1909,7 +1909,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
   outcome and no answer at a step in a drained tick, a tick whose pick ran with room, returned no completion and
   whose driver stated its queue empty, where a valid sample reads it outstanding strictly more than
-  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp and one more pick behind that sample is empty and
+  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, adopted on `1d0f:cd01` against the figures of RB-activation step 9, assumed and unmeasured for this read on every other device) past its stamp and one more pick behind that sample is empty and
   drained as well, unless a close or a device loss the volume observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its
   stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step which reads no command overdue takes in a drained tick behind
   that submit. The count starts at that check, behind the driver's poll of that tick, by which on the SPDK driver the command's doorbell has rung, in that poll or an
@@ -1921,8 +1921,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   until the clock reaches that reading. No finite time to that end holds without drained ticks and progress of the
   clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
   does not state the queue empty, and a driver that states nothing reads no expiry; the measurement cell's capped
-  driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
-  measures the deadline; with a standing authority, a stamp and valid advancing samples the attach ends held at the first drained
+  driver forwards its inner driver's statement, latched loss and loss word, and a run of the measurement cell shows nothing of this check,
+  which reads one fixed clock sample there; with a standing authority, a stamp and valid advancing samples the attach ends held at the first drained
   tick strictly past the bound whose pick behind the sample is empty and drained as well and observed no loss, with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
   scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
