@@ -15,10 +15,11 @@ use super::{atomic, named, named_store};
 use crate::failover::records::{ShardRecord, Suffix};
 use crate::failover::retire::Target as Own;
 use crate::storage::Storage;
-use crate::storage::checkpoint::tests::published_over;
+use crate::storage::checkpoint::tests::{
+    open_counting_under_refused_bounds as open_suffix_under_refused_bounds, published_over,
+};
 use crate::storage::checkpoint::{
-    LostTries, SuffixBounds, SuffixDue, open_suffix_under_refused_bounds,
-    suffix_step_under_refused_bounds,
+    LostTries, SuffixBounds, SuffixDue, suffix_step_under_refused_bounds,
 };
 use crate::storage::publish_tests::key;
 use crate::storage::recovery::Capture;

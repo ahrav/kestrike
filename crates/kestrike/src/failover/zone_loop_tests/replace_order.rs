@@ -446,7 +446,7 @@ fn peer_mark_in_flight(cell: &Cell, (owner, standby): (Host, Host)) {
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     let peers = cell.fixture.directory().peers();
     let mut other = peer(cell);
-    let witness = other.deposition(&gate, shard(1), target, standby, owner, &peers);
+    let witness = other.deposition(&gate, shard(1), target, standby, owner, &peers, &[]);
     let rows = cell.listed(1);
     let listings = [1, 2].map(|at| Listing {
         at,
@@ -460,7 +460,15 @@ fn peer_mark_in_flight(cell: &Cell, (owner, standby): (Host, Host)) {
         cell.store().schedule(arm);
     }
     let newest = || Ok(rows.clone());
-    let sent = other.mark_deposed(&gate, &witness.unwrap(), &peers, &listings, timing, newest);
+    let sent = other.mark_deposed(
+        &gate,
+        &witness.unwrap(),
+        &peers,
+        &listings,
+        &[],
+        timing,
+        newest,
+    );
     assert_eq!(sent, Err(ReconcileError::Store(StoreError::Unknown)));
 }
 
@@ -649,7 +657,7 @@ fn stored_mark(cell: &Cell, active: crate::failover::records::VolumeId) {
     let gate = StandbyGate::qualified();
     let mut other = peer(cell);
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
-    let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+    let witness = other.displacement(&gate, record.shard, target, spare, &[], &[]);
     let mark = FenceMark {
         volume: active,
         streak: 1,

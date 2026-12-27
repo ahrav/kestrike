@@ -22,7 +22,7 @@ const LANDED: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 2), (1, 1)),
+    ("Receipt", (1, 3), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (7, 7), (7, 7)),
-    ("Report", (6, 6), (6, 6)),
+    ("Link", (8, 8), (8, 8)),
+    ("Report", (7, 7), (7, 7)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -50,7 +50,7 @@ const TABLE: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 2), (1, 1)),
+    ("Receipt", (1, 3), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
@@ -61,8 +61,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (8, 8), (8, 8)),
-    ("Report", (7, 7), (7, 7)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 8), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -105,8 +105,8 @@ impl Break {
 }
 
 const STATUS_ROAD: &str = "\
-ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
-schema that executable seals, built from the status contract of its build, \
+ahead of each install of a reconciler executable at the path its unit starts, the operator's evaluator takes a \
+reader for the schema that executable seals, built from the status contract of its build, \
 with the alarm catalog of that build, which pins that contract, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
 that executable, in a waiver that covers the reader and reads no catalog, and \
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 18] = [
+const BREAKS: [Break; 20] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -269,6 +269,24 @@ const BREAKS: [Break; 18] = [
         migration: Migration::Owed {
             before: Versions::one(6),
             after: Versions::one(7),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(8),
+            after: Versions::one(9),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(7),
+            after: Versions::one(8),
             work: "format-step-migrations",
         },
     },

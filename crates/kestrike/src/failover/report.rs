@@ -72,8 +72,8 @@
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
 //! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `306 + 518·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold; `MAX_LEN` is 66,610 bytes, within one sixth of the
+//!   `326 + 518·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
+//!   report covers every volume a host can hold; `MAX_LEN` is 66,630 bytes, within one sixth of the
 //!   store's item limit, as a compile-time assertion checks. A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
@@ -102,9 +102,9 @@
 //!   encodes without loss, so an encoding the decoder accepts decodes to the value encoded, and [`Writer::seal`]
 //!   refuses with [`SealError::Field`] exactly the encodings the decoder refuses, which keeps their bytes off the
 //!   wire.
-//! - NO-KEY-MATERIAL: a report holds no key, reservation key, host attachment identifier, request identifier or
-//!   instance identifier, and the writer's `Debug` omits its key. The volume name and the exit's operation identity
-//!   are fields, never labels.
+//! - NO-KEY-MATERIAL: report producers withhold keys, reservation keys, host attachment identifiers and request identifiers from report consumers.
+//!   [`HostState::instance`] is the one instance identifier a report carries.
+//!   The writer keeps its key private in `Debug` output.
 //! - NO-INVENTED-VALUES: a field the producer has no source for is [`Gauge::Unavailable`],
 //!   [`Enumeration::Unavailable`], [`Watermark::Unavailable`] or `None`, and no report type implements `Default`.
 //! - WRITER-SEQUENCE: a writer is a fleet host and a boot nonce, its sequence rises by one per sealed report from
@@ -135,6 +135,7 @@ use subtle::ConstantTimeEq;
 
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::assignment::hmac;
+use crate::failover::attachments::{INSTANCE_FIELD, InstanceId};
 use crate::failover::evidence::NotSole;
 use crate::failover::records::{
     self, CHECKPOINT, CodecError, Host, NamedCheckpoint, Reader as Bytes, STATES, ShardRecord,
@@ -154,13 +155,13 @@ mod observed;
 mod recovery;
 pub use headroom::{
     DeviceCounts, DeviceSample, HeadroomInputs, attached, host_recovery_io, producer_missing,
-    recovering,
+    recovering, shown_instance,
 };
 pub use observed::{Observed, absent_pairs, read_defects};
-pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
+pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 7;
+pub const SCHEMA: u16 = 8;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -182,8 +183,8 @@ const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
 /// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), zero byte (1).
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
-/// two flagged values, the producer gauge and the host recovery I/O gauge.
-const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE;
+/// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
+const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -201,7 +202,7 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 518 && HOST_LEN == 226 && MAX_LEN == 66_610);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 518 && HOST_LEN == 246 && MAX_LEN == 66_630);
 const _: () =
     assert!(MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6 && MAX_ENTRIES <= u8::MAX as usize);
 
@@ -254,6 +255,7 @@ pub struct HostState {
     /// no fresh entry, and when the host share gives an owner no usable part: a zero interval, no owners, more than
     /// 128 owners, or bytes per owner below one delta block.
     pub recovery_io: Gauge,
+    pub instance: Option<InstanceId>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -680,6 +682,8 @@ pub struct VolumeEntry {
     pub volume_state: Option<VolumeState>,
     /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
     /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
+    /// Under the phase `Parked` the state is the one the ended tenure's last turn left: it tells what that tenure
+    /// did, and a reader that asks for present service reads [`VolumeEntry::in_service`] and not this field alone.
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -738,8 +742,9 @@ pub struct VolumeEntry {
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
-    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, or its suffix
-    /// reservation was refused and its log stays closed until one commits; bit 3.
+    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
+    /// reservation was refused and its log stays closed until one commits, or it opened cold, over a record that
+    /// names no checkpoint, and owes its first; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
@@ -928,6 +933,15 @@ impl Recovery {
         store: None,
         attempts: None,
         age_us: None,
+    };
+
+    /// The recovery part of the entry a waiting process publishes while its check of the host-local record refuses.
+    pub const LOCAL_REFUSED: Self = Self {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Local),
+        next: Some(RecoveryNext::Stop),
+        ..Self::UNAVAILABLE
     };
 }
 
@@ -1529,6 +1543,18 @@ impl VolumeEntry {
         }
     }
 
+    /// Whether the entry states present service: the serving state `Serving` under no phase, or under a phase other
+    /// than `Held` and `Parked`. The phase is read ahead of the serving state, as `entry_class` of `status::build`
+    /// reads it for the shard's class: a parked status keeps the entry of the tenure that ended, with the serving
+    /// state that tenure's last turn left, and a held process serves nothing whatever state its entry carries. An
+    /// entry that reports no phase reads by its serving state alone. The withheld flag, a refusal and every other
+    /// field stay with the caller. This is the question an admission and a release ask. A reader that asks what the
+    /// entry's tenure did, as the grader's reading of a takeover does, reads the serving state itself.
+    pub fn in_service(&self) -> bool {
+        !matches!(self.phase, Some(Phase::Held | Phase::Parked))
+            && self.serving == Some(serving::State::Serving)
+    }
+
     /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
     /// `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery part of
     /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip, exit
@@ -1561,6 +1587,16 @@ impl VolumeEntry {
     /// one such entry, so [`VolumeEntry::held_load`] and the host agent admit an entry only where this holds.
     pub fn classed(&self) -> bool {
         (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
+    }
+
+    /// Whether this is the entry a waiting process publishes while its check of the host-local record refuses
+    /// (`standing` in `host::recover`): role `Unrecorded`, unset tenure and serving state, and
+    /// [`Recovery::LOCAL_REFUSED`].
+    pub fn local_refused(&self) -> bool {
+        self.role == Some(RecordedRole::Unrecorded)
+            && self.tenure.is_none()
+            && self.serving.is_none()
+            && self.recovery == Recovery::LOCAL_REFUSED
     }
 
     /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
@@ -1949,6 +1985,9 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
     };
     let producer_missing = f.members()?;
     let recovery_io = f.gauge()?;
+    let stated = f.bytes::<INSTANCE_FIELD>();
+    let instance = InstanceId::from_field(&stated);
+    field(instance.is_some() || stated == [0; INSTANCE_FIELD])?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
     Ok(HostReport {
         writer,
@@ -1961,6 +2000,7 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
             detector,
             producer_missing,
             recovery_io,
+            instance,
         },
         entries: Vec::new(),
     })
@@ -2560,6 +2600,7 @@ impl Writer {
         w.count(d.nominations);
         w.members(host.producer_missing);
         w.gauge(host.recovery_io);
+        w.put(host.instance.map_or([0; INSTANCE_FIELD], |id| id.field()));
         debug_assert!(
             w.at == HEADER_LEN + HOST_LEN,
             "the fields cover the host part"

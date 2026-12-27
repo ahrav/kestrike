@@ -25,7 +25,7 @@ pub(super) fn armed(config: &Config, case: Case) -> Row {
     Row { case, report }
 }
 
-fn case_of(ended: Option<Ended>, detach: Option<(usize, u64)>) -> Case {
+pub(super) fn case_of(ended: Option<Ended>, detach: Option<(usize, u64)>) -> Case {
     Case {
         ended,
         detach,
@@ -43,6 +43,15 @@ fn fired(report: &Report) -> BTreeSet<String> {
 
 fn rows_of(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// `silenced` returns each shard with a `StandbySilent` blocker on any tick exactly once, in ascending order.
+fn silenced(report: &Report) -> Vec<u32> {
+    use crate::failover::zone_loop::status::Blocker;
+    let silent = (report.recon.blockers.iter())
+        .filter(|(_, _, blocker, _)| *blocker == Blocker::StandbySilent)
+        .map(|&(_, shard, ..)| shard);
+    silent.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 type Taken<'r> = (u32, u64, Option<&'r str>, &'r [&'static str]);
@@ -86,7 +95,14 @@ fn judge(row: &Row, taken: &[Taken<'_>], parked: &[(u32, u64)], alarms: &[&str])
     assert_eq!(unheld_parks(row), parked, "{:?}", case.trace);
     assert_eq!(report.evidence.volumes.flip_requests, 0, "{:?}", case.trace);
     assert!(report.hosts.parked_published.is_empty());
-    assert_eq!(fired(report), rows_of(alarms), "{:?}", case.trace);
+    let fired = fired(report);
+    assert_eq!(fired, rows_of(alarms), "{:?}", case.trace);
+    let (inputs, _) = super::alarms::inputs(&report.alarm_log);
+    assert!(
+        !fired.contains(super::alarms::CAUSED) || super::alarms::yielded(&inputs),
+        "standby-silent fired ahead of three unhealthy reports of a named standby: {:?}",
+        case.trace
+    );
     assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{:?}", case.trace);
     let keeps = match case.detach {
         None => Verdict::Pass,
@@ -143,6 +159,7 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
         "producer-missing",
         "shard-blocked",
         "shard-silent",
+        "standby-silent",
     ];
     for root in ROOTS {
         for lead in [20, 60] {
@@ -161,11 +178,17 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
                 let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
                 judge(&row, &[(1, 1004, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
+                let yields =
+                    "H0, whose owner process lost its device, reads unhealthy and yields its role";
+                assert_eq!(silenced(&row.report), [4], "{yields}");
 
                 let row = armed(&Config::settle(root), detached(3));
                 let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
                 judge(&row, &[(4, 1001, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
+                let yields =
+                    "H3, whose owner process lost its device, reads unhealthy and yields its roles";
+                assert_eq!(silenced(&row.report), [1, 2], "{yields}");
             }
         }
     }
@@ -554,7 +577,12 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
 #[test]
 fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_three() {
     let refused = |host| (3, host, Some("Holder"), ONE_REPORT);
-    let taken = [refused(H0), refused(1003), refused(1005)];
+    let taken = [refused(H0), refused(1003), refused(1002)];
+    let named = [(3, H0), (5, 1005), (3, 1003), (4, H5), (3, 1002), (3, 1005)];
+    let yields = "H5, the silent target, and H0, whose takeover of shard 3 parked, read unhealthy: the loop \
+                  names 1005 standby of shard 5 and H5 standby of shard 4 in their places, so 1002, the next \
+                  host it names for shard 3, is refused there, and 1005, which it names last, runs no takeover \
+                  period inside the run";
     let halted = [
         ("owner-stalled", TICKET),
         ("shard-silent", TICKET),
@@ -577,7 +605,19 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let read = pages(&silent, &[HANDED_AT], H5);
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
+        let rows = with_row(&rows, (alarms::CAUSED, TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
+        let (inputs, _) = alarms::inputs(&silent.report.alarm_log);
+        assert!(alarms::yielded(&inputs), "{yields}");
+        let silenced = silenced(&silent.report);
+        assert!(
+            [4, 5].iter().all(|shard| silenced.contains(shard)),
+            "{yields}: {silenced:?}"
+        );
+        let designated: Vec<(u32, u64)> = (silent.report.recon.designations.iter())
+            .map(|designation| (designation.shard, designation.host))
+            .collect();
+        assert_eq!(designated, named, "{yields}");
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
         assert_eq!(moves(&silent.case), [0, 0, 3, 0, 0, 0]);
