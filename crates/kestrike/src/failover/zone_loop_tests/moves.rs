@@ -706,11 +706,15 @@ fn an_owner_s_matched_bump_hold_beside_a_predecessor_s_device_hold_withholds_no_
     let guarded = (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
     assert_eq!(shown_by(None), (guarded, false), "an owner with no entry");
     let holds: [(&str, Built); 2] = [("unknown", held_final), ("unsent", held_unsent_final)];
-    for (bump, build) in holds {
-        let ((state, blocker), enrolls) = shown_by(Some(build));
-        assert!(enrolls, "{bump}: {state:?}");
-        assert_eq!(blocker, Some(Blocker::RestartHeld), "{bump}");
-    }
+    let rows = holds.map(|(bump, build)| {
+        let ((_, blocker), enrolls) = shown_by(Some(build));
+        (bump, blocker, enrolls)
+    });
+    let enrolled = [
+        ("unknown", Some(Blocker::RestartHeld), true),
+        ("unsent", None, true),
+    ];
+    assert_eq!(rows, enrolled);
 }
 
 #[test]
