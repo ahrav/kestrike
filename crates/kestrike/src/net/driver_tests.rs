@@ -575,8 +575,9 @@ impl OwnerSide<'_, '_> {
         let home = self.spares.pop().expect("a spare storage");
         let nonce = 0xA0 + self.launched;
         self.launched += 1;
+        let tenured = ((number, 1, 0), crate::storage::gate_fixture::own());
         let (owner, control, coverage) =
-            owners::launched(home, (number, 1, 0), self.receive, &self.address, nonce);
+            owners::launched(home, tenured, self.receive, &self.address, nonce);
         (self.owner, self.control, self.coverage) = (Some(owner), control, coverage);
     }
 

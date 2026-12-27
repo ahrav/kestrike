@@ -342,6 +342,45 @@ pub(crate) fn install_retired_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>
     );
 }
 
+pub(crate) fn install_flipped_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = ShardRecord {
+        owner: crate::failover::records::Host::new(99).unwrap(),
+        active: VolumeId::new("vol-0b").unwrap(),
+        spare: None,
+        ..shard_at(token, token.generation.get() + 1, 0)
+    };
+    let volume = volume_record("vol-0a", VolumeState::Retired);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_returned_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2 + 2);
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
 pub(crate) fn install_deposed_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     now_us: u64,
