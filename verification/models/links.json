@@ -910,13 +910,13 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "a1daf016e8415540b4cea12727c51e90f434328edf876216e55f353cc8f9afeb"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "f2aa10d747fe595b2dd1d4d4f7f9e1b2e8366390b29e0b8bfd4c9f8f02871a2d"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "bad9da56786ca8475585554e4a05e4e4f3e4c8c4b0e6c5b4e71814e735e3e2f1"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
-      "note": "`Reconciler::claim` reads the shard record, applies `single_reach` to it and stores the owner, the attempt and the label state it judged in the replacement receipt; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The successor write names the version of a later read, the one `Reconciler::supersede` makes: it takes the evidence's place by comparing that read with the stored tenure, so the pair of the claim and that comparison is the model's one `Decide`. The model lets a decider read at any time; the code decides only on one of two evidence forms, the owner's parked entry and the ended instance, which is outside what the model checks, and only over a record that still reads as the one the evidence was built from: shard, generation, active volume, owner, attempts and whether the label is committed. The rule can hold the next generation where the active volume of `Attached` reach failed beside another impaired volume; `Reconciler::claim` then opens the receipt held, and the model has no hold."
+      "note": "`Reconciler::claim` reads the shard record, applies `single_reach` to it and stores the owner, the attempt and the label state it judged in the replacement receipt; a `Provision` comes only while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The model's `Decide` is the later read that `Reconciler::supersede` makes (`Reconciler::marked`), whose version the successor write names. The claim and the comparison of that read with the stored tenure decide whether the step uses it, and both are outside what the model checks. The model lets a decider read at any time; the code decides only on one of two evidence forms, the owner's parked entry and the ended instance, which is outside what the model checks, and only over a record that still reads as the one the evidence was built from: shard, generation, active volume, owner, attempts and whether the label is committed. The rule can hold the next generation where the active volume of `Attached` reach failed beside another impaired volume; `Reconciler::claim` then opens the receipt held, and the model has no hold."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
@@ -1156,9 +1156,9 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Hold",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn latch(", "digest": "fa58781944fe0f8566279c56409ef1a071ab029b0c87500881201f33a11b7b09"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn latch(", "digest": "f19aaac581071ec428181b10c51c7e335795d28c3d894f22629e1f4e1125f1aa"}
       ],
-      "note": "`Reconciler::latch` writes the receipt held by an exact-version write, and `Reconciler::bar_hold` behind it writes the shard record back (`HoldBack`). The model's hold is a peer loop's correlated hold or an operator's, latched at any step, and neither loop of the model writes it. The model releases no hold (`Reconciler::release_hold` has no step), so behind this write it drops the settle clock, which only a flip's decision reads (`ZoneLoop::fence`), and no flip is sent over a held receipt."
+      "note": "`Reconciler::latch` writes the receipt held by an exact-version write, and `Reconciler::bar_hold` behind it writes the shard record back (`HoldBack`). It refuses a receipt that holds a judged tenure ahead of that write, a record outside the model. The model's hold is a peer loop's correlated hold or an operator's, latched at any step, and neither loop of the model writes it. The model releases no hold (`Reconciler::release_hold` has no step), so behind this write it drops the settle clock, which only a flip's decision reads (`ZoneLoop::fence`), and no flip is sent over a held receipt."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "HoldBack",

@@ -79,15 +79,21 @@ The shard's replacement receipt carries the change (JUDGED-TENURE in `failover/l
    raised under fresh evidence alone.
 2. `create_replacement` issues the attempt, creates the record of a listed disk with the shard's name and the
    displaced volume's layout, and records the disk in the receipt. It refuses `Conflict` for a stored record that
-   names another shard or none, or that holds another layout.
+   names another shard or none, or that holds another layout, and the next call picks another disk. While another
+   volume is impaired or lost it answers `Held` over an unreleased receipt and stores no hold, so the step goes on once
+   that count reads 0. It records the disk ahead of the check of its listing: a caller that finds the receipt
+   `Created` runs this step ahead of step 3.
 3. `record_attach_bound` writes the disk's first attach event with the host, its era and its instance.
 4. `Reconciler::supersede` reads the shard record, the receipt and the volume record, writes the volume record back
    and commits `(g + 1, V', host, E = 0)` at the version of its shard read. That write clears the label, the binding
    and the saved-state names and keeps the coverage pages.
 
-Steps 2 to 4 take no evidence. They run only while the shard record reads as the mark does, so any loop finishes a
-claim, and a claim whose tenure has moved waits for fresh evidence. A created disk whose host is lost, or that left
-the listing, is retired by `retire_created`, and `abandon` opens the next attempt under the same mark.
+Steps 2 to 4 take no evidence. Each compares the shard record that it reads with the mark and refuses `Stale` where
+the two differ, so any loop finishes a claim, and a claim whose tenure has moved waits for fresh evidence. A create
+or an attach past its comparison can still finish; the shard write of step 4 names the version of the read that it
+compared. A created disk whose host is lost, or that left
+the listing, is retired by `retire_created`, and `abandon` opens the next attempt under the same mark. Beside another
+impaired or lost volume it opens that attempt held, and the operator's release lets its create go on.
 
 A displaced volume whose record names the shard retires through `Reconciler::retire`, which writes the shard record
 back at the version it read and then retires the volume. It refuses `Conflict` while the shard's receipt for the next
