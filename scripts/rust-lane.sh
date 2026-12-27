@@ -367,6 +367,21 @@ MOUNT_CASE=(
   state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory
   status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory
   status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory
+  bind::fuse_base_tests::a_scratch_base_under_a_fuse_mount_is_refused_at_the_mount
+  bind::fuse_base_tests::a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it
+  bind::fuse_base_tests::a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount
+  bind::fuse_base_tests::a_state_directory_under_a_fuse_mount_is_refused_before_anything_is_made_in_it
+  child::tests::descriptor::a_thread_names_itself_under_a_read_only_proc
+  child::tests::descriptor::a_directory_takes_the_kind_of_the_mount_it_stands_on
+  child::tests::descriptor::a_record_on_another_mount_is_refused
+  child::tests::descriptor::a_refused_root_or_record_leaves_no_descriptor_open
+  child::tests::descriptor::a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount
+  child::tests::descriptor::a_checked_root_opens_its_child_behind_a_mount_over_proc
+  child::tests::descriptor::a_record_name_behind_a_mount_leaves_a_held_number_unowned
+  store::publish_tests::a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name
+  store::publish_tests::a_name_s_status_is_read_across_no_mount_point
+  store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it
+  campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
