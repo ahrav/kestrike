@@ -200,46 +200,46 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
 | Step 1's receipt times | Step 1 | 284 | the instrument that reads the host agent's receipt times of two statuses |
-| Step 4's refusal age | Step 4 | 607 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
-| Steps 7, 9 and 10's conditions | Step 7 | 833 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 1081 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 1135 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 1142 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1197 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 843 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 852 | the read of the send the bound counts from |
+| Step 4's refusal age | Step 4 | 657 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
+| Steps 7, 9 and 10's conditions | Step 7 | 883 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 1131 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 1185 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 1192 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1247 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 893 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 902 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1247 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1297 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
-| Step 11's format sets | Step 11 | 1413 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
+| Step 11's format sets | Step 11 | 1463 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 1250 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1316 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1445 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1472 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1499 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1507 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1509 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1516 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1458 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1340 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1520 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1633 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1837 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1300 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1366 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1495 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1522 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1549 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1557 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1559 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1566 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1508 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1390 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1570 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1683 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1887 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1830 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1831 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1852 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1865 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1879 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1780 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 1880 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1881 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1902 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1915 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1929 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1830 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1891 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1908 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1966 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1976 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1941 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1958 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 2016 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 2026 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -539,37 +539,87 @@ blocked for a host that lacks one of the three conditions of its Pass.
   ([RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement)).
   The disks that one host reaches: under an open standby gate the loop replaces the lost disk of a shard of `Instance`
   or `Attached` reach by itself ([RB-retirement](RB-retirement.md#a-single-reach-shard)). Where a zone's directory lists
-  a disk, or its store holds a shard record of such a reach, a person checks the rows below ahead of the change that
+  a disk, or its store holds a shard record of such a reach, a person checks the premises below ahead of the change that
   opens that loop, and ahead of the first raise of either ceiling of the receipt's writers (`RECEIPT_WRITE_MAX` and
-  `RECEIPT_JUDGED_WRITE_MAX` in `failover/loss.rs`). A row whose value differs, and a read that cannot be made, keeps
+  `RECEIPT_JUDGED_WRITE_MAX` in `failover/loss.rs`). A premise whose value differs, and a read that cannot be made, keeps
   the gate closed.
 
-  | Premise | The read | The value that passes |
-  | --- | --- | --- |
-  | 1. No build of the zone, running or kept for a rollback, is older than the commit `b30788b80f`, from the zone's first shard record of such a reach for as long as one stands. With that commit every owner of such a shard refuses, at its start, a serving window above 10 s, and an owner that opens a later generation under no label waits 20 s, which covers the last window of the owner it displaced ([RB-rollback](RB-rollback.md#what-the-code-does)) | For the source revision of each build that a host of the zone runs or can start, of the release's target and of each artifact kept for a rollback, by the read that step 11 marks as blocking: `git merge-base --is-ancestor b30788b80f REVISION`, and `git grep -n -e 'WINDOW_MAX_US: u64' -e 'GENERATION_WAIT_US: u64' REVISION -- crates/kestrike/src/failover`. On each host, for each owner's configuration file: `grep '^window_us' FILE` | For each revision the first command exits 0 and the second prints two lines: one ends in `10_000_000;`, the other in `20_000_000;` or `2 * WINDOW_MAX_US;`. Each file prints one `window_us` of 10000000 or less. A revision or a file that prints no line fails. The commit says where the rule came in and shows it for no build: a later revision can have taken it out, and a build can come from a tree with changes that no commit holds. The showing is about the exact build, whose digest is bound to a revision that passes both commands. Step 1 of [RB-rollback](RB-rollback.md#step-1-compare-the-format-sets) and of [RB-wave](RB-wave.md#step-1-check-the-zone-before-the-wave) holds each later release to this row |
-  | 2. Every build of the zone, the rollback's among them, reads receipt format 3 ahead of the build that opens its writer, and that build names a record above its read range by a word of its own | `kestrike-inspect format-set`, run from each host build, the release's target and its planned rollback; `kestrike-reconciler --version` of the running file and of each executable that the service's deployment can start; and the section [a record that does not decode](RB-route-store.md#a-record-that-does-not-decode) as the opening build's revision holds it | Each `family=Receipt` line reads `reads=1-3`, or a higher end. The section names a word of the shard's row for a format above the read range, apart from the word of a cut record. While it names none, the row fails |
-  | 3. The format of every stored receipt was read, and the target build reads each | The scan of [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), and `kestrike-record 'replacement#N'` for each `replacement#` key it lists, with the shard's number for `N` ([reading a store record](README.md#reading-a-store-record)). [RB-wave step 1](RB-wave.md#step-1-check-the-zone-before-the-wave) makes the same read ahead of each wave | Each `format:` line lies inside the `reads=` range of the target, of its planned rollback and of each reconciler of the zone, as row 2 printed them. A receipt that cannot be read fails; a whole scan that lists none passes |
-  | 4. The directory names each local disk of the zone, in service or free, until its volume record reads retired | On `{reconciler_host}`: `sudo -u {reconciler_user} jq -c '.version, (.disks // [])[]' -- {directory_file}`. From the same scan: each shard record whose `reach:` line reads `instance` or `attached`. On each host, as root, for each bind state directory it has: `grep -e '^nvme.kind=' -e '^nvme.volume=' -e '^nvme.serial=' {bind_state_dir}/mappings` | The `active:` volume of each such record stands in `disks` under the record's owner and reach, and so does each volume that a host's mappings hold under kind `nvme` or `hdd`. A volume that an earlier version of the file listed and this one lacks has a volume record whose `state:` line reads `retired` |
-  | 5. Each listed disk was read blank ahead of its bind, and is bound again behind each boot of its host | Ahead of the bind, as root on the disk's host, over the disk's block device: `kestrike-inspect --image DEVICE --range 0:32768 --serial SERIAL` and `cmp -n 16384 DEVICE /dev/zero`, or `cmp -n 4096` for a disk of reach `attached`. Behind each boot: `systemctl is-enabled kestrike-bind.service` and `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume VOLUME --address 0000:00:00.0` | The scan exits 1, since it finds no record, and its `roots:` line reads `not whole (invalid)` for each slot it names; `cmp` prints nothing and exits 0: a new network volume reads zero in its first 4,096 bytes alone. The unit prints `enabled`, or the record of this step names who binds the disk by hand behind each boot, and `boot=` of the `record:` line equals the value of the `boot now:` line. For a disk that is bound already the kept output of the first two reads stands. A disk whose volume record reads `state: active` owes none, since no pick takes it; a free one with none kept fails |
-  | 6. The loops of one zone run under one `tick_us` and one `detach_settle_us` | On each host that runs or can start a reconciler of the zone: `journalctl -u kestrike-reconciler --no-pager \| grep 'times in force'`, whose last line is the present run's, and the two fields of its `{config}`, where an absent field stands for the default, 10000000 and 300000000 | Both values are equal in each host's last line and in each file. A rollout that changes either one ends the old loop first: `sudo systemctl stop kestrike-reconciler` on its host, and `systemctl show kestrike-reconciler -p ActiveState` reads `ActiveState=inactive` ahead of the start of the loop with the new value |
+  1. No build of the zone, running or kept for a rollback, is older than the commit `b30788b80f`, from the zone's
+     first shard record of such a reach for as long as one stands. With that commit every owner of such a shard
+     refuses, at its start, a serving window above 10 s, and an owner that opens a later generation under no label
+     waits 20 s, which covers the last window of the owner it displaced
+     ([RB-rollback](RB-rollback.md#what-the-code-does)). The read: For the source revision of each build that a host
+     of the zone runs or can start, of the release's target and of each artifact kept for a rollback, by the read that
+     step 11 marks as blocking: `git merge-base --is-ancestor b30788b80f REVISION`, and
+     `git grep -n -e 'WINDOW_MAX_US: u64' -e 'GENERATION_WAIT_US: u64' REVISION -- crates/kestrike/src/failover`. On
+     each host, for each owner's configuration file: `grep '^window_us' FILE`. The value that passes: For each
+     revision the first command exits 0 and the second prints two lines: one ends in `10_000_000;`, the other in
+     `20_000_000;` or `2 * WINDOW_MAX_US;`. Each file prints one `window_us` of 10000000 or less. A revision or a file
+     that prints no line fails. The commit says where the rule came in and shows it for no build: a later revision can
+     have taken it out, and a build can come from a tree with changes that no commit holds. The showing is about the
+     exact build, whose digest is bound to a revision that passes both commands. Step 1 of
+     [RB-rollback](RB-rollback.md#step-1-compare-the-format-sets) and of
+     [RB-wave](RB-wave.md#step-1-check-the-zone-before-the-wave) holds each later release to it.
+  2. Every build of the zone, the rollback's among them, reads receipt format 3 ahead of the build that opens its
+     writer, and that build names a record above its read range by a word of its own. The read:
+     `kestrike-inspect format-set`, run from each host build, the release's target and its planned rollback;
+     `kestrike-reconciler --version` of the running file and of each executable that the service's deployment can
+     start; and the section [a record that does not decode](RB-route-store.md#a-record-that-does-not-decode) as the
+     opening build's revision holds it. The value that passes: Each `family=Receipt` line reads `reads=1-3`, or a
+     higher end. The section names a word of the shard's row for a format above the read range, apart from the word of
+     a cut record. While it names none, the premise fails.
+  3. The format of every stored receipt was read, and the target build reads each. The read: The scan of
+     [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), and
+     `kestrike-record 'replacement#N'` for each `replacement#` key it lists, with the shard's number for `N` ([reading
+     a store record](README.md#reading-a-store-record)). [RB-wave step
+     1](RB-wave.md#step-1-check-the-zone-before-the-wave) makes the same read ahead of each wave. The value that
+     passes: Each `format:` line lies inside the `reads=` range of the target, of its planned rollback and of each
+     reconciler of the zone, as premise 2 printed them. A receipt that cannot be read fails; a whole scan that lists none
+     passes.
+  4. The directory names each local disk of the zone, in service or free, until its volume record reads retired. The
+     read: On `{reconciler_host}`: `sudo -u {reconciler_user} jq -c '.version, (.disks // [])[]' -- {directory_file}`.
+     From the same scan: each shard record whose `reach:` line reads `instance` or `attached`. On each host, as root,
+     for each bind state directory it has:
+     `grep -e '^nvme.kind=' -e '^nvme.volume=' -e '^nvme.serial=' {bind_state_dir}/mappings`. The value that passes:
+     The `active:` volume of each such record stands in `disks` under the record's owner and reach, and so does each
+     volume that a host's mappings hold under kind `nvme` or `hdd`. A volume that an earlier version of the file
+     listed and this one lacks has a volume record whose `state:` line reads `retired`.
+  5. Each listed disk was read blank ahead of its bind, and is bound again behind each boot of its host. The read:
+     Ahead of the bind, as root on the disk's host, over the disk's block device:
+     `kestrike-inspect --image DEVICE --range 0:32768 --serial SERIAL` and `cmp -n 16384 DEVICE /dev/zero`, or
+     `cmp -n 4096` for a disk of reach `attached`. Behind each boot: `systemctl is-enabled kestrike-bind.service` and
+     `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume VOLUME --address 0000:00:00.0`. The value
+     that passes: The scan exits 1, since it finds no record, and its `roots:` line reads `not whole (invalid)` for
+     each slot it names; `cmp` prints nothing and exits 0: a new network volume reads zero in its first 4,096 bytes
+     alone. The unit prints `enabled`, or the record of this step names who binds the disk by hand behind each boot,
+     and `boot=` of the `record:` line equals the value of the `boot now:` line. For a disk that is bound already the
+     kept output of the first two reads stands. A disk whose volume record reads `state: active` owes none, since no
+     pick takes it; a free one with none kept fails.
+  6. The loops of one zone run under one `tick_us` and one `detach_settle_us`. The read: On each host that runs or can
+     start a reconciler of the zone: `journalctl -u kestrike-reconciler --no-pager | grep 'times in force'`, whose
+     last line is the present run's, and the two fields of its `{config}`, where an absent field stands for the
+     default, 10000000 and 300000000. The value that passes: Both values are equal in each host's last line and in
+     each file. A rollout that changes either one ends the old loop first: `sudo systemctl stop kestrike-reconciler`
+     on its host, and `systemctl show kestrike-reconciler -p ActiveState` reads `ActiveState=inactive` ahead of the
+     start of the loop with the new value.
 
 - **Expected invariant:** one reconciler per zone at a time, and a reconciler that starts after another ended
   waits `tick_us + detach_settle_us` from its second survey (RECORD-SETTLED); every owner's store client ends
   each call within the `store_deadline_us` its periods were built with; the cited case passes at the commit
   that opens the standby gate; REQUEST-SETTLE is accepted by name, with a longest observed time below
-  `detach_settle_us`; the build writes the fence mark; and, in a zone with a disk that one host reaches, each row of the
-  table holds. `detach_settle_us` exceeds `LISTING_HOLD_US` by more than the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay.
+  `detach_settle_us`; the build writes the fence mark; and, in a zone with a disk that one host reaches, each of
+  those premises holds. `detach_settle_us` exceeds `LISTING_HOLD_US` by more than the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay.
 - **Timeout:** none.
 - **Deviation:** two reconcilers can run in one zone with overlapping lives, an owner's store call can
   outlast its `store_deadline_us`, the cited case fails or is absent, REQUEST-SETTLE is accepted by nobody or a
-  recorded request acted later than `detach_settle_us`, the build writes no fence mark, a row of the table fails or its
+  recorded request acted later than `detach_settle_us`, the build writes no fence mark, one of those premises fails or its
   read cannot be made in a zone with a disk that one host reaches, or no stated bound on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay fits inside `detach_settle_us` less `LISTING_HOLD_US`: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the configuration values, each owner's period and deadline values beside its store client's call
   deadline, the deployment's reconciler count per zone, the output of the cited case's run with the commit it
   ran on, the acceptance of REQUEST-SETTLE with the observed time and its source, the build's reading of
-  `marks_written`, the output of each read of the table with its time and its host, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`.
+  `marks_written`, the output of each premise's read with its time and its host, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`.
 
 ### Step 3: Every host runs on storage with no sequence arena
 
