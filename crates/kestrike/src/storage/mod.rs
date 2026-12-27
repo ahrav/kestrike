@@ -961,6 +961,8 @@ mod readiness_tests;
 mod ready_held_command_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reclaim_certified_era_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reclaim_engine_explore_tests;
 #[cfg(not(test))]
 mod record;
 #[cfg(test)]

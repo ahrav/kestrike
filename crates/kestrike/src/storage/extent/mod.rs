@@ -44,6 +44,8 @@ mod partition_tests;
 mod placeable_join_tests;
 mod plan;
 #[cfg(test)]
+mod reclaim_explore_tests;
+#[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod return_refusal_tests;

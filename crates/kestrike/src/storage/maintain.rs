@@ -361,8 +361,15 @@ impl DomainReport {
     /// coalescing return can also move the placeable units the other way,
     /// so the read can understate them.
     fn units_short(&self) -> bool {
-        self.placeable_units.saturating_sub(self.escrow_units) + self.in_flight_units
-            < self.low_units
+        #[cfg(test)]
+        let counted = if FREE_UNIT_HEADROOM.with(std::cell::Cell::get) {
+            self.free_units
+        } else {
+            self.placeable_units
+        };
+        #[cfg(not(test))]
+        let counted = self.placeable_units;
+        counted.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
     }
 
     /// The volume is short of free slots, counting in-flight evictions.
@@ -553,6 +560,11 @@ thread_local! {
     /// can change the volume's capacity under the stage's feet.
     pub(super) static INTERPOSE_BEFORE_HEADROOM_SELECT: std::cell::Cell<Option<fn()>> =
         const { std::cell::Cell::new(None) };
+    /// Prototype switch of an outside explore seat, read by
+    /// `reclaim_engine_explore_tests`: while set on this thread, headroom
+    /// counts free units, whatever their runs, in place of placeable units.
+    pub(super) static FREE_UNIT_HEADROOM: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 impl<P: Platform> Storage<P> {
