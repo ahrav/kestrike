@@ -848,3 +848,44 @@ fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
          moves with the version"
     );
 }
+
+const FORMER_STATUS: &str = include_str!("link_version_10_status.hex");
+
+#[test]
+fn the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encoded() {
+    let stated = Status {
+        tenure: Some((
+            ShardGeneration::new(0x0102).unwrap(),
+            ActivatedEpoch::new(0x0304).unwrap(),
+        )),
+        target: Some(target(0x0506, 0x0708, 0x090a)),
+        report_age_us: Some(0x0b0c),
+        read_age_us: Some(0x0d0e),
+        io: 0x0f10,
+        completions: 0x1112,
+        pending: 0x1314,
+        entry: Some(crate::failover::report::VolumeEntry {
+            read_defects: Some(0x21),
+            served: Some(0x22),
+            ..bare("vol-0b", RecordedRole::Owner)
+        }),
+        sampled_us: Some(0x1516),
+        ended: Some(Ended::Rerun),
+        ..Status::idle(
+            Shard::new(0x1718).unwrap(),
+            volume(),
+            (0x191a, Incarnation::new(0x1b1c).unwrap()),
+            Phase::Serving,
+        )
+    };
+    let frame = crate::failover::report::tests::unhex(FORMER_STATUS.trim());
+    assert_eq!(frame[..3], [0, 10, 1]);
+    assert_eq!(super::version_of(&frame), Ok(10));
+    assert_eq!(decode(&frame), Ok(Message::Status(Box::new(stated))));
+    let again = encoded(&Message::Status(Box::new(stated)));
+    assert_eq!(again[..3], [0, 11, 1]);
+    assert_eq!(
+        again.len() - frame.len(),
+        crate::failover::report::ENTRY_10 - crate::failover::report::ENTRY_9
+    );
+}

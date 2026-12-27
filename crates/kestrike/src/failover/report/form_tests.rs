@@ -441,3 +441,59 @@ fn a_full_schema_10_report_is_max_len_bytes_and_accepts_to_its_entries() {
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, report.entries), (10, entries));
 }
+
+const FORMER: &str = include_str!("schema_9_cases.json");
+
+fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    use serde_json::Value;
+    match (stated, read) {
+        (Value::Object(stated), Value::Object(read)) => {
+            for key in stated.keys() {
+                assert!(read.contains_key(key), "{path}.{key} is read no more");
+            }
+            for (key, value) in read {
+                let path = format!("{path}.{key}");
+                match stated.get(key) {
+                    Some(stated) => added(stated, value, &path, out),
+                    None => {
+                        assert_eq!(*value, Value::Null, "{path}");
+                        out.push(path);
+                    }
+                }
+            }
+        }
+        (Value::Array(stated), Value::Array(read)) => {
+            assert_eq!(stated.len(), read.len(), "{path}");
+            for (at, (stated, read)) in stated.iter().zip(read).enumerate() {
+                added(stated, read, &format!("{path}[{at}]"), out);
+            }
+        }
+        (stated, read) => assert_eq!(stated, read, "{path}"),
+    }
+}
+
+#[test]
+fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
+    let cases: serde_json::Value = serde_json::from_str(FORMER).unwrap();
+    let (exit, witness) = (".entries[0].ended_exit", ".entries[0].witness");
+    let expired = ".entries[0].retention.expired";
+    let rows = [
+        ("owner-serving", &[exit, expired, witness][..]),
+        ("replacement-restarting", &[exit, witness][..]),
+        ("standby-unavailable", &[exit, witness][..]),
+    ];
+    assert_eq!(cases.as_object().unwrap().len(), rows.len());
+    for (name, added_by_schema_10) in rows {
+        let case = &cases[name];
+        let bytes = super::tests::unhex(case["bytes"].as_str().unwrap());
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, &case["report"]["schema"]), (9, &9.into()));
+        let (mut stated, mut read) = (case["report"].clone(), super::tests::view(&report));
+        for view in [&mut stated, &mut read] {
+            view.as_object_mut().unwrap().remove("schema");
+        }
+        let mut absent = Vec::new();
+        added(&stated, &read, "", &mut absent);
+        assert_eq!(absent, added_by_schema_10, "{name}");
+    }
+}
