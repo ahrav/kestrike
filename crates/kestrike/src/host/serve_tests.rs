@@ -3422,6 +3422,100 @@ fn held_back(media: &Media, case: &str) -> crate::failover::report::VolumeEntry 
     entry
 }
 
+/// A bring-up over a volume whose first format the guard holds back ends on the guard's hold while its authority
+/// stands ([`held_back`], the control here) and on a request to retire where the authority withdrew with a flip
+/// request ahead of the turn that judges the root. The cold restart is stepped one turn a call, as a caller that
+/// steps its owner drives it. Once a turn has read the roots as unformatted, a recorded force detach withdraws
+/// the authority, and the next turn ends `Exit::Retire` at the flip's target, which outranks the root's outcome.
+/// `ended_short` then builds no EARLY-END status: the cell holds nothing, and neither an unpublished nor a
+/// withheld final status comes back. It returns the request's parked status alone, for the park to publish:
+/// its target is the flip's, and its entry reads metadata `unformatted`, the state `withdrawn`, the flip flag
+/// and the withdrawal. No byte of the media changed.
+#[test]
+fn a_guarded_first_format_under_an_authority_that_withdrew_with_a_flip_ends_on_the_request_alone() {
+    use crate::failover::report::{Ended, Metadata, Phase, Withdrawal};
+    use crate::failover::serving::{Cause as Withdrew, Event, State};
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::foreign_images::{Held, images};
+    let guarded = {
+        let _fill = Fill::RANDOM.hold();
+        media(crate::storage::volume_fixture::MEDIA)
+    };
+    let image = (images(4096).into_iter())
+        .find(|image| matches!(image.held, Held::Signature))
+        .expect("an image the guard holds by its signature");
+    image.written(&mut guarded.borrow_mut());
+    held_back(&copy_of(&guarded), &image.name);
+    let before = guarded.borrow().clone();
+    let store = cold_store_at(4);
+    let registry = own_holds();
+    let unit = crate::storage::volume_fixture::unit();
+    let heap = TestPlatform::heap(4096);
+    let arena =
+        crate::storage::volume_fixture::pools_with(heap, (16, BUFFER), (9, BUFFER), unit, 2);
+    let clock = Ticking::default();
+    let (acquired, control) = restarted((&store, &registry, &guarded), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let link = crate::host::link::Link::default();
+    let gate = HostGate::qualified();
+    let mut now = turns(&control);
+    let unbrought = inline(|| {
+        let started = start_up(
+            &gate,
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        let mut turned = 0;
+        while owner.volume_metadata_outcome() != MetadataOutcome::Unformatted {
+            turned += 1;
+            assert!(turned < 4_000, "the bootstrap never read its roots");
+            let rising = turn_up(&gate, &mut owner, None, &mut now);
+            assert_eq!(rising, Rising::Initializing, "premise: turn {turned}");
+        }
+        let at = now();
+        owner.authority_event(Event::Withdraw(Withdrew::ForceDetach), at);
+        let end = turn_up(&gate, &mut owner, None, &mut now);
+        let Rising::Short(exit) = end else {
+            panic!("the turn behind the withdrawal ended {end:?}");
+        };
+        super::ended_short(owner, exit, unread(&link), at)
+    });
+    assert_eq!(unbrought.exit, Exit::Retire(target));
+    assert!(
+        unbrought.unpublished.is_none() && unbrought.withheld.is_none(),
+        "no final status of a hold is built"
+    );
+    assert_eq!(link.status.take(), None, "no final status is offered");
+    let requested = unbrought.requested.expect("the request's parked status");
+    assert_eq!(
+        (requested.phase, requested.ended, requested.target),
+        (Phase::Parked, Some(Ended::Retire), Some(target))
+    );
+    let entry = requested.entry.expect("the request's entry");
+    assert_eq!(
+        (entry.metadata, entry.serving, entry.flip, entry.withdrawal),
+        (
+            Some(Metadata::Unformatted),
+            Some(State::Withdrawn),
+            true,
+            Some(Withdrawal::ForceDetach)
+        )
+    );
+    let fired = crate::failover::report::alarm_tests::fired_on_entries;
+    assert_eq!(fired("first-format-held", &[entry]), 0, "the hold's row");
+    assert_eq!(control.accepted(Operation::Write), 0);
+    drop(release(unbrought.custody, &control));
+    assert!(*guarded.borrow() == before, "a byte changed");
+}
+
 #[test]
 fn a_cold_restart_over_each_image_of_other_data_holds_names_it_in_its_entry_and_writes_nothing() {
     use crate::storage::device::sim::{Fill, media};
