@@ -397,7 +397,8 @@ file was not published, the tools binary's recheck behind the judge failed, in a
 head form the state directory's path did not name the locked directory at the judge (the start commit's build
 makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed,
 it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it
-refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last
+refuses), or the record's publication failed (RECORD's unsynced names the first error's kind, WouldBlock where
+the command held no lock to seal under); no MEASURE line. The record's publication and the output follow the last
 reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that
 run ends with exit 0 where no other end of exit 1 stands. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
