@@ -11,5 +11,6 @@ mod fio;
 mod forms_tests;
 mod held;
 mod node;
+mod pinned;
 mod reserved;
 mod sums;

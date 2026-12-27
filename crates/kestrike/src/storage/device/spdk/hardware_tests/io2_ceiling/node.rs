@@ -10,6 +10,7 @@ use super::super::cell::binding::Host;
 use super::super::cell::measure::node_serial;
 use super::super::cell::record::Binding;
 use super::cell_form;
+use super::pinned::regular_opened;
 
 /// Refuses each step of the cell's probe that reads a binding on record: a characterization runs on the kernel's node and returns no device.
 fn unbound(step: Binding) -> Result<(), String> {
@@ -44,7 +45,7 @@ pub(super) fn serial_admitted(
 /// A node's device number, and whether it is a block device.
 type Node = (u64, bool);
 
-/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. A link at the name is read as the link, which is no block device. A mount of the device or another process's exclusive open is not looked for here: `fio-run` refuses it.
+/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. A link at the name is read as the link, which is no block device. A mount of the device, another process's exclusive open and a policy that refuses an open for data are not looked for here: `fio-run` refuses each, behind the run's mark.
 pub(super) fn node_opened(path: &Path) -> Option<Node> {
     let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let mut options = std::fs::OpenOptions::new();
@@ -53,7 +54,7 @@ pub(super) fn node_opened(path: &Path) -> Option<Node> {
     Some((meta.rdev(), meta.file_type().is_block_device()))
 }
 
-/// The attribute at `path` below the sysfs root `sys`, less one final line feed and the spaces that then end it: one open with no link followed at the name, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
+/// The attribute at `path` below the sysfs root `sys`, less one final line feed and the spaces that then end it: a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, with no link followed at the name, opened by [`regular_opened`] once its mount is compared. `sys` is a directory, and its mount is of sysfs where `sys` is that mount's root. `None` where a check or a read fails.
 ///
 /// Both records of the checks start zeroed, so a call that returns 0 and wrote nothing fails its check. The root stays open to the return, so the ID of its mount passes to no other mount ahead of the comparison.
 pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
@@ -88,17 +89,15 @@ pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
         found.f_type == libc::SYSFS_MAGIC
     }
     const LIMIT: u64 = 4096;
-    let root = File::open(sys).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    let root = options.read(true).custom_flags(libc::O_DIRECTORY);
+    let root = root.open(sys).ok()?;
     let (base, mounted) = mount(&root)?;
     if mounted && !on_sysfs(&root) {
         return None;
     }
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let mut options = std::fs::OpenOptions::new();
-    let file = options.read(true).custom_flags(flags).open(path).ok()?;
-    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
-        return None;
-    }
+    let on_base = |pin: &File| mount(pin).is_some_and(|(id, _)| id == base);
+    let file = regular_opened(path, libc::O_NOFOLLOW, on_base)?;
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > LIMIT {

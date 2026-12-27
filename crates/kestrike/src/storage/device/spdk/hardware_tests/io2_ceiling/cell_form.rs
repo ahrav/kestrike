@@ -25,8 +25,3 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
 pub(super) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
     tools::supplied(owner, mode, caller)
 }
-
-/// Whether an open for data of the entry at `path` is seen while `act` runs. The cases alone call it.
-pub(super) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
-    crate::bind::fixture::data_opened(path, act)
-}

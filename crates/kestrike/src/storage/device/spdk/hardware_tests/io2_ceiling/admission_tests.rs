@@ -12,7 +12,7 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
-use super::cell_form::{data_opened, supplied};
+use super::cell_form::{refused, supplied};
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::guarded_lock_beside;
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
@@ -187,18 +187,84 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     assert_eq!(null, Some((libc::makedev(1, 3), false)));
 }
 
-/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link are each read as the entry that stands at the name, no block device, where an open for data of that file is refused to a caller other than root, and one that follows no link is refused to every caller.
+/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link that leads nowhere are each read as the entry that stands at the name, no block device. An open for data of the first is refused to a caller other than root, and one of the second to every caller.
 #[test]
 fn a_node_is_read_with_no_open_for_data() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let (closed, link) = (dir.path().join("closed"), dir.path().join("link"));
-    std::fs::write(&closed, "").unwrap();
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-    std::os::unix::fs::symlink(&closed, &link).unwrap();
-    assert_eq!(node_opened(&closed), Some((0, false)));
-    assert_eq!(node_opened(&link), Some((0, false)));
-    assert_eq!(node_opened(&dir.path().join("absent")), None);
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("closed"), "").unwrap();
+    std::fs::set_permissions(at("closed"), PermissionsExt::from_mode(0o000)).unwrap();
+    std::os::unix::fs::symlink(at("absent"), at("link")).unwrap();
+    assert_eq!(node_opened(&at("closed")), Some((0, false)));
+    assert_eq!(node_opened(&at("link")), Some((0, false)));
+    assert_eq!(node_opened(&at("absent")), None);
+}
+
+/// Whether an open for data of the entry at `path` is seen while `act` runs. It is stated here since the start commit shows this module no such watch.
+fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `inotify_init1` takes flags alone.
+    let made = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(made >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: a nonnegative result is an open descriptor that nothing else owns.
+    let mut watch = unsafe { std::fs::File::from_raw_fd(made) };
+    // SAFETY: `name` ends in NUL and outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", std::io::Error::last_os_error());
+    act();
+    let (mut records, mut opened) = ([0u8; 4096], false);
+    loop {
+        let read = match watch.read(&mut records) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opened,
+            read => read.expect("the watch's read"),
+        };
+        let mut at = 0;
+        // A record is a header of 16 bytes, whose second word is the mask and whose last is the length of the name behind it.
+        while at < read {
+            let word = |from: usize| {
+                let bytes = records[at + from..at + from + 4].try_into();
+                u32::from_ne_bytes(bytes.unwrap())
+            };
+            assert_eq!(word(4) & libc::IN_Q_OVERFLOW, 0, "the watch lost a record");
+            opened |= word(4) & libc::IN_OPEN != 0;
+            at += 16 + word(12) as usize;
+        }
+    }
+}
+
+/// The read of an attribute takes a regular file of at most 4,096 bytes in UTF-8 on the mount of its root alone, with no link followed at the name, and a root that is a directory and, where it is its mount's root, of sysfs. An entry of another type is refused with no open for data.
+#[test]
+fn an_attribute_is_read_in_a_bounded_regular_file_on_its_root_s_mount_alone() {
+    let (sys, shown) = (
+        Path::new("/sys"),
+        Path::new("/sys/devices/system/cpu/possible"),
+    );
+    let (proc, version) = (Path::new("/proc"), Path::new("/proc/version"));
+    let text = std::fs::read_to_string(shown).expect("premise: sysfs");
+    let read = serial_shown(sys, shown);
+    assert_eq!(read.as_deref(), text.strip_suffix('\n'));
+    assert_eq!(serial_shown(sys, version), None, "another mount");
+    assert_eq!(serial_shown(proc, version), None, "a root of no sysfs");
+    let root = Dir::new();
+    let at = |name: &str| root.path().join(name);
+    std::fs::create_dir(at("dir")).unwrap();
+    std::fs::write(at("whole"), "a".repeat(4095) + "\n").unwrap();
+    std::fs::write(at("long"), "a".repeat(4096) + "\n").unwrap();
+    std::fs::write(at("bytes"), [0xff, b'\n']).unwrap();
+    std::os::unix::fs::symlink(at("whole"), at("link")).unwrap();
+    let read = |name: &str| serial_shown(root.path(), &at(name));
+    assert_eq!(read("whole"), Some("a".repeat(4095)));
+    for refused in ["long", "bytes", "link", "dir", "absent"] {
+        assert_eq!(read(refused), None, "{refused}");
+    }
+    let whole = at("whole");
+    assert_eq!(serial_shown(&whole, &whole), None, "a file as the root");
+    assert!(!data_opened(&at("dir"), || drop(read("dir"))));
+    assert!(data_opened(&whole, || drop(read("whole"))), "premise");
 }
 
 /// The read of an attribute keeps the root it was given open while it opens the attribute, so the root's mount keeps its ID until the two are compared. The path of the case leads through the descriptor that the read opens the root by, and resolves only while that descriptor is open. The case runs in a child of its own, where no other thread takes the descriptor's number.
@@ -209,6 +275,8 @@ fn an_attribute_is_opened_with_its_root_held_open() {
         "storage::device::spdk::hardware_tests::io2_ceiling::admission_tests::",
         "an_attribute_is_opened_with_its_root_held_open",
     );
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let root = Dir::new();
         std::fs::write(root.path().join("serial"), "vol0123456789abcdef \n").unwrap();
@@ -220,64 +288,65 @@ fn an_attribute_is_opened_with_its_root_held_open() {
     });
 }
 
+/// The rule that a program of fio's breaks where its file is not taken.
+const PROGRAM: &str = "a regular file with an execute bit of at most 268435456 bytes that root or the command's user owns, that neither its group nor others can write and that the command reads";
+
 /// What the admission reads of the program at `path`, with a state directory that the path stands apart from and a limit that does not pass.
 fn program(path: &Path) -> Result<(PathBuf, String), String> {
+    let spelled = path.as_os_str().as_encoded_bytes();
+    assert!(
+        !spelled.contains(&b'='),
+        "premise: a scratch path with no ="
+    );
     let state = Dir::new();
     let named = |_: &str| Some(path.as_os_str().to_owned());
     fio_of(&named, state.path(), (&mut || Some(0), 1))
 }
 
-/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open. On a kernel whose watch tells a pin as well, the case shows the refusal alone.
+/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of a program shows that the watch tells such an open.
 #[test]
 fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = Dir::new();
     let (other, file) = (dir.path().join("other"), dir.path().join("fio"));
     std::fs::create_dir(&other).unwrap();
-    std::fs::write(&file, "").unwrap();
+    std::fs::write(&file, b"\x7fELF").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
     let mut pinning = std::fs::OpenOptions::new();
     pinning.read(true).custom_flags(libc::O_PATH);
-    let pins_told = data_opened(&other, || drop(pinning.open(&other).unwrap()));
+    let told = data_opened(&other, || drop(pinning.open(&other).unwrap()));
+    assert!(
+        !told,
+        "premise: the kernel's watch tells a pin from an open"
+    );
     let mut read = None;
     let opened = data_opened(&other, || read = Some(program(&other)));
-    let refused = read.expect("the read").expect_err("a directory");
-    let refusal = format!(
-        "KESTRIKE_CELL_FIO: {}: a regular file with an execute bit",
-        other.display()
-    );
-    assert!(refused.starts_with(&refusal), "{refused}");
-    assert!(
-        !opened || pins_told,
-        "an open for data ahead of the refusal"
-    );
-    assert!(
-        data_opened(&file, || drop(program(&file))),
-        "premise: an open"
-    );
+    let refusal = refused("FIO", &other.display().to_string(), PROGRAM);
+    assert_eq!(read, Some(Err(refusal)));
+    assert!(!opened, "an open for data ahead of the refusal");
+    let opened = data_opened(&file, || read = Some(program(&file)));
+    assert!(opened && read.is_some_and(|read| read.is_ok()), "premise");
 }
 
-/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it and neither its group nor others can write it, and is refused by fio's variable otherwise. No case makes a file of another account, so the owners are asked of the rule itself.
+/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it and neither its group nor others can write it, and is refused by fio's variable otherwise. A link to a program is taken under its own name. No case makes a file of another account, so the owners are asked of the rule itself.
 #[test]
 fn a_program_that_another_account_can_supply_is_refused_as_fio_s() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let file = dir.path().join("fio");
-    std::fs::write(&file, "").unwrap();
-    let refusal = format!(
-        "KESTRIKE_CELL_FIO: {}: a regular file with an execute bit of at most 268435456 bytes that root or the command's user owns, that neither its group nor others can write and that the command reads",
-        file.display()
-    );
-    // The SHA-256 of no bytes.
-    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let taken = Ok((file.clone(), empty.to_owned()));
-    for (mode, expected) in [
-        (0o755, taken),
-        (0o775, Err(refusal.clone())),
-        (0o757, Err(refusal)),
-    ] {
+    let (file, link) = (dir.path().join("fio"), dir.path().join("link"));
+    std::fs::write(&file, b"\x7fELF").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    // The SHA-256 of the four bytes.
+    let digest = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
+    for (mode, taken) in [(0o755, true), (0o775, false), (0o757, false)] {
         std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
-        assert_eq!(program(&file), expected, "{mode:o}");
+        for path in [&file, &link] {
+            let expected = match taken {
+                true => Ok((path.clone(), digest.to_owned())),
+                false => Err(refused("FIO", &path.display().to_string(), PROGRAM)),
+            };
+            assert_eq!(program(path), expected, "{mode:o}");
+        }
     }
     let (root, caller, other) = (0, 1000, 1001);
     assert!(supplied(root, 0o755, caller) && supplied(caller, 0o755, caller));

@@ -22,7 +22,16 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 9] = [
+const CURED: [(&str, &str); 11] = [
+    // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
+    (
+        "let root = File::open(sys).ok()?;",
+        "let mut options = std::fs::OpenOptions::new(); let root = options.read(true).custom_flags(libc::O_DIRECTORY); let root = root.open(sys).ok()?;",
+    ),
+    (
+        "let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK; let mut options = std::fs::OpenOptions::new(); let file = options.read(true).custom_flags(flags).open(path).ok()?; if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base { return None; }",
+        "let on_base = |pin: &File| mount(pin).is_some_and(|(id, _)| id == base); let file = regular_opened(path, libc::O_NOFOLLOW, on_base)?;",
+    ),
     // The owner lock's acquisition can remove or move an input, so more entries than its file are compared ahead of it.
     (
         r#"use std::os::unix::fs::MetadataExt; let named = match std::fs::symlink_metadata(held.join(OWNER_LOCK)) {
@@ -41,15 +50,10 @@ const CURED: [(&str, &str); 9] = [
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "serial_admitted(var, &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
     ),
-    // The entry at fio's path is pinned and its type read on the pin, ahead of an open for data, which runs a device's driver.
+    // The program is opened for data only behind a read of its type.
     (
-        "let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
-        r#"let mut options = std::fs::OpenOptions::new();
-        let pin = options.read(true).custom_flags(libc::O_PATH).open(path);
-        let pin = pin.ok()?;
-        if !pin.metadata().ok()?.is_file() { return None; }
-        let path = Path::new("/proc/thread-self/fd").join(pin.as_raw_fd().to_string());
-        let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);"#,
+        "let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path); let file = opened.ok()?;",
+        "let file = regular_opened(path, 0, |_| true)?;",
     ),
     // The run starts fio's program as root, so no other account may own it or write it.
     (
@@ -77,7 +81,12 @@ const CURED: [(&str, &str); 9] = [
 ];
 
 /// The functions that the cures add, which the kind's driver has none of.
-const ADDED: [&str; 3] = ["serial_admitted", "swept", "acquired_numbers"];
+const ADDED: [&str; 4] = [
+    "serial_admitted",
+    "swept",
+    "acquired_numbers",
+    "regular_opened",
+];
 
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {
@@ -151,6 +160,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
         ("held.rs", held, &[DRIVER, MEASURE]),
         ("node.rs", node, &[DRIVER, KIND_START]),
+        ("pinned.rs", include_str!("pinned.rs"), &[]),
         (
             "reserved.rs",
             include_str!("reserved.rs"),
@@ -212,21 +222,20 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of the five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of the four items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    let held = ["refused", "misplaced", "fitted", "supplied", "data_opened"];
+    let held = ["refused", "misplaced", "fitted", "supplied"];
     assert_eq!(names, held);
     for lacked in [
         "Reader::refused",
         "Reader::misplaced",
         "measure::fitted",
         "tools::supplied",
-        "fixture::data_opened",
     ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");
     }
