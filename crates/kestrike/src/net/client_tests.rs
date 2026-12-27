@@ -3396,7 +3396,7 @@ fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
         "premise: the client accepts each frame"
     );
     assert_eq!(client.admitted(id), 5, "premise: the GET admits each frame");
-    if detected!(aarch64: "neon", "aes", "sha3", "crc").present {
+    if cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present {
         assert!(
             derived.1 > 0,
             "premise: the check of the body whose digest derives the key runs the fold"

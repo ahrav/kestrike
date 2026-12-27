@@ -21,7 +21,10 @@ pub(super) struct DataHash {
 
 /// The implementation computing a hash's POLYVAL, chosen once when the hash is built.
 #[cfg_attr(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ),
     expect(
         clippy::large_enum_variant,
         reason = "a peer key keeps its data key inline, so deriving one allocates nothing"
@@ -34,7 +37,7 @@ enum Engine {
     #[cfg(target_arch = "x86_64")]
     Wide(wide::Powers),
     /// The key's powers H^64 to H^1 as the vectors pairs of blocks multiply by with `pmull`, which each step of up to 64 blocks loads.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     Pmull(pmull::Powers),
 }
 
@@ -47,7 +50,7 @@ impl DataHash {
                 engine: Engine::Wide(powers),
             };
         }
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Some(powers) = pmull::Powers::new(key) {
             return Self {
                 engine: Engine::Pmull(powers),
@@ -73,14 +76,14 @@ impl DataHash {
             }
             #[cfg(target_arch = "x86_64")]
             Engine::Wide(powers) => powers.digest(body),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             Engine::Pmull(powers) => powers.digest(body),
         }
     }
 
     /// The first result equals [`digest`](Self::digest) of `[body, &[]]`. The second is `Some` with the crc32c of `body` exactly when the aarch64 `pmull` engine runs on a CPU that reports `crc` and at least one whole 64-block step follows the `blocks % 64` leading blocks. `blocks` includes any final partial block.
     pub(super) fn digest_with_crc(&self, body: &[u8]) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         if let Engine::Pmull(powers) = &self.engine {
             return powers.digest_with_crc(body);
         }
@@ -117,7 +120,7 @@ fn stream(body: [&[u8]; 2], mut absorb: impl FnMut(&[u8])) {
 }
 
 /// POLYVAL with 64-block aggregation in NEON registers and the `pmull` carry-less multiply.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod pmull {
     use std::arch::aarch64::{
         uint8x16_t, vdupq_n_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,

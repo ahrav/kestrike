@@ -47,11 +47,14 @@ fn both_engines_match_the_reference_polyval_at_every_length_and_split() {
         && std::arch::is_x86_feature_detected!("avx512bw")
         && std::arch::is_x86_feature_detected!("avx512vbmi2")
         && std::arch::is_x86_feature_detected!("vpclmulqdq");
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     let wide = std::arch::is_aarch64_feature_detected!("neon")
         && std::arch::is_aarch64_feature_detected!("aes")
         && std::arch::is_aarch64_feature_detected!("sha3");
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )))]
     let wide = false;
     let lengths = (0..=1600usize).chain([
         2047, 2048, 2049, 3056, 3071, 3072, 3073, 4095, 4096, 4097, 8191, 8192, 8193,
@@ -137,9 +140,11 @@ fn a_changed_key_or_body_bit_changes_the_digest() {
 #[test]
 fn the_pmull_engine_runs_and_matches_the_reference() {
     use crate::isa_witness::{Kernel, detected, runs, witness};
+    let mut engine = detected!(aarch64: "neon", "aes", "sha3");
+    engine.present &= cfg!(target_endian = "little");
     witness(
         "polyval-pmull",
-        detected!(aarch64: "neon", "aes", "sha3"),
+        engine,
         || runs(Kernel::PolyvalPmull),
         both_engines_match_the_reference_polyval_at_every_length_and_split,
     );
@@ -159,7 +164,8 @@ fn references(key: [u8; 16], source: &[u8]) -> Vec<([u8; 16], u32)> {
 }
 
 fn folds_crc() -> bool {
-    crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present
+    cfg!(target_endian = "little")
+        && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present
 }
 
 /// When [`folds_crc`] holds, `digest_with_crc` returns a checksum exactly when at least 1,024 bytes remain after the leading blocks.
@@ -202,9 +208,11 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
 #[test]
 fn the_crc_folding_loop_runs_and_matches_the_references() {
     use crate::isa_witness::{Kernel, detected, runs, witness};
+    let mut fold = detected!(aarch64: "neon", "aes", "sha3", "crc");
+    fold.present &= cfg!(target_endian = "little");
     witness(
         "polyval-crc",
-        detected!(aarch64: "neon", "aes", "sha3", "crc"),
+        fold,
         || runs(Kernel::PolyvalCrc),
         digest_with_crc_matches_the_references_at_every_length_and_alignment,
     );
