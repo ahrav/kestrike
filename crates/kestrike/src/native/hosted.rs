@@ -2795,7 +2795,8 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         // A start records the same `first` and `second` counts in its ready and end records.
         Ok(end) if end.first != up.first || end.second.as_ref() != Some(&up.second) => {
             failed(bounded(format!(
-                "the end record is another start's than the one that was up: it holds first={} second={}, and the ready record held first={} second={}",
+                "the ready and end records of run={} disagree on their counts: the end record holds first={} second={}, and the ready record held first={} second={}",
+                up.run,
                 counted(end.first.as_ref()),
                 asked(&end.second),
                 counted(up.first.as_ref()),

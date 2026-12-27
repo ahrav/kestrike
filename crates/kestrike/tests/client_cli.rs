@@ -1314,7 +1314,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
             "none",
             false,
             format!(
-                "the end record is another start's than the one that was up: it holds first={ten} second=unasked, and the ready record held first={ten} second={six}\n"
+                "the ready and end records of run={A} disagree on their counts: the end record holds first={ten} second=unasked, and the ready record held first={ten} second={six}\n"
             ),
         ),
         // A verdict the record's own counts do not give.
@@ -2682,7 +2682,7 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
         let (status, said) = stopped(first, second);
         assert_eq!(status, Some(1), "first={first} second={second}: {said}");
         let other = format!(
-            "kestrike-client: the end record is another start's than the one that was up: it holds first={ten} second={six}, and the ready record held first={first} second={second}\n"
+            "kestrike-client: the ready and end records of run={A} disagree on their counts: the end record holds first={ten} second={six}, and the ready record held first={first} second={second}\n"
         );
         assert_eq!(said, other, "first={first} second={second}");
     }
