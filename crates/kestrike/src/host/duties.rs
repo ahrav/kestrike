@@ -74,10 +74,11 @@
 //! lane, so a page job is the lane's one outstanding job: a due view, listing or shard-record write waits until the
 //! page completion is adopted. That turn submits a due view and defers the next page job to a later turn. On an idle
 //! lane, a turn that adopted no page completion gathers into one page job the saved follow-up requests of the
-//! writes in flight, each while [`Owner::cover_continues`] holds for its page, and then the requests
-//! [`Owner::cover_begin`] returns for the next held pages in ascending order, wrapping to the lowest held page
-//! when every held page is at or below the last page written. The job holds at most one request when
-//! `page_single` is true and at most [`AT_ONCE`] requests otherwise. Requests
+//! writes in flight, each while [`Owner::cover_continues`] holds for its page, then the requests
+//! [`Owner::cover_begin_past`] returns for the `page_waiting` pages whose `page_until` has passed, in `page_until`
+//! order, and then the requests it returns for the next held pages in ascending order, wrapping to the lowest held
+//! page when every held page is at or below the last page written. The job holds at most one request when
+//! `page_single` is true and at most `page_most` requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
 //! the write's entries only on its acknowledged commit; an unresolved write with no value of the page from the
 //! store, an unknown outcome or an unavailable re-read, holds every page job for one view period. A coverage
@@ -513,6 +514,11 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// `page_misses` counts adopted page jobs with at least one throttled reply and only throttled or unresolved
     /// replies since the last `Next`, `Rebased`, or `Done` reply.
     page_misses: u32,
+    /// `page_most` is the request limit of a page job while `page_single` is false, from 1 through [`AT_ONCE`]. An
+    /// adopted job whose throttled replies number at least half of its replies sets it to the larger of 1 and that
+    /// job's count of `Next`, `Rebased` and `Done` replies. An adopted job with zero throttled replies doubles it,
+    /// up to [`AT_ONCE`].
+    page_most: usize,
     acknowledged: Vec<CoverageEntry>,
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
@@ -652,6 +658,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_waiting: Vec::new(),
             page_until: Vec::new(),
             page_misses: 0,
+            page_most: AT_ONCE,
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
@@ -839,23 +846,39 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let mut requests = std::mem::take(&mut self.page_next);
         requests.retain(|request| owner.cover_continues(request));
-        let most = if self.page_single { 1 } else { AT_ONCE };
+        let follows = !requests.is_empty();
+        let most = if self.page_single { 1 } else { self.page_most };
         let ended = self.page_until.partition_point(|&until| until <= now);
-        self.page_until.drain(..ended);
-        self.page_waiting.drain(..ended);
+        let mut taken = 0;
+        while taken < ended && requests.len() < most {
+            let page = self.page_waiting[taken];
+            taken += 1;
+            let waiting = &self.page_waiting[taken..];
+            match owner.cover_begin_past(page.checked_sub(1), waiting, now) {
+                Ok(Some(request)) => requests.push(request),
+                Ok(None) => {}
+                Err(_) => return withdrawn(owner),
+            }
+        }
+        self.page_until.drain(..taken);
+        self.page_waiting.drain(..taken);
+        let (mut found, mut lapped) = (false, false);
         while requests.len() < most {
             match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
                     self.page_after = Some(request.page());
                     requests.push(request);
+                    found = true;
                 }
-                // If `requests` is empty, the next turn starts at the lowest eligible page; otherwise, it resumes
-                // after `page_after`.
+                Ok(None) if follows || found || lapped => break,
+                // At the end of the scan past `page_after`, a job holding only due `page_waiting` requests resumes
+                // at the lowest page in the same turn. An empty job resumes there next turn.
                 Ok(None) => {
+                    self.page_after = None;
+                    lapped = true;
                     if requests.is_empty() {
-                        self.page_after = None;
+                        break;
                     }
-                    break;
                 }
                 Err(_) => return withdrawn(owner),
             }
@@ -1062,13 +1085,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.paging = false;
                 self.page_single = false;
                 let view_us = self.periods.view_us;
-                let (mut throttled, mut answered) = (false, false);
+                let (mut replied, mut throttled, mut answered) = (0_usize, 0_usize, 0_usize);
                 let mut replies = replies.into_iter();
                 while let Some(reply) = replies.next() {
                     let page = reply.page();
+                    replied += 1;
                     match owner.cover_end(reply, &mut self.acknowledged, now) {
                         Ok(Cover::Next(request)) => {
-                            answered = true;
+                            answered += 1;
                             self.page_next.push(request);
                         }
                         Ok(Cover::Unresolved) => {
@@ -1076,12 +1100,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                             self.page_single = true;
                         }
                         Ok(Cover::Throttled) => {
-                            throttled = true;
+                            throttled += 1;
                             self.page_waiting.push(page);
                             self.page_until
                                 .push(now.saturating_add(throttle_hold(view_us, 1)));
                         }
-                        Ok(Cover::Rebased | Cover::Done) => answered = true,
+                        Ok(Cover::Rebased | Cover::Done) => answered += 1,
                         Err(_) => {
                             for left in replies.as_slice() {
                                 owner.cover_evidence(left, now);
@@ -1090,9 +1114,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         }
                     }
                 }
-                if answered {
+                if throttled == 0 {
+                    self.page_most = (self.page_most * 2).min(AT_ONCE);
+                } else if throttled * 2 >= replied {
+                    self.page_most = answered.max(1);
+                }
+                if answered > 0 {
                     self.page_misses = 0;
-                } else if throttled {
+                } else if throttled > 0 {
                     self.page_misses = self.page_misses.saturating_add(1);
                     let hold = throttle_hold(view_us, self.page_misses);
                     self.page_at = self.page_at.max(now.saturating_add(hold));
