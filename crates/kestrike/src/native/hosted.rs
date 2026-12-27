@@ -342,7 +342,9 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
@@ -1659,47 +1661,99 @@ impl Supervisor for Parked {
 
 /// The program's supervisor: [`Parked`] behind the environment's kept
 /// native log. It shares the slot the start's stages keep that log in and
-/// holds a handle of its own of the error stream. Asked to contain, it
+/// gives a handle of its own of the error stream to the helper of its
+/// log, a thread it makes where it is built, ahead of every stage of the
+/// start and so ahead of the port's attach. Asked to contain, it
 /// sets SIGINT, SIGHUP and SIGQUIT ignored, as the park does, so that none
-/// of them ends the process inside the write's bound; it then writes the
-/// log through that handle ([`write_log`](Self::write_log)) and parks the
+/// of them ends the process inside the write's bound; it then has the
+/// helper write the log ([`write_log`](Self::write_log)) and parks the
 /// asking thread, whatever the write did. So the drivers' probe report of
 /// a start that publishes no end record reaches the unit's journal as a
 /// best effort. The start's mark of the boot was laid ahead of its arena
 /// and stands through both.
+///
+/// Nothing is allocated behind the request to contain, on the asking
+/// thread or on the helper: the helper, its name, its stream and what the
+/// two threads share are made ahead, the request is a change of a value
+/// under a lock and a wake of the helper, the log is taken out of its
+/// slot whole and written from itself, and the asking thread waits by a
+/// timed park. A refused allocation ends a Rust process, and this path
+/// leads to the park that keeps the process and the memory its device may
+/// still reach. This guards against no kill of the process and not against
+/// the kernel's own memory killer.
 pub(crate) struct Logged {
-    /// The slot the environment's stage fills, which the stages' own take
-    /// reads as well: the log goes to whichever takes it first.
-    kept: KeptLog,
-    /// The supervisor's own handle of the error stream, which the one
-    /// write takes with it.
-    err: Mutex<Option<Stream>>,
+    /// What this supervisor and the helper of its log share.
+    hand: Arc<Hand>,
+    /// The helper of the log, from its start to this supervisor's drop;
+    /// `None` where its thread could not start, and the log is then not
+    /// written.
+    helper: Option<JoinHandle<()>>,
+}
+
+/// What the program's supervisor and the helper of its log share: the one
+/// request the helper waits for, and whether the helper has answered it.
+#[derive(Default)]
+struct Hand {
+    /// The request, made once, by the first containment or by the
+    /// supervisor's drop. The lock is held for a read or a change of the
+    /// request alone, never across a write or a wait.
+    asked: Mutex<Asked>,
+    /// Set by the helper once it has let its stream go behind a request
+    /// to write: from then on the helper stands outside every write and
+    /// every flush, and a join of it waits for its exit alone.
+    written: AtomicBool,
+}
+
+/// What the helper of a supervisor's log was asked.
+#[derive(Default)]
+enum Asked {
+    /// Nothing yet: the helper waits, parked.
+    #[default]
+    Nothing,
+    /// To write the kept log, beginning no line past `until`, and to wake
+    /// `asker` where the write has ended.
+    Write { until: Instant, asker: Thread },
+    /// To end with no line written: the start finished with no
+    /// containment.
+    End,
 }
 
 impl Logged {
     /// The supervisor over `kept`, the slot the start's stages fill, and
     /// `err`, a handle of the error stream no other writer of the start
-    /// holds.
+    /// holds. The helper of the log starts here and takes both with it;
+    /// where its thread cannot start, the supervisor parks with no line
+    /// written, and `err` is dropped here.
     pub(crate) fn over(kept: KeptLog, err: Stream) -> Self {
+        let hand = Arc::new(Hand::default());
+        let helper = {
+            let hand = Arc::clone(&hand);
+            let helper = std::thread::Builder::new().name(format!("{PROGRAM}-log"));
+            helper.spawn(move || write_when_asked(&hand, &kept, err))
+        };
         Self {
-            kept,
-            err: Mutex::new(Some(err)),
+            hand,
+            helper: helper.ok(),
         }
     }
 
     /// SIGNAL: the write ahead of the park, a function of its own beside
-    /// it. It takes the kept log out of the slot and writes it line by
-    /// line through the supervisor's handle of the error stream, on a
-    /// helper thread that the asking thread waits on for at most [`SAID`]
-    /// ([`within`]): a stream that takes no byte, a write the stream
-    /// refuses and a helper that could not start each leave the log cut
-    /// or unwritten and keep the asking thread from its park no longer
-    /// than that. A line the stream refuses ends the write: the helper
+    /// it. It asks the helper of the log, which stands ready since the
+    /// supervisor was built, to take the kept log out of the slot and
+    /// write it line by line through the supervisor's handle of the error
+    /// stream, and the asking thread waits on the helper for at most
+    /// [`SAID`], by a timed park: a stream that takes no byte, a write
+    /// the stream refuses and a helper that is not there each leave the
+    /// log cut or unwritten and keep the asking thread from its park no
+    /// longer than that. The request and the wait allocate nothing
+    /// ([`Logged`]). A line the stream refuses ends the write: the helper
     /// begins no line behind it, since the stream can have taken a part
     /// of the refused line, which the next line would then follow on the
     /// same line. Each line is written and flushed ahead of the next, so
     /// a stream that buffers holds one line at the most where the write
-    /// ends. The bound cuts the log as well: the helper begins no
+    /// ends. The bound cuts the log as well, and it is one deadline for
+    /// both threads, read once where the write is asked: the helper
+    /// begins no
     /// line past it, by its own clock. A helper still inside a line's
     /// write or its flush at the bound is left running, with its handle kept and never
     /// joined inside its write, so that one line can go out behind the
@@ -1708,35 +1762,103 @@ impl Logged {
     /// standard error and not in one write; no line follows
     /// it.
     ///
-    /// The log goes out once. The slot's lock gives it to one taker, this
-    /// write or the stages' own take behind a release, so a containment
-    /// behind a start's last lines finds no log and writes nothing, and a
-    /// second containment finds neither log nor stream. The write holds
-    /// no lock across a write of a line and takes no stream of the
-    /// start's last lines. It shares with them the list of the helpers'
-    /// handles ([`HELPERS`]) alone, whose lock covers an edit of the list
-    /// and no write and no join. It reads no record.
+    /// The log goes out once. The slot's lock gives it to one taker, the
+    /// helper or the stages' own take behind a release, so a containment
+    /// behind a start's last lines finds no log and writes nothing. The
+    /// helper takes one request: a second containment asks nothing, waits
+    /// for nothing and parks. The write holds
+    /// no lock across a write of a line or across the wait, takes no
+    /// stream of the start's last lines and joins no helper of theirs. It
+    /// reads no record.
     pub(crate) fn write_log(&self) {
-        let Some(log) = self.kept.take() else {
-            return;
-        };
-        let Some(mut err) = shared(&self.err).take() else {
+        let Some(helper) = &self.helper else {
             return;
         };
         let Some(until) = Instant::now().checked_add(SAID) else {
             return;
         };
-        let _ = within(SAID, move || {
-            // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
-            for line in log.split_inclusive('\n') {
-                if Instant::now() > until {
-                    break;
-                }
-                if (err.write_all(line.as_bytes()).and_then(|()| err.flush())).is_err() {
-                    break;
-                }
+        {
+            let mut asked = shared(&self.hand.asked);
+            if !matches!(*asked, Asked::Nothing) {
+                return;
             }
-        });
+            let asker = std::thread::current();
+            *asked = Asked::Write { until, asker };
+        }
+        helper.thread().unpark();
+        while !self.hand.written.load(Ordering::Acquire) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::park_timeout(left);
+        }
+    }
+}
+
+/// The helper of a supervisor's log, on a thread of its own from the
+/// supervisor's making on. It blocks SIGXFSZ, SIGPIPE and SIGTTOU on
+/// itself, as each helper of a start's lines does ([`within`]), and waits,
+/// parked, for the one request `hand` gives it. Asked to end, it returns
+/// with no line written. Asked to write, it takes the kept log out of
+/// `kept` and writes it through `err` as [`Logged::write_log`] states,
+/// lets `err` go, marks the write ended and wakes the asking thread; a
+/// helper that could not block the three signals writes no line and does
+/// the rest. It allocates nothing behind the request: the log leaves its
+/// slot whole, and each line is written from the log itself.
+fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream) {
+    let blocked = write_signals_blocked();
+    let (until, asker) = loop {
+        match &*shared(&hand.asked) {
+            Asked::Nothing => {}
+            Asked::Write { until, asker } => break (*until, asker.clone()),
+            Asked::End => return,
+        }
+        std::thread::park();
+    };
+    if blocked && let Some(log) = kept.take() {
+        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        for line in log.split_inclusive('\n') {
+            if Instant::now() > until {
+                break;
+            }
+            if (err.write_all(line.as_bytes()).and_then(|()| err.flush())).is_err() {
+                break;
+            }
+        }
+    }
+    // The stream goes ahead of the mark: a stream whose drop writes, as one that buffers does, keeps the mark unset while it does.
+    drop(err);
+    hand.written.store(true, Ordering::Release);
+    asker.unpark();
+}
+
+impl Drop for Logged {
+    /// Ends the helper of the log and joins it where it stands outside
+    /// every write: a start that finished with no containment asks the
+    /// helper to end, and a helper that has marked its write ended is at
+    /// its return. A helper that was asked to write and has not marked
+    /// the write ended can stand inside a line's write for good, so its
+    /// handle goes to [`HELPERS`], undropped and unjoined, as the handle
+    /// of a lines' helper that passed its bound stays there.
+    fn drop(&mut self) {
+        let Some(helper) = self.helper.take() else {
+            return;
+        };
+        let unasked = {
+            let mut asked = shared(&self.hand.asked);
+            let unasked = matches!(*asked, Asked::Nothing);
+            if unasked {
+                *asked = Asked::End;
+            }
+            unasked
+        };
+        if unasked || self.hand.written.load(Ordering::Acquire) {
+            helper.thread().unpark();
+            forget_payload(helper.join());
+        } else {
+            HELPERS.keep([helper]);
+        }
     }
 }
 
@@ -1862,7 +1984,10 @@ impl Streams {
 /// joined while it stands inside a write or a flush. A process that exits
 /// with the handle of an ended helper still here has detached nothing and
 /// joined nothing inside a write: that is the state this list keeps,
-/// though a thread sanitizer names such a thread leaked.
+/// though a thread sanitizer names such a thread leaked. The drop of a
+/// program's supervisor hands the helper of its log here as well, where
+/// that helper was asked to write and has not marked its write ended
+/// ([`Logged`]).
 pub(crate) static HELPERS: Kept<()> = Kept::new();
 
 /// The step of the lines' helper: runs `job` and sends what it returned on
