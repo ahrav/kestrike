@@ -7,7 +7,7 @@
 //!
 //! [`Volume::stage_unit_run`] stages one write command for consecutive units in the stage's reserved slot, and
 //! [`Volume::stage_unit_read_run`] stages one read-back command for consecutive units; each carries at most
-//! [`Volume::checkpoint_run`] units. A read-back's staging zeroes its buffer over the whole run, and
+//! [`Volume::pass_run`] units. A read-back's staging zeroes its buffer over the whole run, and
 //! [`Volume::take_unit_for`] compares each unit of the run with the stage's unit of that number.
 //!
 //! The same cell carries the tenure's suffix blocks, which go first: while a sealed block waits, a unit command
@@ -149,9 +149,17 @@ pub(crate) enum UnitRefused {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
-    /// `checkpoint_run` returns the most units one checkpoint-unit command carries.
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn checkpoint_run(&self) -> u32 {
-        self.checkpoint_run
+        match self.storage().write_join / UNIT_LEN as u32 {
+            0 => 1,
+            joined => joined.min(self.pass_run),
+        }
+    }
+
+    /// `pass_run` returns the most units one checkpoint-unit command carries.
+    pub(crate) fn pass_run(&self) -> u32 {
+        self.pass_run
     }
 
     /// `unit_share_holds` checks whether the recovery I/O share covers `units` checkpoint units at the current tick
@@ -185,7 +193,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// `stage_unit_run` returns `Unreserved` if `possible.admits(staged)` is false, `Tenure` if the tenure pairs
     /// differ, and `Encoding` if the block-write verdicts differ. It returns `Range` if `count` is zero or exceeds
-    /// `checkpoint_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
+    /// `pass_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
     /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order.
     /// See [`stage_unit_read_run`](Self::stage_unit_read_run) for refusal conditions.
     /// Each error returns before `staged` records a unit as written.
@@ -204,7 +212,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if staged.block_write() != self.metadata.area.block_write() {
             return Err(UnitRefused::Encoding);
         }
-        if count == 0 || count > self.checkpoint_run {
+        if count == 0 || count > self.pass_run {
             return Err(UnitRefused::Range);
         }
         let end = unit.checked_add(count).ok_or(UnitRefused::Range)?;
@@ -240,7 +248,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `Range` if `count` is zero or exceeds `checkpoint_run()`. It then propagates errors from `stage_unit`:
+    /// `Range` if `count` is zero or exceeds `pass_run()`. It then propagates errors from `stage_unit`:
     /// `Unadmitted`, `Busy`, `Layout` when [`admits_layout`](Self::admits_layout) returns `false`, `Range` and
     /// `Buffer`, in that order.
     pub(crate) fn stage_unit_read_run(
@@ -249,7 +257,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (slot, unit): (u32, u32),
         count: u32,
     ) -> Result<(), UnitRefused> {
-        if count == 0 || count > self.checkpoint_run {
+        if count == 0 || count > self.pass_run {
             return Err(UnitRefused::Range);
         }
         self.stage_unit(possible.layout(), (slot, unit), Staging::Read(count))

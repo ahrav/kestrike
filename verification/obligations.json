@@ -7099,7 +7099,7 @@
         "storage::volume::checkpoint_run_tests::an_unwound_run_fails_whole_once",
         "storage::volume::checkpoint_run_tests::a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one",
         "storage::volume::checkpoint_run_tests::attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason",
-        "storage::volume::checkpoint_run_tests::the_checkpoint_run_is_the_least_of_the_maintenance_buffer_the_transfer_and_the_share_s_bulk_room",
+        "storage::volume::checkpoint_run_tests::the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_checkpoint_run_is_the_join_under_it",
         "storage::volume::checkpoint_run_tests::a_read_back_of_a_run_sets_each_unit_s_flag_from_that_unit_s_own_bytes",
         "host::duties::capture_tests::run_tests::a_pass_writes_its_stage_as_one_run_and_reads_it_back_as_one_run",
         "host::duties::capture_tests::run_tests::a_failed_write_of_a_run_is_staged_again_whole",

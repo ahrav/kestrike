@@ -194,7 +194,7 @@ fn pass_over(make: fn() -> Storage<TestPlatform>, plant: Plant) -> (Ran, Vec<u64
                         duties.here().admits(&staged),
                         "premise: the set reserved it"
                     );
-                    assert_eq!(owner.checkpoint_run(), 4, "premise: a run of four units");
+                    assert_eq!(owner.pass_run(), 4, "premise: a run of four units");
                     duties.capture.as_mut().unwrap().pass = Pass::Writing {
                         counter,
                         staged,

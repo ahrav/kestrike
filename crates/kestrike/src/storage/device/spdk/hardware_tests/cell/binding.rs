@@ -311,10 +311,7 @@ pub(crate) fn watermarks(
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {
-    match volume.storage().write_join / crate::storage::IO_UNIT as u32 {
-        0 => 1,
-        joined => joined.min(volume.checkpoint_run()),
-    }
+    volume.checkpoint_run()
 }
 
 pub(crate) fn stage_run<P: crate::storage::Platform, D: crate::storage::Disk>(

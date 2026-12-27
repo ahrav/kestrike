@@ -231,7 +231,7 @@ fn a_read_back_of_a_run_sets_each_unit_s_flag_from_that_unit_s_own_bytes() {
     let buffers = arena_maintaining(1, JOIN);
     let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
-    assert_eq!(dev.volume.checkpoint_run(), RUN, "premise: the run");
+    assert_eq!(dev.volume.pass_run(), RUN, "premise: the run");
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
     let slot = stage.slot();
@@ -771,13 +771,14 @@ fn a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refuse
     }
 }
 
-fn attached_run(
+fn attached_runs(
     storage: &Storage<TestPlatform>,
     maintenance: u32,
     transfer: u32,
-) -> Result<u32, AttachError> {
+) -> Result<(u32, u32), AttachError> {
     let buffers = arena_maintaining(2, maintenance);
-    attach_shaped(storage, &buffers, DEPTH, transfer).map(|(volume, _)| volume.checkpoint_run())
+    attach_shaped(storage, &buffers, DEPTH, transfer)
+        .map(|(volume, _)| (volume.checkpoint_run(), volume.pass_run()))
 }
 
 #[test]
@@ -788,11 +789,11 @@ fn attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason()
                 write_join: join,
                 write_max: transfer,
             };
-            assert_eq!(attached_run(&storage(join), JOIN, transfer), Err(refused));
+            assert_eq!(attached_runs(&storage(join), JOIN, transfer), Err(refused));
         }
         for join in [0, 4096, transfer] {
             assert!(
-                attached_run(&storage(join), JOIN, transfer).is_ok(),
+                attached_runs(&storage(join), JOIN, transfer).is_ok(),
                 "{join}"
             );
         }
@@ -802,28 +803,28 @@ fn attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason()
         write_max: JOIN,
     };
     assert_eq!(
-        attached_run(&storage(2 * JOIN), 2 * JOIN, 2 * JOIN),
+        attached_runs(&storage(2 * JOIN), 2 * JOIN, 2 * JOIN),
         Err(refused)
     );
 }
 
 #[test]
-fn the_checkpoint_run_is_the_least_of_the_maintenance_buffer_the_transfer_and_the_share_s_bulk_room()
+fn the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_checkpoint_run_is_the_join_under_it()
  {
     let geometries = [
-        (JOIN, JOIN, JOIN, RUN),
-        (JOIN / 2, JOIN, JOIN, RUN),
-        (0, JOIN, JOIN, RUN),
-        (JOIN, JOIN / 2, JOIN, 2),
-        (0, JOIN / 2, JOIN, 2),
-        (JOIN / 2, JOIN, JOIN / 2, 2),
-        (JOIN / 4, JOIN, JOIN / 2, 2),
-        (0, JOIN, JOIN / 2, 2),
-        (0, JOIN / 4, JOIN, 1),
+        (JOIN, JOIN, JOIN, (RUN, RUN)),
+        (JOIN / 2, JOIN, JOIN, (2, RUN)),
+        (0, JOIN, JOIN, (1, RUN)),
+        (JOIN, JOIN / 2, JOIN, (2, 2)),
+        (0, JOIN / 2, JOIN, (1, 2)),
+        (JOIN / 2, JOIN, JOIN / 2, (2, 2)),
+        (JOIN / 4, JOIN, JOIN / 2, (1, 2)),
+        (0, JOIN, JOIN / 2, (1, 2)),
+        (0, JOIN / 4, JOIN, (1, 1)),
     ];
-    for (join, maintenance, transfer, run) in geometries {
-        let attached = attached_run(&storage(join), maintenance, transfer);
-        assert_eq!(attached, Ok(run), "{join} {maintenance} {transfer}");
+    for (join, maintenance, transfer, runs) in geometries {
+        let attached = attached_runs(&storage(join), maintenance, transfer);
+        assert_eq!(attached, Ok(runs), "{join} {maintenance} {transfer}");
     }
     let share = HostShare {
         bytes: 1 << 18,
@@ -833,10 +834,11 @@ fn the_checkpoint_run_is_the_least_of_the_maintenance_buffer_the_transfer_and_th
     let small = || {
         prefixed_storage_with(|volume| {
             volume.metadata_commands = 2;
+            volume.write_join = JOIN;
             volume.recovery.io = share;
         })
     };
-    assert_eq!(attached_run(&small(), JOIN, JOIN), Ok(2));
+    assert_eq!(attached_runs(&small(), JOIN, JOIN), Ok((2, 2)));
     let small = small();
     let buffers = arena_maintaining(2, JOIN);
     let mut dev = Device::laid_out(&small, &buffers, test_layout());

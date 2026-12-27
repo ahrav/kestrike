@@ -74,7 +74,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `joined` | the volume's checkpoint-unit write join, set to the shape's `write_join` | a `write_join` of 0 alone: the plan refuses any other, since the start commit's volume joins no checkpoint units |
 | `joins` | `true`: the merge admits every `write_join` its other bounds admit | whether `write_join` is 0, so the merge of the start form refuses a record with a join its plan refuses |
 | `watermarks` | the maintenance watermarks of a composed plan as the head's type holds them: the `low_units`, `min_free_slots` and `retired_units` it is given, with an `apart_units` of `u64::MAX`, a `read_units` of 0 and a `spare_rights` of 0, under which the units of a retired object that rights hold stay on `retired_units`, no bound rests the expiry sweep and no holder is capped | the same three values in the start commit's type, which holds those three members alone |
-| `checkpoint_run` | the clean stop's run: one unit at a `write_join` of 0, and otherwise the join's units up to the volume's checkpoint run, the most units one checkpoint-unit command covers | 1 |
+| `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
 | `stage_run` | the volume's run staging, one checkpoint-unit write over the run's units | the unit write of the run's one unit, and `Range` for a run of another count |
 | `run_written` | the run's `Written` result with its slot, first unit and count | the start commit's `Written` with its slot and unit |
 | `payload_written` | the volume report's payload write commands and the members they carried | the payload write commands twice, since each of the start commit's payload commands carries one member |
@@ -242,9 +242,8 @@ comparison of their rows.
 
 The binding file also holds the functions `joined`, `checkpoint_run`, `stage_run` and `run_written`, which
 `cell/owner.rs` calls for a shape's write join at its plan and for each checkpoint-unit write of a clean stop. In
-`cell/binding.rs` they forward to the volume's write join and its run staging, take the run from the join, one
-unit at a join of 0 and otherwise the join's units up to the volume's checkpoint run, and build the
-run's `Written` result with its count, so a clean stop writes its units in runs of that length. In
+`cell/binding.rs` they forward to the volume's write join, its checkpoint run and its run staging, and build the
+run's `Written` result with its count, so a clean stop writes its units in runs of at most the checkpoint run. In
 `cell/binding_start.rs` the plan takes a `write_join` of 0 alone, the run is one unit, a run stages the unit write
 of its one unit, and the result is the start commit's `Written`, so a clean stop writes one unit a command, as the
 start commit's stop does. A shape with no `write_join` member reads 0 in both forms, so a baseline on the start

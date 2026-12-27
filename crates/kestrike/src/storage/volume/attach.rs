@@ -107,7 +107,7 @@ pub(super) struct Plan {
     io: super::super::recovery::IoShare,
     cells: usize,
     /// Units one checkpoint-unit command carries at most.
-    checkpoint_run: u32,
+    pass_run: u32,
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
     read_share: ReadShare,
@@ -349,9 +349,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// `checkpoint_run` caps each checkpoint-unit command at
+    /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
-    pub(super) checkpoint_run: u32,
+    pub(super) pass_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
@@ -549,7 +549,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm,
             io,
             cells,
-            checkpoint_run,
+            pass_run,
             unit_copy,
             read_share,
             following,
@@ -655,7 +655,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             tick,
             read_windows,
             write_max,
-            checkpoint_run,
+            pass_run,
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
@@ -995,7 +995,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
         let bytes = unit_copy as u64;
-        let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
+        let pass_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         Ok(Plan {
             read_windows,
             write_max,
@@ -1007,7 +1007,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm,
             io,
             cells,
-            checkpoint_run,
+            pass_run,
             unit_copy,
             read_share: facts.read_share,
             following: super::following::Following::on(facts, read.limit()),

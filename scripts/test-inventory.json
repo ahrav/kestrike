@@ -8818,7 +8818,7 @@
             "storage::volume::checkpoint_run_tests::a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its_pickup_fails_whole",
             "storage::volume::checkpoint_run_tests::an_unwound_run_fails_whole_once",
             "storage::volume::checkpoint_run_tests::attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason",
-            "storage::volume::checkpoint_run_tests::the_checkpoint_run_is_the_least_of_the_maintenance_buffer_the_transfer_and_the_share_s_bulk_room",
+            "storage::volume::checkpoint_run_tests::the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_checkpoint_run_is_the_join_under_it",
             "storage::volume::checkpoint_run_tests::a_read_back_of_a_run_sets_each_unit_s_flag_from_that_unit_s_own_bytes",
             "storage::volume::clock_step_back_tests::a_check_that_read_the_window_s_end_keeps_it_ended_when_the_clock_steps_back_above_the_last_sample",
             "storage::volume::clock_step_back_tests::a_dispatch_that_reads_below_a_check_s_reading_refuses_and_records_the_clock_fault",

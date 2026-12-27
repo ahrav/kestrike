@@ -190,7 +190,7 @@ pub(super) enum Pass {
 }
 
 /// `Unit` is the pass's next unit command (`Write`, `Rewrite`, `Read`) or the staged command whose result is pending
-/// (`Written`, `Rewritten`, `Reading`). `Write(at)` writes a run starting at `at`. The volume's `checkpoint_run()`
+/// (`Written`, `Rewritten`, `Reading`). `Write(at)` writes a run starting at `at`. The volume's `pass_run()`
 /// limits the run length. `Rewrite(at, end)` writes unit `at` alone after it read back unequal. `Read(at, end)`
 /// reads back `at..end`, where `end` is the end of the last written run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -906,7 +906,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     Unit::Rewrite(_, end) => (1, Unit::Rewritten(at, end)),
                     _ => {
                         let run = self.counts().policy.run_units();
-                        let run = run.min(owner.checkpoint_run());
+                        let run = run.min(owner.pass_run());
                         (run.min(units.saturating_sub(at)), Unit::Written(at))
                     }
                 };
