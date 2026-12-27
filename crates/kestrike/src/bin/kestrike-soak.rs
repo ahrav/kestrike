@@ -31,7 +31,7 @@ const FORMATS: [Format; 9] = [
 
 const HELP: &str = include_str!("../../help/kestrike-soak.txt");
 
-const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
+const USAGE: &str = "usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
@@ -146,19 +146,34 @@ fn ran(run: Run<'_>) -> Ran {
     soak_status(outcome, receipt)
 }
 
+/// What a `KESTRIKE_SOAK_SECONDS` that does not parse, or parses as zero, reads in its line.
+const SECONDS: &str = "invalid KESTRIKE_SOAK_SECONDS: a count of 1 to 18446744073709551615 seconds in digits alone, with no leading zero";
+
+/// What a `KESTRIKE_SOAK_SEED` that does not parse reads in its line.
+const SEED: &str = "invalid KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615 in digits alone, with no leading zero";
+
+/// The soak run over the inputs `read` gives. The run's own four inputs are judged in the order of the usage:
+/// the first that is absent or does not parse ends the run at status 2 with one line, which names that input
+/// ahead of the usage, and with no file read.
 fn soak(
     read: impl Fn(&'static str) -> Option<OsString>,
     revision: Option<&'static str>,
     ran: impl FnOnce(Run<'_>) -> Ran,
 ) -> u8 {
-    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
-        read("KESTRIKE_MAPPINGS"),
-        read("KESTRIKE_SOAK_RECEIPT"),
-        number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
-        number(read("KESTRIKE_SOAK_SEED"), 1),
-    ) else {
-        complain(USAGE);
-        return 2;
+    let inputs = (
+        read("KESTRIKE_MAPPINGS").ok_or("missing KESTRIKE_MAPPINGS"),
+        read("KESTRIKE_SOAK_RECEIPT").ok_or("missing KESTRIKE_SOAK_RECEIPT"),
+        number(read("KESTRIKE_SOAK_SECONDS"), 60)
+            .filter(|seconds| seconds.value > 0)
+            .ok_or(SECONDS),
+        number(read("KESTRIKE_SOAK_SEED"), 1).ok_or(SEED),
+    );
+    let (mappings, receipt, seconds, seed) = match inputs {
+        (Ok(mappings), Ok(receipt), Ok(seconds), Ok(seed)) => (mappings, receipt, seconds, seed),
+        (Err(fault), ..) | (_, Err(fault), ..) | (_, _, Err(fault), _) | (.., Err(fault)) => {
+            complain(format_args!("kestrike-soak: run inputs: {fault}; {USAGE}"));
+            return 2;
+        }
     };
     let mappings = Path::new(&mappings);
     if !names_mappings(mappings) {

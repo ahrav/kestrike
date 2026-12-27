@@ -57,6 +57,15 @@ at which the run started and its exit status. The receipt holds no exit
 status, and the start that its run line holds is the host's own clock
 alone; a receipt that ends `passed` is a pass only beside exit status 0.
 
+The soak run judges four of its inputs ahead of the others, in this order:
+KESTRIKE_MAPPINGS, KESTRIKE_SOAK_RECEIPT, KESTRIKE_SOAK_SECONDS and
+KESTRIKE_SOAK_SEED. The first of them that is missing, or whose number does
+not parse, ends the program with exit status 2 and one line on standard
+error, which opens `kestrike-soak: run inputs: missing <name>` or
+`kestrike-soak: run inputs: invalid <name>:` with the input's bound and
+holds the usage behind a semicolon. The seconds and the seed are written in
+digits alone, with no sign and no leading zero.
+
 The soak run requires eight counts and times:
 
   KESTRIKE_N_REG             a count of registrants from 1 to 4,094, so the

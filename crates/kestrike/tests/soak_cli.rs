@@ -120,8 +120,96 @@ fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
     let output = soak(&dir.join("absent-mappings"), &receipt, "0");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("KESTRIKE_SOAK_SECONDS"), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SECONDS: "),
+        "{stderr}"
+    );
     assert!(!receipt.exists(), "no receipt for a refused run");
+}
+
+/// A run whose own input is absent or does not parse ends on one line that opens with that input, the first of
+/// them in the usage's order, and holds the usage behind it. A line that is the usage alone names no input and
+/// fails each row.
+#[test]
+fn an_absent_or_malformed_run_input_opens_the_one_line_of_its_refusal_ahead_of_the_usage() {
+    let dir = scratch("run-inputs");
+    let mappings = dir.join("mappings");
+    let receipt = dir.join("receipt");
+    let seconds = "invalid KESTRIKE_SOAK_SECONDS: a count of 1 to 18446744073709551615 seconds in digits alone, with no leading zero";
+    let seed = "invalid KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615 in digits alone, with no leading zero";
+    type Edit = fn(&mut Command);
+    let rows: [(&str, Edit, &str); 7] = [
+        (
+            "no mappings",
+            |command| {
+                command.env_remove("KESTRIKE_MAPPINGS");
+            },
+            "missing KESTRIKE_MAPPINGS",
+        ),
+        (
+            "no receipt",
+            |command| {
+                command.env_remove("KESTRIKE_SOAK_RECEIPT");
+            },
+            "missing KESTRIKE_SOAK_RECEIPT",
+        ),
+        (
+            "zero seconds",
+            |command| {
+                command.env("KESTRIKE_SOAK_SECONDS", "0");
+            },
+            seconds,
+        ),
+        (
+            "seconds with a unit",
+            |command| {
+                command.env("KESTRIKE_SOAK_SECONDS", "60s");
+            },
+            seconds,
+        ),
+        (
+            "a seed below zero",
+            |command| {
+                command.env("KESTRIKE_SOAK_SEED", "-1");
+            },
+            seed,
+        ),
+        (
+            "no receipt and zero seconds",
+            |command| {
+                command
+                    .env_remove("KESTRIKE_SOAK_RECEIPT")
+                    .env("KESTRIKE_SOAK_SECONDS", "0");
+            },
+            "missing KESTRIKE_SOAK_RECEIPT",
+        ),
+        (
+            "zero seconds and a seed below zero",
+            |command| {
+                command
+                    .env("KESTRIKE_SOAK_SECONDS", "0")
+                    .env("KESTRIKE_SOAK_SEED", "-1");
+            },
+            seconds,
+        ),
+    ];
+    for (row, edit, fault) in rows {
+        let mut command = soak_command(&mappings, &receipt, "1");
+        edit(&mut command);
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{row}: {stderr}");
+        let opening = format!(
+            "kestrike-soak: run inputs: {fault}; usage: KESTRIKE_MAPPINGS=<state dir>/mappings "
+        );
+        assert!(stderr.starts_with(&opening), "{row}: {stderr}");
+        assert!(
+            stderr.ends_with("[KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak\n")
+                && stderr.matches('\n').count() == 1,
+            "{row}: the usage ends the one line: {stderr}"
+        );
+        assert!(entries(&dir).is_empty(), "{row}: {:?}", entries(&dir));
+    }
 }
 
 #[test]
@@ -404,7 +492,7 @@ fn a_numeric_override_that_is_not_utf_8_is_a_usage_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(
-        stderr.contains("[KESTRIKE_SOAK_SEED=<number; 1>]"),
+        stderr.starts_with("kestrike-soak: run inputs: invalid KESTRIKE_SOAK_SEED: "),
         "{stderr}"
     );
 }
@@ -982,7 +1070,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
         (
             usage,
             concat!(
-                "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
+                "kestrike-soak: run inputs: missing KESTRIKE_MAPPINGS; usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
                 "KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
                 "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
                 "KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + ",
