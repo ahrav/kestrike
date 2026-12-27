@@ -205,3 +205,53 @@ lets no session push a tip that holds a stale receipt.
 ## What left the tree
 
 Nothing. No run, probe or sweep was made, no run was made again and no pair was retired.
+
+## Answer, added on 2026-12-27
+
+The first request is answered, and of the second one sentence. The answer of
+2026-12-27T06:27Z was given in the owner's place. The authority is the one
+`chaos/loop/stops/closed-owner-admits-no-fill.md` states under "The options and the
+authority": the owner's direction hands each question that a rule of the repository keeps
+for him to a decision panel in his place, whose record lies outside the repository. The
+session that wrote this section read the answer as it was given to it with its task, and
+no record of a vote. It names the answer by its date; the id of its entry in that record
+follows in the dated note of `chaos/loop/log.md` on the make, once the session holds it.
+Its words:
+
+> These fifteen and no other may leave, each a directory under `chaos/runs/` with the
+> directory of the same name under `chaos/receipts/`, in the one commit that adds their
+> fifteen replacements under run ids that end `-1227`: `upload-live-1226`,
+> `upload-corrupted-1226`, `cluster-live-1226`, `cluster-stale-read-1226`,
+> `record-upload-1-1226`, `record-upload-2-1226`, `record-cluster-1-1226`,
+> `record-cluster-2-1226`, `reach-live-1226`, `reach-control-1226`, `ordering-live-1226`,
+> `ordering-premise-unmet-1226`, `closed-owner-live-1-1226`, `closed-owner-live-2-1226`,
+> `closed-owner-open-fill-1226`. The five receipts under `chaos/receipts/fences/` stay.
+> The answer holds under the guide's order: the stop note first, from a tip that passes
+> the contract check, naming the change and each of the fifteen run ids; one archive at
+> the joined head; the dated note of `chaos/loop/log.md`; the claim rendered once and
+> `--check-claim` ahead of the one upload; no tip with a stale receipt uploaded. It falls
+> where a file of the set reads another SHA-256 than its copy of the sitting, or the make
+> shows another fault than the stale run receipts.
+
+That is option 1. The pairs are the fifteen `-1226` pairs of the table under "What the
+change makes stale", with their 34 receipts and 75 evidence files, and the answer names no
+other pair. The joined head is the head of the branch that holds all four parts.
+
+**The order.** The answer was given ahead of this note's push, at 06:27Z, and the note was
+pushed alone at 06:50Z on the same day, from a tip on which the contract check with
+`--check-claim` and the receipt replay exit 0. No commit of the change stood on the branch
+ahead of that push. The commit that holds this section is the first behind the note's, and
+the commits of the four parts follow it.
+
+**The fences.** The answer says of the fences that their five receipts stay in the tree.
+How the make probes them is not answered here yet: the probes at the head that holds all
+four parts are the campaign driver's to start, and no archive is built and no run starts
+ahead of the word on them. The dated note of `chaos/loop/log.md` on the make records that
+word, each probe and its time.
+
+**Where the answer falls.** The session holds each part's diff to the SHA-256 this note
+gives when it commits the part and again ahead of the push of the make, and it reads the
+contract check and the receipt replay on the head that holds all four parts ahead of any
+run. A file that reads another SHA-256 than its approved copy, and a line of another kind
+than `stale-receipt` of a run receipt with the `witness-missing` and `control-missing`
+lines that follow from it, stop the make ahead of its first run.
