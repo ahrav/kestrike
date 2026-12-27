@@ -44,8 +44,12 @@ const CALLS: [(&str, &str); 14] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 25] = [
-    // The run starts fio's program and the tools as root by their paths, so no other account may put another program there.
+const CURED: [(&str, &str); 26] = [
+    // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
+    (
+        "settled(&inputs.state, 0)?;",
+        r#"settled(&inputs.state, 0)?; held_alone("STATE", &inputs.state)?;"#,
+    ),
     (
         "fio_placed(state, &path)?;",
         r#"fio_placed(state, &path)?; held_alone("FIO", &path)?;"#,
@@ -174,12 +178,13 @@ const CURED: [(&str, &str); 25] = [
 ];
 
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 29] = [
+const ADDED: [&str; 30] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
     "held_alone",
     "held_alone_by",
+    "alone",
     "ALONE",
     "UNNAMED",
     "one_time",
@@ -206,8 +211,8 @@ const ADDED: [&str; 29] = [
     "regular_opened",
 ];
 
-/// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the two others say what lifts a mark by who wrote it.
-const ANEW: [&str; 3] = ["NOTE", "UNSTOPPED_NOTE", "UNOWNED_NOTE"];
+/// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the three others say what lifts a mark by who wrote it and when its write failed.
+const ANEW: [&str; 4] = ["NOTE", "UNSTOPPED_NOTE", "UNOWNED_NOTE", "UNWRITTEN_NOTE"];
 
 /// What the caller's table adds to the functions that take it or hand it on, each with the kind's text in its place.
 const TABLED: [(&str, &str); 6] = [

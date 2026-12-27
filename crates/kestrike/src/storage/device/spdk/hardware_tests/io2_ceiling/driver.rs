@@ -50,13 +50,16 @@ pub(super) fn reported(
     let started = std::thread::Builder::new().spawn(print);
     hold();
     let bound = clock().map_or(0, |now| now.saturating_add(PRINT_WAIT_US));
-    let failed = |error: std::io::Error| Err(format!("standard output: {:?}", error.kind()));
+    let refused = |error: std::io::Error| Err(format!("standard output: {:?}", error.kind()));
     let whole = match started {
-        Err(error) => failed(error),
+        Err(error) => Err(format!(
+            "the print's thread did not start, so nothing is printed: {:?}",
+            error.kind()
+        )),
         Ok(_) => loop {
             let late = !inside(clock(), bound);
             match taken.try_recv() {
-                Ok(wrote) => break wrote.or_else(failed),
+                Ok(wrote) => break wrote.or_else(refused),
                 Err(_) if late => {
                     let seconds = PRINT_WAIT_US / 1_000_000;
                     break Err(format!(

@@ -166,6 +166,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     }
     let binder = admitted(var, host, &inputs.state, &workload.kind)?;
     settled(&inputs.state, 0)?;
+    held_alone("STATE", &inputs.state)?;
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
     // The lock's acquisition can change the mode of its file, remove staged records and move the discarded one, so the inputs are compared with those entries ahead of it.

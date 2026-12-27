@@ -15,11 +15,13 @@ with no KESTRIKE_CELL_TARGETS, and with no KESTRIKE_CELL_STEP, which is refused.
                              the names a run keeps in the state directory. Name fio 3.32 itself: measure-judge
                              fio takes the output of no other release, which it reads only behind the run, and
                              the run finds no writer that a launcher starts in another PID namespace
-The run starts fio's program and the tools at KESTRIKE_CELL_TOOLS as root, so each of the two paths is refused unless
-it is the resolved one, with no link in it, and root or the command's user owns the file and each directory above it,
-with no write for the group or others, on file systems of the types tmpfs, ext2 to ext4, xfs, btrfs, f2fs, bcachefs
-and overlay with no ID mapping. A directory with the sticky bit passes. fio-run opens fio's path again by its name,
-so keep the path, its mounts and the file as they are until the writers' end.
+The run starts fio's program and the tools at KESTRIKE_CELL_TOOLS as root and writes in the state directory, so each
+of the three paths is refused unless it is the resolved one, with no link in it, and root or the command's user owns
+each entry on it, with no write for the group or others, on file systems of the types tmpfs, ext2 to ext4, xfs,
+btrfs, f2fs, bcachefs and overlay with no ID mapping. A directory with the sticky bit passes while the entry below it
+stands on its mount. fio-run opens fio's path again by its name, so keep the path, its mounts and the file as they
+are until the writers' end. The path of the workload file is not held so: RECORD's workload_sha256 says which bytes
+the run took.
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
 span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. fio-run
 and fio then open the node by its name, so a volume that takes the name behind that check is written, and no check
@@ -69,9 +71,10 @@ raw.rates. The classes of one whole-block length hold a whole percent of the wei
 RECORD is printed on standard output alone, so keep that output. This entry writes no cell-record and removes none,
 so one that stands is of another run. RECORD holds this entry's own members and no other that the shared text names.
 Exit 0 with the lines and RECORD. Exit 1 with RECORD and no line for a run that a tool, a check or the limit ended,
-one that started no tool among them. Exit 1 where standard output refuses a write, or has not taken the whole print an
-hour behind the run, which a line on standard error then says: what it took is no result. So take a RECORD as a result
-at exit 0 alone. The directory's locks are held until the print is taken or the hour is over, and are free behind it.
+one that started no tool among them. Exit 1 with a line on standard error where standard output refuses a write,
+where it has not taken the whole print an hour behind the run and where no print starts: what it took is no result.
+So take a RECORD as a result at exit 0 alone. The directory's locks are held until the print is taken or the hour is
+over, and are free behind it.
 Exit 2 with this text for a refusal ahead of the mark or at its install. In a build over the cell of the kind's start
 commit the wait behind a kill at the limit has no bound: where the killed tool does not leave the kernel, this command
 stays past its limit with no RECORD, which is an end that is not proven.";
@@ -140,6 +143,6 @@ pub(super) const UNNAMED_NOTE: &str = "; the mark is written in the directory th
      directory, so a command given that path can read no such mark once it stands";
 
 /// `RECORD`'s `unstopped`, behind the cell's words, where the mark could not be written again.
-pub(super) const UNWRITTEN_NOTE: &str = "the mark could not be written again when this record was printed: the process keeps the owner lock and \
+pub(super) const UNWRITTEN_NOTE: &str = "the mark could not be written again when this record was made: the process keeps the owner lock and \
      writes the mark again until it stands, and ending it is a killed owner; until the mark stands no command is \
      refused by it, and fio-run or a fio it started can still write the volume";

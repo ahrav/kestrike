@@ -12,7 +12,7 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
-use super::alone::held_alone_by;
+use super::alone::{alone, held_alone_by};
 use super::cell_form::{refused, serial_named, supplied};
 use super::driver::characterized;
 use super::fio::{fio_named, fio_of, fio_placed};
@@ -414,7 +414,7 @@ fn a_program_that_another_account_can_supply_is_refused_as_fio_s() {
 }
 
 /// The rule that the path of a program breaks where another account can change what it leads to.
-const ALONE: &str = "a path in its resolved form on which root and the command's user alone can put another entry or change the program, each level on a local file system under no ID mapping";
+const ALONE: &str = "a path in its resolved form on which root and the command's user alone can put another entry or change what it names, each level on a local file system under no ID mapping";
 
 /// `fio-run` opens the path of fio's program again, so a path is taken only where root and the command's user alone can put another entry on it. A directory that its group or others can write refuses the paths below it, at the level above the program and at a higher one, and one with the sticky bit does not while the user owns the entry. A path through a link or a `..` is refused whatever it leads to. No case makes an entry of another account.
 #[test]
@@ -507,6 +507,21 @@ fn a_file_is_opened_through_its_pin_and_not_by_its_name() {
     assert_eq!(read, "pinned");
     let behind = std::fs::read_to_string(&path).unwrap();
     assert_eq!(behind, "behind", "premise: the name leads elsewhere");
+}
+
+/// A directory with the sticky bit that others can write keeps an entry of the user's from other accounts only where the entry stands on the directory's own mount: a mount over the name shows its own root in the place of the entry below. A directory that others cannot write takes an entry on any local mount. The levels are the case's own, from the entry up.
+#[test]
+fn a_sticky_directory_keeps_the_entry_on_its_own_mount_alone() {
+    let list = "7 1 8:1 / / rw - ext4 /dev/a rw\n8 7 0:9 / /tmp rw - tmpfs tmpfs rw\n";
+    let (caller, other) = (1000, 1001);
+    let level = |owner: u32, mode: u32, mount: &str| (owner, mode, mount.to_owned());
+    let taken = |entry, above| alone(&[entry, above], caller, list);
+    assert!(taken(level(caller, 0o755, "8"), level(0, 0o1777, "8")));
+    assert!(!taken(level(caller, 0o755, "7"), level(0, 0o1777, "8")));
+    assert!(taken(level(caller, 0o755, "7"), level(0, 0o755, "8")));
+    assert!(!taken(level(other, 0o755, "8"), level(0, 0o1777, "8")));
+    assert!(!taken(level(caller, 0o755, "8"), level(other, 0o1777, "8")));
+    assert!(!taken(level(caller, 0o755, "9"), level(0, 0o1777, "9")));
 }
 
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.

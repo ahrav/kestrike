@@ -83,7 +83,7 @@ impl Collected {
 /// What an end knows of the run's writer, which decides whether the run's mark leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Writer {
-    /// No tool started, or `fio-run` exited 0 and every process it left has ended.
+    /// No tool started, or `fio-run` exited 0 and the wait of `left.rs` found no process that it left. That file states the two kinds of process that the wait does not find.
     Ended,
     /// `fio-run` exited otherwise, or a process that it left can live on. A refusal ahead of fio exits so, and so does an end at which a fio still writes.
     Exited,

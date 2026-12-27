@@ -1,4 +1,4 @@
-//! The path of a program that a run starts as root, held to the accounts that can change what it leads to.
+//! The paths that a run takes files and programs from as root, each held to the accounts that can change what it leads to: fio's program, the tools and the state directory.
 //!
 //! - HELD-ALONE: at the check, root and the command's user alone can put another entry at a level of the path, as the kernel states each level's owner, mode and mount. The path is its own resolved form, so no link and no `..` leads elsewhere. The check says nothing of a mount or an entry that one of the two changes behind it, and nothing of the layers below an overlay.
 
@@ -29,8 +29,11 @@ fn kernel_owned(list: &str, id: &str) -> bool {
     row.and_then(stated) == Some(true)
 }
 
-/// The owner, the mode and the mount's ID of the entry at `at`, by one descriptor that opens nothing for data and follows no link at the name.
-fn level(at: &Path) -> std::io::Result<(u32, u32, String)> {
+/// The owner, the mode and the mount's ID of an entry.
+pub(super) type Level = (u32, u32, String);
+
+/// The entry at `at` as a level of a path, by one descriptor that opens nothing for data and follows no link at the name.
+fn level(at: &Path) -> std::io::Result<Level> {
     let mut options = std::fs::OpenOptions::new();
     let options = options
         .read(true)
@@ -48,7 +51,7 @@ pub(super) fn held_alone(short: &str, path: &Path) -> Result<(), String> {
     held_alone_by(short, path, regular(Path::new(MOUNTS)))
 }
 
-/// [`held_alone`] over the read `list` of a mount list. Each level, the program's file among them, is one that [`cell_form::supplied`] takes, on a mount that [`kernel_owned`] takes. A directory with the sticky bit that others can write passes as well while the level below stands on its mount: no other account can then replace that level, whose owner is one of the two.
+/// [`held_alone`] over the read `list` of a mount list. Each level, the path's last entry among them, is one that [`cell_form::supplied`] takes, on a mount that [`kernel_owned`] takes. A directory with the sticky bit that others can write passes as well while the level below stands on its mount: no other account can then replace that level, whose owner is one of the two.
 pub(super) fn held_alone_by(
     short: &str,
     path: &Path,
@@ -67,17 +70,22 @@ pub(super) fn held_alone_by(
     let resolved = std::fs::canonicalize(path).map_err(unread)?;
     // SAFETY: `geteuid` has no precondition.
     let caller = unsafe { libc::geteuid() };
-    let alone = |at: usize| {
-        let (owner, mode, mount) = &levels[at];
-        let sticky = at > 0 && mode & 0o1000 != 0 && *mount == levels[at - 1].2;
-        let mode = if sticky { 0 } else { *mode };
-        cell_form::supplied(*owner, mode, caller) && kernel_owned(&list, mount)
-    };
-    match resolved.as_os_str() == path.as_os_str() && (0..levels.len()).all(alone) {
+    match resolved.as_os_str() == path.as_os_str() && alone(&levels, caller, &list) {
         true => Ok(()),
         false => Err(refused(ALONE)),
     }
 }
 
+/// Whether each of `levels`, from the path's last entry up to the root, keeps the rule of [`held_alone_by`] for the user `caller` under the mount list `list`.
+pub(super) fn alone(levels: &[Level], caller: u32, list: &str) -> bool {
+    let kept = |at: usize| {
+        let (owner, mode, mount) = &levels[at];
+        let sticky = at > 0 && mode & 0o1000 != 0 && *mount == levels[at - 1].2;
+        let mode = if sticky { 0 } else { *mode };
+        cell_form::supplied(*owner, mode, caller) && kernel_owned(list, mount)
+    };
+    (0..levels.len()).all(kept)
+}
+
 /// The rule that a path breaks where it is not taken.
-const ALONE: &str = "a path in its resolved form on which root and the command's user alone can put another entry or change the program, each level on a local file system under no ID mapping";
+const ALONE: &str = "a path in its resolved form on which root and the command's user alone can put another entry or change what it names, each level on a local file system under no ID mapping";

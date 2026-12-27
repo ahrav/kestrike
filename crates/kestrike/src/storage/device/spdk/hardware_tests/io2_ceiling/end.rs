@@ -1,6 +1,6 @@
 //! A run under the cell's mark of an unproven stop, and its end.
 //!
-//! - MARKED-WRITER: the mark stands in the locked directory from ahead of `fio-run` until the end of the volume's writers is proven, so a command of the kind or of the cell that is given this state directory binds no volume that fio can still write. `kestrike-bind` reads no mark. Where the mark cannot be written again at an unproven end, the run keeps its owner lock until it stands.
+//! - MARKED-WRITER: the mark stands in the locked directory from ahead of `fio-run` until the end of the volume's writers is proven, within the bounds of that proof which `left.rs` states, so a command of the kind or of the cell that is given this state directory binds no volume that fio can still write. `kestrike-bind` reads no mark. Where the mark cannot be written again at an unproven end, the run keeps its owner lock until it stands.
 //! - LINES-ONLY-WHOLE: a run prints its lines only where both tools held, the limit did not pass, every row has its figure and the mark left.
 
 use serde_json::{Value, json};
