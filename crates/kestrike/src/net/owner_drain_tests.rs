@@ -42,10 +42,12 @@ pub(crate) enum Plant {
     /// `Owner::cover_end` keeps no INVALIDATED that its asker's full reply ring refuses.
     RefusedAnswerDropped,
     RepeatFromCoverage,
+    SaturatedRowsHeld,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
+    pub(crate) static COVER_SORTS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.

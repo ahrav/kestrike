@@ -369,6 +369,12 @@ thread_local! {
     /// what the page blocked.
     /// When `SHRINKS` is true in tests, `blocks_all` accepts any `next`, including one that drops prior coverage.
     pub(crate) static SHRINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn visit(entries: usize) {
+    ENTRIES_READ.with(|visited| visited.set(visited.get() + entries));
 }
 
 /// What a merge blocks beyond the page's blocked set and the merged entry.
@@ -381,10 +387,6 @@ enum Change {
     Saturated,
 }
 
-/// A page value that merges build over the value `head` came from. Its entries are `head`'s without the chunks at
-/// `dropped`, then `tail`'s. A merge that is told what the draft holds of its key reads no entry: it records the
-/// chunks of `head` it removes in `dropped` and appends to `tail`. A merge that is told nothing first moves the
-/// remaining entries of `head` into `tail`, as a saturation empties both.
 struct Draft<'a> {
     fence: u64,
     saturated: bool,
@@ -413,6 +415,8 @@ impl<'a> Draft<'a> {
     /// Moves the remaining entries of `head` in front of `tail`'s, so `tail` holds every entry.
     fn flatten(&mut self) {
         if !self.head.is_empty() {
+            #[cfg(test)]
+            visit(self.head.len() / ENTRY_LEN);
             self.dropped.sort_unstable();
             self.tail = edited(self.head, &self.dropped, &self.tail);
             self.head = &[];
@@ -486,11 +490,12 @@ enum Held<'h> {
     /// These intervals of the key, each the chunk of `head` at its index, and none in `tail`. The statement is
     /// about the value the draft started from and holds while no earlier merge had the key.
     Head(&'h [(u32, Interval)]),
+    /// These intervals of the key in `head`, and in `tail` the intervals that earlier merges of the key appended.
+    Again(&'h [(u32, Interval)]),
     /// Nothing stated: the merge reads the draft's entries.
     Unread,
 }
 
-/// `merge` applies [`merged`] to `draft`, reading the draft's entries only when `held` states nothing.
 fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) -> Change {
     #[cfg(test)]
     if SHRINKS.with(std::cell::Cell::get) {
@@ -499,7 +504,7 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     let (key, interval) = entry;
     // Once `head` is empty its chunks are gone or in `tail`, so a statement about them no longer locates them.
     let held = match held {
-        Held::Head(_) if draft.head.is_empty() => Held::Unread,
+        Held::Head(_) | Held::Again(_) if draft.head.is_empty() => Held::Unread,
         held => held,
     };
     if matches!(held, Held::Unread) {
@@ -515,15 +520,20 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
         hull = hull.hull(other);
         kept += usize::from(!other.within(interval));
     };
-    match held {
-        Held::None => {}
-        Held::Head(chunks) => chunks.iter().for_each(|&(_, other)| meet(other)),
-        Held::Unread => {
-            let (chunks, _) = draft.tail.as_chunks::<ENTRY_LEN>();
-            for chunk in chunks.iter().filter(|chunk| keyed(chunk)) {
-                let (low, high) = bounds(chunk);
-                meet(Interval { low, high });
-            }
+    let (stated, reads) = match held {
+        Held::None => (&[][..], false),
+        Held::Head(chunks) => (chunks, false),
+        Held::Again(chunks) => (chunks, true),
+        Held::Unread => (&[][..], true),
+    };
+    stated.iter().for_each(|&(_, other)| meet(other));
+    if reads {
+        let (chunks, _) = draft.tail.as_chunks::<ENTRY_LEN>();
+        #[cfg(test)]
+        visit(chunks.len());
+        for chunk in chunks.iter().filter(|chunk| keyed(chunk)) {
+            let (low, high) = bounds(chunk);
+            meet(Interval { low, high });
         }
     }
     if draft.saturated || blocked {
@@ -538,23 +548,22 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
         return Change::Saturated;
     }
     let removes = |other: Interval| hulled || other.within(interval);
-    match held {
-        _ if removed == 0 => {}
-        Held::Head(chunks) => {
-            let gone = chunks.iter().filter(|(_, other)| removes(*other));
-            draft.dropped.extend(gone.map(|&(index, _)| index));
-        }
-        Held::None | Held::Unread => {
-            let (chunks, _) = draft.tail.as_chunks::<ENTRY_LEN>();
-            let mut remaining = Vec::with_capacity(entries * ENTRY_LEN);
-            for chunk in chunks {
-                let (low, high) = bounds(chunk);
-                if !(keyed(chunk) && removes(Interval { low, high })) {
-                    remaining.extend_from_slice(chunk);
-                }
+    if removed != 0 {
+        let gone = stated.iter().filter(|(_, other)| removes(*other));
+        draft.dropped.extend(gone.map(|&(index, _)| index));
+    }
+    if removed != 0 && reads {
+        let (chunks, _) = draft.tail.as_chunks::<ENTRY_LEN>();
+        #[cfg(test)]
+        visit(chunks.len());
+        let mut remaining = Vec::with_capacity(draft.tail.len() + ENTRY_LEN);
+        for chunk in chunks {
+            let (low, high) = bounds(chunk);
+            if !(keyed(chunk) && removes(Interval { low, high })) {
+                remaining.extend_from_slice(chunk);
             }
-            draft.tail = remaining;
         }
+        draft.tail = remaining;
     }
     let (added, change) = if hulled {
         (hull, Change::Hull(hull))
@@ -631,6 +640,8 @@ fn keyed(
         }
     }
     let (chunks, _) = page.as_chunks::<ENTRY_LEN>();
+    #[cfg(test)]
+    visit(chunks.len());
     for (position, chunk) in (0..).zip(chunks) {
         let head = key_head(entry_key(chunk));
         let bit = filter_bit(head);
@@ -670,10 +681,18 @@ fn merge_each(
         return draft.next();
     }
     let found = keyed(&page.entries, entries, fresh, lookup);
-    for ((&entry, &fresh), found) in entries.iter().zip(fresh).zip(&found) {
-        let held = match found {
+    let mut left = Vec::new();
+    for (at, (&entry, &fresh)) in entries.iter().zip(fresh).enumerate() {
+        let held = match &found[at] {
             _ if fresh => Held::None,
-            None => Held::Unread,
+            None => {
+                let first = (entries[..at].iter()).position(|(key, _)| *key == entry.0);
+                let chunks = first.and_then(|first| found[first].as_deref());
+                let chunks = chunks.expect("the first entry of a key has the key's chunks");
+                left.clear();
+                left.extend((chunks.iter()).filter(|(index, _)| !draft.dropped.contains(index)));
+                Held::Again(&left)
+            }
             Some(chunks) if chunks.is_empty() => Held::None,
             Some(chunks) => Held::Head(chunks),
         };
