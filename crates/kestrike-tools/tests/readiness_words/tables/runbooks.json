@@ -4972,6 +4972,7 @@
           "An INVALIDATE carries no deadline: the owner holds a purge whose caller's deadline has passed as it holds every other, and answers it once its page is written.",
           "the owner joins the new request to the purge it still holds and answers the new request, and where the page was written in between it answers the new request when it takes its frame.",
           "Where the owner stops, hands over or restarts, planned or not, every purge it still holds ends without an answer, and the service submits it again.",
+          "The same holds where the owner takes a planned stop back or takes no more changes for the rest of its tenure; the purge then ends `Expired` at its deadline.",
           "The owner that serves behind a restart or a takeover answers such a resend when it takes its frame where the earlier owner's page write had committed the purge: its fence committed that page under its own session before it served.",
           "A resend of a purge that no page write had committed waits for its page's write, as a first purge does."]},
   {"case": "a_committed_store_runbook_names_the_owner_s_hold_limit_both_acknowledgment_queues_and_the_caller_s_bounded_resend",

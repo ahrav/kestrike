@@ -773,6 +773,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // With no follow-up request saved, no page to move on from and nothing waiting at the owner, the coverage
         // step would start no write and change nothing.
         let covers = !self.page_next.is_empty() || self.page_after.is_some() || owner.cover_waits();
+        if !covers {
+            self.page_quiet = None;
+        }
         if !paged
             && covers
             && !self.paging

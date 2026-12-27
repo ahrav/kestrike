@@ -2003,6 +2003,7 @@
             "host::duties::cover_tests::sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair",
             "host::duties::cover_tests::sixteen_pages_that_acknowledge_256_pairs_of_one_peer_in_one_turn_answer_every_pair",
             "host::duties::cover_tests::an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_hold_ends_or_a_pair_is_held",
+            "host::duties::cover_tests::a_pair_held_behind_a_drain_and_a_resume_inside_a_throttle_hold_is_written_on_the_next_turn",
             "host::duties::step_tests::slot_return_tests::a_tenure_under_fill_load_retires_three_slots_for_each_slot_of_its_pool",
             "host::incarnation::tests::an_end_of_another_host_s_attach_refuses_the_owner_s_bump_and_the_next_run_opens_warm",
             "failover::takeover::tests::a_self_suspecting_standby_takes_nothing_over",
