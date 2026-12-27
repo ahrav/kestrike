@@ -909,7 +909,7 @@ pub(crate) const START_RESERVE: usize = 64;
 /// staging name.
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`: the ledger, which `check` creates where none
-/// stands.
+/// stands, the report `cell-check.<ordinal>` and that report's staging name.
 pub(crate) const CHECK_RESERVE: usize = 8;
 /// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
 /// ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's
@@ -1920,7 +1920,8 @@ pub(crate) fn resolved(
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
 /// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
-/// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+/// version of its key's `issued` list whose content equals its bytes and keeps version 0 where none does. Where
+/// two issued versions equal the bytes, `judged` returns an error that names the key and both versions.
 #[cfg(test)]
 pub(crate) fn judged(
     scene: &Scene<'_>,
@@ -1934,8 +1935,11 @@ pub(crate) fn judged(
 
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 
-/// `judged_under` is `judged` under `arm`. It returns `UNREAD`, ahead of its first request, for a warm or cold open
-/// of `Composition::Cache` whose checkpoint note is unread.
+/// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
+/// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
+/// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
+/// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
+/// unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
