@@ -150,7 +150,10 @@ is 169.254.169.254:80. A simulation host leaves it unset.
 --help or -h, as the only word, prints this text on standard output and
 exits 0, or 2 where it is not written whole. A refused command line
 prints its cause and, behind it, the line that names --help, on standard
-error, and exits 64.
+error, and exits 64. A flag's value is the next word, of at least one
+byte and none of the command's own flags: an empty value and a flag in a
+value's place are refused, and a relative path of a flag's name is given
+behind ./, as --state ./--bucket.
 ";
 
 /// The line a refused command line prints behind its cause. The refusal
@@ -262,8 +265,14 @@ enum Kind {
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let (command, rest) = args.split_first().ok_or("no command")?;
-    if rest.is_empty() && matches!(command.as_str(), "--help" | "-h") {
-        return Ok(Command::Help);
+    if matches!(command.as_str(), "--help" | "-h") {
+        // `--help` with further words is refused for those words: read as
+        // an unknown command, it would be sent to `--help` by the
+        // refusal's second line.
+        return match rest.first() {
+            None => Ok(Command::Help),
+            Some(next) => Err(format!("{command} stands alone, and {next:?} follows it")),
+        };
     }
     let (kind, allowed): (Kind, &[&str]) = match command.as_str() {
         "run" => (
@@ -333,7 +342,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             return Err(format!("{flag} needs a value, and {value} follows it"));
         }
         // A value of no bytes, as an unset variable in quotes gives, would
-        // name the current directory as a state directory or a checkout.
+        // name the current directory as the state directory of `status`
+        // and of `retire`.
         if value.is_empty() {
             return Err(format!("{flag} needs a value, and the one given is empty"));
         }
@@ -531,6 +541,15 @@ mod tests {
         for help in ["--help", "-h"] {
             assert_eq!(parse(&args(help)), Ok(Command::Help), "{help}");
         }
+        for (line, cause) in [
+            (
+                "--help status",
+                "--help stands alone, and \"status\" follows it",
+            ),
+            ("-h -h", "-h stands alone, and \"-h\" follows it"),
+        ] {
+            assert_eq!(parse(&args(line)), Err(cause.to_owned()), "{line}");
+        }
         let Ok(Command::Check(check)) =
             parse(&args("check --bucket sims --cgroup /g --system-memory 5"))
         else {
@@ -615,8 +634,6 @@ mod tests {
         for refused in [
             "",
             "help",
-            "-h -h",
-            "--help status",
             "status --help",
             "sweep --state /s",
             "status --state /s --state /t",

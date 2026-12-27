@@ -1752,7 +1752,10 @@ fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
         (&["sweep"], "unknown command \"sweep\""),
         (&["status"], "status needs --state"),
         (&["status", "--help"], "status takes no \"--help\""),
-        (&["--help", "status"], "unknown command \"--help\""),
+        (
+            &["--help", "status"],
+            "--help stands alone, and \"status\" follows it",
+        ),
         (
             &["status", "--state", ""],
             "--state needs a value, and the one given is empty",

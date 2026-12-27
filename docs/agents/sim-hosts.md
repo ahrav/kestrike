@@ -605,7 +605,11 @@ seconds when no document was read either.
 
 Any other field makes the document unreadable. A member whose value is of
 another type than its row states is refused by its name, as
-`the assignment's memory: invalid type: string "1GiB", expected u64`. The build comes from
+`the assignment's memory: invalid type: string "1GiB", expected u64`. A
+member given twice keeps the reader's own line, which names a
+`duplicate field` or gives the line and column of an earlier value of
+another type; where its last value is of another type, that value is
+refused by the member's name. The build comes from
 `current.json`. The whole copy takes force together, once the pair of
 its build and its profiles has a verdict that admits it. With the build
 and the set of `profiles` of the copy in force, that verdict stands, so
