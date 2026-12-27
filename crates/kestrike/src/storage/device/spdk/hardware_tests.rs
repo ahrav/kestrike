@@ -2180,9 +2180,13 @@ fn a_partial_drain_fails_the_outstanding_witness() {
 /// The rest of a row whose witness pick lacks a condition of a dispatch, over the scripted driver with the
 /// schedule's eight commands accepted and none staged and the driver's lease held. The pick into `out` makes
 /// `polls` native completion polls, and the witness fails as `missing`: a pick that lacks a condition of a
-/// dispatch earns no witness. The stop of the eight commands is still held to its register reads: the first
+/// dispatch earns no witness. The driver holds its lease behind the pick as ahead of it, where the pick's own
+/// poll failed as well. The stop of the eight commands is still held to its register reads: the first
 /// reads CC.EN set and ends nothing, the second reads CC.EN and CSTS.RDY clear and proves the stop, and each
-/// command ends once as `Quiesced`.
+/// command ends once as `Quiesced`. That the unproven read ends nothing is read in each turn of the stop's
+/// wait, the turn behind that read among them: the arena counts the four read buffers and the four write
+/// buffers in storage custody, a count that the stop routine holds equal to the table's pending commands, so
+/// the commands outstanding behind the unproven read are the eight of the first stop call.
 #[cfg(test)]
 fn undispatched<'a>(
     table: &mut SpdkTable<'a, 'a, Scripted>,
@@ -2207,10 +2211,23 @@ fn undispatched<'a>(
         Err(missing),
         "a pick that lacks a condition of a dispatch earns no witness"
     );
+    assert!(
+        table.driver_witness().leased,
+        "the driver holds its lease behind the witness pick"
+    );
     let (en, _) = masks();
     SCRIPT.with_borrow_mut(|script| script.registers.push_back((en, 0)));
     out.reserve_exact(tokens.len());
-    let stopped = stop_outstanding(table, arena, &mut out, || true).unwrap();
+    let stopped = stop_outstanding(table, arena, &mut out, || {
+        let held = [PoolKind::ReadResponse, PoolKind::ReceiveWrite];
+        assert_eq!(
+            held.map(|kind| arena.report(kind).storage),
+            [4, 4],
+            "a stop call ahead of the proof ends no command"
+        );
+        true
+    })
+    .unwrap();
     check_stopped(&stopped, tokens);
     assert_eq!(
         (
