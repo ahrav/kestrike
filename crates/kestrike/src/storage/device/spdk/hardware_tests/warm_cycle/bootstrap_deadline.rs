@@ -929,13 +929,23 @@ fn counts(
     (write, unit): (BlockWrite, u64),
     clears: u64,
 ) -> Result<(u64, u64), String> {
-    let rereads = if kind == DeviceKind::Ebs { 0 } else { PROBES };
-    let format = rereads + clears + RESETS + RETRIES;
+    let format = clears + RESETS + RETRIES;
     match (kind, write) {
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
         (_, BlockWrite::Sealed) => {
             let (blank, planted) = (HEADS.len() as u64, HEADS.iter().sum::<u64>());
-            Ok((PROBES + blank + format, PROBES + planted + clears + RESETS))
+            let covers = |block: u64| {
+                HEADS
+                    .iter()
+                    .filter(move |&&head| head <= block && block < 2 * head)
+            };
+            let once = (2..2 * HEADS[HEADS.len() - 1])
+                .filter(|&block| covers(block).count() == 1)
+                .count() as u64;
+            Ok((
+                2 * (PROBES + blank) + format,
+                PROBES + planted + once + clears + RESETS,
+            ))
         }
         (_, BlockWrite::Atomic) => {
             let area = (2 * MAX_ROOT_UNIT).div_ceil(unit);
@@ -944,7 +954,7 @@ fn counts(
             } else {
                 area
             };
-            Ok((roots + format, roots + clears + RESETS))
+            Ok((2 * roots + format, 2 * roots - PROBES + clears + RESETS))
         }
     }
 }
