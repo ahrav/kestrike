@@ -195,10 +195,13 @@ pub trait Kernel {
     /// in a row agree and hold each line that a run before them printed,
     /// in `TABLE_LISTINGS` runs at the most, the bound `settled_table`
     /// has, and returns the later one's output as that run printed it. Two
-    /// runs agree where they print the same bytes but for the count of
-    /// seconds of a countdown: the number `ip` prints behind `valid_lft`,
-    /// `preferred_lft` or `expires`, which falls with the clock alone on a
-    /// table that nothing changed.
+    /// runs agree where they print the same bytes but for two things that
+    /// move with no write to a table: the count of seconds of a countdown,
+    /// the number `ip` prints behind `valid_lft`, `preferred_lft` or
+    /// `expires`, which falls with the clock alone; and the words
+    /// `linkdown` and `dead`, which `ip` prints on a route by the state of
+    /// its device's link, as a release's own link set up changes it while
+    /// its route read runs.
     ///
     /// The kernel answers a listing of routes or of rules in several
     /// replies once it passes one reply's size, holds no lock between two
@@ -217,7 +220,7 @@ pub trait Kernel {
     /// fails the read, whether the entry left the table or both of them
     /// lost it. Two runs that agree are no snapshot of the table. An entry
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
-    /// names the ways: two removals where the main and the local table
+    /// names two ways: two removals where the main and the local table
     /// share one trie, and, with no change at all, an `ip -batch` listing
     /// in which a reply ends among a route's cached exceptions. An IPv6
     /// listing is settled by the agreement alone, with no count of the
@@ -618,24 +621,35 @@ impl Fed for SettledListing {
 
 /// What a settled listing run compares of one run's output: its lines, in
 /// their order, each as the run printed it but for the count of seconds of
-/// a countdown. `ip` prints an address's lifetimes behind `valid_lft` and
+/// a countdown and the two flags of a link's state. `ip` prints an
+/// address's lifetimes behind `valid_lft` and
 /// `preferred_lft` and a route's expiry behind `expires`, each as a count
 /// of seconds that falls with the clock alone on a table nothing changed.
 /// The count directly behind one of those three words, digits with `sec`
 /// behind them and a minus sign ahead of them where `ip` prints one, is
-/// left out. Every other byte counts: `forever` in a count's place, a word
-/// gained or lost, a line's place and each line's end.
-fn compared(output: &str) -> Vec<String> {
+/// left out. `ip` prints the words `linkdown` and `dead` on a route whose
+/// device has no carrier or is down: they follow the link's state and no
+/// write to the table, and a release reads its routes right behind its own
+/// link set up, where the carrier can arrive between two runs. Each whole
+/// word `linkdown` or `dead` is left out, as the route readers drop both.
+/// In a listing of rules such a word can be a device's name, and leaving
+/// it out of both runs alike hides no change of a route. Every other byte
+/// counts: `forever` in a count's place, a count with no `sec` behind it,
+/// a word gained or lost, a line's place and each line's end.
+pub(super) fn compared(output: &str) -> Vec<String> {
     let line = |line: &str| {
         let mut counted = false;
-        let words = line.split(' ').map(|word| {
+        let words = line.split(' ').filter_map(|word| {
+            if matches!(word, "linkdown" | "dead") {
+                return None;
+            }
             let seconds = word.strip_suffix("sec").is_some_and(|count| {
                 let count = count.strip_prefix('-').unwrap_or(count);
                 !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
             });
             let kept = if counted && seconds { "sec" } else { word };
             counted = matches!(word, "valid_lft" | "preferred_lft" | "expires");
-            kept
+            Some(kept)
         });
         words.collect::<Vec<&str>>().join(" ")
     };

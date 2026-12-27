@@ -59,7 +59,7 @@ use super::eni::EniError;
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, spawn_quiet,
 };
-use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
+use super::host::{Fed, Kernel, Started, SysfsKernel, compared, run_once_finished};
 use super::replay_control::lists;
 use super::tool::{self, LIMITS, Stopped};
 use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
@@ -84,18 +84,27 @@ const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 /// other word tears no run. A torn run prints what `ip`
 /// prints of a listing in which a removal between two replies made the
 /// kernel pass over a route that stood throughout: every other line, and
-/// nothing on its standard error. Where the third argument starts with
+/// nothing on its standard error. The entry whose removal tore such a run
+/// is one that no run printed, so a read behind one torn run settles on
+/// its third; a route that a run printed and the later runs lack fails the
+/// read. `not-second` tears every run but the second. Where the third
+/// argument starts with
 /// `ticking`, each run prints the fixture's lifetimes of 3000 seconds one
 /// second lower than the run before it, as `ip` prints a lifetime one
-/// second later; `ticking-odd` tears the runs `odd` tears as well.
+/// second later; `ticking-odd` tears the runs `odd` tears as well, and
+/// `ticking-first` the first run. For `linkdown` the first run alone
+/// prints the word `linkdown` behind each route of metric 1003, as `ip`
+/// prints a route whose device has no carrier.
 const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
-     tick() { case \"$1\" in \
+     moved() { case \"$1:$runs\" in \
      ticking*) sed \"s/_lft 3000sec/_lft $((3000 - runs))sec/g\" ;; \
+     linkdown:0) sed 's/ metric 1003 $/ metric 1003 linkdown /' ;; \
      *) cat ;; esac; }; \
      case \"$3:$((runs % 2)):$runs\" in \
-     first:0:0 | odd:0:* | ticking-odd:0:* | later:*:[!0]* | second-fourth:1:[13]) \
+     first:0:0 | odd:0:* | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* \
+     | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]*) \
      grep -v -F -- \"$2\" ;; \
-     *) cat ;; esac | tick \"$3\"";
+     *) cat ;; esac | moved \"$3\"";
 
 /// A main-table route of another device whose preferred source is the
 /// fixture ENI's address, as the complete listing prints it: the kernel
@@ -1518,7 +1527,7 @@ fn a_bind_whose_capture_prints_a_lifetime_one_second_lower_on_each_run_settles_i
     });
 }
 
-/// The compare leaves out a countdown's count and nothing else. Each run
+/// The compare leaves out a countdown's count and no line of a route. Each run
 /// of the capture's IPv4 program prints the lifetimes one second lower
 /// than the run before it, and the odd runs also leave out the route of
 /// another device whose preferred source is the ENI's address. No two runs
@@ -1601,6 +1610,178 @@ fn a_bind_whose_ipv6_capture_s_first_run_leaves_out_a_rule_reads_again_and_is_re
             (unverifiable("rules"), false, false, Some("ena"), vec![3]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
              IPv6 listing run of a capture)"
+        );
+    });
+}
+
+/// A release reads its routes right behind its own link set up, and `ip`
+/// prints the word `linkdown` on a route whose device has no carrier. The
+/// first run of the route read prints the ENI's routes with that word, as
+/// `ip` does until the carrier arrives, and every later run prints them
+/// without it; nothing wrote to the table. The compare leaves the flags of
+/// a link's state out, so the first two runs agree: the release appends
+/// its recorded route behind the other device's and ends `Ok` behind two
+/// runs. A compare that counted the word would find the first run's lines
+/// in no later run, and the release would fail its `network` step behind
+/// six runs on a host that nothing changed.
+#[test]
+fn a_release_whose_route_read_s_first_run_prints_linkdown_on_the_eni_s_routes_settles_in_two_runs()
+{
+    let id = "bind::interrupted_listing_tests::\
+              a_release_whose_route_read_s_first_run_prints_linkdown_on_the_eni_s_routes_settles_in_two_runs";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = released_beside_another_gateway("linkdown");
+        let routes: Vec<&str> = (seen.writes().into_iter())
+            .filter(|run| run.starts_with("ip route "))
+            .collect();
+        assert_eq!(
+            (&seen.answer, routes, seen.kept, ran),
+            (
+                &Ok(()),
+                vec![
+                    "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 \
+                     dev if6",
+                    "ip route append 10.9.0.0/16 via 10.0.1.1 dev if6"
+                ],
+                false,
+                vec![2]
+            ),
+            "(the answer, the route commands, a record standing, the stand-in's runs for each route \
+             read) of the release behind {:?}",
+            seen.runs
+        );
+        assert_eq!(
+            seen.ended,
+            [(Read::Routes, Ended::Listed)],
+            "{}",
+            settled(&seen.ended)
+        );
+    });
+}
+
+/// What a settled listing run compares of an output leaves out a
+/// countdown's count of seconds and the two flags of a link's state, and
+/// nothing else. Two outputs that differ in the count behind `expires`, in
+/// a count with a minus sign, in an address's two lifetimes, or in the
+/// word `linkdown` or `dead` on a route compare equal. Two that differ in
+/// `forever` against a count, in a route that lost its `expires`, in a
+/// count with no `sec` behind it, in a line one of them lacks or in the
+/// order of two lines do not.
+#[test]
+fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_else() {
+    let route = "default via fe80::1 dev ens5 proto ra metric 100";
+    let prefix = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003";
+    let address = "3: ens6    inet 10.0.1.5/24 scope global dynamic ens6\\       valid_lft";
+    let alike = [
+        (
+            format!("{route} expires 1797sec pref medium\n"),
+            format!("{route} expires 1796sec pref medium\n"),
+        ),
+        (
+            format!("{route} expires -3sec pref medium\n"),
+            format!("{route} expires -4sec pref medium\n"),
+        ),
+        (
+            format!("{address} 3000sec preferred_lft 3000sec\n"),
+            format!("{address} 2999sec preferred_lft 2998sec\n"),
+        ),
+        (format!("{prefix} linkdown \n"), format!("{prefix} \n")),
+        (format!("{prefix} dead linkdown \n"), format!("{prefix} \n")),
+    ];
+    for (one, other) in &alike {
+        assert_eq!(compared(one), compared(other), "{one:?} and {other:?}");
+    }
+    let apart = [
+        (
+            format!("{address} forever preferred_lft forever\n"),
+            format!("{address} 3000sec preferred_lft 3000sec\n"),
+        ),
+        (
+            format!("{route} expires 1797sec pref medium\n"),
+            format!("{route} pref medium\n"),
+        ),
+        (
+            format!("{route} expires 1797 pref medium\n"),
+            format!("{route} expires 1796 pref medium\n"),
+        ),
+        (
+            format!("{route} metric 1797sec pref medium\n"),
+            format!("{route} metric 1796sec pref medium\n"),
+        ),
+        (format!("{prefix} \n{route}\n"), format!("{prefix} \n")),
+        (
+            format!("{prefix} \n{route}\n"),
+            format!("{route}\n{prefix} \n"),
+        ),
+        (format!("{prefix} \n"), format!("{prefix} ")),
+    ];
+    for (one, other) in &apart {
+        assert_ne!(compared(one), compared(other), "{one:?} and {other:?}");
+    }
+}
+
+/// A line that any run printed is held against every pair that agrees
+/// behind it, the second run's lines among them. The capture's IPv4
+/// program prints the route of another device whose preferred source is
+/// the ENI's address on its second run alone. The third and the fourth run
+/// agree, and so do the fifth and the sixth, but neither pair holds the
+/// route the second run printed: the read fails behind six runs and the
+/// bind is refused with `"ip"`, before any driver write and with no
+/// record. A read that held the first run's lines alone would take the
+/// third and the fourth run and bind.
+#[test]
+fn a_bind_whose_capture_lists_a_held_route_on_its_second_run_alone_is_refused_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_capture_lists_a_held_route_on_its_second_run_alone_is_refused_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside_a_held_route("not-second");
+        assert_eq!(
+            seen.ended,
+            [(Read::Capture, Ended::Unsettled)],
+            "{}",
+            settled(&seen.ended)
+        );
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (unverifiable("ip"), false, false, Some("ena"), vec![6]),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             IPv4 listing run of a capture)"
+        );
+    });
+}
+
+/// A torn first run and a moving lifetime do not add up to a refusal. The
+/// first run of the capture's IPv4 program lacks the route of another
+/// device whose preferred source is the ENI's address, every later run
+/// prints it, and each run prints the lifetimes one second lower than the
+/// run before it. The second and the third run agree, and they hold each
+/// line of the first under the same compare: the capture judges the whole
+/// listing and refuses the bind with `"routes"` behind three runs. A read
+/// that held the first run's lines by their bytes would find its address
+/// line in no later run and refuse with `"ip"` behind six.
+#[test]
+fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_behind_three_runs() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_behind_three_runs";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside_a_held_route("ticking-first");
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (unverifiable("routes"), false, false, Some("ena"), vec![3]),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             IPv4 listing run of a capture)"
         );
     });
 }
