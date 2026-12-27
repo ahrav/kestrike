@@ -230,6 +230,36 @@
    "in": [
     "`crates/kestrike-reconciler/kestrike-reconciler.service` runs `run` as the user `kestrike-reconciler` with the configuration at `/etc/kestrike-reconciler/config.json`, whose `state` names `/var/lib/kestrike-reconciler`"
    ]
+  },
+  {
+   "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nRestartSec=75\n"]
+  },
+  {
+   "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
+   "document": "crates/kestrike/src/failover/zone_loop/config.rs",
+   "region": [],
+   "in": [
+    "pub const TICK_US: u64 = 10_000_000;",
+    "pub const DETACH_SETTLE_US: u64 = 300_000_000;",
+    "pub const FENCE_PERIODS: u64 = 3;",
+    "pub const STANDBY_WAIT_US: u64 = 63_000_000;"
+   ]
+  },
+  {
+   "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "two settle periods and two ticks behind its detach, 620 s at the default",
+    "`detach_settle_us` of 300 s and `tick_us` of 10 s",
+    "makes a takeover up to 695 s later: those 620 s and the",
+    "unit's `RestartSec` of 75 s",
+    "every run ends inside about 620 s marks no",
+    "to `fence_us`, 900 s, and to `unserved_us`, 1,083 s"
+   ]
   }
  ]
 }

@@ -447,12 +447,24 @@ typedef struct kestrike_peer {
  * behind the wait that follows `fetch_attempts` resends in a row with no
  * answer. The four numbers below are the engine's own, stated here for a
  * caller's record.
+ *
+ * A start judges the two values together. An owner whose volume is slow
+ * answers a waiting request when a resend reaches it 100 milliseconds or
+ * more behind the request, and that answer restarts the count of
+ * resends. A start therefore takes a ladder whose last resend falls due
+ * 100 milliseconds and one `fetch_retry_us` behind the request, or later:
+ * 15 resends at 1000 microseconds, 7 at 3000, and 3 from 16667 on. It
+ * refuses fewer as KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS, so the
+ * two least numbers below together are a ladder it refuses. A
+ * configuration with fewer resends that an earlier build started is
+ * refused here; raise the count to the least for its retry time. A caller
+ * that wants a get to end sooner gives it an earlier `deadline_us`.
  */
 /* The least `fetch_retry_us` a start takes, in microseconds. */
 #define KESTRIKE_FETCH_RETRY_US_MIN 1000
 /* The `fetch_retry_us` a product ships, in microseconds. */
 #define KESTRIKE_FETCH_RETRY_US_DEFAULT 3000
-/* The least `fetch_attempts` a start takes. */
+/* The least `fetch_attempts` a start takes, at a `fetch_retry_us` of 16667 or more. */
 #define KESTRIKE_FETCH_ATTEMPTS_MIN 3
 /* The `fetch_attempts` a product ships. */
 #define KESTRIKE_FETCH_ATTEMPTS_DEFAULT 30

@@ -27,7 +27,7 @@ use super::geometry::FRAGMENT_LEN;
 use super::namespace::Operation;
 use super::packet::PacketLease;
 use super::requests::{GENERATION_LIMIT, RequestId};
-use super::serve::{Manifest, header, manifest_header};
+use super::serve::{Manifest, READ_ANSWER_US, header, manifest_header};
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
 
@@ -65,33 +65,66 @@ impl FetchConfig {
     /// The least resend count [`check_ladder`](Self::check_ladder) admits: [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS), the count at which the retry wait reaches its cap, so a ladder ends only after a wait of the capped length.
     pub const MIN_ATTEMPTS: u32 = RETRY_DOUBLINGS;
 
-    /// Holds the ladder's two values to their low ends, the retry time first. It sets no upper end: the request's deadline bounds every ladder.
+    /// [`check_ladder`](Self::check_ladder) requires at least this many resends for `retry_us`. For a waiting read, a GET can trigger a PARKED answer once [`READ_ANSWER_US`] has elapsed since the later of `progress_us` and `answered_us`. The answer restarts the retry count. The last resend must fall due at least `READ_ANSWER_US + retry_us` after the turn that hands the get's first GET to the transport: losing the first GET delays the owner's first opportunity to receive it by `retry_us`. The minimum is 15 at 1,000 µs, 7 at 3,000 µs, and [`MIN_ATTEMPTS`](Self::MIN_ATTEMPTS) at 16,667 µs and above. A zero `retry_us` yields `u32::MAX`.
+    pub const fn least_attempts(retry_us: u64) -> u32 {
+        if retry_us == 0 {
+            return u32::MAX;
+        }
+        let waits = READ_ANSWER_US.div_ceil(retry_us) + 1;
+        let capped = 1u64 << RETRY_DOUBLINGS;
+        let doubling = capped - 1;
+        if waits <= doubling {
+            return Self::MIN_ATTEMPTS;
+        }
+        let least = RETRY_DOUBLINGS as u64 + (waits - doubling).div_ceil(capped);
+        if least < u32::MAX as u64 {
+            least as u32
+        } else {
+            u32::MAX
+        }
+    }
+
+    /// An admitted ladder has `retry_us >= MIN_RETRY_US` and `attempts >= least_attempts(retry_us)`. The request deadline bounds the ladder's duration; the caller can end the request sooner through its wait.
     ///
     /// # Errors
     ///
-    /// The value under its low end, by its field.
+    /// Returns `RetryUs` if `retry_us < MIN_RETRY_US`. If `retry_us` meets the minimum but `attempts < least_attempts(retry_us)`, returns `Attempts`.
     pub const fn check_ladder(&self) -> Result<(), FetchLadderError> {
         if self.retry_us < Self::MIN_RETRY_US {
             return Err(FetchLadderError::RetryUs {
                 found: self.retry_us,
             });
         }
-        if self.attempts < Self::MIN_ATTEMPTS {
+        let least = Self::least_attempts(self.retry_us);
+        if self.attempts < least {
             return Err(FetchLadderError::Attempts {
                 found: self.attempts,
+                retry_us: self.retry_us,
+                least,
             });
         }
         Ok(())
     }
 }
 
+// The shipped ladder passes `check_ladder`: a change to `READ_ANSWER_US` or to a shipped value that breaks this stops the build.
+const _: () = assert!(
+    FetchConfig::DEFAULT_RETRY_US >= FetchConfig::MIN_RETRY_US
+        && FetchConfig::DEFAULT_ATTEMPTS
+            >= FetchConfig::least_attempts(FetchConfig::DEFAULT_RETRY_US)
+);
+
 /// The value of a fetch ladder that lies under its low end, named by its field of [`FetchConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchLadderError {
     /// `retry_us` is below [`FetchConfig::MIN_RETRY_US`].
     RetryUs { found: u64 },
-    /// `attempts` is below [`FetchConfig::MIN_ATTEMPTS`].
-    Attempts { found: u32 },
+    /// `attempts` is below `least`, the value of [`FetchConfig::least_attempts`] for the ladder's `retry_us`.
+    Attempts {
+        found: u32,
+        retry_us: u64,
+        least: u32,
+    },
 }
 
 /// Why a core could not be built.

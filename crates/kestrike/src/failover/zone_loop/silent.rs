@@ -38,6 +38,13 @@ use crate::storage::store::{Store, WatermarkLog};
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
 
+/// RETURN-ONCE: for each shard, the owner, standby, active volume and enrollment under which an owner's return
+/// last started the shard's run anew, with the loop time of that return.
+pub(crate) type Returns = BTreeMap<Shard, (Standing, u64)>;
+
+/// The owner, the standby, the active volume and the standby's enrollment that a run stands under.
+pub(crate) type Standing = (Host, Host, VolumeId, (u32, Pair));
+
 pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
 
 /// NOMINATION-WAIT: each shard maps to the standby and the record's target whose takeover the unhealthy count
@@ -55,6 +62,8 @@ pub(crate) struct Run {
     volume: VolumeId,
     enrolled: (u32, Pair),
     boot: Option<[u8; 16]>,
+    /// Whether the run's latest survey read the owner lost beside a live standby.
+    orphaned: bool,
     since_us: u64,
     stood_us: u64,
 }
@@ -95,13 +104,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let waited_for = true;
         let takeover_us = (self.bounds.fence_us()).saturating_add(self.bounds.silent_us());
         let fresh_us = self.bounds.fresh_us();
-        let reports = &self.reports;
         let unlisted = !observation.complete.instances;
-        let unjudged = |host: Host| {
-            let silence = reports.silence(host, now_us);
-            unlisted && silence.advanced && silence.silent_us <= fresh_us
-        };
         let runs = &mut self.survey.named;
+        let returns = &mut self.survey.returned;
         let listed = |shard: &Shard| {
             (view.shards)
                 .binary_search_by_key(shard, |held| held.shard)
@@ -109,6 +114,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         runs.retain(|shard, _| listed(shard));
         self.survey.taking.retain(|shard, _| listed(shard));
+        returns.retain(|shard, _| listed(shard));
         let seen = |host: Host| {
             let at = (view.hosts)
                 .binary_search_by_key(&host, |seen| seen.entry.host)
@@ -124,17 +130,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let health = seen.report.as_ref().and_then(|report| report.host.health);
             (serves || health != Some(Health::Unhealthy)).then_some(seen.verdict)
         };
-        let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
+        let stands = |verdict: Option<HostEvidence>| match verdict {
             Some(HostEvidence::Live) => true,
-            Some(HostEvidence::Unknown) => unjudged(host),
+            Some(HostEvidence::Unknown) => unlisted,
             _ => false,
         };
         let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let kept = runs.get(&held.shard).is_some_and(|run| {
-                    (lost(run.owner) || stands((owner_of(run.owner, false), run.owner)))
-                        && stands((verdict(run.standby), run.standby))
+                    (lost(run.owner) || stands(owner_of(run.owner, false)))
+                        && stands(verdict(run.standby))
                 });
                 if !kept {
                     runs.remove(&held.shard);
@@ -152,6 +158,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = runs.get(&held.shard).copied();
             let Some((records, standby, enrolled)) = named else {
                 runs.remove(&held.shard);
+                returns.remove(&held.shard);
                 self.survey.taking.remove(&held.shard);
                 continue;
             };
@@ -159,6 +166,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let boot = (self.reports.latest(standby)).map(|report| report.writer.boot);
             let named = (holder, standby, volume, enrolled);
             let waited = self.reports.waited(standby, held.shard, volume);
+            let unseen = |since_us: u64| waited.is_none_or(|at_us| at_us < since_us);
+            let spent = |(of, since_us): &(Standing, u64)| *of != named || !unseen(*since_us);
+            if returns.get(&held.shard).is_some_and(spent) {
+                returns.remove(&held.shard);
+            }
             let rebooted =
                 |run: &Run| run.boot != boot && waited.is_some_and(|at_us| at_us >= run.stood_us);
             let run = run.filter(|run| {
@@ -168,9 +180,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
             let counts = counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
             let target = Target::of(&records.record);
+            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
+            let young = waited.is_some_and(|at_us| taken_us.saturating_sub(at_us) <= bound_us);
             let taking = counts
                 && waited_for
-                && seen(standby).is_some_and(|seen| takes_over(&self.bounds, seen, records));
+                && seen(standby).is_some_and(|seen| takes_over(&self.bounds, seen, records, young));
             let since_us = (self.survey.taking.get(&held.shard))
                 .filter(|&&(host, of, _)| (host, of) == (standby, target))
                 .map(|&(.., since_us)| since_us)
@@ -195,9 +209,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
                 _ if orphaned => {}
-                (owner, named)
-                    if run.is_some() && stands((owner, holder)) && stands((named, standby)) =>
-                {
+                (owner, named) if run.is_some() && stands(owner) && stands(named) => {
                     continue;
                 }
                 _ => {
@@ -206,8 +218,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             }
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
-            let since_us = run.map_or(now_us, |run| run.since_us);
-            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
+            // RETURN-ONCE: the owner's return from a lost reading starts the run anew, once for a silence of the
+            // standby. A later return with no wait entry of the standby read since the first counts from the
+            // first, so an owner that reads lost and live by turns leaves the silence its bound.
+            let back = run.is_some_and(|run| run.orphaned && !orphaned);
+            let first = (returns.get(&held.shard)).map(|&(_, since_us)| since_us);
+            let run = run.filter(|run| orphaned || !run.orphaned);
+            let since_us = match run {
+                Some(run) => run.since_us,
+                None if back => first.unwrap_or(now_us),
+                None => now_us,
+            };
+            if back {
+                returns.insert(held.shard, (named, since_us));
+            }
             let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {
                 owner: holder,
@@ -215,6 +239,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 volume,
                 enrolled,
                 boot,
+                orphaned,
                 since_us,
                 stood_us: now_us,
             };
@@ -240,6 +265,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn forget_runs(&mut self, host: Host) {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
+        let stands =
+            |((owner, standby, ..), _): &(Standing, u64)| *owner != host && *standby != host;
+        self.survey.returned.retain(|_, mark| stands(mark));
     }
 }
 

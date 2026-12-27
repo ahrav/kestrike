@@ -1023,7 +1023,7 @@ where
 {
     // A bring-up whose own turn unwound names no open reason: its cause is its exit, whatever the volume's
     // metadata reads at the unwind.
-    let unwound = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound));
+    let by_exit = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound | Rerun::Cleared));
     let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, recovery));
     if fallen.is_err() {
         unbrought.exit = Exit::Rerun(Rerun::Unwound);
@@ -1045,7 +1045,7 @@ where
     }
     let cause = cause.unwrap_or_else(|| match (&exit, &custody) {
         (Exit::Fault(_), _) | (_, Custody::Driver { .. }) => Cause::Exit(exit.clone()),
-        _ if unwound => Cause::Exit(exit.clone()),
+        _ if by_exit => Cause::Exit(exit.clone()),
         (_, Custody::Volume { volume, .. }) => {
             Cause::Open(OpenReason::Metadata(volume.metadata_outcome()))
         }
@@ -2409,4 +2409,4 @@ fn at(point: Point) {
 
 #[cfg(test)]
 #[path = "incarnation_tests.rs"]
-mod tests;
+pub(crate) mod tests;

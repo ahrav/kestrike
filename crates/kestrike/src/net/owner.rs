@@ -474,6 +474,14 @@ pub struct OwnerReport {
     pub maintenance_expired: u64,
 }
 
+impl OwnerReport {
+    /// Each datagram and each packed frame dropped under [`DropReason::Version`] adds one, up to `u64::MAX`.
+    pub fn other_version_frames(&self) -> u64 {
+        let version = DropReason::Version as usize;
+        self.dropped_by[version].saturating_add(self.packed_dropped_by[version])
+    }
+}
+
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
 /// longer stall lands in one bucket.
 pub const POLL_GAP_BUCKETS: usize = 24;
@@ -502,7 +510,7 @@ pub struct RetainedCensus {
     pub packets: u32,
 }
 
-/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on, so an expired object keeps only its units until then.
+/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 ///
 /// A PUT release (`take_released`), a PUT placement admitted as a run waiter under the cap (`take_run_waiter`), a successful owner-forwarded publish or invalidation, and a `begin_replay` or `complete_replay` reaching `Live` clear the rest deadline. The run-waiter wake clears the rest on a waiter's first registration, so the headroom stage reads the volume within the calls its stage needs to reach it.
 pub(super) const MAINTAIN_REST_US: u64 = 1_000;
@@ -2198,7 +2206,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub(crate) fn assume_warm(
         &mut self,
         load: crate::storage::SlotLoad,
-        coverage: crate::storage::page_coverage::Coverage,
+        coverage: std::sync::Arc<crate::storage::page_coverage::Coverage>,
     ) -> Result<(), ()> {
         self.volume.assume_warm(load, coverage)
     }
@@ -4759,10 +4767,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let limit = crate::storage::RegisterError::ReaderLimit;
             return Err(StartRefusal::Register(limit));
         }
-        let pending = self.invalidations.len();
-        let coverage =
-            (self.coverage.as_ref()).and_then(|fencing| fencing.successor_bytes(pending));
-        (self.volume).admit_restart(next, record, coverage)
+        (self.volume).admit_restart(next, record, self.covered())
     }
 
     pub(crate) fn count_members(
@@ -5355,6 +5360,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn volume_first_format_check(&self) -> Option<crate::storage::HeldBack> {
         self.volume.first_format_check()
+    }
+
+    pub(crate) fn volume_zeroed(&self) -> bool {
+        self.volume.zeroed()
     }
 
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.
