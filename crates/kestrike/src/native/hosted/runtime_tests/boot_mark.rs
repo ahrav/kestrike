@@ -3,6 +3,7 @@
 //! The cases read the mark as a file of the mappings' directory, by the name and the bytes written out here, and the stages a start called from the script's own count of them.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use super::super::super::bringup::{self, ReleaseStage};
 use super::super::super::bringup_tests::{self, hosted_public_start, process_latch};
@@ -300,4 +301,53 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     let release = runtime.stop().release;
     release.expect("the release ran to its end");
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
+}
+
+/// The libtest ID of the case of the file size limit, under which a child process runs its body: the body sets its process's file size limit to zero and its action for SIGXFSZ to the default.
+const LIMITED: &str = "native::hosted::runtime_tests::boot_mark::a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives";
+
+/// A start whose lay meets its process's file size limit is refused as the mappings' own, and its process lives to read the refusal. The limit stands at zero bytes, below the mark's 36, with SIGXFSZ at its default action and open on the starting thread, whose mask the polling thread takes. The kernel refuses the lay's write and raises the signal for the polling thread: the start returns the refusal, which names the lay's write, the scripted stages have recorded no step, no mark stands and the lock is given back.
+///
+/// The case rejects a polling thread that writes its mark with SIGXFSZ open: the signal's default action then ends the process where the start promises a refusal, and the case's child ends by the signal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives() {
+    crate::exact_child::run(LIMITED, Duration::from_secs(120), || {
+        let bound = Bound::new("mark-limited");
+        let scene = Scripted::new();
+        let open = crate::net::serving::only(libc::SIGXFSZ);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a valid place for the limit the call reads.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+        let inherited = limit.rlim_cur;
+        limit.rlim_cur = 0;
+        // SAFETY: `open` is an initialized set, a null old mask is valid and `limit` is an initialized limit; the calls change the action of this process's signal, this thread's mask and this process's soft limit.
+        let lowered = unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) == 0
+                && libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
+        };
+        assert!(
+            read == 0 && lowered,
+            "the premise: the limit and the action"
+        );
+        let refused = scene.public(bound.config()).0.err();
+        limit.rlim_cur = inherited;
+        // SAFETY: `limit` is an initialized limit, and the call raises this process's soft limit to the one it inherited.
+        let restored = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+        assert_eq!(restored, 0, "the inherited limit stands again");
+        let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
+            panic!("a lay at the limit: refused as the mappings': {refused:?}");
+        };
+        assert!(said.contains("cell-unstopped: write:"), "{said}");
+        assert_eq!(scene.steps().read(), (0, 0), "no stage called");
+        assert_eq!(mark(&bound), None, "no mark stands");
+        assert!(!bound.held(), "the lock is given back");
+    });
 }
