@@ -222,7 +222,8 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
 
 /// `status` prints the newest start and the newest end of the record in the configuration's state directory
 /// and ends with status 0, beside a holder of the supervisor's lock; where no record stands it ends with
-/// status 1 and one line. The record opens with an earlier boot's start and end, whose incarnation and time
+/// status 1 and one line, which names the record's file and says that no supervisor has started an owner.
+/// The record opens with an earlier boot's start and end, whose incarnation and time
 /// are the greatest of the record: the newest lines are the last ones. A `status` that took the supervisor's
 /// lock would be refused beside a running supervisor, and one that printed the lines of the greatest time or
 /// incarnation would print the earlier boot's.
@@ -233,11 +234,14 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(status(&line, &mut out, &mut err), 1);
     let said = String::from_utf8(err).expect("a line of text");
-    let opens = "kestrike-owner: status: the supervisor's record: ";
-    assert!(
-        said.starts_with(opens) && said.matches('\n').count() == 1,
-        "{said}"
+    // The line of a record that does not stand, written out here: the record's path, the system's words for
+    // an absent file, and what that is to an operator. A word that printed the error alone names no file.
+    let unstarted = format!(
+        "kestrike-owner: status: the supervisor's record: {}/supervisor: No such file or directory (os error \
+         2): no supervisor has started an owner under this state directory\n",
+        state.display()
     );
+    assert_eq!(said, unstarted);
     assert_eq!(out, b"");
     let record = concat!(
         "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=owner run\n",

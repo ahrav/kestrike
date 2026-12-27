@@ -19,7 +19,8 @@
 //!   root exchanges between the two is not seen, as for the owner lock of the lab's other words.
 //! - `status --config FILE`: it loads the configuration as `supervise` does and prints the newest start and
 //!   the newest end of the supervisor's record. It takes no lock, so it reads while a supervisor runs and
-//!   while an owner is parked.
+//!   while an owner is parked. Over a state directory that holds no record it says that no supervisor has
+//!   started an owner there, with the record's path.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -61,7 +62,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Failed, POLICY, Program, Stopped, Supervision, newest, supervise};
+use kestrike::bind::supervise::{
+    Failed, POLICY, Program, RECORD_NAME, Stopped, Supervision, newest, supervise,
+};
 use kestrike::bind::{Host, Mappings, mappings_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
@@ -270,7 +273,9 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
 }
 
 /// The word `status`: the newest start and the newest end of the record in the configuration's state
-/// directory, on `out`. A write that `out` refuses changes no status.
+/// directory, on `out`. A write that `out` refuses changes no status. Where the record cannot be read the
+/// line names its path ahead of the error, and behind the error of a record that does not stand it says
+/// what that is to its operator: no supervisor has started an owner under this state directory.
 pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (_, config) = match configured("status", words, err) {
         Ok(configured) => configured,
@@ -282,9 +287,19 @@ pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
             STOPPED
         }
         Err(error) => {
+            let record = config.state.join(RECORD_NAME);
+            let unstarted = match error.kind() {
+                io::ErrorKind::NotFound => {
+                    ": no supervisor has started an owner under this state directory"
+                }
+                _ => "",
+            };
             said(
                 err,
-                format_args!("status: the supervisor's record: {error}"),
+                format_args!(
+                    "status: the supervisor's record: {}: {error}{unstarted}",
+                    record.display()
+                ),
             );
             FAILED
         }
