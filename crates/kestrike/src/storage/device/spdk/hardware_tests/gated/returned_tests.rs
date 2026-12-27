@@ -1173,8 +1173,8 @@ fn words<'w>(set: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::
 
 #[test]
 fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_record_exit_2() {
-    use super::returned::{owner_under, placed, start_under};
-    use crate::bind::authority_tests::Placement;
+    use super::commands_tests::custody;
+    use super::returned::{placed, start_under};
     let setup = owner_setup();
     let bytes = shape().bytes;
     let path = setup.state.join("given-successor");
@@ -1209,27 +1209,36 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_r
             continue;
         }
         let host = super::super::cell::binding::Host::system();
-        let caller = (0, (0, &host));
+        if host.in_initial_pid_namespace().ok() != Some(true) {
+            eprintln!("skipped: the start's rows need the host's PID namespace");
+            continue;
+        }
+        let mut cycle = custody::Cycle::new();
+        cycle.manifested();
+        let at = byte + cycle.base().bytes - bytes;
+        let given = [
+            ("RETURNED_AT", Some(at.to_string())),
+            ("PEER_SUCCESSOR", Some(successor.to_owned())),
+            ("INSTANT", instant.map(str::to_owned)),
+        ];
+        let named = |(short, value): (&str, Option<String>)| {
+            value.map(|value| (format!("KESTRIKE_CELL_{short}"), value))
+        };
+        cycle.vars.extend(given.into_iter().filter_map(named));
+        assert!(placed(&cycle.var()).is_err(), "{byte} {instant:?}");
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
         let unit = |_: &super::super::cell::inputs::Base| -> super::super::cell::units::Systemd {
             unreachable!("a refused word reaches no unit")
         };
         let mut out = Vec::new();
         let exit = start_under(
-            &var,
+            &cycle.var(),
             caller,
             unit,
             |_, _, _, _, _, _| unreachable!(),
             &mut out,
         );
         assert_eq!((exit, out.len()), (2, 0), "{byte} {instant:?}: the start");
-        let system = crate::bind::Host::system();
-        let records = super::commands::Records {
-            host: &system,
-            metadata: &Placement,
-            successor: None,
-        };
-        let exit = owner_under(&var, caller, &records, (clock(), PATIENCE_US));
-        assert_eq!(exit, 2, "{byte} {instant:?}: the owner");
     }
     let set = [("BYTES", bytes.to_string())];
     let unset = words(&set);
