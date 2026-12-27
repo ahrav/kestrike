@@ -938,16 +938,17 @@ pub(super) enum Table {
     /// of every slot-shaped line behind the count whose last component is
     /// at most [`CARRY`] bytes, and no name for a longer one.
     Whole,
-    /// The record has no `UserFiles` count or may list the table short:
-    /// the count is above zero, no slot-shaped line follows it, and the
-    /// kernel prints the count outside the ring's lock. A later read can
-    /// list the table whole.
+    /// The record ends at a line's end with no `UserFiles` count, or may
+    /// list the table short: the count is above zero, no slot-shaped line
+    /// follows it, and the kernel prints the count outside the ring's
+    /// lock. A later read can list the table whole.
     Short,
     /// The record cannot be read as a table: its count does not parse or
     /// passes [`COUNTED`] bytes, a slot's text is `/` or `/\040(deleted)` and
     /// no more, which shows no last component, or the record ends inside a
-    /// line behind the count, where a slot's name may be cut. No later
-    /// read is owed.
+    /// line, ahead of the count or behind it: the kernel ends each line it
+    /// prints, so such a record is a part of one, where a slot's name may
+    /// be cut. No later read is owed.
     Unread,
 }
 
@@ -1188,7 +1189,10 @@ impl<'c> Scan<'c> {
             // A root's file may be the one a reading asks for, so a record
             // that holds a root reads as unread, whatever else it showed.
             _ if self.rooted => Table::Unread,
-            (At::Seek(_) | At::Passed, _) => Table::Short,
+            // A record that ends at a line's end ahead of its count shows
+            // no table, as a busy ring's can. One that ends inside a line
+            // there is a part of a record, as one cut behind the count is.
+            (At::Seek(0), _) => Table::Short,
             (At::Start, Some(empty)) if empty || self.counted_under_lock || self.listed => {
                 Table::Whole
             }
