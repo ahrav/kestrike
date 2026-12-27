@@ -236,7 +236,8 @@ step before any route command, with the mappings file kept: on a host
 that names a table `all`, and in a network namespace whose route
 listings hold no route outside the main table. A bind's second `ip`
 program lists the IPv6 routes and looks the word up on its own, so a
-bind judges its IPv6 listings by a route of their own that lists a
+bind judges its IPv6 listings by a route of their own that, with no
+tunnel encapsulation, lists a
 `table`, where the network namespace holds an IPv6 address, and, on a
 host with IPv6, where it holds none and the kernel's own listing of its
 IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
