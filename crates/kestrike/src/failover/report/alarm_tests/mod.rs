@@ -1919,7 +1919,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 86);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 87);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2137,7 +2137,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
         "entries.metadata",
         &[
             "bootstrapping",
-            "unformatted",
             "open",
             "slot-unreadable",
             "format-mismatch",
@@ -2273,6 +2272,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-stalled", "entries.phase", "recovering".into()),
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
+        ("first-format-held", "entries.phase", "held".into()),
     ]
 }
 

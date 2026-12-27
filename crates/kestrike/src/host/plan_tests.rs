@@ -2189,6 +2189,118 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     assert_eq!((record.cut, starts), (1027, vec![1027]));
 }
 
+fn turning_key(index: u32) -> [u8; 32] {
+    let mut key = [0_u8; 32];
+    key[..4].copy_from_slice(&index.to_le_bytes());
+    key[31] = 0xA5;
+    key
+}
+
+#[test]
+fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys() {
+    const POPULAR: u32 = 256;
+    const TENURES: (usize, usize) = (4, 13);
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let layout = plan.layout();
+    assert_eq!((layout.entries, delta_blocks(&layout)), (8192, 1027));
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let mut unread = 1_u32 << 21;
+    for turn in 0..TENURES.0 + TENURES.1 {
+        let first = u32::from(turn >= TENURES.0) << 20;
+        let named = volume.shard().checkpoint.map(|named| named.session);
+        let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
+        let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
+        let (mut read, mut putting, mut rest) = (0_u32, None::<u32>, 0_u32);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            if !open && rounds % 50 == 0 {
+                let record = volume.shard();
+                let own = record.checkpoint.map(|named| named.session);
+                open = own.is_some() && own != named && !record.ancestry.as_slice().is_empty();
+            }
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            if !open || cut.is_some() {
+                return;
+            }
+            if refused == 2 {
+                if journal_at_rest(round) {
+                    round.control.cut(7);
+                    cut = Some(volume.copied());
+                    round.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+            if rest > 0 {
+                rest -= 1;
+                return;
+            }
+            let client = &mut round.clients[0];
+            if let Some(index) = putting {
+                let key = (turning_key(index), 0);
+                match put(client, &mut upload, key, &object, round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => (refused, putting) = (0, None),
+                    Some(UploadOutcome::Failed(Status::ObjectPressure)) => {
+                        (refused, rest) = (refused + 1, 600)
+                    }
+                    Some(other) => panic!("a PUT of tenure {turn} ended {other:?}"),
+                }
+            } else if read < POPULAR {
+                let key = turning_key(first + read);
+                match get(client, &mut fetch, key, round.now) {
+                    None => {}
+                    Some((Fetched::Complete, _)) => read += 1,
+                    Some((Fetched::Missing, _)) => (read, putting) = (read + 1, Some(first + read)),
+                    Some((other, _)) => panic!("a GET of tenure {turn} ended {other:?}"),
+                }
+            } else {
+                (unread, putting) = (unread + 1, Some(unread));
+            }
+        };
+        let role = match turn {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        tenure(
+            &plan,
+            config.volume_bytes,
+            (role, &volume),
+            (1, true),
+            script,
+        );
+        volume = cut.expect("the power was cut at the journal's bound");
+    }
+    let (mut fetch, mut read, mut served) = (None, 0_u32, [0_u32; 2]);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if read == 2 * POPULAR {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let (set, index) = (read / POPULAR, read % POPULAR);
+        let key = turning_key(set << 20 | index);
+        if let Some((outcome, _)) = get(&mut round.clients[0], &mut fetch, key, round.now) {
+            served[set as usize] += u32::from(outcome == Fetched::Complete);
+            read += 1;
+        }
+    };
+    let restart = (Role::Restart, &volume);
+    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    let [first, second] = served;
+    assert!(
+        first < POPULAR / 16 && second == POPULAR,
+        "{first} keys of the first popular set and {second} of the second are served"
+    );
+}
+
 fn lab() -> (Config, Plan) {
     let config = Config {
         endpoint: OWNER.endpoint,

@@ -8,7 +8,7 @@ use super::super::device::sim::{Captured, Fault, Media, SimControl, media};
 use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Disk, Operation};
 use super::super::owner::Storage;
 use super::super::readiness::State;
-use super::super::recovery::{Labeled, MetadataOutcome, Slot};
+use super::super::recovery::{Labeled, MetadataOutcome, Slot, StoreLabel};
 use super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::volume_fixture::{MEDIA, OneBlock, fixture_format};
 use super::Volume;
@@ -481,6 +481,20 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
                 })
             });
             held_as_it_stood(&format!("{area:?} clear command, late {late:?}"), seen);
+            let seen = cold(&media(MEDIA), |storage, volume, control| {
+                volume.authority.store_label = StoreLabel::Nothing;
+                volume.guard_first_format();
+                let seen = held_past(storage, volume, control, late, |volume, _, submitted| {
+                    submitted.reads && matches!(volume.metadata.phase, Phase::Look { .. })
+                });
+                assert_eq!(control.accepted(Operation::Write), 0, "{area:?}");
+                assert!(
+                    volume.first_format_held().is_some(),
+                    "{area:?}: an unended look"
+                );
+                seen
+            });
+            held_as_it_stood(&format!("{area:?} look read, late {late:?}"), seen);
         }
         drop(held);
         let warm_rows: &[WarmRow] = match area {
