@@ -3,16 +3,15 @@
 //! [`hold::Recording`] keeps a record of the cache's own writes, and [`TakeoverAdapter`] keeps none of them: its
 //! disk writes blocks of its own to the named extents and records those.
 
-use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use super::super::super::cell::cap::Capped;
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::owner::{CellRig, Refused};
-use super::super::hold::{self, Arming, Tenure};
+use super::super::hold::{self, Arming, Tenure, recapped};
 use super::super::owner::{Admitting, Attacher, Inside, Restarting, Stored, Tenured};
-use super::disk::{Armed, Recorder, Shared};
+use super::disk::{Armed, Kept, Recorder};
 use super::form::EXTENTS;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
@@ -24,11 +23,8 @@ use crate::storage::{BufferArena, Disk, ReservationLimits};
 struct TakeoverAdapter<'a, W> {
     inner: W,
     arena: &'a BufferArena<TestPlatform>,
-    shared: Rc<RefCell<Shared<'a>>>,
-}
-
-fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
-    Capped::new(disk, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
+    armed: Option<Armed>,
+    kept: Kept<'a>,
 }
 
 /// `roomy` passes a driver whose queue holds the disk's own commands beside a full command table. With less room
@@ -76,8 +72,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         admitted: Admitting,
         storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        let (disk, attacher) = self.inner.fresh(rig, local, admitted, storage)?;
-        roomy(rig, disk).map(|disk| (disk, attacher))
+        self.inner.fresh(rig, local, admitted, storage)
     }
 
     fn restart(
@@ -87,8 +82,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         held: Restarting<'_>,
         storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        let (disk, attacher) = self.inner.restart(rig, local, held, storage)?;
-        roomy(rig, disk).map(|disk| (disk, attacher))
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -99,11 +93,13 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         self.inner.unproven(rig)
     }
 
+    /// A tenure wraps the one driver it serves, which takes what armed the tenure.
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner> {
         let capped = self.inner.wrap(capped, pair);
         let bytes = capped.geometry().capacity;
-        let shared = Rc::clone(&self.shared);
-        let recorder = Recorder::new(capped.into_inner(), pair, self.arena, shared);
+        let armed = self.armed.take().expect("one driver a tenure");
+        let kept = Rc::clone(&self.kept);
+        let recorder = Recorder::new(capped.into_inner(), pair, armed, self.arena, kept);
         recapped(recorder, bytes)
     }
 
@@ -141,15 +137,16 @@ where
     let Some(armed) = armed else {
         return hold::tenured(rig, inside, arming, tenure);
     };
-    let shared = Rc::new(RefCell::new(Shared::new(armed)));
+    let kept = Kept::default();
     let recording = TakeoverAdapter {
         inner: inside,
         arena: rig.arena(),
-        shared: Rc::clone(&shared),
+        armed: Some(armed),
+        kept: Rc::clone(&kept),
     };
     let (tenured, latched) = hold::tenured(rig, recording, arming, tenure);
     if let Stopped::Clean | Stopped::Unfinished(_) = tenured.stopped {
-        for buffer in shared.borrow_mut().kept.drain(..) {
+        for buffer in kept.borrow_mut().drain(..) {
             drop(ManuallyDrop::into_inner(buffer));
         }
     }

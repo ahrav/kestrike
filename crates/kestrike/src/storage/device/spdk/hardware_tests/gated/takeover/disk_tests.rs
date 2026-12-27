@@ -1,5 +1,6 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +23,7 @@ use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
 use super::commands::pending;
-use super::disk::{Armed, Recorder, Shared};
+use super::disk::{Armed, Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
 use super::records::{ASK, Act, Ask, Of};
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -49,7 +50,8 @@ pub(super) struct Bare {
     /// The content of each write it took, by its token.
     bytes: Vec<(CommandToken, Vec<u8>)>,
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
-    refuses: bool,
+    takes: Option<usize>,
+    unwinds: bool,
     stops: bool,
 }
 
@@ -64,14 +66,16 @@ impl Handle {
         (start, memory): (u64, DmaRange),
     ) -> Result<(), SubmitRefusal> {
         let mut bare = self.0.borrow_mut();
-        if bare.refuses {
-            return Err(SubmitRefusal {
-                reason: RefusalReason::QueueFull,
-                code: None,
-            });
+        if bare.takes == Some(0) {
+            let (reason, code) = (RefusalReason::QueueFull, None);
+            return Err(SubmitRefusal { reason, code });
         }
+        bare.takes = bare.takes.map(|left| left - 1);
         let command = (token, kind, start, memory.byte_len(), memory.offset());
         bare.taken.push(command);
+        let unwinds = std::mem::take(&mut bare.unwinds);
+        drop(bare);
+        assert!(!unwinds, "the submit unwinds behind the device's take");
         Ok(())
     }
 
@@ -173,15 +177,25 @@ unsafe impl Disk for Handle {
     }
 }
 
-fn armed(setup: &Setup, patience_us: u64) -> Rc<RefCell<Shared<'_>>> {
-    Rc::new(RefCell::new(Shared::new(Armed {
+thread_local! {
+    pub(super) static STEPPED_US: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A clock that each reading moves by the disk's period, so each pick looks for an ask and no case waits.
+pub(super) fn stepped() -> Option<u64> {
+    STEPPED_US.set(STEPPED_US.get() + 10_000);
+    Some(STEPPED_US.get())
+}
+
+pub(super) fn armed(setup: &Setup, patience_us: u64) -> Armed {
+    Armed {
         dir: setup.state.clone(),
         base: based(&setup.state),
         ordinal: 1,
         bound: shape().bytes,
-        clock: clock_us,
+        clock: stepped,
         patience_us,
-    })))
+    }
 }
 
 pub(super) fn asks(state: &Path, number: u64, act: Act) {
@@ -213,15 +227,13 @@ fn standing(setup: &Setup) -> Option<Value> {
 }
 
 fn block(extent: usize, sequence: u64) -> Vec<u8> {
-    let extent = extent as u64;
-    let (tag, session) = (Tag::Pending, SESSION);
-    Block {
-        tag,
-        session,
-        extent,
+    let block = Block {
+        tag: Tag::Pending,
+        session: SESSION,
+        extent: extent as u64,
         sequence,
-    }
-    .bytes()
+    };
+    block.bytes()
 }
 
 #[test]
@@ -238,14 +250,16 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (bare, inner) = (Handle::default(), Handle::default());
-        let mut disk = Recorder::new(inner.clone(), gate_fixture::own(), &arena, armed(&setup, 0));
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            &arena,
+            Kept::default(),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
-        assert_eq!(
-            picked(&mut disk, room),
-            [],
-            "the pick that begins the stream"
-        );
+        assert_eq!(picked(&mut disk, room), []);
         assert_eq!(inner.own(0).len(), EXTENTS);
         let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
         let memory = buffer.range(4096).unwrap();
@@ -254,21 +268,17 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
                 CommandToken::from_raw((at << 16) | (at % 8)),
                 DeviceRange::new(at * 4096, 4096).unwrap(),
             );
-            let key = gate_fixture::own().key;
+            let new = gate_fixture::own().key;
+            let command = [
+                ReservationCommand::Report { not_before: 3 },
+                ReservationCommand::Register { new },
+            ];
+            // SAFETY: `buffer` outlives every command here, and the driver touches `memory` inside each call alone.
             let submitted = unsafe {
                 match at % 4 {
                     0 => disk.submit_read(token, range, memory),
                     1 => disk.submit_write(token, range, memory),
-                    2 => disk.submit_reservation(
-                        token,
-                        ReservationCommand::Report { not_before: 3 },
-                        memory,
-                    ),
-                    _ => disk.submit_reservation(
-                        token,
-                        ReservationCommand::Register { new: key },
-                        memory,
-                    ),
+                    kind => disk.submit_reservation(token, command[kind as usize - 2], memory),
                 }
             };
             submitted.unwrap();
@@ -305,10 +315,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         };
         assert_eq!(cache(&inner), cache(&bare));
         assert_eq!(cache(&bare).len(), 32);
-        assert!(
-            inner.own(0).len() > 2 * EXTENTS,
-            "the stream ran beside them"
-        );
+        assert!(inner.own(0).len() > 2 * EXTENTS, "the stream ran");
         inner.0.borrow_mut().stops = true;
         assert_eq!(plain.quiesce(), QuiesceStatus::Stopped);
         drop(plain.returned());
@@ -320,15 +327,27 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), gate_fixture::own(), &arena, armed(&setup, 0));
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     picked(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no write ahead of the gate pass");
     passed(&mut disk);
-    inner.0.borrow_mut().refuses = true;
-    picked(&mut disk, 8);
-    assert_eq!(standing(&setup), None, "the driver took no write");
-    inner.0.borrow_mut().refuses = false;
+    for (takes, out) in [(0, 0), (3, 3)] {
+        inner.0.borrow_mut().takes = Some(takes);
+        picked(&mut disk, 8);
+        assert_eq!(
+            (inner.own(0).len(), standing(&setup)),
+            (out, None),
+            "an extent with no write yet"
+        );
+    }
+    inner.0.borrow_mut().takes = None;
     picked(&mut disk, 8);
     let tokens = inner.own(0);
     let placed: Vec<(u64, u32)> = (inner.0.borrow().taken.iter())
@@ -391,6 +410,48 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     assert_eq!(inner.own(EXTENTS + 2), []);
 }
 
+/// A submit that unwinds can leave its write with the device. The extent then takes no further command, and its
+/// buffer stays out of the pool, until that write's terminal, also behind a further ask. A disk that gave its
+/// buffers up with the stream would submit a second write under the same token.
+#[test]
+fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let whole = free(&arena);
+    let inner = Handle::default();
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
+    asks(&setup.state, 1, Act::Pending);
+    passed(&mut disk);
+    inner.0.borrow_mut().unwinds = true;
+    let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| picked(&mut disk, 8)));
+    assert!(unwound.is_err());
+    let first = inner.own(0);
+    picked(&mut disk, 8);
+    asks(&setup.state, 2, Act::Pending);
+    picked(&mut disk, 8);
+    let out = inner.own(0);
+    assert_eq!(
+        (first.len(), out.len()),
+        (1, EXTENTS),
+        "one write an extent"
+    );
+    assert_eq!(out.iter().filter(|token| **token == first[0]).count(), 1);
+    assert_eq!(free(&arena), whole - 4);
+    inner.ends(first[0], LANDED);
+    picked(&mut disk, 8);
+    assert_eq!(
+        inner.own(EXTENTS),
+        first,
+        "the extent's next write behind the terminal"
+    );
+}
+
 fn free(arena: &BufferArena<TestPlatform>) -> u32 {
     arena.report(PoolKind::ReceiveWrite).free
 }
@@ -406,12 +467,13 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let whole = free(&arena);
-        let (inner, shared) = (Handle::default(), armed(&setup, 20_000));
+        let (inner, held) = (Handle::default(), Kept::default());
         let mut disk = Recorder::new(
             inner.clone(),
             gate_fixture::own(),
+            armed(&setup, 20_000),
             &arena,
-            Rc::clone(&shared),
+            Rc::clone(&held),
         );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
@@ -435,7 +497,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
             "submitted": 4, "terminals": landed(comes as u64), "outstanding": 4 - comes,
         });
         assert_eq!(ended(&setup), expected, "{row}");
-        assert_eq!(shared.borrow().kept.len(), kept, "{row}");
+        assert_eq!(held.borrow().len(), kept, "{row}");
         assert_eq!(free(&arena), whole - kept as u32, "{row}");
     }
 }
@@ -462,7 +524,7 @@ pub(super) fn unit(rig: &Sim<'_>, extent: usize) -> Vec<u8> {
 fn ran(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-    let exit = pending(exercise, own_euid(), timing, &mut out);
+    let exit = pending(exercise, (own_euid(), Form::Own), timing, &mut out);
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -488,7 +550,10 @@ fn pending_s_line_is_the_record_of_a_stream_that_keeps_four_writes_out_to_the_te
         assert_eq!(fill(&cycle.exercise, &OWN), (0, String::new()));
         let printed = ran(&cycle.exercise);
         watched.store(true, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(100));
+        let begun = std::time::Instant::now();
+        while looks.load(Ordering::Acquire) <= 100 && begun.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         watched.store(false, Ordering::Release);
         printed
     };
@@ -525,16 +590,9 @@ fn pending_s_line_is_the_record_of_a_stream_that_keeps_four_writes_out_to_the_te
         let word = &unit(&rig, extent)[..32];
         assert_eq!(&word[..8], b"pending\0", "extent {extent}");
         let sequence = u64::from_le_bytes(word[24..].try_into().unwrap());
-        assert!(
-            (1..=submitted).contains(&sequence),
-            "extent {extent}: {sequence}"
-        );
+        assert!((1..=submitted).contains(&sequence), "{extent}: {sequence}");
     }
-    assert_eq!(
-        free(&arena),
-        whole,
-        "the buffers came back behind the driver's stop"
-    );
+    assert_eq!(free(&arena), whole, "behind the driver's stop");
 }
 
 #[test]
@@ -571,16 +629,8 @@ fn an_armed_start_is_refused_over_a_queue_with_no_room_for_the_disk_s_writes() {
     let (mut rig, doubled) = (roomy(&arena), Doubled::new());
     rig.grant = Some(11);
     let registry = Rc::clone(&doubled.registry);
-    let armed = Armed {
-        dir: setup.state.clone(),
-        base: based(&setup.state),
-        ordinal: 1,
-        bound: shape().bytes,
-        clock: clock_us,
-        patience_us: 0,
-    };
-    let by = By(&setup, Run::of(1));
-    let tenured = super::tenured(&mut rig, doubled, Arming::Plain, by, Some(armed)).0;
+    let (by, armed) = (By(&setup, Run::of(1)), Some(armed(&setup, 0)));
+    let tenured = super::tenured(&mut rig, doubled, Arming::Plain, by, armed).0;
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "takeover-depth", &Stopped::Clean),

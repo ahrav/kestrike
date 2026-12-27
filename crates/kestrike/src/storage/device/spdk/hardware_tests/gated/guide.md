@@ -306,16 +306,19 @@ ledger row.
 
 ## The takeover's word
 
-`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a successor preempts a former owner that still writes. It
-names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes out up to its end and a
+successor preempts its registration. It names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
 provider detaches the former's volume ahead of the successor's start.
 
 | Word | Form |
 | --- | --- |
 | unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. |
 | `self` | the former's own host starts again and preempts its own registration |
-| `foreign` | the second host of the pair preempts the former |
-| `refused` | as `foreign`, and the former writes behind the loss of its registration |
+| `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
+| `refused` | as `foreign`, but the former then writes once more to each named extent |
+
+A tenure runs alike under the three words. No command here runs the second host's part of `foreign` and
+`refused`, or the former's last write of `refused`.
 
 The gated `start` and the owner read the word, and `start` hands it to its owner's unit only where it is set.
 Another word exits 2 with the variable, the value and the three words. The gated `start` and owner of a kind that
@@ -345,7 +348,7 @@ disk reads at most once in 10 ms, on the owner's thread.
 persisted to its head, with every acknowledged act owed and no act in flight. Then it asks the disk to keep one
 write submitted for each named extent, and prints `PENDING <record>` once each extent had one. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, and 2 where the
-variable is unset.
+variable is unset or names another form than the cycle's last start was given.
 
 `cell-pending.<start>` is one JSON line:
 
@@ -355,7 +358,7 @@ variable is unset.
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
-| `ended` | `null` while the disk may still submit. Behind the end: `submitted`, the count of the writes; `terminals`, how many ended with each raw status; `outstanding`, the writes whose terminal the disk did not take. The driver's stop ended those, and each may have landed. |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed. Behind an end that the disk saw: `submitted`, the count of the writes; `terminals`, how many ended with each raw status; `outstanding`, the writes whose terminal the disk did not take. The driver's stop ended those, and each may have landed. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends at a status that deposes
@@ -370,8 +373,11 @@ and reads it back behind its write. The command prints `OVERWRITE <record>`. `re
 limit), has the disk read each named extent again and prints `READBACK <record>`. It is exit 1 with no line where
 the tenure that serves wrote no overwrite record.
 
-Each of the two exits 1 with its line where an extent is not equal to its verified block. A byte of the former
-that lands behind the fence shows there: the record names the write by its tag and its sequence number.
+Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
+by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that
+read, and the record names the write by its tag, its session and its sequence number. A write that lands ahead of
+the verified block, or behind the last read, shows nowhere. The record of an unequal extent stays: a further
+`overwrite` or `readback` of that tenure exits 1 with no line and asks for nothing.
 
 `cell-overwrite.<start>` and `cell-readback.<start>` open as `cell-pending.<start>` does. The first adds `at_us`,
 the reading of `CLOCK_MONOTONIC` behind the last read; the second `waited_us`, the time from that reading to its
@@ -381,9 +387,9 @@ first read. Each holds a row for each extent under `extents`:
 | --- | --- |
 | `sequence`, `sha256`, `write` | in the overwrite record alone: the verified block's sequence number, its digest and the raw status of its write |
 | `range` | the extent as `[start, end)`, in bytes of the device |
-| `read` | the raw status of the read, `null` where the write ahead of it failed |
-| `equal` | `true` only where every command on the extent succeeded and every byte is the verified block's |
-| `differs` | `null`, or the `offset` of the first other byte with the `tag` and the `sequence` that its 32-byte word carries, both `null` where that word starts with no tag |
+| `read` | the raw status of the read, `null` where the overwrite's write ahead of it failed |
+| `equal` | `true` only where that read succeeded and every byte is the verified block's |
+| `differs` | `null`, also behind a failed command, or the `offset` of the first other byte with the `tag`, the `session` and the `sequence` that its 32-byte word carries, all three `null` where that word starts with no tag |
 
 ### `successor` and the armed check
 
@@ -394,6 +400,10 @@ and succeeded, with a Report ahead of it and a last Report behind it that shows 
 printed reason names what is missing and the first command that did not succeed. For `foreign` and `refused` it
 exits 2: that successor runs on the second host.
 
+On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
+preempt. A cycle of `self` shows the fence's commands in their order, and that no byte of the former stands
+behind the overwrite.
+
 `cell-fence.<start>` opens as `cell-pending.<start>` does. Its other members:
 
 | Member | Value |
@@ -402,19 +412,24 @@ exits 2: that successor runs on the second host.
 | `serving` | the count of the Reports read behind that gate pass |
 | `lost` | `null`, or the first of those that did not show the own pair alone holding, as `report`, with the reading of `CLOCK_MONOTONIC` there as `at_us` |
 
-The crash exercise's `check` (`gated::crash::check`) judges a cycle of a takeover, and `gated::commands::check`
-refuses one with exit 2. Its word must be the form of the cycle's last start: another word, or none, exits 2.
-The standing rules judge the keys. Behind them, in the arm `event`:
+The crash exercise's `check` (`gated::crash::check`) judges a cycle of a takeover. The word it is given must be
+the form of the cycle's last start: another word, or none, exits 2. In the arm `event` it exits 2 for `foreign`
+and `refused` as well. `gated::commands::check` exits 2 where the word is set and where the cycle's last start
+was given a form. The standing rules judge the keys. Behind them, in the arm `event`:
 
 - no fence record of the judged start that `successor` would print, no pending record of a start ahead of it, or a
   record that does not read: exit 1 with no `RESULT`. A verdict `check:1` or `check:2` stands ahead of that and
   is printed.
 - an overwrite record with an unequal extent fails a verdict that holds as `check:overwrite`, and a readback
-  record with one as `check:readback`. A cycle with no such record passes on the standing verdict.
+  record with one as `check:readback`. The records of every start up to the judged one count, so a later start
+  does not clear an earlier finding. A failed command leaves an extent unequal too. Where no such record stands,
+  the standing verdict is the result.
 
-In the arm `control` the cycle is one tenure with no successor. The check asks no fence record and adds none of
-these rules. In both arms the check's one report, `cell-check.<start>`, holds the records under `takeover`, with
-`form`, `pending`, `fence`, `overwrite` and `readback`, each `null` where it does not stand or was refused.
+In the arm `control` the cycle is one tenure with no successor, in any form. The check asks no fence record and
+adds none of these rules, so the standing rules alone give its verdict. In both arms the check's one report,
+`cell-check.<start>`, holds `takeover`: the `form`; the judged start's `fence`, or `null`; and the lists
+`pending`, `overwrite` and `readback` of every start's record up to the judged one, each `null` where a record of
+the kind was refused.
 
 ## The clock's word
 
@@ -493,16 +508,17 @@ record begun then would state the later tenure's writes alone, and `start` and t
 beside a tenure record there that does not read or is of another run or cycle. A start entered a tenure
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
-`cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
+`cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
+`cell-overwrite` or `cell-readback`. Such an entry counts by its presence
 alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
-list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
+list for its admission of an owner, which holds the same nine. The cell's own readers count each of the nine
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read; and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
-`reuse`, the gated steps `mark`, `refused` and `probe`, the gated check of a covered fill (`covered_as` of
-`gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+`reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
+`successor`, `overwrite` and `readback`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; and by the
 gated `replace` step. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each

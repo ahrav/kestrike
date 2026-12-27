@@ -1,6 +1,7 @@
 //! The records of the recording disk: a command's ask, and the disk's answer to each. Every record is one line of
 //! JSON that states the format, run, cycle and start it belongs to.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::block::Differs;
@@ -139,12 +140,66 @@ pub(super) struct Readback {
     pub(super) extents: Vec<Reread>,
 }
 
-/// One read of a named extent. `read` is null where the write ahead of it failed. `equal` is true only where every
-/// command on the extent succeeded and every byte is the verified block's.
+/// One read of a named extent, null where the overwrite's write ahead of it failed. `equal` is true only where that
+/// read succeeded and every byte is the verified block's, so a failed command leaves an extent unequal with no
+/// `differs`. A readback's `equal` states its own read alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Reread {
     pub(super) range: [u64; 2],
     pub(super) read: Option<Raw>,
     pub(super) equal: bool,
     pub(super) differs: Option<Differs>,
+}
+
+/// A record that answers an ask, under the act it answers and the word that opens the command's line.
+pub(super) trait Answer: Serialize + DeserializeOwned {
+    const ACT: Act;
+    const TAG: &'static str;
+
+    fn of(&self) -> &Of;
+
+    /// The reads of the named extents that the record states.
+    fn reads(&self) -> impl Iterator<Item = &Reread> {
+        std::iter::empty()
+    }
+
+    /// Whether each of those reads is equal to its extent's verified block.
+    fn exact(&self) -> bool {
+        self.reads().all(|read| read.equal)
+    }
+}
+
+impl Answer for Pending {
+    const ACT: Act = Act::Pending;
+    const TAG: &'static str = "PENDING";
+
+    fn of(&self) -> &Of {
+        &self.of
+    }
+}
+
+impl Answer for Overwrite {
+    const ACT: Act = Act::Overwrite;
+    const TAG: &'static str = "OVERWRITE";
+
+    fn of(&self) -> &Of {
+        &self.of
+    }
+
+    fn reads(&self) -> impl Iterator<Item = &Reread> {
+        self.extents.iter().map(|extent| &extent.read)
+    }
+}
+
+impl Answer for Readback {
+    const ACT: Act = Act::Readback;
+    const TAG: &'static str = "READBACK";
+
+    fn of(&self) -> &Of {
+        &self.of
+    }
+
+    fn reads(&self) -> impl Iterator<Item = &Reread> {
+        self.extents.iter()
+    }
 }

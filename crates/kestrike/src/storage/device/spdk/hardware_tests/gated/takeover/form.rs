@@ -6,11 +6,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::commands::Var;
-use super::super::super::cell::exercise::{last_start, record_name};
+use super::super::super::cell::exercise::last_start;
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::owner::{FORM, Shape};
-use super::super::super::cell::state;
-use super::super::instants::{earlier, line, recorded};
+use super::super::instants::{earlier, lodged_once, recorded};
 use crate::storage::IO_UNIT;
 
 /// The short name of the variable that arms the exercise.
@@ -18,16 +17,17 @@ pub(crate) const TAKEOVER: &str = "TAKEOVER";
 /// The kind of the record that a start's owner lodges with its form: `cell-takeover.<ordinal>`.
 const KIND: &str = "takeover";
 
-/// How the successor of a cycle takes the volume. A record holds a form as its word.
+/// How the successor of a cycle takes the volume. A record holds a form as its word. A tenure runs alike under each
+/// form: they differ in the successor's part and in what the former does behind the loss of its registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Form {
     /// The former's own host starts again and preempts its own registration.
     #[serde(rename = "self")]
     Own,
-    /// The second host of the pair preempts the former.
+    /// The second host of the pair preempts the former, which submits nothing behind its loss.
     #[serde(rename = "foreign")]
     Foreign,
-    /// As `Foreign`, and the former writes behind the loss of its registration.
+    /// The second host preempts the former, which then writes once more to each named extent.
     #[serde(rename = "refused")]
     Refused,
 }
@@ -69,12 +69,12 @@ struct Given {
     takeover: Form,
 }
 
-/// `lodged` leaves the record of `given` for the start `ordinal`, and none for a start that was given no form. An
-/// entry that stands at the record's name stays, and counts as written where it reads as this start's record.
+/// `lodged` leaves the record of `given` for the start `ordinal`, as [`lodged_once`] writes one, and none for a start
+/// that was given no form.
 ///
 /// # Errors
 ///
-/// The record's name with the kind of the write's failure, or for an entry that is another record.
+/// As [`lodged_once`].
 pub(crate) fn lodged(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String> {
     let Some(takeover) = given else {
         return Ok(());
@@ -86,17 +86,7 @@ pub(crate) fn lodged(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(
         ordinal,
         takeover,
     };
-    let name = record_name(KIND, ordinal);
-    match state::lodged_first(&base.state, &name, line(&record).as_bytes()) {
-        Ok(()) => Ok(()),
-        Err(error) if state::replaced(&error) => {
-            match recorded::<Given>(&base.state, KIND, ordinal, base) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err(format!("{name} holds another record than this start's")),
-            }
-        }
-        Err(error) => Err(format!("{name}: {:?}", error.kind())),
-    }
+    lodged_once(&base.state, KIND, (base, ordinal), &record)
 }
 
 /// `same` holds the start `ordinal` to the form of the start it stands behind ([`earlier`]): the word its record
@@ -114,8 +104,7 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
     held("a start behind it", (before, armed), given)
 }
 
-/// `matched` holds the word of a check to the form of the cycle's last start, so no check judges an armed cycle by
-/// the standing rules alone.
+/// `matched` holds the word of a command to the form of the cycle's last start.
 ///
 /// # Errors
 ///
@@ -123,7 +112,7 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
 pub(crate) fn matched(base: &Base, given: Option<Form>) -> Result<(), String> {
     let last = last(base)?;
     let armed = recorded::<Given>(&base.state, KIND, last, base)?.map(|given| given.takeover);
-    held("its check", (last, armed), given)
+    held("a command of it", (last, armed), given)
 }
 
 fn last(base: &Base) -> Result<u64, String> {

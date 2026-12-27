@@ -43,22 +43,19 @@ use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
-use super::takeover::{self, TAKEOVER};
+use super::takeover;
 
 /// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
 /// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
 /// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
-/// 2 where the word is set, and connects to no owner of a start that was given a form.
+/// 2 where the word is set, and where the cycle's last start was given a form.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let judged = "the crash's check judges the cycle of a takeover";
-    match takeover::Form::read(var) {
-        Ok(None) => {}
-        Ok(Some(form)) => return usage(&Reader::refused(TAKEOVER, form.word(), judged)),
-        Err(why) => return usage(&why),
-    }
     let caller = (0, (own_euid(), &Host::system()));
+    if let Err(why) = takeover::unarmed(var, caller.0) {
+        return usage(&why);
+    }
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         let answers = |dir: &Path| {
             seen.note(dir);
@@ -66,7 +63,6 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         };
         let calls = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
             seen.note(&exercise.base.state);
-            takeover::matched(&exercise.base, None)?;
             remote(exercise, pattern, opening)
         };
         let seams = (answers, calls);

@@ -1493,11 +1493,11 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         forwards += text.matches(forward).count() + text.matches(roomed).count();
         restarts += text.matches("fnrestart(").count();
         inner_restarts += text
-            .matches("self.inner.restart(rig,local,held,storage)")
+            .matches("{self.inner.restart(rig,local,held,storage)}")
             .count();
         freshes += text.matches("fnfresh(").count();
         inner_freshes += text
-            .matches("self.inner.fresh(rig,local,admitted,storage)")
+            .matches("{self.inner.fresh(rig,local,admitted,storage)}")
             .count();
     }
     assert_eq!(

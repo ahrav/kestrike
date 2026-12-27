@@ -1,5 +1,5 @@
-//! The exercise "a takeover" on the gated owner: a former writes to known extents until a successor preempts it.
-//! `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
+//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes out up to its end, and a
+//! successor preempts its registration. `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
 //!
 //! Invariants:
 //!
@@ -41,7 +41,7 @@ mod verdict;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{
-    overwrite_command, own, pending_command, readback_command, successor_command,
+    overwrite_command, own, pending_command, readback_command, successor_command, unarmed,
 };
 pub(super) use disk::{Armed, PATIENCE_US};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, matched, next, same, shortened};

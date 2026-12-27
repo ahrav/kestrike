@@ -7,6 +7,10 @@
 //! - STANDING-FIRST: `fill` and `check` run the cell's standing fill and check through the seams those take, and
 //!   `kill` runs the standing stop's own parts, its lock, its wait, its release and its final scan, over units
 //!   that kill. `check` hands the standing check a publisher, so that check writes no report.
+//! - TAKEOVER-BEHIND: for a cycle that a takeover's word arms, `check` applies [`Taken::ruled`] behind every rule
+//!   below and publishes that ruling's report as its one report. The report then holds the takeover's records also
+//!   where these rules pass the standing report through or refuse the cycle, and a verdict that holds here can
+//!   still be withheld there or fail as `check:overwrite` or `check:readback`.
 //! - ONE-REPORT: `check` holds the standing check's report in memory and publishes at most one report under
 //!   the final name `cell-check.<ordinal>`, behind its own judgment: the standing bytes for a cycle it passes
 //!   through; the report as the crash's rules return it for a cycle they judge, with its `result` or with none;
@@ -2485,8 +2489,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// has left its name, as [`ledger_named`] reads it. Both rules read the standing check's own reads against the
 /// ledger as that check held it,
 /// so the failure needs none of the refused records. `judged` then leaves the report its `result`, states the
-/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. No other
-/// path writes that member but the one of a carried miss behind no interrupted start, so a reader of the report
+/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. Three
+/// paths write that member: this one, the one of a carried miss behind no interrupted start, and
+/// [`Taken::ruled`] where neither of the two did. So a reader of the report
 /// takes it as optional; a report kept so holds the standing
 /// check's members and none of the counts that [`ruled`] writes. The start is attributed where it is the cycle's
 /// last start under its open's session, the standing check printed both lines, and the standing report is the

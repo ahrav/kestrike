@@ -130,7 +130,7 @@ fn a_start_takes_the_form_of_the_accepted_start_it_stands_behind_or_is_refused()
                 ))
             };
             let start = why("a start behind it");
-            assert_eq!(held, [start.clone(), start, why("its check")]);
+            assert_eq!(held, [start.clone(), start, why("a command of it")]);
         }
     }
 }
@@ -161,7 +161,12 @@ fn a_start_hands_its_unit_the_form_and_another_word_ends_it_and_the_owner_with_2
     );
     assert_eq!(owner_under(&counted, caller, &ebs, &records), 2);
     assert_eq!(reads.get(), 2, "each reads the word once");
-    let taking = |word| Given::default().taking(&worded(word)).unwrap();
+    let taking = |word| Given::default().taking(&worded(word));
+    assert!(
+        taking("takeover").is_err(),
+        "another word is no unarmed start"
+    );
+    let taking = |word| taking(word).unwrap();
     let set = |word: &str| vec![("KESTRIKE_CELL_TAKEOVER".to_owned(), word.to_owned())];
     assert_eq!(taking("").passed(), []);
     for (word, form) in [
@@ -250,4 +255,13 @@ fn the_sizing_and_the_tenure_run_over_the_shape_that_ends_below_the_named_extent
     let kinded = "letkinded=sizing::kinded(shape.clone())\
                   .and_then(|kinded|takeover::shortened(kinded,crash.takeover));";
     assert_eq!(body("pub(crate) fn served(").matches(kinded).count(), 1);
+    let lent = "letlent=crash.takeover.map_or(0,|_|takeover::EXTENTSasu32);\
+                letbuffers=planned.pool(PoolKind::ReceiveWrite).count;\
+                fills_held(buffers.saturating_sub(lent),&storage)";
+    assert_eq!(body("pub(crate) fn carried(").matches(lent).count(), 1);
+    let spare = "letspare=crash.takeover.map_or(0,|_|takeover::EXTENTSasu16);\
+                 arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
+    let tenure = body("\nfn tenure(");
+    let bounds = [spare, "bound:base.bytes,", ",bytes:base.bytes,"];
+    assert_eq!(bounds.map(|held| tenure.matches(held).count()), [1; 3]);
 }

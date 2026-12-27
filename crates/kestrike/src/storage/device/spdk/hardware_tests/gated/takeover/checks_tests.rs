@@ -1,8 +1,7 @@
 //! Cases of the disk's two checks, `overwrite` and `readback`, and of the commands that ask for them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::OsString;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -15,33 +14,25 @@ use super::super::super::cell::owner::Opened;
 use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
-use super::super::commands_tests::{based, rebooted};
+use super::super::commands_tests::rebooted;
 use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, Device, fill, tagged, tenure_over, untouched};
 use super::super::instants::{line, recorded};
 use super::super::owner_tests::{Doubled, shape};
 use super::block::{Block, Tag};
 use super::commands::{overwrite, pending, readback, waited};
-use super::disk::{Armed, Recorder, Shared};
+use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, asks, own, passed, picked, roomy, unit,
+    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked,
+    roomy, unit,
 };
+use super::form::Form;
 use super::form::{EXTENTS, UNIT};
-use super::records::{ASK, Act, Ask, Of, Overwrite, Readback, Reread, Written};
+use super::records::{ASK, Act, Ask, Of, Overwrite, Pending, Readback, Reread, Written};
 use crate::bind::authority_tests::owner_setup;
 use crate::storage::DeviceStatus;
 use crate::storage::gate_fixture;
 use crate::storage::owner_fixture::TestPlatform;
-
-thread_local! {
-    pub(super) static STEPPED_US: Cell<u64> = const { Cell::new(0) };
-}
-
-/// A clock that each reading moves by the disk's period, so each pick looks for an ask.
-pub(super) fn stepped() -> Option<u64> {
-    STEPPED_US.set(STEPPED_US.get() + 10_000);
-    Some(STEPPED_US.get())
-}
 
 fn blocks(tag: Tag, session: u64, first: u64) -> [Vec<u8>; EXTENTS] {
     std::array::from_fn(|extent| {
@@ -69,15 +60,13 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (inner, dir) = (Handle::default(), setup.state.as_path());
-    let shared = Rc::new(RefCell::new(Shared::new(Armed {
-        dir: setup.state.clone(),
-        base: based(&setup.state),
-        ordinal: 1,
-        bound: shape().bytes,
-        clock: stepped,
-        patience_us: 0,
-    })));
-    let mut disk = Recorder::new(inner.clone(), gate_fixture::own(), &arena, shared);
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     let record = |kind: &str| -> Option<Value> {
         let text = state::read(dir, &record_name(kind, 1)).unwrap();
         text.map(|text| serde_json::from_str(&text).unwrap())
@@ -137,7 +126,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     picked(&mut disk, 8);
     let sequence = |at: usize| first + at as u64;
     let of = |ask: u64| json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": ask});
-    let differs = |offset: u64, tag: Option<&str>, sequence: Option<u64>| json!({"offset": offset, "tag": tag, "sequence": sequence});
+    let differs = |offset: u64, tag: Option<&str>, sequence: Option<u64>| json!({"offset": offset, "tag": tag, "session": tag.map(|_| SESSION), "sequence": sequence});
     let landed = json!({"nvme": 0});
     let whole = json!({"kernel": 4096});
     let row = |at: usize, (write, read): (&Value, Value), equal: bool, differs: Value| {
@@ -192,7 +181,14 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         reread(2, true, Value::Null),
         reread(3, false, differs(0, Some("pending"), Some(4))),
     ]);
-    assert_eq!(record("readback"), Some(expected));
+    assert_eq!(record("readback"), Some(expected.clone()));
+    // A stream begun behind the overwrite writes over its blocks, so the disk answers no readback of them.
+    asks(dir, 5, Act::Pending);
+    picked(&mut disk, 8);
+    let from = kinds(0).len();
+    asks(dir, 6, Act::Readback);
+    picked(&mut disk, 8);
+    assert_eq!((kinds(from), record("readback")), (vec![], Some(expected)));
     drop(disk.returned());
 }
 
@@ -206,11 +202,11 @@ fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
 }
 
 fn overwrote(exercise: &Exercise) -> Run {
-    ran(|timing, out| overwrite(exercise, own_euid(), timing, out))
+    ran(|timing, out| overwrite(exercise, (own_euid(), Form::Own), timing, out))
 }
 
 fn read_back(exercise: &Exercise, wait_us: u64) -> Run {
-    ran(|timing, out| readback(exercise, own_euid(), wait_us, timing, out))
+    ran(|timing, out| readback(exercise, (own_euid(), Form::Own), wait_us, timing, out))
 }
 
 /// A tenure's own stream ends ahead of the verified writes, both lines are the records that stand, and the medium
@@ -223,7 +219,7 @@ fn overwrite_and_readback_print_the_records_of_a_tenure_that_ended_its_own_strea
     let exercise = &cycle.exercise;
     let commands = |_: &AtomicBool| {
         assert_eq!(fill(exercise, &OWN), (0, String::new()));
-        let streamed = ran(|timing, out| pending(exercise, own_euid(), timing, out));
+        let streamed = ran(|timing, out| pending(exercise, (own_euid(), Form::Own), timing, out));
         [streamed, overwrote(exercise), read_back(exercise, 50_000)]
     };
     let rigs = (&mut rig, &mut doubled);
@@ -264,9 +260,10 @@ fn overwrite_and_readback_print_the_records_of_a_tenure_that_ended_its_own_strea
     assert!(reread["waited_us"].as_u64() >= Some(50_000), "{reread}");
 }
 
-/// The device holds the former's four writes past the end of its tenure. The successor's overwrite reads exact. A
-/// device that then lets one of them land fails the readback, whose line names the write by its tag and sequence;
-/// one that never does passes it.
+/// The former's four writes have no terminal at the end of its tenure, and the successor's overwrite reads exact.
+/// The simulated device drops a held command at the driver's stop, so this case lands the block of one of those
+/// writes itself. The readback then fails, and its line names the write by its tag, its session and its sequence.
+/// Where none lands the readback passes.
 #[test]
 fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_none_passes() {
     for lands in [Some(2), None] {
@@ -281,7 +278,7 @@ fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_
         });
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &OWN), (0, String::new()));
-            ran(|timing, out| pending(exercise, own_euid(), timing, out)).0
+            ran(|timing, out| pending(exercise, (own_euid(), Form::Own), timing, out)).0
         };
         let rigs = (&mut rig, &mut doubled);
         let (former, streamed, _) = tenure_over(&cycle, rigs, (1, &OWN), holding, commands);
@@ -291,6 +288,9 @@ fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_
             "{former:?}"
         );
         cycle.ended(1);
+        let record = recorded::<Pending>(cycle.dir(), "pending", 1, cycle.base()).unwrap();
+        let ended = record.and_then(|record| record.ended).unwrap();
+        assert_eq!((ended.submitted, ended.outstanding), (4, 4), "{ended:?}");
         for extent in 0..EXTENTS {
             assert_eq!(
                 unit(&rig, extent),
@@ -299,7 +299,8 @@ fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_
             );
         }
         // What each held write of the former carries: the stream's first four sequence numbers.
-        let held = blocks(Tag::Pending, cycle.ledger().lines[0].session, 1);
+        let former_session = cycle.ledger().lines[0].session;
+        let held = blocks(Tag::Pending, former_session, 1);
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         rig.grant = Some(12);
@@ -325,7 +326,7 @@ fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_
         assert_eq!(exit, i32::from(lands.is_some()), "{line}");
         let record = tagged(&line, "READBACK").expect("the line");
         for extent in 0..EXTENTS {
-            let late = json!({"offset": 0, "tag": "pending", "sequence": extent + 1});
+            let late = json!({"offset": 0, "tag": "pending", "session": former_session, "sequence": extent + 1});
             let expected = match lands == Some(extent) {
                 true => (json!(false), late),
                 false => (json!(true), Value::Null),
@@ -366,7 +367,8 @@ fn answering(
 
 /// Each command exits 1 with its line where one extent reads unequal and 0 where none does. The readback asks only
 /// once its wait has passed behind the overwrite of the tenure that serves, and with no such overwrite it asks
-/// for nothing and prints no line.
+/// for nothing and prints no line. Behind a record of an unequal extent both commands ask for nothing and print no
+/// line, so no later answer takes that record's place.
 #[test]
 fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_s_overwrite() {
     let cycle = Cycle::new();
@@ -418,7 +420,7 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
             );
         };
         answering(6_000_000, &exercise, answer, |timing, out| {
-            readback(&exercise, own_euid(), wait_us, timing, out)
+            readback(&exercise, (own_euid(), Form::Own), wait_us, timing, out)
         })
     };
     assert_eq!(
@@ -426,19 +428,32 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
         ((1, String::new()), None),
         "no overwrite stands"
     );
-    for unequal in [Some(3), None] {
+    let over = |unequal: Option<u64>| {
         let answer = |Ask { of, .. }: Ask| publish("overwrite", overwrite_of(of, unequal));
-        let ((exit, out), _) = answering(6_000_000, &exercise, answer, |timing, out| {
-            overwrite(&exercise, own_euid(), timing, out)
-        });
+        answering(6_000_000, &exercise, answer, |timing, out| {
+            overwrite(&exercise, (own_euid(), Form::Own), timing, out)
+        })
+    };
+    let refused = || ((1, String::new()), None);
+    let gone = |kind: &str| std::fs::remove_file(cycle.dir().join(record_name(kind, 1))).unwrap();
+    for unequal in [Some(3), None] {
+        let ((exit, out), _) = over(unequal);
         assert_eq!(exit, i32::from(unequal.is_some()), "{out}");
         assert!(tagged(&out, "OVERWRITE").is_some(), "{out}");
+        if unequal.is_some() {
+            assert_eq!([over(None), back(0, None)], [refused(), refused()]);
+            gone("overwrite");
+        }
     }
     for (unequal, wait_us) in [(Some(0), 0), (None, 250_000)] {
         let ((exit, out), seen) = back(wait_us, unequal);
         assert_eq!(exit, i32::from(unequal.is_some()), "{out}");
         assert!(tagged(&out, "READBACK").is_some(), "{out}");
         assert_eq!(seen, Some(7_000_000 + wait_us), "the ask behind the wait");
+        if unequal.is_some() {
+            assert_eq!([over(None), back(0, None)], [refused(), refused()]);
+            gone("readback");
+        }
     }
     let ask = recorded::<Ask>(cycle.dir(), ASK, 1, cycle.base()).unwrap();
     let mut of = ask.expect("the last ask").of;

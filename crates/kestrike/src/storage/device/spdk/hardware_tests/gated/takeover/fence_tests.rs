@@ -1,8 +1,6 @@
 //! Cases of the fence record, of the command `successor` and of the armed check.
 
-use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
@@ -15,17 +13,19 @@ use super::super::super::cell::rules::Arm;
 use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
-use super::super::commands_tests::{based, rebooted};
+use super::super::commands_tests::{custody, rebooted};
 use super::super::crash::{Timing, checking};
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, line};
 use super::super::owner_tests::{Doubled, shape};
-use super::checks_tests::{STEPPED_US, stepped};
+use super::super::successor::{Report, Row};
 use super::commands::{overwrite, pending, readback, successor};
-use super::disk::{Armed, Recorder, Shared};
-use super::disk_tests::{CONFLICT, Handle, LANDED, OWN, SESSION, asks, passed, picked, roomy};
-use super::fence::{Command, Fence, Issuer, Kind, Report, Row};
-use super::form::Form;
+use super::disk::{Kept, Recorder};
+use super::disk_tests::{
+    CONFLICT, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, passed, picked, roomy,
+};
+use super::fence::{Command, Fence, Issuer, Kind};
+use super::form::{Form, lodged};
 use super::records::{Act, Of, Raw};
 use super::verdict::Taken;
 use crate::bind::authority_tests::owner_setup;
@@ -153,15 +153,8 @@ fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (inner, dir) = (Handle::default(), setup.state.as_path());
-    let shared = Rc::new(RefCell::new(Shared::new(Armed {
-        dir: setup.state.clone(),
-        base: based(&setup.state),
-        ordinal: 1,
-        bound: shape().bytes,
-        clock: stepped,
-        patience_us: 0,
-    })));
-    let mut disk = Recorder::new(inner.clone(), own(), &arena, shared);
+    let kept = Kept::default();
+    let mut disk = Recorder::new(inner.clone(), own(), armed(&setup, 0), &arena, kept);
     let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
     let memory = buffer.range(4096).unwrap();
     let mut issued = 0;
@@ -254,7 +247,7 @@ fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
 }
 
 fn succeeded(exercise: &Exercise) -> Run {
-    ran(|timing, out| successor(exercise, own_euid(), timing, out))
+    ran(|timing, out| successor(exercise, (own_euid(), Form::Own), timing, out))
 }
 
 /// `checked` runs the gated check of start `ordinal` in `arm` and returns its exit, the `RESULT` it printed and the
@@ -305,9 +298,10 @@ fn without<T>(
 
 /// A cycle of the form `self`: the former fills, keeps its writes out and is killed, and the same host starts again.
 /// The first tenure preempted nothing, so its `successor` prints no line. The restart's prints its fence, and the
-/// check is a result whose one report holds the four records. In the tenure of the restart each record is then
-/// taken away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the
-/// arm `control` keeps the standing verdict beside each.
+/// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
+/// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the arm
+/// `control` keeps the standing verdict beside each. A pending record of the restart itself stands all along and
+/// takes the former's place in none of them. A failed record of an earlier start fails the later start's check.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
@@ -318,7 +312,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let commands = |kill: &AtomicBool| {
         assert_eq!(fill(exercise, &OWN), (0, String::new()));
         let unmade = succeeded(exercise);
-        let streamed = ran(|timing, out| pending(exercise, own_euid(), timing, out));
+        let streamed = ran(|timing, out| pending(exercise, (own_euid(), Form::Own), timing, out));
         kill.store(true, Ordering::Release);
         (unmade, streamed.0)
     };
@@ -339,9 +333,22 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     };
     let commands = |_: &AtomicBool| {
         let fenced = succeeded(exercise);
-        let written = ran(|timing, out| overwrite(exercise, own_euid(), timing, out));
-        let reread = ran(|timing, out| readback(exercise, own_euid(), 0, timing, out));
+        let written = ran(|timing, out| overwrite(exercise, (own_euid(), Form::Own), timing, out));
+        let reread = ran(|timing, out| readback(exercise, (own_euid(), Form::Own), 0, timing, out));
         assert_eq!((fenced.0, written.0, reread.0), (0, 0, 0), "{fenced:?}");
+        let as_start = |text: String, from: &str, to: &str| {
+            let (from, to) = (format!("\"ordinal\":{from}"), format!("\"ordinal\":{to}"));
+            text.replacen(&from, &to, 1)
+        };
+        let laid = |kind: &str, ordinal: u64, text: String| {
+            state::publish(dir, &record_name(kind, ordinal), text.as_bytes()).unwrap();
+        };
+        let text = |kind: &str, ordinal| state::read(dir, &record_name(kind, ordinal)).unwrap();
+        laid(
+            "pending",
+            2,
+            as_start(text("pending", 1).unwrap(), "1", "2"),
+        );
         let check = |arm| checked(exercise, arm, OWN.takeover, 2);
         let whole = check(Arm::Event);
         assert_eq!(
@@ -365,11 +372,15 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let both = without(dir, ("overwrite", 2), &unequal, || {
             without(dir, ("readback", 2), &unequal, || check(Arm::Event))
         });
-        (fenced.1, whole, judged, both)
+        let earlier = unequal(&text("readback", 2).unwrap()).unwrap();
+        laid("readback", 1, as_start(earlier, "2", "1"));
+        let earlier = check(Arm::Event);
+        std::fs::remove_file(dir.join(record_name("readback", 1))).unwrap();
+        (fenced.1, whole, judged, both, earlier)
     };
     let rigs = (&mut rig, &mut doubled);
     let (second, done, _) = tenure_over(&cycle, rigs, (2, &OWN), untouched(), commands);
-    let (fenced, whole, judged, both) = done;
+    let (fenced, whole, judged, both, earlier) = done;
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
@@ -397,8 +408,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "{report}"
     );
     let taken = json!({
-        "form": "self", "pending": standing(dir, "pending", 1), "fence": fence,
-        "overwrite": standing(dir, "overwrite", 2), "readback": standing(dir, "readback", 2),
+        "form": "self", "fence": fence,
+        "pending": [standing(dir, "pending", 1), standing(dir, "pending", 2)],
+        "overwrite": [standing(dir, "overwrite", 2)], "readback": [standing(dir, "readback", 2)],
     });
     assert_eq!(report["takeover"], taken);
     assert_eq!(report["result"]["ok"], true);
@@ -427,6 +439,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     ];
     assert_eq!(event, expected.map(|(exit, word)| (exit, word.to_owned())));
     assert_eq!(read(&both), (0, "check:overwrite".to_owned()));
+    assert_eq!(
+        read(&earlier),
+        (0, "check:readback".to_owned()),
+        "an earlier start's record"
+    );
     let reasons = [0, 1, 2, 3].map(|at: usize| judged[at][0].2["no_result"].as_str().unwrap());
     let named = [
         "cell-fence.2",
@@ -460,15 +477,16 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
             takeover: Some(form),
             ..OWN
         };
+        let by = (own_euid(), form);
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &given), (0, String::new()));
-            let streamed = ran(|timing, out| pending(exercise, own_euid(), timing, out));
-            let written = ran(|timing, out| overwrite(exercise, own_euid(), timing, out));
+            let streamed = ran(|timing, out| pending(exercise, by, timing, out));
+            let written = ran(|timing, out| overwrite(exercise, by, timing, out));
             let control = checked(exercise, Arm::Control, Some(form), 1);
             let event = checked(exercise, Arm::Event, Some(form), 1);
-            let reread = ran(|timing, out| readback(exercise, own_euid(), 0, timing, out));
+            let reread = ran(|timing, out| readback(exercise, by, 0, timing, out));
             ([streamed.0, written.0, reread.0], control, event)
         };
         let rigs = (&mut rig, &mut doubled);
@@ -486,14 +504,10 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
             "{form:?}"
         );
         let taken = json!({
-            "form": form.word(), "pending": report["takeover"]["pending"], "fence": null,
-            "overwrite": standing(dir, "overwrite", 1), "readback": null,
+            "form": form.word(), "fence": null, "pending": [standing(dir, "pending", 1)],
+            "overwrite": [standing(dir, "overwrite", 1)], "readback": [],
         });
         assert_eq!(report["takeover"], taken, "{form:?}");
-        assert!(
-            report["takeover"]["pending"].is_object(),
-            "{form:?}: {report}"
-        );
     }
 }
 
@@ -503,14 +517,14 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
 fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
-    let ruled = |ok: bool, code: &str| {
+    let ruled = |ok: bool, code: &str, refused: Value| {
         let result = json!({"ok": ok, "reason_code": code});
-        let report = json!({"result": result});
+        let report = json!({"result": result, "refused": refused});
         let clock = "{}".to_owned();
         Taken::of(exercise, 1, Form::Own).ruled(report, Ok((result, clock)))
     };
     for code in ["check:1", "check:2"] {
-        let (report, verdict) = ruled(false, code);
+        let (report, verdict) = ruled(false, code, Value::Null);
         let kept = verdict.map(|(result, _)| result["reason_code"].clone());
         assert_eq!(kept, Ok(json!(code)));
         let refused = report["refused"].as_str().unwrap();
@@ -519,18 +533,26 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
             "{refused}"
         );
         assert_eq!(report["result"]["reason_code"], code);
+        let (report, _) = ruled(false, code, json!("the crash's"));
+        assert_eq!(report["refused"], "the crash's", "an earlier refusal stays");
     }
     for (ok, code) in [(false, "check:3"), (true, "held")] {
-        let (report, verdict) = ruled(ok, code);
+        let (report, verdict) = ruled(ok, code, Value::Null);
         assert!(verdict.is_err(), "{code}: {report}");
         assert_eq!(report["result"], Value::Null);
     }
 }
 
-/// The successor of the forms `foreign` and `refused` is the second host's, so the first host's `successor` and
-/// check refuse them by name. The cell's own check command refuses every form.
+/// The successor of the forms `foreign` and `refused` is the second host's. The helper refuses both by name, the
+/// command `successor` and the crash's check ask it (held as text, since no case without root runs a command to its
+/// end), and the gated check of the writes record refuses every form.
 #[test]
 fn the_first_host_s_successor_and_check_refuse_the_forms_of_the_second_host() {
+    let commands = include_str!("commands.rs");
+    let asked = "        own(Some(by.1))?;\n        Ok(successor(exercise, by, timing, out))\n";
+    assert_eq!(commands.matches(asked).count(), 1);
+    let asked = "        if exercise.arm == Arm::Event {\n            takeover::own(taking)?;\n";
+    assert_eq!(include_str!("../crash.rs").matches(asked).count(), 1);
     assert_eq!(
         [None, Some(Form::Own)].map(super::commands::own),
         [Ok(()), Ok(())]
@@ -544,4 +566,15 @@ fn the_first_host_s_successor_and_check_refuse_the_forms_of_the_second_host() {
         let var = |name: &str| (name == "KESTRIKE_CELL_TAKEOVER").then(|| word.into());
         assert_eq!(super::super::check::check_command(&var), 2, "{word}");
     }
+    // With no word that check takes a cycle of no form alone.
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    let unarmed = || super::commands::unarmed(&cycle.var(), own_euid());
+    assert_eq!(unarmed(), Ok(()));
+    lodged(&cycle.base(), 1, Some(Form::Own)).unwrap();
+    let refused = unarmed().unwrap_err();
+    assert!(
+        refused.contains("start 1 of the cycle was given self"),
+        "{refused}"
+    );
 }

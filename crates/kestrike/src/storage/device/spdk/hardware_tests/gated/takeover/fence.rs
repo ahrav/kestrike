@@ -4,13 +4,13 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::tools::hex;
-use super::super::successor::registrants;
-use super::records::{Of, Raw};
+use super::super::successor::{Report, Row};
+use super::records::{Act, Answer, Of, Raw};
 use crate::failover::evidence::Pair;
 use crate::storage::ReservationCommand;
 
 /// The reservation commands that the driver took ahead of the tenure's first gate pass, in their order, the count of
-/// the Reports read behind that pass, and the first of those that did not show the own pair holding.
+/// the Reports read behind that pass, and the first of those that did not show the own pair alone holding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Fence {
     #[serde(flatten)]
@@ -61,29 +61,74 @@ impl From<Pair> for Issuer {
     }
 }
 
-/// What one Report listed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Report {
-    pub(super) generation: u32,
-    #[serde(rename = "type")]
-    pub(super) reservation: u8,
-    pub(super) rows: Vec<Row>,
-}
-
-/// One registrant of a Report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Row {
-    pub(super) cntlid: u16,
-    pub(super) holder: bool,
-    pub(super) host_id: String,
-    pub(super) key: u64,
-}
-
-/// The first Report behind the gate pass that did not show the own pair holding, with the clock's reading there.
+/// The first Report behind the gate pass that did not show the own pair alone holding, with the clock's reading there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Lost {
     pub(super) at_us: Option<u64>,
     pub(super) report: Report,
+}
+
+/// What the disk has noted of its tenure's fence so far.
+#[derive(Default)]
+pub(super) struct Noted {
+    commands: Vec<Command>,
+    serving: u64,
+    lost: Option<Lost>,
+}
+
+impl Noted {
+    /// `issued` notes a command that the driver took ahead of the gate pass, and returns its place.
+    pub(super) fn issued(&mut self, command: ReservationCommand, own: &Issuer) -> usize {
+        self.commands.push(Command::of(command, own));
+        self.commands.len() - 1
+    }
+
+    pub(super) fn ended(&mut self, at: usize, status: Raw) {
+        self.commands[at].status = Some(status);
+    }
+
+    /// `opened` gives what a Report of the open listed to the last one that has a terminal and lists nothing yet.
+    pub(super) fn opened(&mut self, report: Option<Report>) {
+        let read = |command: &&mut Command| {
+            command.kind == Kind::Report && command.status.is_some() && command.report.is_none()
+        };
+        if let Some(command) = self.commands.iter_mut().rfind(read) {
+            command.report = report;
+        }
+    }
+
+    /// `served` counts a Report behind the gate pass. `clock` is read for the first that ends the own pair's hold.
+    pub(super) fn served(
+        &mut self,
+        report: Option<Report>,
+        own: &Issuer,
+        clock: fn() -> Option<u64>,
+    ) {
+        self.serving += 1;
+        let lost = report.filter(|report| self.lost.is_none() && !report.held_by(own));
+        if let Some(report) = lost {
+            let at_us = clock();
+            self.lost = Some(Lost { at_us, report });
+        }
+    }
+
+    pub(super) fn fence(&self, of: Of) -> Fence {
+        Fence {
+            of,
+            commands: self.commands.clone(),
+            serving: self.serving,
+            lost: self.lost.clone(),
+        }
+    }
+}
+
+impl Answer for Fence {
+    const ACT: Act = Act::Fence;
+    const TAG: &'static str = "SUCCESSOR";
+
+    fn of(&self) -> &Of {
+        &self.of
+    }
 }
 
 /// The reservation's type Exclusive Access.
@@ -127,16 +172,6 @@ impl Command {
 }
 
 impl Report {
-    pub(super) fn of(bytes: &[u8]) -> Option<Self> {
-        let (generation, reservation, rows) = registrants(bytes)?;
-        let rows = rows.into_iter().map(serde_json::from_value);
-        Some(Self {
-            generation,
-            reservation,
-            rows: rows.collect::<Result<_, _>>().ok()?,
-        })
-    }
-
     /// Whether `issuer` alone holds the reservation, which is of the type Exclusive Access.
     pub(super) fn held_by(&self, issuer: &Issuer) -> bool {
         let mut holders = self.rows.iter().filter(|row| row.holder);
