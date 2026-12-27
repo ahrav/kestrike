@@ -62,11 +62,29 @@ version word is answered ahead of the parse.
   and the open refuses with that line. Behind a kept entry the open loads the
   `watermark` once, and that one load picks the line's step. Where the load
   returns a watermark, finds no file, or refuses the file for what it is or
-  holds as this build reads it, the step is the move: with the service
-  stopped, the operator
-  moves that entry aside by hand and puts no staging entry in the place of
-  `watermark`; a missing or damaged `watermark` is restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  holds as this build reads it, the line's act names a move of that
+  entry aside by hand, with the service stopped and no staging entry put in
+  the place of `watermark`.
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 holds
+  over that act: it keeps the service stopped, moves nothing and escalates
+  with the line, and the entry moves on the escalation's word alone. The
+  command of the item on a kept staging entry in
+  [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3,
+  `kestrike-bind --move-kept`, takes a directory that holds a `bind.lock`,
+  and the state directory holds none. A missing or damaged `watermark` is
+  restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. The
+  move is for a line
+  whose act says to move each kept staging entry aside; a line whose act says
+  to keep the `watermark` and each kept staging entry in place asks for no
+  move, whether or not it names a format version. Behind the move, an `init`
+  over a directory that holds no `watermark` still refuses, since the moved
+  entry stands in the directory: it ends with the line of a directory that
+  holds another entry, which states its own act. Each open also prints one
+  line on standard error for each `watermark.tmp` it removed,
+  `removed the staging entry "watermark.tmp" in <directory>: a file of user <uid> with one name, empty`,
+  or with `<n> bytes that its record's proof accepts` in the place of
+  `empty`; that line reports a removal and asks no act. A
   line whose cause is the mount of the `watermark` or of the kept entry
   itself gives no such step
   ([State directory](#state-directory)), and a line whose kept entry stands

@@ -63,7 +63,7 @@ fn judged_on_two_mounts(root: &Path) -> i32 {
         ("/view", "/state", (second, first)),
     ] {
         let words = start(state, &format!("{bound}/mappings"));
-        let refused = admitted_on(&host, &words, TRIES).map(drop);
+        let refused = admitted_on(&host, &words, TRIES, &mut Vec::new()).map(drop);
         let line = format!(
             "the state directory {state:?} and the mappings' directory {bound:?} are one directory on two mounts, mount {} and mount {}: a start shares one lock between the two paths only where both reach the directory through one mount",
             mounts.0, mounts.1
@@ -84,7 +84,13 @@ fn judged_on_two_mounts(root: &Path) -> i32 {
             over.expect("a bind of the directory on its own path");
         }
     })));
-    let refused = admitted_on(&host, &start("/state", "/state/mappings"), TRIES).map(drop);
+    let refused = admitted_on(
+        &host,
+        &start("/state", "/state/mappings"),
+        TRIES,
+        &mut Vec::new(),
+    )
+    .map(drop);
     WALKED.set(None);
     let found = std::fs::metadata("/state").unwrap();
     let line = format!(
@@ -97,7 +103,8 @@ fn judged_on_two_mounts(root: &Path) -> i32 {
     assert_ne!(mount_of(state), first, "premise: the path's mount changed");
 
     let words = start("/alias", "/state/mappings");
-    let (_locks, given, _) = admitted_on(&host, &words, TRIES).expect("two spellings, one mount");
+    let (_locks, given, _) =
+        admitted_on(&host, &words, TRIES, &mut Vec::new()).expect("two spellings, one mount");
     assert_eq!(given, mappings(false), "the control shares one lock");
     0
 }
