@@ -1827,7 +1827,7 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [{"after": "    fn device_guard("}, {"before": "\n    }\n"}],
-   "in": ["device_hold(entry) || entry.held_unrefused_load() || (early && !serving(entry))"]},
+   "in": ["holds_at_device(entry) || entry.held_unrefused_load() || (early && !serving(entry))"]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [{"after": "    fn counted("}, {"before": "\n    }\n"}],
