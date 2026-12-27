@@ -2136,11 +2136,17 @@ What the read does not see:
   its heading and that process's line and exits 0 while the process runs, and its heading alone, at status 1,
   once it has ended; an output with no heading, as an `error:` line of `ps`, is a read that shows nothing. The
   read of the holder of the
-  lock of `{bind_state_dir}` is step 3's read for `Lock(Kind(WouldBlock))`, with one difference: the file's
-  device and inode come from one `stat`, ahead of the lookup:
-  `lock={bind_state_dir}/bind.lock; id=$(stat -c '%d %i' "$lock"); echo "stat $? $id"`
-  prints `stat 0` and two whole decimal numbers where it succeeded. The first is `dev` of step 3's arithmetic,
-  and the second stands in the lookup in the place of its inner `stat`: `grep " $key:<inode> " /proc/locks`.
+  lock of `{bind_state_dir}` is step 3's read for `Lock(Kind(WouldBlock))`, with one difference: each input of
+  its key is read by a command of its own, ahead of the lookup, that prints its status and its value. The key
+  is step 3's, from the device of the lock file's mount: on an overlay mount `stat` prints another device
+  number for the file than the listing names its lock under. The device:
+  `lock={bind_state_dir}/bind.lock; mnt=$(findmnt -no MAJ:MIN --target "$lock"); echo "findmnt $? $mnt"`
+  prints `findmnt 0` and one pair of whole decimal numbers with a colon between them, as `findmnt 0 259:1`
+  reads, where it succeeded. The inode:
+  `id=$(stat -c %i "$lock"); echo "stat $? $id"`
+  prints `stat 0` and one whole decimal number where it succeeded. The key is built from the pair by step 3's
+  `printf`, `key=$(printf '%02x:%02x' $(echo "$mnt" | tr : ' '))`, and the number stands in the lookup in the
+  place of its inner `stat`: `grep " $key:<inode> " /proc/locks`.
   The key is printed ahead of the lookup, `echo "key $key:<inode>"`, and counts only where it stands whole:
   the device's two hexadecimal numbers and the decimal inode, with a colon behind each of the two, as
   `key 103:01:50991902` reads. An empty or a partial key makes the lookup a read that shows nothing, at
@@ -2152,10 +2158,12 @@ What the read does not see:
   and the lookup is then a read that shows nothing.
   The lookup prints a line for
   each process that holds that lock, as an owner's process and a soak run do, and exits 0 with such a
-  line and 1 with none. Only behind `stat 0`, two whole numbers and a whole key is the lookup's status read:
-  a `stat` that
-  printed another status, an error line, one number or none makes the read one that shows nothing, whatever
-  the lookup printed, since a lookup with no inode prints no line and exits 1 over a held lock as well. A
+  line and 1 with none. Only behind `findmnt 0` with one whole pair, `stat 0` with one whole number and a
+  whole key is the lookup's status read: a `findmnt` or a `stat` that
+  printed another status, an error line, a second line, a value in part or none makes the read one that shows
+  nothing, whatever
+  the lookup printed, since `printf` writes the device `00:00` where it is given no pair, and a lookup with
+  such a key or with no inode prints no line and exits 1 over a held lock as well. A
   lookup that exits with another status than 0 or 1 shows nothing either. Both reads are vetoes and no
   inventory: a line of `ps` behind its heading, and a line of a lock's holder, is custody, and their absence
   does not show the shard without an owner process. The named PID can have ended and its number gone to
@@ -3584,14 +3592,25 @@ statements, and what does not:
   no real wait: no case waits a period, and none reads a later attempt on a process's own error stream. The
   repository records 0 runs on a device in which an owner printed one of the three lines, 0 runs in which
   a failed write cut one short, 0 runs in which a second notice of a parked owner was read, 0 runs of step 4
-  and 0 hand-backs by step 1's Rollback. Step 4's one `stat` of the lock file ran on one aarch64 host in both
-  outcomes, a file that stands (`stat 0` and two numbers) and one that does not (an error line and
-  `stat 1`); its key printed whole there, as `103:01` and the inode. Its check of the lock table ran there in
-  one outcome, the refusing one: that host's mount table names `/proc` twice, so the check printed two lines
-  of `/proc proc` and `locks 0`, and no run shows its one line of a host's own table or a covered
-  `/proc/locks`. The lookup behind it printed no line there, so no run shows its match. The forms step 4
+  and 0 hand-backs by step 1's Rollback. Step 4's read of the lock's holder, in its present form, which reads
+  the device of its key from the lock file's mount and prints the status of each of its two reads, ran on one
+  aarch64 host (Linux 6.12, util-linux 2.37.4, GNU coreutils 8.32, bash 5.2) as an unprivileged user, against
+  two scratch files on one XFS file system. Over a file that stands the two reads printed `findmnt 0 259:1`
+  and `stat 0` with one number, and the key printed whole, as `103:01` and the inode. Over a path that does
+  not stand they printed `findmnt 1` with no pair, and an error line and `stat 1` with no number, and the key
+  then printed as `00:00:`. The lookup printed no line and exited 1 while no process held the file's lock, and
+  one line, of the process that held it, at status 0 while a background `flock` held it. Its check of the
+  lock table ran there and on the host of the read's earlier form, each time in
+  one outcome, the refusing one: each host's mount table names `/proc` twice, so the check printed two lines
+  of `/proc proc` and `locks 0`, by which those lookups are reads that show nothing, and no run shows its one
+  line of a host's own table or a covered
+  `/proc/locks`. The read ran 0 times as root, 0 times on the lock file of a state directory, 0 times beside
+  an owner's process or a soak run, and 0 times on an overlay mount. In its earlier form, which took the
+  device and the inode from one `stat` and built the key from that device number, the `stat` ran on one
+  aarch64 host in both outcomes, and its key printed whole there. The forms step 4
   names for `ps`, its heading alone at
-  status 1 for a PID that is gone and no heading for a PID list it cannot parse, ran on that host
+  status 1 for a PID that is gone and no heading for a PID list it cannot parse, ran on the host of that
+  earlier form
   (procps-ng 3.3.17).
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
