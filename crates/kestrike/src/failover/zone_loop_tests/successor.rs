@@ -971,8 +971,20 @@ fn a_replaced_standby_s_attach_ends_on_a_full_volume_for_the_successor_of_a_stan
     assert_eq!(live(&cell), [record.owner, second, third]);
 }
 
-#[test]
-fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_unknown() {
+fn reserved_of(survey: &Survey, number: u32) -> Option<Host> {
+    let steps = survey.plan().steps.iter();
+    let mut hosts = steps.filter_map(|step| match *step {
+        Step::Reserve {
+            shard: of, host, ..
+        } if of == shard(number) => Some(host),
+        _ => None,
+    });
+    hosts.next()
+}
+
+/// Two shards at an in-flight limit of one. Shard 1's standby has no waiting process, and its reserved successor
+/// is attached and enrolled with its process stopped: the cell, that standby, the successor and shard 2's standby.
+fn enrolled_successor_with_no_process() -> (Cell, Host, Host, Host) {
     let mut config = config_of(8);
     config.enroll_inflight_max = 1;
     let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
@@ -983,20 +995,10 @@ fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_u
     let owners = [cell.shard(1).owner, cell.shard(2).owner];
     assert!(silent != other && !owners.contains(&silent));
     cell.fixture.stopped.insert((silent.get(), 1));
-    let reserved = |survey: &Survey, number: u32| {
-        let steps = survey.plan().steps.iter();
-        let mut hosts = steps.filter_map(|step| match *step {
-            Step::Reserve {
-                shard: of, host, ..
-            } if of == shard(number) => Some(host),
-            _ => None,
-        });
-        hosts.next()
-    };
     let mut successor = None;
     for _ in 0..12 {
         let (survey, ..) = tick(&mut cell);
-        successor = reserved(&survey, 1);
+        successor = reserved_of(&survey, 1);
         if successor.is_some() {
             break;
         }
@@ -1007,6 +1009,16 @@ fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_u
         tick(&mut cell);
     }
     assert!(cell.volume(1).enrolled(successor).is_some());
+    (cell, silent, successor, other)
+}
+
+/// The named standby's host falls silent beside a waiting entry host. For as long as the silence is unproven the
+/// row reads `StandbyUnknown`, the slot holds no in-flight unit and the entry host takes no step. Once the bound
+/// of the silence has passed the entry host takes the designation, and shard 2 takes its reservation. A plan
+/// that lets an entry host go on beside any unknown standby designates on the first tick.
+#[test]
+fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_unknown() {
+    let (mut cell, silent, successor, other) = enrolled_successor_with_no_process();
     cell.silent.push(silent.get());
     for _ in 0..5 {
         tick(&mut cell);
@@ -1018,22 +1030,60 @@ fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_u
         phase: crate::failover::zone_loop::status::EnrollPhase::Enrolled,
         host: successor,
     };
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     let mut second = None;
     let mut named_at = None;
     for at in 0..14 {
         let (survey, named, slot) = tick(&mut cell);
         assert_eq!(slot, Some(successor), "tick {at}");
         let row = state_of(survey.plan(), 1);
-        match named_at {
-            None => {
-                assert_eq!(row, (enrolled, None), "tick {at}");
-                named_at = (named == Some(successor)).then_some(at);
+        let unit = survey.plan().shards[0].unit;
+        match (named_at, named == Some(successor)) {
+            (None, false) => {
+                let read = (row, named, unit);
+                assert_eq!(read, (unknown, Some(silent), Unit::Absent), "tick {at}");
             }
-            Some(_) => assert_eq!((row, named), (PROTECTED, Some(successor)), "tick {at}"),
+            (None, true) => {
+                assert_eq!(row, (enrolled, NAMES_SILENT), "tick {at}");
+                named_at = Some(at);
+            }
+            (Some(_), _) => assert_eq!((row, named), (PROTECTED, Some(successor)), "tick {at}"),
         }
-        second = second.or(reserved(&survey, 2));
+        second = second.or(reserved_of(&survey, 2));
     }
-    assert!(named_at.is_some_and(|at| at < 2), "{named_at:?}");
+    assert!(
+        named_at.is_some_and(|at| (3..=6).contains(&at)),
+        "{named_at:?}"
+    );
+    assert!(second.is_some(), "shard 2 takes its reservation");
+}
+
+/// The named standby's instance stops while its host reports, so the standby reads in conflict beside a waiting
+/// entry host. The row reads `StandbyUnknown` for fourteen ticks, the slot holds no in-flight unit, the entry
+/// host takes no step, and shard 2 takes its reservation. A slot that kept its unit there would hold shard 2's
+/// start at the limit of one.
+#[test]
+fn a_slot_whose_named_standby_reads_in_conflict_holds_no_in_flight_unit() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let (mut cell, silent, successor, other) = enrolled_successor_with_no_process();
+    let stopped = super::directory::instance(silent.get());
+    let mut listed = cell.fixture.world.instances.iter_mut();
+    let row = listed.find(|listed| listed.instance == stopped);
+    row.unwrap().state = InstanceState::Stopped;
+    for _ in 0..5 {
+        tick(&mut cell);
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    cell.fixture.stopped.insert((other.get(), 2));
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    let mut second = None;
+    for at in 0..14 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), unknown, "tick {at}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+        assert_eq!(survey.plan().shards[0].unit, Unit::Absent, "tick {at}");
+        second = second.or(reserved_of(&survey, 2));
+    }
     assert!(second.is_some(), "shard 2 takes its reservation");
 }
 

@@ -944,7 +944,11 @@ pub(super) fn status(
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
 /// less each whose owner reads lost with its named standby absent, lost, or holding a live attach of the active
 /// volume with no enrolled pair ([`Need::Fresh`]).
-pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeMap<Shard, Host> {
+pub(super) fn held(
+    deploy: Option<&Deploy>,
+    observation: &Observation,
+    silent: &BTreeSet<Shard>,
+) -> BTreeMap<Shard, Host> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeMap::new();
     };
@@ -968,7 +972,7 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
             let unserved = need == Some(Need::Standby)
                 || record.standby != Some(to)
-                || displaced(view, records, slot).is_some();
+                || displaced(view, records, slot, silent.contains(&shard)).is_some();
             let undelivered = unserved && idle(view, action, record.active);
             (need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
         })

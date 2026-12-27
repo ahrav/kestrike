@@ -40,13 +40,7 @@ fn reserved(cell: &mut Cell, ticks: usize) -> Option<(u64, Host)> {
 }
 
 fn reports_of(cell: &Cell, survey: &Survey) -> Reports {
-    let observation = survey.observation();
-    let view = observation.zone.as_ref().unwrap();
-    Reports::of(
-        &view.hosts,
-        observation.complete.reports,
-        cell.bounds.fresh_us(),
-    )
+    Reports::of(survey.observation(), cell.bounds.fresh_us())
 }
 
 fn verdict_of(survey: &Survey, of: Host) -> HostEvidence {
@@ -444,4 +438,156 @@ fn a_full_volume_keeps_the_blocker_visible_and_the_silent_host_s_attach() {
         assert_eq!(live(&cell), [owner, second, third]);
         assert!(cell.volume(1).enrolled(second).is_some());
     }
+}
+
+/// A doubt behind the reservation pauses the successor. The successor is reserved, attached and enrolled, and
+/// its report holds its wait entry. On the tick that would designate it one bystander's read goes unanswered, on
+/// the next the silent standby's alone, on the third every host's. No survey of the three writes the census or
+/// designates, and the designation comes more than the bound behind the first whole survey. A plan that reads
+/// an unknown standby as displaced beside a live owner alone designates in the middle of the outage.
+#[test]
+fn a_doubt_behind_the_reservation_pauses_the_successor_until_the_bound_has_run_once_more() {
+    let (mut cell, quiet, _) = quieted(12);
+    let record = cell.shard(1);
+    let bound_us = cell.bounds.standby_silent_us();
+    let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+    for _ in 0..2 {
+        tick(&mut cell);
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    let apart = |other: &Host| ![record.owner, quiet, successor].contains(other);
+    let bystander = (1..=12).map(host).find(apart).unwrap();
+    let every: Vec<Host> = (1..=12).map(host).collect();
+    let census = census_of(cell.store());
+    for (at, unanswered) in [vec![bystander], vec![quiet], every]
+        .into_iter()
+        .enumerate()
+    {
+        cell.fixture.world.faults.reports.clear();
+        cell.fixture.world.faults.reports.extend(unanswered);
+        let (survey, named, slot) = tick(&mut cell);
+        let steps = kinds(&survey);
+        assert!(!steps.contains(&("designate", successor)), "tick {at}");
+        assert_eq!((named, slot), (Some(quiet), Some(successor)), "tick {at}");
+        assert_eq!(census_of(cell.store()), census, "tick {at}: a census write");
+    }
+    let doubted_us = cell.now_us - 10 * SECOND;
+    cell.fixture.world.faults.reports.clear();
+    let mut designated = None;
+    for at in 0..16 {
+        let at_us = cell.now_us;
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(slot, Some(successor), "tick {at}");
+        if kinds(&survey).contains(&("designate", successor)) {
+            assert_eq!(named, Some(successor));
+            designated = Some(at_us);
+            break;
+        }
+        assert_eq!(named, Some(quiet), "tick {at}");
+    }
+    let designated_us = designated.expect("the designation behind the doubt");
+    let whole_us = doubted_us + 10 * SECOND;
+    assert!(
+        designated_us - whole_us > bound_us,
+        "{designated_us} {whole_us}"
+    );
+}
+
+/// REPORTS-WHOLE reads a reply that says nothing new about its host as a doubt. Beside one silent host, a
+/// bystander whose last report is still fresh answers bytes that the reader refuses, and then answers that it
+/// holds no report: each survey reads in doubt. A bystander that answers its last accepted bytes again is the
+/// silence itself, and the survey reads whole beside the silent host. A predicate that asks only whether each
+/// read answered reads all three whole.
+#[test]
+fn a_refused_reply_and_a_missing_report_of_a_host_the_loop_holds_put_the_source_in_doubt() {
+    let mut cell = designated(12);
+    let record = cell.shard(1);
+    let standby = record.standby.unwrap();
+    let apart = |other: &Host| *other != record.owner && *other != standby;
+    let bystander = (1..=12).map(host).find(apart).unwrap();
+    cell.silent.push(standby.get());
+    let mut read = Reports::Whole;
+    for _ in 0..5 {
+        let (survey, ..) = tick(&mut cell);
+        read = reports_of(&cell, &survey);
+    }
+    assert_eq!(read, Reports::Beside(standby));
+    cell.silent.push(bystander.get());
+    let (survey, ..) = tick(&mut cell);
+    let repeated = reports_of(&cell, &survey);
+    assert_eq!(repeated, Reports::Beside(standby), "the last bytes again");
+    cell.fixture.world.reports.insert(bystander, vec![0x5a; 64]);
+    let (survey, ..) = tick(&mut cell);
+    assert_eq!(
+        reports_of(&cell, &survey),
+        Reports::Doubted,
+        "refused bytes"
+    );
+    cell.fixture.world.reports.remove(&bystander);
+    let (survey, ..) = tick(&mut cell);
+    assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "no report");
+    cell.silent.retain(|&silent| silent == standby.get());
+    let (survey, ..) = tick(&mut cell);
+    assert_eq!(reports_of(&cell, &survey), Reports::Beside(standby));
+}
+
+/// An owner that a fence already cut off is no live owner for the rule. The owner's attach entry stands ended
+/// while its host reports, and the named standby's host is silent. No survey reserves, records, attaches or
+/// designates, and the standby's takeover commits on the record. A rule that reads the owner's verdict alone
+/// reserves another host and takes the role from the one host that may finish.
+#[test]
+fn an_owner_whose_attach_stands_ended_is_no_live_owner_and_the_standby_s_takeover_commits() {
+    use crate::failover::records::EventKind;
+    let (mut cell, quiet, _) = quieted(6);
+    let owner = cell.shard(1).owner;
+    super::super::actuate::plant_volume(&cell, 1, |volume| {
+        let attach = volume.events.iter_mut().rfind(|event| event.host == owner);
+        attach.unwrap().kind = EventKind::Ended;
+    });
+    for at in 0..30 {
+        let (survey, named, slot) = tick(&mut cell);
+        let steps = kinds(&survey);
+        let moves =
+            |step: &(&str, Host)| matches!(step.0, "reserve" | "record" | "attach" | "designate");
+        assert!(!steps.iter().any(moves), "tick {at}: {steps:?}");
+        assert_eq!((named, slot), (Some(quiet), Some(quiet)), "tick {at}");
+    }
+    let mut client = super::super::actuate::owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    let target = Target::of(read.value());
+    client.take_over(&read, target, quiet).unwrap();
+    let taken = cell.shard(1);
+    assert_eq!((taken.owner, taken.standby), (quiet, None));
+}
+
+/// A pause of the loop's own is charged to no host. The successor is reserved, and from the next survey one
+/// bystander's read goes unanswered for longer than the slot's clock (`attach_stuck_us`). No survey of the
+/// outage plans a step or writes the census, and behind it the host that was reserved is the one designated.
+/// A slot clock that runs through the pause fails the reserved host, and the plan then reserves another.
+#[test]
+fn a_doubt_longer_than_the_slot_s_clock_keeps_the_reserved_host() {
+    let (mut cell, quiet, _) = quieted(12);
+    let record = cell.shard(1);
+    let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+    let apart = |other: &Host| ![record.owner, quiet, successor].contains(other);
+    let bystander = (1..=12).map(host).find(apart).unwrap();
+    cell.fixture.world.faults.reports.insert(bystander);
+    let census = census_of(cell.store());
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    for at in 0..stuck_us / (10 * SECOND) + 5 {
+        let (survey, named, slot) = tick(&mut cell);
+        let read = (kinds(&survey), named, slot);
+        assert_eq!(read, (vec![], Some(quiet), Some(successor)), "tick {at}");
+        assert_eq!(census_of(cell.store()), census, "tick {at}: a census write");
+    }
+    cell.fixture.world.faults.reports.clear();
+    for at in 0..20 {
+        let (_, named, slot) = tick(&mut cell);
+        assert_eq!(slot, Some(successor), "tick {at}");
+        if named == Some(successor) {
+            return;
+        }
+        assert_eq!(named, Some(quiet), "tick {at}");
+    }
+    panic!("no designation of the reserved host behind the outage");
 }

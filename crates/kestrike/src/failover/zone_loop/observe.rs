@@ -116,27 +116,36 @@ pub struct Completeness {
     pub store: bool,
 }
 
-/// `Reports` classifies the zone's report source from one survey's report reads. A host is heard
-/// when the loop recorded a report advance for that host at most `fresh_us` microseconds ago.
+/// `Reports` classifies the zone's report source from one survey's report reads. A read is told when it returns
+/// a report the loop accepts, the host's last accepted bytes again, or no report for a host of which the loop
+/// holds none. A host is heard when the loop recorded a report advance for that host at most `fresh_us`
+/// microseconds ago. A host is gone when the survey read the instance listing and the host reads `Lost`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reports {
-    /// Every read answered, and every host is heard or reads `Lost`.
+    /// Every read is told, and every host is heard or gone.
     Whole,
-    /// Every read answered, and this host alone is neither heard nor reads `Lost`.
+    /// Every read is told, and this host alone is neither heard nor gone.
     Beside(Host),
-    /// A read went unanswered, or two or more hosts are neither heard nor read `Lost`.
+    /// The survey read no directory, a read is not told, or two or more hosts are neither heard nor gone.
     Doubted,
 }
 
 impl Reports {
-    /// `answered` is [`Completeness::reports`] of the survey that made `hosts`.
-    pub fn of(hosts: &[HostView], answered: bool, fresh_us: u64) -> Self {
-        if !answered {
+    pub fn of(observation: &Observation, fresh_us: u64) -> Self {
+        let Ok(view) = &observation.zone else {
+            return Self::Doubted;
+        };
+        let told = observation.complete.reports
+            && observation.refused.is_empty()
+            && observation.absent.is_empty();
+        if !told {
             return Self::Doubted;
         }
+        let listed = observation.complete.instances;
         let heard = |seen: &HostView| seen.advanced_us.is_some() && seen.held_us <= fresh_us;
-        let mut unheard = (hosts.iter())
-            .filter(|seen| !heard(seen) && seen.verdict != HostEvidence::Lost)
+        let gone = |seen: &HostView| listed && seen.verdict == HostEvidence::Lost;
+        let mut unheard = (view.hosts.iter())
+            .filter(|seen| !heard(seen) && !gone(seen))
             .map(|seen| seen.entry.host);
         match (unheard.next(), unheard.next()) {
             (None, _) => Self::Whole,
@@ -302,6 +311,8 @@ pub struct Observation {
     pub dropped: usize,
     /// `refused` records the host and `ReportError` for each report `dropped` counts.
     pub refused: Vec<(Host, ReportError)>,
+    /// Each zone host whose report read returned no report while this loop holds an accepted report of the host.
+    pub absent: Vec<Host>,
 }
 
 impl Observation {
@@ -726,6 +737,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     zone: Err(source),
                     dropped: 0,
                     refused: Vec::new(),
+                    absent: Vec::new(),
                 };
             }
         };
@@ -743,7 +755,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 false => self.reports.restart(entry.host, now_us),
             }
         }
-        let (unanswered, refused) = self.intake(&directory, sources, now_us);
+        let (unanswered, refused, absent) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
         let late = InstanceSource::late(sources);
         if late {
@@ -864,6 +876,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             zone: Ok(zone),
             dropped: refused.len(),
             refused,
+            absent,
         }
     }
 
@@ -911,17 +924,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory: &Directory<ReconcilerProjection>,
         sources: &mut impl ReportSource,
         now_us: u64,
-    ) -> (BTreeSet<Host>, Vec<(Host, ReportError)>) {
+    ) -> (BTreeSet<Host>, Vec<(Host, ReportError)>, Vec<Host>) {
         let keys = directory.keys();
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
         let (mut unanswered, mut refused) = (BTreeSet::new(), Vec::new());
+        let mut absent = Vec::new();
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
             let bytes = match sources.latest(host) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
+                    if self.reports.latest(host).is_some() {
+                        absent.push(host);
+                    }
                     self.reports.answered(host, now_us);
                     self.reports.unmeasured(host);
                     continue;
@@ -966,7 +983,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
         }
-        (unanswered, refused)
+        (unanswered, refused, absent)
     }
 
     fn verdicts(

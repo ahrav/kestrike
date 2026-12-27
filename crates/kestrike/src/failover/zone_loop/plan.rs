@@ -1006,6 +1006,7 @@ pub(super) fn displaced(
     view: &ZoneView,
     records: &ShardRecords,
     slot: Option<standbys::Entry>,
+    silent: bool,
 ) -> Option<Host> {
     let record = &records.record;
     let standby = record.standby?;
@@ -1021,7 +1022,11 @@ pub(super) fn displaced(
     let named = || {
         let stands = match reads(standby) {
             Some(HostEvidence::Live) => true,
-            Some(HostEvidence::Unknown) => reads(record.owner) == Some(HostEvidence::Live),
+            Some(HostEvidence::Unknown) => {
+                let owner = record.owner;
+                let serves = reads(owner) == Some(HostEvidence::Live);
+                silent && serves && records.active.live(owner).is_some()
+            }
             Some(HostEvidence::Lost | HostEvidence::Conflict) | None => false,
         };
         stands && records.active.live(standby).is_some()
@@ -1675,8 +1680,13 @@ impl<'a> Zone<'a> {
     /// the active volume, the entry names another host than that standby and the owner, and the entry's target holds
     /// the record's generation and owner at the record's attempt or an earlier one, which an owner bump leaves.
     fn displaced(&self, records: &ShardRecords) -> Option<Host> {
-        let slot = self.census.slot(records.record.shard);
-        displaced(self.view, records, slot)
+        let shard = records.record.shard;
+        displaced(
+            self.view,
+            records,
+            self.census.slot(shard),
+            self.silent.contains(&shard),
+        )
     }
 
     /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
@@ -4866,11 +4876,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let observation = self.observe(directory, sources, now_us);
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us));
+        let (silent, orphaned) = self.silent(&observation, now_us);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let (silent, orphaned) = self.silent(&observation, now_us);
         let failed = self.slots(&observation, now_us);
-        let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
+        let withheld = super::deploy::held(self.deploy.as_ref(), &observation, &silent);
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());
