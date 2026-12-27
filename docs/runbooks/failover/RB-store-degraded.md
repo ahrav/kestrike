@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -186,7 +186,10 @@
     another exit status or a signal (`Restart=always`,
     `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). The unit sends both streams of a run to one journal
     stream (`StandardOutput=journal`, `StandardError=inherit`), so its lines stand there in the order the run
-    wrote them. `status.json` is then the last run's document and shows
+    wrote them. It bounds a core at 1 byte (`LimitCORE=1`): where a signal ended the run and the journal's
+    `Main process exited` line reads `code=dumped`,
+    [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a death by a
+    signal says what stays on the host. `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
     status and `InvocationID` stand in `systemctl status` and `systemctl show` while the service manager keeps
     the unit loaded: on a unit that ended `failed`, and on a stopped unit that another loaded unit refers to,

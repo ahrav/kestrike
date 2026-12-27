@@ -4569,6 +4569,34 @@ component at a time and through each link's target, as `namei -- <path>`
 prints them, and correct a path that passes one first. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
+The unit sets `LimitCORE=1`. A dump of the run holds the report key and
+the planned-request key of every host the directory lists, the key that
+seals its status and the instance role's credentials, as the run's memory
+holds them. The value is 1 byte, soft and hard, since zero bounds a core
+file alone: where the host's core pattern pipes to a collector, the kernel
+ignores a limit of zero (core(5)), starts the collector at each death by a
+signal whose act is a dump and hands it the run's memory, of which the
+collector keeps what its own rule says, while under 1 byte the kernel
+aborts the dump ahead of the collector's start. Under zero
+`systemd-coredump` of systemd 252 keeps no core file and records the run's
+environment, command line and mappings in the journal. The unit gives that
+environment no key and no credential: the unit file names no
+`Environment=` and no `EnvironmentFile=`, the service's sources read one
+variable, `INVOCATION_ID`, which the journal holds for each line of the
+run, the keys reach the run through its input files and the credentials
+over the network ([Credential read](#credential-read)). On one aarch64
+host (kernel 6.12, systemd 252, the core pattern piped to
+`systemd-coredump`), a unit's process that `SIGQUIT`, `SIGABRT` or
+`SIGSEGV` ended under `LimitCORE=1` left no entry of the collector in 9
+deaths of 9, and the journal's line of its end read `code=killed`; under
+`LimitCORE=0` each of 9 left an entry with no core file, and the line read
+`code=dumped`. The process was a `sleep` under a user's service manager,
+and a host of another kernel or collector is read on that host. For a
+diagnosis an operator raises the limit by a drop-in of the unit on an
+isolated host whose directory file, status key and credentials are
+disposable and are thrown away afterward. A dump that a host holds of this
+service stays on that host and is sent to nobody.
+
 The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
 adds one keeps it above what a run takes:
 

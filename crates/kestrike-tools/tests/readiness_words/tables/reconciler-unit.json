@@ -260,6 +260,58 @@
     "every run ends inside about 620 s marks no",
     "to `fence_us`, 900 s, and to `unserved_us`, 1,083 s"
    ]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nLimitCORE=1\n"],
+   "out": ["\nEnvironment=", "\nEnvironmentFile=", "\nPassEnvironment="]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/run.rs",
+   "region": [],
+   "in": ["std::env::var_os(status::INVOCATION)"],
+   "count": {"std::env::": 1}
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "crates/kestrike-reconciler/src/status.rs",
+   "region": [],
+   "in": ["pub const INVOCATION: &str = \"INVOCATION_ID\";"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "The unit sets `LimitCORE=1`.",
+    "A dump of the run holds the report key and the planned-request key of every host the directory lists, the key that seals its status and the instance role's credentials, as the run's memory holds them.",
+    "where the host's core pattern pipes to a collector, the kernel ignores a limit of zero (core(5))",
+    "while under 1 byte the kernel aborts the dump ahead of the collector's start",
+    "Under zero `systemd-coredump` of systemd 252 keeps no core file and records the run's environment, command line and mappings in the journal.",
+    "the unit file names no `Environment=` and no `EnvironmentFile=`, the service's sources read one variable, `INVOCATION_ID`",
+    "left no entry of the collector in 9 deaths of 9, and the journal's line of its end read `code=killed`; under `LimitCORE=0` each of 9 left an entry with no core file, and the line read `code=dumped`.",
+    "A dump that a host holds of this service stays on that host and is sent to nobody."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "Any other exit status, or a death by a signal"}],
+   "in": [
+    "Where the journal's `Main process exited` line of that run reads `code=dumped`, the kernel made a core dump of the run, as it does where a drop-in changed the unit's core limit of 1 byte (`LimitCORE=1`) or the installed unit file sets none",
+    "a dump holds the directory's keys, the key that seals the status and the role's credentials, so leave what the host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "It bounds a core at 1 byte (`LimitCORE=1`): where a signal ended the run and the journal's `Main process exited` line reads `code=dumped`, [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s branch for a death by a signal says what stays on the host."
+   ]
   }
  ]
 }
