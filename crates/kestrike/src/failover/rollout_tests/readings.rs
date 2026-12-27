@@ -188,6 +188,7 @@ fn back_to_old() -> Command {
     Command::Rollback {
         release,
         authorization,
+        order: mint(),
     }
 }
 

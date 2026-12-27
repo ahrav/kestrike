@@ -86,8 +86,8 @@
 //!   A refused tick compares each record's owner in the order of a fitting tick's scan ([`Gate::passing`]) and
 //!   latches [`Reason::Takeover`] on a change outside the gate's transfers.
 //!   The refused tick decides a `Removed` as any tick does and answers a copy of a
-//!   command as any tick does ([`Gate::replayed`]): a `Handoff` under an id the gate holds, the installed `Start`
-//!   or `Rollback` and one of an earlier color of the installed release, a standing `HostMove`, an ended
+//!   command through [`Gate::replayed`]: a `Handoff` under an id the gate holds,
+//!   a standing `HostMove`, an ended
 //!   `HostMoved`, and an `Abandon` of an action that is no longer unverified. It refuses every other command
 //!   with [`Reason::Inventory`]. [`Gate::deliverable`] reads both bounds on the view it is given, so a view past
 //!   one that no tick read delivers nothing.
@@ -152,6 +152,9 @@
 //!   move. A move's evidence reads current only for the tick that read it ([`Moving::current`]): a tick sets the
 //!   flag from its own observation, and a tick with an unread store, no inventory or the store client's alarm, a
 //!   tick the gate refuses at its bound, and a tick with no observation, each clear it.
+//! - ORDERED: [`Gate::ordered`] compares the order that `Command::order` returns with the gate's highest decided order.
+//!   At the gate's highest decided order, [`Gate::ordered`] replays the recorded answer for a matching command.
+//!   [`Gate::ordered`] returns [`Reason::Overtaken`] for every other command at or below the gate's highest decided order.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -303,23 +306,45 @@ impl MoveId {
     }
 }
 
-/// A controller or operator command. A repeated command returns the decision of its first effect; a `Start` or
-/// `Rollback` of an earlier color of the installed release returns `Accepted` and leaves the installed wave.
-/// [`Gate::start_head`] decides a `Start` that repeats the release and authorization of a lapsed wave as a new command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Order {
+    started_s: u32,
+    counter: u32,
+}
+
+impl Order {
+    pub const fn of(started_s: u32, counter: u32) -> Self {
+        Self { started_s, counter }
+    }
+
+    pub const fn started_s(self) -> u32 {
+        self.started_s
+    }
+}
+
+#[cfg(test)]
+impl Order {
+    pub(crate) fn under(self, started_s: u32) -> Self {
+        Self { started_s, ..self }
+    }
+}
+
+/// A controller or operator command. A `Start` or `Rollback` of an earlier color of the installed release returns
+/// `Accepted` and leaves the installed wave.
+/// [`Gate::ordered`] compares the `order` of a `Start`, a `Rollback` and a `Resume` with the gate's highest decided order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Start {
         release: Release,
         authorization: Authorization,
+        order: Order,
     },
     /// A forward wave whose target is a retained earlier artifact. Once the gate installs it, it also clears a
-    /// latched halt. A repeat of the installed release and authorization, and an earlier color of the installed
-    /// release, return `Accepted` without an install and leave the halt.
-    /// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate
-    /// keeps for that release id and wave color, the gate returns `Accepted` without an install.
+    /// latched halt.
     Rollback {
         release: Release,
         authorization: Authorization,
+        order: Order,
     },
     /// A transfer of `shard` to its recorded standby, bound to the record's `(g, E)`.
     Handoff {
@@ -329,7 +354,7 @@ pub enum Command {
         attempts: u32,
     },
     /// Clears a latched halt; the next admission checks every precondition again.
-    Resume,
+    Resume { order: Order },
     /// `Abandon` ends the action and withdraws any admission of that action from the same tick.
     /// The abandoned action stays in the flight until a tick reads [`spent`] for it.
     /// An `Abandon` of an action its retry replaced abandons the retry. A request already delivered for it may still
@@ -350,6 +375,21 @@ pub enum Command {
     HostMoved { host: Host, id: MoveId },
     /// `directory` identifies the directory revision at which the author observed `shard`'s removal from the zone.
     Removed { shard: Shard, directory: u64 },
+}
+
+impl Command {
+    pub fn order(&self) -> Option<Order> {
+        match self {
+            Self::Start { order, .. } | Self::Rollback { order, .. } | Self::Resume { order } => {
+                Some(*order)
+            }
+            Self::Handoff { .. }
+            | Self::Abandon { .. }
+            | Self::HostMove { .. }
+            | Self::HostMoved { .. }
+            | Self::Removed { .. } => None,
+        }
+    }
 }
 
 /// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
@@ -446,11 +486,8 @@ pub enum State {
     /// A hold input stands; the gate rechecks it each tick without a `Resume`. An expired authorization clears only
     /// when the controller supplies a current one.
     Held,
-    /// A halt input latched; the state stays until `Resume` or a `Rollback` the gate installs. A `Rollback` that
-    /// returns `Accepted` without an install, a repeat of the installed release and authorization or an earlier
-    /// color of the installed release, leaves the halt.
-    /// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate
-    /// keeps for that release id and wave color, the gate returns `Accepted` and preserves the halt.
+    /// A halt input latched; the state stays until `Resume` or a `Rollback` the gate installs.
+    /// The gate returns `Accepted` and preserves the halt when a `Rollback` names an earlier color of the installed release.
     Halted,
     /// Every host of the installed color holds full evidence for each shard it owns.
     Done,
@@ -623,10 +660,12 @@ pub enum Reason {
     /// whose fresh report of the host states another health; a transfer off the host passes this check.
     HostUnhealthy,
     OwnBuild,
+    /// [`Gate::ordered`] returns `Overtaken` when a command's order is below the gate's highest decided order.
+    Overtaken,
 }
 
 impl Reason {
-    pub const COUNT: usize = 42;
+    pub const COUNT: usize = 43;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -670,6 +709,7 @@ impl Reason {
         Self::OperatorHold,
         Self::HostUnhealthy,
         Self::OwnBuild,
+        Self::Overtaken,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -718,6 +758,7 @@ impl Reason {
             operator_hold,
             host_unhealthy,
             own_build,
+            overtaken,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -762,6 +803,7 @@ impl Reason {
             Self::OperatorHold => operator_hold,
             Self::HostUnhealthy => host_unhealthy,
             Self::OwnBuild => own_build,
+            Self::Overtaken => overtaken,
         }
     }
 
@@ -1342,34 +1384,18 @@ fn owner_of(observation: &Observation<'_>, shard: Shard, color: Color) -> Option
     placed.then_some(owner)
 }
 
-const MARKS: usize = 8;
-
-#[derive(Debug, Clone, Default)]
-struct Marks {
-    listed: Vec<((u64, Color), u64)>,
-    floor: Option<u64>,
+/// `Gate::ordered` stores in `answered` the command it decides at `order` with the answer it returns.
+/// `Gate::presume` stores `None` in `answered` for the floor it sets.
+#[derive(Debug, Clone)]
+struct Decided {
+    order: Order,
+    answered: Option<(Command, (Decision, Option<Detail>))>,
 }
 
-impl Marks {
-    fn of(&self, release: u64, color: Color) -> Option<u64> {
-        let listed = (self.listed.iter()).find(|(pair, _)| *pair == (release, color));
-        listed.map(|&(_, mark)| mark)
-    }
-
-    fn raise(&mut self, release: u64, color: Color, until_us: u64) {
-        let pair = (release, color);
-        let held = self.of(release, color);
-        let mark = held.map_or(until_us, |held| held.max(until_us));
-        self.listed.retain(|(listed, _)| *listed != pair);
-        self.listed.push((pair, mark));
-        if self.listed.len() <= MARKS {
-            return;
-        }
-        let lowest = (0..self.listed.len()).min_by_key(|&at| self.listed[at].1);
-        if let Some(at) = lowest {
-            let (_, left) = self.listed.remove(at);
-            self.floor = Some(self.floor.map_or(left, |floor| floor.max(left)));
-        }
+impl Decided {
+    /// The higher order takes precedence. At equal orders, `self` takes precedence if it represents a presumed floor.
+    fn over(&self, other: &Self) -> bool {
+        self.order > other.order || (self.order == other.order && self.answered.is_none())
     }
 }
 
@@ -1503,7 +1529,7 @@ pub struct Gate {
     refused: bool,
     surveyed: bool,
     wave: Option<Started>,
-    marks: Marks,
+    decided: Option<Decided>,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
@@ -1539,10 +1565,8 @@ pub struct Gate {
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
-/// which is `Accepted` for a copy of the installed command and for an earlier color of the installed release, or
+/// which is `Accepted` for an earlier color of the installed release, or
 /// a refusal; or the color's position in the release's order, for the install to go on from.
-/// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate keeps
-/// for that release id and wave color, [`Gate::start_head`] decides `Accepted`.
 enum Head {
     Decided(Decision),
     Install(usize),
@@ -1662,6 +1686,13 @@ pub struct Members {
 #[derive(Debug, Clone, Default)]
 pub struct Handover(Option<Box<Gate>>);
 
+impl Handover {
+    pub fn is_empty(&self) -> bool {
+        let Self(gate) = self;
+        gate.is_none()
+    }
+}
+
 #[cfg(test)]
 impl From<Option<Handover>> for Handover {
     fn from(handed: Option<Handover>) -> Self {
@@ -1709,7 +1740,7 @@ impl Gate {
             refused: false,
             surveyed: false,
             wave: None,
-            marks: Marks::default(),
+            decided: None,
             actions: Vec::new(),
             halt: None,
             held_us: None,
@@ -1739,13 +1770,12 @@ impl Gate {
     /// as an `Abandon` of that row does (POSITIVE-RELEASE): the row stays, with its identity, its admission time
     /// and, for a handoff, its receipt. The caller reopens under bounds that `earlier` fits ([`Gate::fits`]).
     /// When `earlier` is unseeded, `succeeding` creates a new gate and preserves `earlier.halt`.
+    /// `succeeding` preserves `earlier.decided` across reopening.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
-        if earlier.halt.is_none() {
-            return Self::new(bounds);
-        }
-        if earlier.seeded.is_none() {
+        if earlier.halt.is_none() || earlier.seeded.is_none() {
             let mut gate = Self::new(bounds);
             gate.halt = earlier.halt;
+            gate.decided.clone_from(&earlier.decided);
             return gate;
         }
         let mut gate = earlier.clone();
@@ -1759,8 +1789,21 @@ impl Gate {
     }
 
     /// `Command::Resume` clears the halt, and so does a `Command::Rollback` that installs.
-    pub fn presume(&mut self) {
+    pub fn presume(&mut self, floor: Order) {
         self.halt.get_or_insert(Reason::Halted);
+        self.floor(floor);
+    }
+
+    /// `Gate::floor` installs `floor` when `decided` is `None` or the held order is at or below `floor`.
+    /// When `Gate::floor` installs `floor`, `Gate::ordered` refuses commands at or below `floor` with `Reason::Overtaken`.
+    pub fn floor(&mut self, floor: Order) {
+        let floor = Decided {
+            order: floor,
+            answered: None,
+        };
+        if (self.decided.as_ref()).is_none_or(|held| floor.over(held)) {
+            self.decided = Some(floor);
+        }
     }
 
     /// Whether the state that a reopen over this gate's latched halt keeps fits `bounds`. A gate with no halt
@@ -1856,6 +1899,11 @@ impl Gate {
     /// The successor takes its predecessor's record at the first successful rebuild, using
     /// `earlier.parted(now_us)` as the base gate.
     fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
+        let mut earlier = earlier;
+        let handed = earlier.decided.take();
+        let own = (self.decided.as_ref())
+            .filter(|own| handed.as_ref().is_none_or(|handed| own.over(handed)));
+        let decided = own.cloned().or(handed);
         Gate {
             bounds: self.bounds,
             refused: self.refused,
@@ -1868,6 +1916,7 @@ impl Gate {
             moves: self.moves.clone(),
             ended: self.ended.clone(),
             halt: earlier.halt.or(self.halt),
+            decided,
             ..earlier.parted(now_us)
         }
     }
@@ -2316,7 +2365,7 @@ impl Gate {
         let commanded = !commands.is_empty();
         let halted = self.halt.is_some();
         let (decisions, details) = (commands.into_iter())
-            .map(|command| self.command(command, observation, &mut admitted))
+            .map(|command| self.decide(command, observation, &mut admitted))
             .unzip();
         if commanded && self.halt.is_none() {
             let taken = self.began.taken.take().unwrap_or_default();
@@ -2559,10 +2608,12 @@ impl Gate {
                 Command::Removed { shard, directory } => {
                     (self.removed(shard, directory, observation), None)
                 }
-                command => match self.acknowledged(&command, observation) {
-                    Some(decision) => (decision, receipt(&command, decision)),
-                    _ => (Decision::Refused(Reason::Inventory), None),
-                },
+                command => self.ordered(command, |gate, command| {
+                    match gate.replayed(&command, observation) {
+                        Some(decision) => (decision, receipt(&command, decision)),
+                        _ => (Decision::Refused(Reason::Inventory), None),
+                    }
+                }),
             })
             .unzip();
         self.mark(observation);
@@ -2637,23 +2688,6 @@ impl Gate {
     /// The decision of a command that repeats one the gate holds, and changes no state: one rule for every tick,
     /// which [`Gate::command`] asks first and a refused tick asks alone (KEPT). `None` for a command that would
     /// change the gate. Each of the two marks a `Handoff` answered `Admitted` here a receipt ([`receipt`]).
-    fn acknowledged(
-        &mut self,
-        command: &Command,
-        observation: &Observation<'_>,
-    ) -> Option<Decision> {
-        let decision = self.replayed(command, observation)?;
-        if let Command::Rollback {
-            release,
-            authorization,
-        } = command
-        {
-            let color = authorization.wave.color;
-            self.marks.raise(release.id, color, authorization.until_us);
-        }
-        Some(decision)
-    }
-
     fn replayed(&self, command: &Command, observation: &Observation<'_>) -> Option<Decision> {
         let installed = |release: &Release, authorization: &Authorization, rollback: bool| {
             let head = self.start_head(release, authorization, observation, rollback);
@@ -2663,10 +2697,12 @@ impl Gate {
             Command::Start {
                 release,
                 authorization,
+                ..
             } => installed(release, authorization, false),
             Command::Rollback {
                 release,
                 authorization,
+                ..
             } => installed(release, authorization, true),
             Command::Handoff {
                 id,
@@ -2701,7 +2737,36 @@ impl Gate {
                 let settled = self.actions[self.abandon_target(*id)?].progress;
                 (settled != Progress::Unverified).then_some(Decision::Accepted)
             }
-            Command::Resume | Command::Removed { .. } => None,
+            Command::Resume { .. } | Command::Removed { .. } => None,
+        }
+    }
+
+    /// At the gate's highest decided order, `ordered` replays the recorded answer for a matching command.
+    /// `ordered` returns `Overtaken` for every other command at or below the gate's highest decided order.
+    fn ordered(
+        &mut self,
+        command: Command,
+        decide: impl FnOnce(&mut Self, Command) -> (Decision, Option<Detail>),
+    ) -> (Decision, Option<Detail>) {
+        let Some(order) = command.order() else {
+            return decide(self, command);
+        };
+        let overtaken = (Decision::Refused(Reason::Overtaken), None);
+        match &self.decided {
+            Some(held) if order < held.order => overtaken,
+            Some(held) if order == held.order => match &held.answered {
+                Some((first, answer)) if *first == command => *answer,
+                _ => overtaken,
+            },
+            _ if self.seeded.is_none() => (Decision::Refused(Reason::Rebuilding), None),
+            _ => {
+                let answer = decide(self, command.clone());
+                self.decided = Some(Decided {
+                    order,
+                    answered: Some((command, answer)),
+                });
+                answer
+            }
         }
     }
 
@@ -3399,6 +3464,17 @@ impl Gate {
         first.map(|(_, reason)| reason)
     }
 
+    fn decide(
+        &mut self,
+        command: Command,
+        observation: &Observation<'_>,
+        out: &mut Vec<Action>,
+    ) -> (Decision, Option<Detail>) {
+        self.ordered(command, |gate, command| {
+            gate.command(command, observation, out)
+        })
+    }
+
     /// Takes one command and returns its decision with the detail the tick's outcome carries beside it
     /// ([`Detail`]).
     fn command(
@@ -3407,7 +3483,7 @@ impl Gate {
         observation: &Observation<'_>,
         out: &mut Vec<Action>,
     ) -> (Decision, Option<Detail>) {
-        if let Some(decision) = self.acknowledged(&command, observation) {
+        if let Some(decision) = self.replayed(&command, observation) {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation);
@@ -3415,10 +3491,12 @@ impl Gate {
             Command::Start {
                 release,
                 authorization,
+                ..
             } => self.start(release, authorization, observation, false),
             Command::Rollback {
                 release,
                 authorization,
+                ..
             } => self.start(release, authorization, observation, true),
             Command::Handoff {
                 id,
@@ -3437,7 +3515,7 @@ impl Gate {
                     Err((reason, fact)) => return (Decision::Refused(reason), fact),
                 }
             }
-            Command::Resume => {
+            Command::Resume { .. } => {
                 if self.unsurveyed() {
                     return (Decision::Refused(Reason::Rebuilding), None);
                 }
@@ -3745,14 +3823,6 @@ impl Gate {
         observation: &Observation<'_>,
         rollback: bool,
     ) -> Head {
-        let same = self.wave.as_ref().is_some_and(|started| {
-            (rollback || !started.lapsed)
-                && started.release == *release
-                && started.authorization == *authorization
-        });
-        if same {
-            return Head::Decided(Decision::Accepted);
-        }
         if !self.rebuilt || (rollback && self.unsurveyed()) {
             return Head::Decided(Decision::Refused(Reason::Rebuilding));
         }
@@ -3786,25 +3856,8 @@ impl Gate {
                 let color = started.authorization.wave.color;
                 started.release.colors.iter().position(|&at| at == color)
             });
-        let under = |mark: Option<u64>| mark.is_some_and(|mark| authorization.until_us <= mark);
-        let decided = rollback && under(self.marks.of(release.id, wave.color));
-        let below = decided || (rollback && under(self.marks.floor));
-        // `Start` checks for a copy against the held `until_us` only while the wave stays live.
-        let copied = (self.wave.as_ref()).is_some_and(|started| {
-            let live = !started.lapsed && authorization.until_us <= started.authorization.until_us;
-            let named =
-                started.release == *release && started.authorization.wave == authorization.wave;
-            named
-                && match rollback {
-                    true => decided,
-                    false => live,
-                }
-        });
-        if installed.is_some_and(|at| order < at) || copied {
+        if installed.is_some_and(|at| order < at) {
             return Head::Decided(Decision::Accepted);
-        }
-        if below {
-            return Head::Decided(Decision::Refused(Reason::Authorization));
         }
         Head::Install(order)
     }
@@ -3907,8 +3960,6 @@ impl Gate {
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
             .unwrap_or_default();
-        self.marks
-            .raise(release.id, wave.color, authorization.until_us);
         self.wave = Some(Started {
             release,
             authorization,

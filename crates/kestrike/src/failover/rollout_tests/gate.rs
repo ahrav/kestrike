@@ -261,6 +261,7 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
         let mut release = release(id as u64 + 2, NEW);
         release.formats = formats;
         let command = Command::Rollback {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -597,6 +598,7 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
         let mut release = release(id as u64 + 2, NEW);
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -1573,6 +1575,7 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
         let mut release = release(id as u64 + 2, NEW);
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -1952,6 +1955,7 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
     let mut world = solo();
     let mut gate = gate();
     let command = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -2135,7 +2139,7 @@ fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
             "{name}"
         );
         assert_eq!(gate.halt(), Some(reason), "{name}");
-        let standing = tick(&mut gate, &mut spoiled, vec![Command::Resume]);
+        let standing = tick(&mut gate, &mut spoiled, vec![resumption()]);
         let expected = (State::Halted, Some(reason));
         let read = (standing.state, standing.reason);
         assert_eq!(read == expected, persists, "{name}: {read:?}");
@@ -2147,7 +2151,7 @@ fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
         clean.complete(&action);
         let latched = tick(&mut gate, &mut clean, Vec::new());
         assert_eq!(latched.state, State::Halted, "{name}");
-        let resumed = tick(&mut gate, &mut clean, vec![Command::Resume]);
+        let resumed = tick(&mut gate, &mut clean, vec![resumption()]);
         assert_ne!(resumed.state, State::Halted, "{name}");
     }
 }
@@ -2209,10 +2213,11 @@ fn a_replayed_or_concurrent_command_for_one_action_admits_one_action() {
     assert_eq!(first.admitted.len() + lost_reply.admitted.len(), 1);
     let mut world = solo();
     let mut waved = super::gate();
-    let starts = vec![start(A, release(1, NEW)), start(A, release(1, NEW))];
+    let installed = start(A, release(1, NEW));
+    let starts = vec![installed.clone(), installed.clone()];
     let repeated = tick(&mut waved, &mut world, starts);
     world.later(1);
-    let again = tick(&mut waved, &mut world, vec![start(A, release(1, NEW))]);
+    let again = tick(&mut waved, &mut world, vec![installed]);
     assert_eq!(repeated.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!(again.decisions, [Decision::Accepted]);
     assert_eq!(repeated.admitted.len() + again.admitted.len(), 1);

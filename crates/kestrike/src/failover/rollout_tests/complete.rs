@@ -330,6 +330,7 @@ fn the_install_of_another_release_id_keeps_an_omitted_member_and_its_baseline() 
 #[test]
 fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     let renewed = |release: Release| Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -628,7 +629,7 @@ fn a_member_taken_over_by_another_host_of_its_color_is_complete_by_its_restart_t
     let (halted, _) = run(&mut gate, &mut world, first.admitted, 1);
     assert_eq!(halted, [TAKEOVER]);
     world.later(20);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     let (reads, order) = run(&mut gate, &mut world, resumed.admitted.clone(), 16);
     let restarted = [admitted_pairs(&resumed), order].concat();
@@ -768,6 +769,7 @@ fn a_renewed_authorization_keeps_the_wave_s_membership() {
     let (reads, _) = run(&mut gate, &mut world, moved.admitted, 4);
     assert_eq!(reads.last(), Some(&MOVED));
     let renewal = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -854,7 +856,7 @@ fn a_removal_on_a_refused_tick_makes_room_under_the_bound() {
     assert_eq!(marked(&gate).count(), MAX_SLOTS + 1);
     let last = extra[MAX_SLOTS].get();
     gone(&mut world, last);
-    let commands = vec![removal(&world, last), Command::Resume];
+    let commands = vec![removal(&world, last), resumption()];
     world.later(20);
     let removed = tick(&mut gate, &mut world, commands);
     let refused = Decision::Refused(Reason::Inventory);

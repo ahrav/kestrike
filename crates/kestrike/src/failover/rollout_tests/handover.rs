@@ -1063,6 +1063,7 @@ fn a_successor_answers_a_handoff_under_a_replaced_restart_s_id_from_the_row_it_t
 #[test]
 fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_its_halt() {
     let rollback = |until_us: u64| Command::Rollback {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -1075,7 +1076,8 @@ fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_i
     };
     let mut world = solo();
     let mut earlier = gate();
-    let installed = tick(&mut earlier, &mut world, vec![rollback(1_000_000_000)]);
+    let held = rollback(1_000_000_000);
+    let installed = tick(&mut earlier, &mut world, vec![held.clone()]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     world.later(1);
     take_over(&mut world, 2, 4);
@@ -1087,18 +1089,18 @@ fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_i
     ] {
         let mut world = world.clone();
         world.later(1);
-        let copy = tick(&mut gate, &mut world, vec![rollback(1_000_000_000)]);
+        let copy = tick(&mut gate, &mut world, vec![held.clone()]);
         assert_eq!(
             (copy.decisions, gate.halt()),
             (vec![Decision::Accepted], Some(Reason::Takeover)),
             "{name}: a copy of the installed command"
         );
         world.later(1);
-        let renewed = tick(&mut gate, &mut world, vec![rollback(1_000_000_001)]);
+        let renewed = tick(&mut gate, &mut world, vec![rollback(1_000_000_000)]);
         assert_eq!(
             (renewed.decisions, gate.halt()),
             (vec![Decision::Accepted], None),
-            "{name}: a rollback under a later expiry installs and ends the halt"
+            "{name}: the same rollback under a new order installs and ends the halt"
         );
     }
 }
@@ -1182,7 +1184,7 @@ fn ended_handoff_reads_complete(window_us: u64) {
          records the handoff's target as the owner"
     );
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(
         (resumed.decisions, gate.halt()),
         (vec![Decision::Accepted], None),
@@ -1290,6 +1292,7 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
     };
     let release = release(1, NEW);
     let command = Command::Start {
+        order: mint(),
         authorization,
         release,
     };
@@ -1660,8 +1663,10 @@ fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
 }
 
 #[test]
-fn a_start_under_one_expiry_sent_to_a_gate_and_to_its_successor_renews_the_wave() {
+fn a_copy_of_the_held_start_renews_no_lapsed_wave_on_a_successor_and_the_start_under_a_new_order_does()
+ {
     let start = |until_us: u64| Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -1674,8 +1679,24 @@ fn a_start_under_one_expiry_sent_to_a_gate_and_to_its_successor_renews_the_wave(
     };
     let mut world = solo();
     let mut earlier = gate();
-    let restart = tick(&mut earlier, &mut world, vec![start(u64::MAX)]).admitted[0];
+    let held = start(u64::MAX);
+    let restart = tick(&mut earlier, &mut world, vec![held.clone()]).admitted[0];
     let mut gate = successor(&earlier, &world);
+    world.later(1);
+    let copy = tick(&mut gate, &mut world, vec![held]);
+    assert_eq!(
+        (
+            read(&copy),
+            copy.decisions,
+            gate.deliverable(restart.id, &world.observation())
+        ),
+        (
+            (State::Held, Some(Reason::Authorization)),
+            vec![Decision::Accepted],
+            Err(Reason::Authorization)
+        ),
+        "the copy reads its first answer, and the wave that lapsed at the rebuild stays lapsed"
+    );
     world.later(1);
     let again = tick(&mut gate, &mut world, vec![start(u64::MAX)]);
     assert_eq!(

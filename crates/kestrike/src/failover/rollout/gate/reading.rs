@@ -178,7 +178,7 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::ProgressUnverified
         | R::ResumedTwice
         | R::Halted => &[State::Halted],
-        R::Order | R::Unknown | R::HostMove | R::Owns => &[],
+        R::Order | R::Unknown | R::HostMove | R::Owns | R::Overtaken => &[],
     };
     beside.contains(&state)
 }
