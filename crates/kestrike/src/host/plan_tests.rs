@@ -1183,6 +1183,8 @@ struct Round<'r, 'm> {
     /// for a cold start.
     installed: u64,
     write_room: usize,
+    /// The most slot and suffix reads the bring-up's warm load held outstanding at once; none for a cold start.
+    reads_peak: u32,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -1447,7 +1449,8 @@ fn served<D: Disk>(
     let live = turn.get();
     assert_eq!(owner.readiness(), Readiness::Live);
     let write_room = owner.volume_write_room();
-    let installed = owner.recovery_report().warm.installed;
+    let report = owner.recovery_report();
+    let (installed, reads_peak) = (report.warm.installed, report.warm_reads_peak);
     for client in &mut clients {
         client.session(live * ROUND_US);
     }
@@ -1517,6 +1520,7 @@ fn served<D: Disk>(
                     stop: &stop,
                     installed,
                     write_room,
+                    reads_peak,
                 });
                 for net in &nets {
                     net.borrow_mut().advance(turn.get());
@@ -2073,6 +2077,11 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// checkpoint, which the plan's capture policy starts for the publication the suffix asks: a pass over eight
 /// members under the plan's headroom. Behind that checkpoint the tenure takes a PUT, inside a thousand rounds
 /// of its GETs.
+///
+/// The restart's load reads the slot and the region's 1,027 blocks in windows of 16 KiB, more than sixteen reads,
+/// and holds more than two of them outstanding at once; how many follows from when the simulated device ends each.
+/// An arena of one maintenance buffer holds one read outstanding, and recovery limits of two windows' charges hold
+/// two.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
     const KEYS: u64 = 8;
@@ -2150,7 +2159,9 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 
     let (mut fetch, mut served) = (None, Vec::new());
     let (mut upload, mut taken, mut rounds) = (None, false, 0_u64);
+    let mut reads_peak = 0;
     let script = &mut |round: &mut Round<'_, '_>| {
+        reads_peak = round.reads_peak;
         if (served.len() as u64) < KEYS {
             let key = object_key(served.len() as u8 + 1);
             served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
@@ -2174,6 +2185,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     let restart = (Role::Restart, &cut);
     let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
+    assert!(reads_peak > 2, "{reads_peak} reads at once");
     // Of 1,027 PUTs over eight keys the first three keys end at version 128 and the other five at 127.
     let last = |key: u64| {
         (
