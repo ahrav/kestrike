@@ -3152,7 +3152,7 @@
       "controls": [
         {
           "test": "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds",
-          "violation": "under the replay's plant OpenTail the third tenure's load refuses `Units`"
+          "violation": "the third tenure's load refuses `Units` under the replay's plant OpenTail"
         }
       ],
       "reference": "each history's own account of the keys its tenures acknowledged, against which the third tenure's lookups and delivered bytes are compared; the rows of the named checkpoint and the records of each tenure's landed suffix, decoded from the media apart from the load; the unit counts are worked by hand from the sizes of the fills; Volume::mark of storage/volume/warm.rs, which compares the restored units with the payload less the reserve, and verdict of storage/recovery/checkpoint.rs, which holds the slot's own total and the entry cap; the control is a case of its own under a switch of the replay that test builds alone compile"
