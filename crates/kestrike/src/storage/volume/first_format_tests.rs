@@ -567,14 +567,14 @@ fn a_look_s_run_ends_at_the_device_s_capacity() {
         let arena = pools_on(TestPlatform::heap(4096), (16, BUFFER), (8, BUFFER), BUFFER);
         started_over(store, under(2), (&storage, &arena))
     };
-    let blank = Rc::new(RefCell::new(vec![0; capacity]));
+    let blank: Media = Rc::new(RefCell::new(vec![0; capacity].into()));
     assert_eq!(
         small(&blank),
         (OPENED, 7),
         "a device of 50 blocks under a buffer of four: blocks 4 and 16 alone, blocks 32 to 47 four to a \
          command, and blocks 48 and 49 in the last one"
     );
-    let signed = Rc::new(RefCell::new(vec![0; capacity]));
+    let signed: Media = Rc::new(RefCell::new(vec![0; capacity].into()));
     let slot = 131_072 + 68 * 1024;
     assert_eq!(slot / 4096, 49, "the slot lies in the device's last block");
     signed.borrow_mut()[slot..slot + 8].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());

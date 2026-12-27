@@ -57,6 +57,8 @@
 //! These bounds hold for a device that records no write attempts: after [`SimControl::record_attempts`] the device also copies the lasting bytes of every write it executes into an unbounded record, faulted writes included, which [`SimControl::footprint`] does not count.
 //!
 //! The `fidelity_tests` table lists behavioral differences between this device and the production driver.
+//!
+//! A medium's bytes are a [`Medium`], which owns the rule ZERO OUTSIDE: it keeps the pages a device's commands touched, and its drop zeroes those pages and leaves the bytes to the thread's next medium of that length.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
@@ -729,7 +731,143 @@ pub(crate) struct SimControl(Rc<RefCell<Core>>);
 
 /// Media bytes one or more simulated devices share: each incarnation's device
 /// queues its own commands, and every executed write lands in the one store.
-pub(crate) type Media = Rc<RefCell<Vec<u8>>>;
+pub(crate) type Media = Rc<RefCell<Medium>>;
+
+/// Bytes of a [`Medium`] one bit of its page set stands for.
+const PAGE: usize = 4096;
+
+/// The most bytes of zeroed media a thread keeps for its later calls of [`media`].
+const SPARE_BYTES: usize = 32 << 20;
+
+thread_local! {
+    /// Media the thread dropped, each wholly zero, for [`media`] to hand out again.
+    static SPARE: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The bytes of one medium, read and changed as the `Vec<u8>` it dereferences to, with the pages of it that can hold a
+/// byte other than zero.
+///
+/// ZERO OUTSIDE: while `whole` is false, the length is the one [`media`] gave and every byte outside the pages of
+/// `pages` is zero. [`media`] starts a medium wholly zero with no page. [`Medium::span`] is the one mutable access that
+/// keeps the rule: it adds the pages of the range it hands out. Any other mutable access goes through `DerefMut`, which
+/// can change every byte and the length, so it sets `whole`, as does a medium made from a `Vec<u8>` or by a clone.
+///
+/// The drop of a medium that is not `whole` zeroes the pages of `pages` and leaves the bytes, then wholly zero, to the
+/// thread's next [`media`] of the same length, which then fills no byte. A run of the simulation worker touches a few
+/// pages of a medium of megabytes, and a fresh `vec![0; len]` fills every page of it.
+pub(crate) struct Medium {
+    bytes: Vec<u8>,
+    /// Bit `page % 64` of word `page / 64` is set for each page a [`Medium::span`] handed out.
+    pages: Vec<u64>,
+    whole: bool,
+}
+
+impl Medium {
+    /// A medium of `len` zero bytes, over the thread's spare bytes of that length where it keeps some.
+    fn zeroed(len: usize) -> Self {
+        let spare = SPARE.with(|spare| {
+            let mut spare = spare.borrow_mut();
+            let at = spare.iter().position(|bytes| bytes.len() == len)?;
+            Some(spare.swap_remove(at))
+        });
+        Self {
+            bytes: spare.unwrap_or_else(|| vec![0; len]),
+            pages: vec![0; len.div_ceil(PAGE).div_ceil(64)],
+            whole: false,
+        }
+    }
+
+    /// The bytes of `range`, to read and to change, with the range's pages added to the page set.
+    ///
+    /// # Panics
+    ///
+    /// When `range` does not lie inside the medium.
+    pub(crate) fn span(&mut self, range: std::ops::Range<usize>) -> &mut [u8] {
+        if !self.whole && !range.is_empty() {
+            for page in range.start / PAGE..=(range.end - 1) / PAGE {
+                // A range past the medium's end marks no page: the slice below refuses it.
+                if let Some(word) = self.pages.get_mut(page / 64) {
+                    *word |= 1 << (page % 64);
+                }
+            }
+        }
+        &mut self.bytes[range]
+    }
+}
+
+impl Drop for Medium {
+    fn drop(&mut self) {
+        if self.whole {
+            return;
+        }
+        for (index, &word) in self.pages.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let start = (index * 64 + bits.trailing_zeros() as usize) * PAGE;
+                let end = (start + PAGE).min(self.bytes.len());
+                self.bytes[start..end].fill(0);
+                bits &= bits - 1;
+            }
+        }
+        let bytes = std::mem::take(&mut self.bytes);
+        // A medium dropped while the thread's values are destroyed finds no spare list and frees its bytes.
+        let _ = SPARE.try_with(|spare| {
+            let mut spare = spare.borrow_mut();
+            if spare.iter().map(Vec::len).sum::<usize>() + bytes.len() <= SPARE_BYTES {
+                spare.push(bytes);
+            }
+        });
+    }
+}
+
+impl std::ops::Deref for Medium {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Vec<u8> {
+        &self.bytes
+    }
+}
+
+impl std::ops::DerefMut for Medium {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        self.whole = true;
+        &mut self.bytes
+    }
+}
+
+impl From<Vec<u8>> for Medium {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            pages: Vec::new(),
+            whole: true,
+        }
+    }
+}
+
+impl Clone for Medium {
+    fn clone(&self) -> Self {
+        Self::from(self.bytes.clone())
+    }
+}
+
+impl std::fmt::Debug for Medium {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.bytes.fmt(f)
+    }
+}
+
+impl PartialEq for Medium {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl PartialEq<Vec<u8>> for Medium {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        &self.bytes == other
+    }
+}
 
 /// One write a device executed: the device byte where its bytes lasted and those bytes, short, flipped or moved to a
 /// misdirection's target when a fault made them so. An unqualified landing is recorded as one attempt for each
@@ -753,7 +891,10 @@ impl Attempt {
     /// Lands the attempt's bytes on `media` again, whatever a later write left there.
     pub(crate) fn land(&self, media: &Media) {
         let start = usize::try_from(self.start).unwrap();
-        media.borrow_mut()[start..start + self.bytes.len()].copy_from_slice(&self.bytes);
+        media
+            .borrow_mut()
+            .span(start..start + self.bytes.len())
+            .copy_from_slice(&self.bytes);
     }
 }
 
@@ -899,9 +1040,10 @@ impl Drop for Filled {
     }
 }
 
-/// [`media`] initializes `capacity` bytes using the calling thread's [`Fill`], initially [`Fill::Zero`].
+/// [`media`] initializes `capacity` bytes using the calling thread's [`Fill`], initially [`Fill::Zero`]. The zero bytes
+/// are a spare medium of the thread where it keeps one of that length, as [`Medium`] states.
 pub(crate) fn media(capacity: u64) -> Media {
-    let mut bytes = vec![0; usize::try_from(capacity).unwrap()];
+    let mut bytes = Medium::zeroed(usize::try_from(capacity).unwrap());
     if let Fill::Seeded { seed, zeroed } = FILL.get() {
         let from = zeroed.min(bytes.len());
         garble(&mut bytes[from..], &mut SplitMix64::new(seed));
@@ -1122,7 +1264,9 @@ impl Restore {
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        self.store.borrow_mut()[self.start..self.start + self.len]
+        self.store
+            .borrow_mut()
+            .span(self.start..self.start + self.len)
             .copy_from_slice(&self.scratch.borrow()[..self.len]);
     }
 }
@@ -1487,7 +1631,7 @@ impl Core {
         let offset = memory.offset();
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
-        let store = &mut media[start..start + len];
+        let store = media.span(start..start + len);
         let moved = match (op, self.config.mode) {
             (Operation::Read, Mode::Modeled { .. }) => {
                 let host = &mut self.host[offset..offset + len];
@@ -1574,7 +1718,7 @@ impl Core {
         let mut changed = None;
         for index in 0..sectors {
             let mut choice = sector_draw(seed, index);
-            let sector = &mut media[start + index * SECTOR..start + (index + 1) * SECTOR];
+            let sector = media.span(start + index * SECTOR..start + (index + 1) * SECTOR);
             match choice.below(3) {
                 0 => {
                     if let Some(first) = changed.take() {
@@ -1781,7 +1925,7 @@ impl Core {
             let mut choice = sector_draw(seed, write.first + index);
             let drawn = Landing::drawn(choice.below(3));
             let landing = if write.qualified { whole } else { drawn };
-            let sector = &mut media[at..at + SECTOR];
+            let sector = media.span(at..at + SECTOR);
             let bytes = index * SECTOR..(index + 1) * SECTOR;
             match (landing, write.lands) {
                 (Landing::Old, Lands::Waiting(_)) => continue,
@@ -2987,7 +3131,10 @@ impl SimControl {
 
     pub(crate) fn write_device(&self, start: usize, bytes: &[u8]) {
         let mut core = self.0.borrow_mut();
-        core.store.borrow_mut()[start..start + bytes.len()].copy_from_slice(bytes);
+        core.store
+            .borrow_mut()
+            .span(start..start + bytes.len())
+            .copy_from_slice(bytes);
         if let Some(cache) = core.cache.as_mut() {
             cache.overwrite(start, bytes.len());
         }

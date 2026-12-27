@@ -1021,7 +1021,7 @@ impl World {
         let cuts = vec![(a.named, CUT)];
         let named = RefCell::new(cuts.clone());
         let landed = Rc::new(RefCell::new(Landed::over(&a.media)));
-        let image = a.media.borrow().clone();
+        let image = a.media.borrow().to_vec();
         Self {
             shard,
             fixture: false,

@@ -252,7 +252,7 @@ fn snapshot(world: &World, c: &Serving<'_>, requests: &Requests, d_commits: usiz
     Quiet {
         sent: c.owner.report().sent,
         writes: c.control.accepted(Operation::Write),
-        media: world.a.media.borrow().clone(),
+        media: world.a.media.borrow().to_vec(),
         commits: commits(&world.records) - d_commits,
         requests: reads + writes,
     }

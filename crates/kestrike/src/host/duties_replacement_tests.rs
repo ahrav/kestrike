@@ -398,7 +398,7 @@ fn acknowledged(store: &Shared, device: &Media) -> Snapshot {
             )
         })
         .collect();
-    (device.borrow().clone(), records)
+    (device.borrow().to_vec(), records)
 }
 
 fn changed(before: &Snapshot, after: &Snapshot) -> Vec<String> {

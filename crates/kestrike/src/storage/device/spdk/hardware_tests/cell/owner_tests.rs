@@ -9740,7 +9740,7 @@ fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_d
 fn kept(rig: &Sim<'_>, dir: &std::path::Path) -> (Option<String>, Option<String>, Vec<u8>) {
     let owner = state::read(dir, state::OWNER).unwrap();
     let scope = state::read(dir, state::SCOPE).unwrap();
-    (owner, scope, rig.media.borrow().clone())
+    (owner, scope, rig.media.borrow().to_vec())
 }
 
 fn refusal(rig: &mut Sim<'_>, dir: &std::path::Path, shape: &Shape) -> (String, Option<String>) {

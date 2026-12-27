@@ -8479,7 +8479,7 @@ fn hung_by(
     let acts = acts();
     let sized = sizing::sized(&widened(&shape()), counted(&acts), &BOUNDS).unwrap();
     rig.media.borrow_mut()[({ sized.layout.units } * UNIT) as usize..].fill(OLD);
-    let before = rig.media.borrow().clone();
+    let before = rig.media.borrow().to_vec();
     tenured(&setup.state, 1);
     let stated = Header {
         instant,
@@ -8505,7 +8505,7 @@ fn hung_by(
             *at_park.borrow_mut() = Some(AtPark {
                 trip: Trip::standing(&dir).unwrap(),
                 lines: lines_behind(&dir),
-                medium: media.borrow().clone(),
+                medium: media.borrow().to_vec(),
                 accepted: count(),
                 entries: entries_of(&dir),
             });
@@ -10500,7 +10500,7 @@ fn landed_under(
     if let Some((_, at, bytes)) = lose.filter(|(ahead, ..)| *ahead == script.len()) {
         media.borrow_mut()[at as usize..][..bytes.len()].copy_from_slice(bytes);
     }
-    let medium = media.borrow().clone();
+    let medium = media.borrow().to_vec();
     started(dir, 2);
     let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
     let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();

@@ -2957,3 +2957,71 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     drop((buffers, held));
     assert!(arena.release().is_ok());
 }
+
+/// Every byte of a medium that [`media`](super::sim::media) hands out is zero, whatever the thread's earlier media of
+/// its length took: a device's executed write and its `write_device`; spans that end in the last page of a length
+/// that ends inside a page, that cross from page 63 to page 64, whose bits lie in two words of the page set, that end
+/// a page with one byte and that cover whole pages; a byte changed through the `Vec<u8>`; and a length changed
+/// through it. A drop that zeroes a span's first page alone, or no page that a range ends in, or that keeps for the
+/// thread a medium changed through the `Vec<u8>`, leaves a byte or a length here.
+#[test]
+fn a_medium_reads_zero_whatever_the_thread_s_earlier_media_of_its_length_took() {
+    use super::sim::{media, sim_over};
+    const PAGE: usize = 4096;
+    const ODD: usize = 70 * PAGE + 100;
+    let zero = |medium: &super::sim::Media| medium.borrow().iter().all(|&byte| byte == 0);
+    let arena = arena();
+    for round in 0..2 {
+        let config = config(1, Mode::Direct);
+        let held = media(config.capacity);
+        assert!(zero(&held), "round {round}");
+        let (mut disk, control) = sim_over(config, Rc::clone(&held));
+        control.write_device(3 * LEN as usize + 7, &[0xAB; 9]);
+        let mut write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        write.bytes_mut().fill(0xCD);
+        submit(&mut disk, Operation::Write, 1, block(5), &write).unwrap();
+        control.tick(1);
+        let (done, _) = pick(&mut disk, 1);
+        assert_eq!(done.len(), 1, "{}", control.describe());
+        assert_eq!(
+            (
+                held.borrow()[3 * LEN as usize + 7],
+                held.borrow()[6 * LEN as usize - 1]
+            ),
+            (0xAB, 0xCD),
+            "premise: both writes landed"
+        );
+        drop(write);
+    }
+    assert!(arena.release().is_ok());
+    let spans = [
+        ODD - 3..ODD,
+        63 * PAGE + 4090..64 * PAGE + 9,
+        PAGE - 1..PAGE,
+        2 * PAGE..5 * PAGE + 1,
+    ];
+    for round in 0..2 {
+        let odd = media(ODD as u64);
+        assert_eq!(odd.borrow().len(), ODD);
+        assert!(zero(&odd), "round {round}");
+        for span in &spans {
+            odd.borrow_mut().span(span.clone()).fill(0xA5);
+        }
+        assert_eq!(
+            odd.borrow().iter().filter(|&&byte| byte == 0xA5).count(),
+            3 + 15 + 1 + 3 * PAGE + 1,
+            "premise: each span took its bytes"
+        );
+    }
+    let odd = media(ODD as u64);
+    odd.borrow_mut()[7 * PAGE + 1] = 1;
+    drop(odd);
+    let odd = media(ODD as u64);
+    assert!(zero(&odd));
+    odd.borrow_mut().span(0..1)[0] = 2;
+    odd.borrow_mut().truncate(PAGE);
+    drop(odd);
+    let (odd, short) = (media(ODD as u64), media(PAGE as u64));
+    assert_eq!((odd.borrow().len(), short.borrow().len()), (ODD, PAGE));
+    assert!(zero(&odd) && zero(&short));
+}
