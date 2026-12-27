@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
+use super::eni_classes_tests::{COMPLETE6, ROOT6, ROUTES6, set};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
     LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
@@ -5479,13 +5480,9 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// entries alone as well.
 #[test]
 fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_ip_programs() {
-    const OWN6: &str = "ip -6 -o route show table all dev ens6";
-    const COMPLETE6: &str = "ip -6 -o route show table all";
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
     const LISTING: &str = "proc/thread-self/net/ipv6_route";
-    let zero = "0".repeat(32);
-    let root = format!("{zero} 00 {zero} 00 {zero} ffffffff 00000001 00000000 00200200       lo\n");
-    let roots = root.repeat(2);
+    let roots = ROOT6.repeat(2);
     // The kernel lists a table's routes ahead of the entry at its root: the main table's, then the
     // local table's.
     let closing = format!(
@@ -5497,16 +5494,14 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         let kernel = FakeKernel::new(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", "");
         fixture.file(LISTING, &roots);
-        let mut outputs = kernel.outputs.borrow_mut();
-        outputs.insert(OWN6.to_owned(), Some(String::new()));
-        outputs.insert(COMPLETE6.to_owned(), Some(String::new()));
-        drop(outputs);
+        set(&kernel, ROUTES6, Some(String::new()));
+        set(&kernel, COMPLETE6, Some(String::new()));
         (fixture, kernel)
     };
     let tables = Err(EniError::Unverifiable("tables"));
     let (fixture, kernel) = namespace();
     fixture.mounts(MOUNTS);
-    fixture.file(LISTING, &root.repeat(3));
+    fixture.file(LISTING, &ROOT6.repeat(3));
     let record = fixture.host.net_state(&kernel, "ens6");
     assert!(
         record.is_ok(),
