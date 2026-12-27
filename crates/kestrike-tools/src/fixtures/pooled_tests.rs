@@ -1284,6 +1284,65 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     assert!(status.success(), "{status}");
 }
 
+/// A seccomp filter fails `waitid` with `EACCES` on the case's thread, so the case runs in a
+/// process of its own. A listener counts the thread's `kill` calls.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal() {
+    use super::super::quint::stopped;
+    use crate::process_support::{Pinned, answering, call_answered, continued};
+    use crate::restart::{case_id, rerun, started_alone};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NAME: &str = "a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal";
+    const START: &str = "KESTRIKE_POOL_REFUSED_UNREAD";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(command, module_path!(), NAME, START);
+    }
+    let scratch = Scratch::new("pool-refused-unread");
+    let quint = scratch.0.join("quint");
+    let token = format!("refused-unread-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let mut child = leader(&quint, &scratch.0);
+    let held = Pinned::child(&child);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let kills = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&kills);
+    let _answers = answering(libc::SYS_kill, move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        continued()
+    });
+    call_answered(libc::SYS_waitid, libc::EACCES);
+    let unread = crate::process::held(child.id());
+    let mut refuse = |_: u32| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let outcome = stopped(&mut child, &mut refuse);
+    let sent = kills.load(Ordering::SeqCst);
+    let left = child.try_wait();
+    let member_runs = pinned.as_ref().map(|member| !member.ended());
+    let own = child.kill();
+    let counted = kills.load(Ordering::SeqCst);
+    let _ = child.wait();
+    drop(held);
+    assert_eq!(
+        unread.as_ref().err().and_then(io::Error::raw_os_error),
+        Some(libc::EACCES),
+        "premise: the read of the leader fails: {unread:?}"
+    );
+    assert_eq!(member_runs, Ok(true), "the member ran behind the stop");
+    assert_eq!(sent, 0, "kill calls of the stop: {outcome:?}");
+    assert!(
+        matches!(left, Ok(None)),
+        "the leader ran behind the stop: {left:?}"
+    );
+    own.expect("the case ends its leader");
+    assert_eq!(counted, 1, "premise: the listener counts the case's kill");
+    let error = outcome.expect_err("the refused stop is the result");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+}
+
 /// The leader exits with status 0 and remains unreaped while its group member runs. The stop's
 /// open returns a descriptor for `/dev/null`, so the stop's first `waitid` on that descriptor
 /// fails. The group member exits within 10 seconds, and `stopped` returns the stop's error.

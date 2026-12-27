@@ -210,7 +210,8 @@ its own for that; a tool's own ownership checks run after the build.
 
 With the two words `--fresh-build <directory>` ahead of the tool's name, the launcher builds the binary
 for that one call and starts the binary that build left. `<directory>` is an absolute path of an existing
-directory that holds no entry and is itself no link. The launcher trusts that directory as the caller's
+directory that holds no entry and is itself no link. The launcher refuses a path that holds `{` or `}`,
+since Cargo reads a brace in its build directory as a path template. The launcher trusts that directory as the caller's
 own and adds no ownership check. The directory is Cargo's build directory and its target directory for
 the call (`CARGO_BUILD_BUILD_DIR` and `--target-dir`), so Cargo finds no fingerprint and no binary of an
 earlier build and compiles the checkout's sources, with the same pinned toolchain and the same build
@@ -251,6 +252,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | The top level's physical path holds a line feed, which the one line that names the binary to the caller's shell cannot carry; the build's shell refuses it ahead of rustup, rustc and Cargo, for a fresh build as well | `tool.sh: the top level's path holds a line feed` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
 | 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
+| 127 | The path after `--fresh-build` holds `{` or `}`, which Cargo reads in its build directory as a path template | `tool.sh: <path> holds a brace, which Cargo reads as a template` |
 | 127 | The directory after `--fresh-build` holds an entry, a name that starts with a dot included, or the launcher cannot list it: it lacks read permission, or a glob setting of the listing cannot be made | `tool.sh: <path> is not an empty directory` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
