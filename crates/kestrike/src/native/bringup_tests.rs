@@ -266,6 +266,8 @@ pub(super) struct Script {
     pub(super) sized: Cell<Option<(u32, u32)>>,
     /// Each case can override `(payload pool descriptor count, transport batch size)` as a pair.
     pub(super) counts: Cell<Option<(u32, usize)>>,
+    /// `reserves` counts every call of the scripted stages' `reserve`, including calls a set latch refuses.
+    reserves: Cell<usize>,
     /// The command register the scripted network function reads from the environment's stage on, for the port's handle and for every later open, where a case sets one: zero for a register that reads all zeroes, and bus-master enable alone for a function whose clear writes zero. Unset, the function reads as the fixture makes it, live with bus mastering on.
     pub(super) function: Cell<Option<u16>>,
     /// Whether the scripted network function's command register refuses its open where a hosted start claims the function, where a case sets it: the function's `config` entry is gone by then.
@@ -507,6 +509,7 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn reserve(&mut self) -> Option<Reservation<'static>> {
+        self.script.reserves.set(self.script.reserves.get() + 1);
         Reservation::of(self.latch)
     }
 
@@ -2554,6 +2557,7 @@ fn refused_by_its_value(
     let mut bad = good;
     change(&mut bad);
     let asked = process.caller.asked;
+    let reserved = process.script.reserves.get();
     let (ended, log) = start_under(process, &bad);
     let refused = StartError::Value(refused);
     assert_eq!(refused.stage(), None);
@@ -2572,6 +2576,8 @@ fn refused_by_its_value(
         "the caller's stage holds no claim"
     );
     assert_eq!(process.caller.asked, asked, "the claim is not asked");
+    let reserves = process.script.reserves.get();
+    assert_eq!(reserves, reserved, "the reservation is not asked");
     let (corrected, log) = start_under(process, &good);
     let body = corrected.body;
     body.expect("the corrected value starts in the same process");
@@ -2582,6 +2588,8 @@ fn refused_by_its_value(
         "premise: the corrected start spent the process's one start"
     );
     assert_eq!(process.caller.asked, asked + 1, "the corrected start asks");
+    let reserves = process.script.reserves.get();
+    assert_eq!(reserves, reserved + 1, "the corrected start reserves once");
     let (again, log) = start_under(process, &bad);
     assert_eq!(
         (again.body, log),
@@ -2589,6 +2597,8 @@ fn refused_by_its_value(
         "the value is refused ahead of the reservation, which a spent start refuses"
     );
     assert_eq!(process.caller.asked, asked + 1, "the claim is not asked");
+    let reserves = process.script.reserves.get();
+    assert_eq!(reserves, reserved + 1, "the reservation is not asked");
 }
 
 #[cfg_attr(
