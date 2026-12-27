@@ -1416,6 +1416,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         "1",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let lines: [&[&str]; 3] = [&run, &[], &["status"]];
     for line in lines {
