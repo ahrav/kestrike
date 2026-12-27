@@ -511,10 +511,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// replies since the last `Next`, `Rebased`, or `Done` reply.
     page_misses: u32,
     /// `page_most` is the request limit of a page job while `page_single` is false, from 1 through [`AT_ONCE`]. An
-    /// adopted job whose throttled replies number at least half of its replies sets it to the larger of 1 and that
-    /// job's count of `Next`, `Rebased` and `Done` replies. An adopted job with zero throttled replies doubles it,
+    /// adopted job with zero throttled replies doubles it,
     /// up to [`AT_ONCE`].
     page_most: usize,
+    page_retried: Vec<u16>,
     acknowledged: Vec<CoverageEntry>,
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
@@ -655,6 +655,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_until: Vec::new(),
             page_misses: 0,
             page_most: AT_ONCE,
+            page_retried: Vec::new(),
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
@@ -842,6 +843,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let mut requests = std::mem::take(&mut self.page_next);
         requests.retain(|request| owner.cover_continues(request));
+        self.page_retried
+            .retain(|page| requests.iter().any(|request| request.page() == *page));
         let follows = !requests.is_empty();
         let most = if self.page_single { 1 } else { self.page_most };
         let ahead = requests.len() + most.saturating_sub(requests.len()) / 2;
@@ -902,6 +905,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             taken += 1;
             let waiting = &self.page_waiting[taken..];
             if let Some(request) = owner.cover_begin_past(page.checked_sub(1), waiting, now)? {
+                if request.page() == page {
+                    self.page_retried.push(page);
+                }
                 requests.push(request);
             }
         }
@@ -1095,11 +1101,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.paging = false;
                 self.page_single = false;
                 let view_us = self.periods.view_us;
-                let (mut replied, mut throttled, mut answered) = (0_usize, 0_usize, 0_usize);
+                let retried = std::mem::take(&mut self.page_retried);
+                let (mut throttled, mut answered) = (0_usize, 0_usize);
+                let (mut scanned, mut missed) = (0_usize, 0_usize);
                 let mut replies = replies.into_iter();
                 while let Some(reply) = replies.next() {
                     let page = reply.page();
-                    replied += 1;
+                    let fresh = usize::from(!retried.contains(&page));
+                    scanned += fresh;
                     match owner.cover_end(reply, &mut self.acknowledged, now) {
                         Ok(Cover::Next(request)) => {
                             answered += 1;
@@ -1111,6 +1120,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         }
                         Ok(Cover::Throttled) => {
                             throttled += 1;
+                            missed += fresh;
                             self.page_waiting.push(page);
                             self.page_until
                                 .push(now.saturating_add(throttle_hold(view_us, 1)));
@@ -1124,9 +1134,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         }
                     }
                 }
-                if throttled == 0 {
+                if throttled == 0 || (scanned > 0 && missed == 0) {
                     self.page_most = (self.page_most * 2).min(AT_ONCE);
-                } else if throttled * 2 >= replied {
+                } else if scanned > 0 && missed * 2 >= scanned {
                     self.page_most = answered.max(1);
                 }
                 if answered > 0 {

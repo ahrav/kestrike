@@ -1917,6 +1917,22 @@ fn two_pages_throttled_without_end_leave_1000_acknowledged_invalidates_a_second_
 }
 
 #[test]
+fn four_and_eight_pages_throttled_without_end_leave_11000_and_7000_acknowledged_invalidates_in_10_s_of_64_in_flight_over_1024_pages()
+ {
+    for (page, floor) in [(4, 11_000), (8, 7_000)] {
+        let below = Answers::Below { page };
+        let paced = paced(1024, below, Load::Scattered(64), 10_000_000);
+        let acknowledged = paced.waits.len();
+        assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
+        assert!(
+            acknowledged >= floor,
+            "{acknowledged} acknowledged in 10 s with {page} pages throttled, over {} page write calls",
+            paced.calls.len()
+        );
+    }
+}
+
+#[test]
 fn a_table_of_40000_write_units_throttles_under_200_page_writes_of_400_kb_a_second() {
     let seconds = 10;
     let figure = Answers::Figure {
