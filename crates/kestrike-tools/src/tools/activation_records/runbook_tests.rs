@@ -83,6 +83,11 @@ fn a_step_and_an_item_are_cut_at_the_one_line_that_opens_with_their_name() {
     assert_eq!(field_span(FIXTURE, "Action"), Err(Opened(9)));
     assert_eq!(Opened(0).to_string(), "no line opens with it");
     assert_eq!(Opened(2).to_string(), "2 lines open with it");
+    // An item ends at the next line that opens with `- **` alone: a line under a bare `-`
+    // stays in the item.
+    let step = "- **Action:** a\n- b\n- **Evidence:** c\n";
+    let action = &step[field_span(step, "Action").expect("one Action item")];
+    assert_eq!(action, "a\n- b\n");
 }
 
 /// A runbook in the strict form gives no reading where its numbers disagree: these refusals are
@@ -105,6 +110,7 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED-LATER\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
         (EFFECT_9, "- **Effect:** TWO-PERSON-REQUIRED, NOT-TWO-PERSON-REQUIRED\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
         ("| Revision | 4 |\n", "| Revision | 4a |\n", "the header row `Revision` reads `4a`, no number"),
+        ("| Revision | 4 |\n", "| Revision | +4 |\n", "the header row `Revision` reads `+4`, no number"),
         ("| Revision | 4 |\n", "", "the header table holds no row `Revision`"),
         ("| Revision | 4 |\n| Status | DRAFT |\n", split, "the header table holds no row `Revision`"),
         ("| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9, the decision to open the gate) |\n", "", "the header table holds no row `Highest effect and overlays`"),
@@ -114,7 +120,16 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("`{approver}` rechecks", "`{the approver}` rechecks", "step 9: the name `the approver` is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),
         ("`{approver}` rechecks", "`{approver` rechecks", "holds a brace that is no role slot's pair"),
+        ("`{approver}` rechecks", "`approver}` rechecks", "step 9: the name `approver}` is empty, holds a character that is no visible ASCII one or holds a brace that is no role slot's pair"),
+        ("`{approver}` rechecks", "`x{approver}` rechecks", "holds a brace that is no role slot's pair"),
         ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot"),
+        // The reader takes the Effect item by its exact word, and the form holds an item under
+        // the same letters in another case to no rule of an Effect item.
+        (EFFECT_9, "- **EFFECT:** IRREVERSIBLE, TWO-PERSON-REQUIRED\n", "step 9 holds no Effect item"),
+        (EFFECT_8, "trusted clock\n\n- **effect:** read only\n", "step 8 holds no Effect item"),
+        // The reader takes the Action item by its exact word: an item under the same letters
+        // in another case is no Action item.
+        ("- **Action:** `{escalation_owner}` decides", "- **ACTION:** `{escalation_owner}` decides", "step 9 holds no Action item"),
     ];
     // Every row is read, so one run names each row that reads otherwise.
     let mut wrong = Vec::new();
@@ -392,6 +407,9 @@ fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
     // A label that differs from another of its step by more than a letter's case stands.
     let other = "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effects:** none\n";
     assert_eq!(read(&changed(EFFECT_8, other)), read(FIXTURE));
+    // A label of letters, a digit, a blank and a `-` stands.
+    let worded = "trusted clock\n\n- **Effect:** READ-ONLY\n- **Target proof-2:** one run\n";
+    assert_eq!(read(&changed(EFFECT_8, worded)), read(FIXTURE));
 }
 
 /// A link's title is no text of the page, so a link is `[text](destination)` and nothing more.
@@ -539,6 +557,9 @@ fn an_indented_or_tabbed_or_other_heading_is_refused() {
         (step, "### Step 8: Decide", 74, other),
         ("### Step 1: The supervisor", "### Step 2: The supervisor", 16, "a line that opens with `#` and is neither line 1 nor `### Step 1: Title` at column 1"),
         (step, "### Step 9: Decide ###", 74, text),
+        ("# RB-activation: a fixture", "# RB-activation:\ta fixture", 1, "a tab"),
+        ("# RB-activation: a fixture", "# RB-activation: a fixtur\u{e9}", 1, "a byte outside printable ASCII"),
+        ("nine steps\n", "nine steps \n", 1, "a blank at the line's end"),
         (step, "### Step 9:  Decide", 74, text),
         (step, "Step 9: Decide\n---", 74, ITEMLESS),
         ("Effect item is not marked.\n", "Effect item is not marked.\n===\n", 15, "a line of `-`, `=`, `*` or `_` alone"),
@@ -684,6 +705,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         (lead, &second("| a read | Step 7 | 61 | 62 |\n"), 18, &cells(4, 3)),
         (lead, &second("| a read | Step 7 |\n"), 18, &cells(2, 3)),
         (lead, &unspaced, 15, "a table with no empty line ahead of it"),
+        ("nine steps\n\n| Row", "nine steps\n| Row", 2, "a table with no empty line ahead of it"),
         (lead, &format!("{lead}\n| Row | Content |\n| --- | --- |\n| Revision | 5 |\n"), 16, "a later table under the head `| Row | Content |`"),
         ("| Status | DRAFT |", "| **Revision** | 5 |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| `Revision` | 5 |", 7, "markup in a header row's name"),
@@ -738,6 +760,7 @@ fn a_links_text_runs_over_a_line_end_of_its_paragraph_and_its_destination_does_n
         (action, " after a backoff ([the\n  - guide](README.md#a-part)).", 21, open),
         ("- **Evidence:** the signed record.", "- **Evidence:** the signed [record", 80, open),
         ("Effect item is not marked.", "Effect item is [not marked.", 15, open),
+        ("the reading.\n\n### Step 9: Decide", "the [reading.\n### Step 9: Decide", 73, open),
     ]);
 }
 
@@ -860,7 +883,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 102] = [
+const TABLE: [(&str, bool, [&str; 5]); 111] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -897,6 +920,11 @@ const TABLE: [(&str, bool, [&str; 5]); 102] = [
     (":warning:", false, spanless(CODED)),
     ("at 10:20:30", false, spanless(CODED)),
     ("a::b::c", false, spanless(CODED)),
+    ("a::b", false, ["", "", "", EFFECT_FORM, ""]),
+    (":Name:", false, ["", "", "", EFFECT_FORM, ""]),
+    (":+1:", false, spanless(CODED)),
+    (":e-mail:", false, spanless(CODED)),
+    (":a_b:", false, spanless(CODED)),
     ("`:warning:`", false, marked_up("")),
     ("a: b: c", false, ["", "", "", EFFECT_FORM, ""]),
     ("a  b", false, spanless("two blanks in a row outside a code span")),
@@ -907,6 +935,7 @@ const TABLE: [(&str, bool, [&str; 5]); 102] = [
     ("[a link](README.md)", false, marked_up("")),
     ("[a](www.x)", false, marked_up("`www.` outside a code span")),
     ("[a](b.www.x)", false, marked_up("`www.` outside a code span")),
+    ("[a](b)~", false, marked_up("the mark `~`")),
     ("a*b", false, marked_up(STAR)),
     ("*a*", false, marked_up(STAR)),
     ("***a***", false, marked_up(STAR)),
@@ -915,6 +944,8 @@ const TABLE: [(&str, bool, [&str; 5]); 102] = [
     ("**a**b", false, marked_up(STAR)),
     ("**a **", false, marked_up(STAR)),
     ("**a", false, marked_up("a `**` that no second one on its line closes")),
+    ("1**b**", false, marked_up(STAR)),
+    ("**a**1", false, marked_up(STAR)),
     ("``code``", false, marked_up("two backticks in a row")),
     ("`a``b`", false, marked_up("two backticks in a row")),
     ("[a](`b`)", false, marked_up(BRACKET)),
@@ -941,6 +972,7 @@ const TABLE: [(&str, bool, [&str; 5]); 102] = [
     ("---", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("- - -", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("***", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("___", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("> quote", true, lined(true, ITEMLESS)),
     ("| a | b |", true, ["", OUTSIDE, OUTSIDE, OUTSIDE, OUTSIDE]),
     ("* an item", true, lined(true, "the list marker `+` or `*`")),
