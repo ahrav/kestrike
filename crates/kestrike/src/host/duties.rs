@@ -510,6 +510,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     page_waiting: Vec<u16>,
     /// `page_until[i]` is the earliest start time of the next write of page `page_waiting[i]`.
     page_until: Vec<u64>,
+    /// `page_quiet` records `owner.held_invalidations()` when a scan from the lowest page yields zero requests
+    /// while coverage is open and a throttled page is waiting. [`Duties::cover`] scans again once a hold ends or
+    /// the held count differs.
+    page_quiet: Option<usize>,
     /// `page_misses` counts adopted page jobs with at least one throttled reply and only throttled or unresolved
     /// replies since the last `Next`, `Rebased`, or `Done` reply.
     page_misses: u32,
@@ -651,6 +655,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_at: 0,
             page_waiting: Vec::new(),
             page_until: Vec::new(),
+            page_quiet: None,
             page_misses: 0,
             acknowledged: Vec::new(),
             capture: None,
@@ -843,6 +848,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let ended = self.page_until.partition_point(|&until| until <= now);
         self.page_until.drain(..ended);
         self.page_waiting.drain(..ended);
+        let held = owner.held_invalidations();
+        if ended == 0 && requests.is_empty() && self.page_quiet == Some(held) {
+            return None;
+        }
+        self.page_quiet = None;
+        let lowest = self.page_after.is_none();
         while requests.len() < most {
             match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
@@ -861,6 +872,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         }
         if requests.is_empty() {
+            if lowest && !self.page_waiting.is_empty() && owner.cover_open() {
+                self.page_quiet = Some(held);
+            }
             return None;
         }
         if !owner.cover_open() {
