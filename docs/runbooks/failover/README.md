@@ -759,6 +759,7 @@ the `pk` and none of the three is an item that cannot be read. The request
 names the table by `{store_table}`, the table's name, and the reply carries
 the name as the request gave it. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
+has three parts, in this order: the decoder's build, one decode of a record
 this tree tracks, and the commands, the bash block that reads the store.
 
 The block under this paragraph is the build: enter it whole at the checkout's
