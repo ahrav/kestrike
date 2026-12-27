@@ -174,8 +174,16 @@ pub trait Datagrams<'a> {
     /// Returns the device references of transmits the device finished
     /// reading, within a bounded budget and without sending. The endpoint
     /// calls it every turn, sending or not, so a device's returns reach the
-    /// pool even while the endpoint is closed or idle.
+    /// pool even while the endpoint is closed or idle. A transport whose
+    /// reclaim recovers its device, which that budget does not bound, and a
+    /// wrapper whose reclaim calls such a transport's, answers for it in
+    /// [`recovered`](Self::recovered).
     fn reclaim(&mut self);
+
+    /// Whether the latest [`reclaim`](Self::reclaim) recovered the transport's device: ran a recovery of it that left the transport open. True behind every such reclaim, whatever caused the recovery, and false from the head of the next reclaim; on the burst transport that is exactly where the latest service added one to the `recoveries` of its report. A recovery is the exception to the bounded budget of `reclaim`: it holds the caller for the device's stop and restart, and the restarted device receives before the call returns. A time the caller read ahead of that call is then older than what the transport receives next, so an endpoint that judges its turn's work at such a time ends the turn there. The owner's turn does, unless the turn before it ended so: the second such turn in a row goes on at that time, so a device that is recovered at every reclaim leaves the owner every second turn for its work. Behind a recovery that closed the transport the answer is false: the receive and the sends of that turn return [`DatagramError::Closed`], so the turn takes and sends nothing at the time read before the pause. The owner's turn is the member's one reader, so the default is wrong only under an owner: a wrapper that an owner is built over answers as its inner transport does where that transport's answer can be true, and a transport whose own reclaim runs no recovery inside its caller's call keeps the default.
+    fn recovered(&self) -> bool {
+        false
+    }
 
     /// The count of outbound datagrams the host's bandwidth allowance has queued or dropped so far, where the transport's device reports it; the endpoint reads it at a bounded interval to shape its egress below the allowance.
     fn egress_exceeded(&mut self) -> Option<u64> {

@@ -621,6 +621,10 @@ fn sides(later: (&Hits, &[u8]), d: (&Hits, &[u8])) -> String {
 
 #[test]
 fn control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay serves the replaced fill from a slot that no tenure returned",
+    );
+    later_starts_serve_what_d_served(Later::OwnerRestartTwice);
     let failed = failure_under(DeltaReplayPlant::OpenTail, || {
         later_starts_serve_what_d_served(Later::OwnerRestartTwice);
     });

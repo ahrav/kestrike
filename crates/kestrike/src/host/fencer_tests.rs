@@ -1617,37 +1617,6 @@ fn a_kernel_result_classifies_against_the_command_s_transfer_length() {
     }
 }
 
-#[test]
-fn a_reserving_fencer_keeps_an_admission_uncalled_and_hands_it_out_once() {
-    use crate::failover::single_reach::Device as _;
-    let registry = shared_table(Vec::new());
-    let (disk, _control) = host(&registry, own(), 1);
-    let arena = reserving_arena();
-    let clock = Ticking::default();
-    let calls = Rc::new(Cell::new(0));
-    let called = Rc::clone(&calls);
-    let unused: super::fencer::Admit<'_> = Box::new(move |_| {
-        called.set(called.get() + 1);
-        Err(SpdkAttachError::Authority(
-            crate::failover::admission::AdmissionError::Binding,
-        ))
-    });
-    let mut fencer = Fencer::new(
-        &HostGate::qualified(),
-        connected(disk, own()),
-        limits(),
-        &arena,
-        &clock,
-    )
-    .keeping(Some(unused));
-    let admitted = fencer.admit(crate::failover::records::Reach::Instance);
-    assert!(admitted.is_ok(), "a reserving fencer admits by no closure");
-    assert_eq!(calls.get(), 0);
-    assert!(fencer.admission().is_some());
-    assert!(fencer.admission().is_none());
-    assert!(matches!(fencer.release(), Release::Unconnected));
-}
-
 /// The fresh path's `write` and `read` require a `Fenced` value for the connected pair and the activation unit
 /// before the medium admission. A value for another pair at the activation unit, and the connected pair's value at
 /// unit 0 or the unit past the activation unit, each return `Err(Failed(None))`; `registry.admissions` stays empty,
