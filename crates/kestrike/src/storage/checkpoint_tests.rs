@@ -5082,7 +5082,7 @@ fn index_of(shards: usize) -> ValidatedIndex {
         lease_limit: 8,
         object_rights: 8,
         reader_limit: 2,
-        volume: crate::storage::test_volume(2 * 4096, 1 << 20),
+        volume: crate::storage::test_volume(2 * 4096, 8),
     }
     .validate()
     .unwrap();
@@ -7668,8 +7668,8 @@ fn an_opening_and_a_step_under_bounds_the_rule_refuses_return_the_refusal_before
             let control = (requests, log_state(&attached));
             assert_eq!(
                 control,
-                (2, (true, raised)),
-                "{row}: the control's two writes"
+                (1, (true, raised)),
+                "{row}: the control's one write of both ends"
             );
         }
     }

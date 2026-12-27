@@ -22,7 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set or format-compare runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare or plan runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -100,6 +100,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
             &["bind-starts", asked],
             &["format-set", asked],
             &["format-compare", "--present", asked],
+            &["plan", "--keys-max", asked],
             &["version", asked],
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -2471,6 +2472,18 @@ mod format_words {
         ]
     }
 
+    fn plan_words(keys: &str) -> [&OsStr; 7] {
+        [
+            "plan".as_ref(),
+            "--volume-bytes".as_ref(),
+            "1073741824".as_ref(),
+            "--keys-max".as_ref(),
+            keys.as_ref(),
+            "--object-bytes".as_ref(),
+            "4096".as_ref(),
+        ]
+    }
+
     fn compared(dir: &Path, present: &str, target: &str) -> (Option<i32>, String, String) {
         let (old, new) = (dir.join("present.set"), dir.join("target.set"));
         fs::write(&old, present).unwrap();
@@ -2734,10 +2747,19 @@ mod format_words {
         let refused = inspect(&words(&whole, &ahead));
         assert_eq!(status(&refused), Some(1), "premise: the pair is refused");
         let (compare, refuse) = (words(&whole, &whole), words(&whole, &ahead));
+        let (planned, unplanned) = (plan_words("1024"), plan_words("4294967296"));
+        let premises = [&planned, &unplanned].map(|words| status(&inspect(words)));
+        assert_eq!(
+            premises,
+            [Some(0), Some(1)],
+            "premise: a plan and a refusal"
+        );
         for (word, args) in [
             ("format-set", &["format-set".as_ref()][..]),
             ("format-compare", &compare[..]),
             ("format-compare", &refuse[..]),
+            ("plan", &planned[..]),
+            ("plan", &unplanned[..]),
         ] {
             let full = fs::OpenOptions::new()
                 .write(true)
@@ -2786,9 +2808,11 @@ mod format_words {
         );
         let inspector = OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
         let compare = words(&whole, &whole);
+        let planned = plan_words("1024");
         for (word, args) in [
             ("format-set", &["format-set".as_ref()][..]),
             ("format-compare", &compare[..]),
+            ("plan", &planned[..]),
         ] {
             let output = limited("ulimit -f 0; exec \"$@\"", &[&[inspector], args].concat());
             assert_eq!(
@@ -2801,6 +2825,182 @@ mod format_words {
             assert_eq!(fs::read(&answer).unwrap(), b"", "{word}");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+mod plan_word {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+
+    use kestrike::host::plan::sizing::Sizing;
+
+    use super::{inspect, status};
+
+    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
+  builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
+  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+  for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  exit 0: the plan's figures are printed
+  exit 1: the plan refuses the sizing
+  exit 2: an argument, or an answer that cannot be written";
+
+    fn run(words: &[&OsStr]) -> (Option<i32>, String, String) {
+        let output = inspect(&[&[OsStr::new("plan")], words].concat());
+        (
+            status(&output),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    fn plan(volume: &str, keys: &str, object: &str) -> (Option<i32>, String, String) {
+        let words = [
+            "--volume-bytes",
+            volume,
+            "--keys-max",
+            keys,
+            "--object-bytes",
+            object,
+        ];
+        run(&words.map(OsStr::new))
+    }
+
+    fn charge(volume: u64, keys: u64, object: u64) -> usize {
+        let sizing = Sizing::of(volume, keys, object);
+        sizing.expect("the sizing plans").engine_bytes
+    }
+
+    #[test]
+    fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
+        let one_extent = format!(
+            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
+             layout units=1148 slots=4 slot_units=28 entries=1088 delta_blocks=1027\n\
+             engine charge_bytes={} budget_bytes=268435456\n\
+             rest objects=1024 placed_bytes=253952\n",
+            charge(1 << 30, 1024, 253_888)
+        );
+        assert_eq!(
+            plan("1073741824", "1024", "253888"),
+            (Some(0), one_extent, String::new())
+        );
+        let units_bind = plan("1073741824", "8192", "253888").1;
+        assert_eq!(
+            units_bind.lines().last(),
+            Some("rest objects=4124 placed_bytes=253952")
+        );
+        let (ended, bodiless, _) = plan("1073741824", "1024", "0");
+        let lines: Vec<&str> = bodiless.lines().collect();
+        assert_eq!(
+            (ended, lines[1], lines[3]),
+            (
+                Some(0),
+                "layout units=1148 slots=4 slot_units=28 entries=1088 delta_blocks=1027",
+                "rest objects=1024 placed_bytes=64"
+            )
+        );
+    }
+
+    #[test]
+    fn plan_ends_1_with_the_plan_s_own_refusal_of_a_sizing() {
+        let (ended, printed, said) = plan("21474836480", "1830691", "20000");
+        assert_eq!((ended, said.as_str()), (Some(1), ""));
+        let lines: Vec<&str> = printed.lines().collect();
+        let [asked, refusal] = lines[..] else {
+            panic!("two lines: {printed}");
+        };
+        assert_eq!(
+            asked,
+            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000"
+        );
+        let opens = "the values of volume_bytes, keys_max, object_bytes are refused: storage: \
+            EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
+        assert!(refusal.starts_with(opens), "{refusal}");
+        assert!(refusal.contains("needs more than one owner"), "{refusal}");
+        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615\n\
+            the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
+            limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
+            object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
+            larger value laid out set keys_max to the volume record's entries less 64\n";
+        assert_eq!(
+            plan("1073741824", "1024", "18446744073709551615"),
+            (Some(1), typed.to_owned(), String::new())
+        );
+        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1148, max: 0 }\n";
+        assert_eq!(
+            plan("0", "1024", "4096"),
+            (Some(1), unheld.to_owned(), String::new())
+        );
+        let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
+        assert_eq!((ended, said.as_str()), (Some(1), ""));
+        let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
+            1088 object slots and 4503599627369347 payload units passes its limit of 67108864 bytes";
+        let refusal = widest.lines().nth(1).expect("the refusal's line");
+        assert!(refusal.starts_with(guard), "{refusal}");
+    }
+
+    #[test]
+    fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
+        let refused = |sentence: &str| {
+            let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
+            (Some(2), String::new(), said)
+        };
+        let required = "--volume-bytes, --keys-max and --object-bytes are required";
+        assert_eq!(run(&[]), refused(required));
+        let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
+        assert_eq!(run(&two.map(OsStr::new)), refused(required));
+        let valueless = ["--volume-bytes", "1073741824", "--keys-max"];
+        assert_eq!(
+            run(&valueless.map(OsStr::new)),
+            refused("--keys-max needs a value")
+        );
+        let twice = ["--keys-max", "1024", "--keys-max", "1024"];
+        assert_eq!(
+            run(&twice.map(OsStr::new)),
+            refused("--keys-max is given twice")
+        );
+        let unknown = ["--config", "/etc/kestrike/owner.conf"];
+        assert_eq!(
+            run(&unknown.map(OsStr::new)),
+            refused("unknown argument --config")
+        );
+        let count = "needs a decimal count from 0 to 18446744073709551615";
+        for outside in [
+            "",
+            "+1024",
+            "-1",
+            "01024",
+            "1024 ",
+            "0x400",
+            "1e3",
+            "18446744073709551616",
+        ] {
+            for (name, at) in [
+                ("--volume-bytes", 0),
+                ("--keys-max", 1),
+                ("--object-bytes", 2),
+            ] {
+                let mut values = ["1073741824", "1024", "4096"];
+                values[at] = outside;
+                assert_eq!(
+                    plan(values[0], values[1], values[2]),
+                    refused(&format!("{name} {count}")),
+                    "{name} {outside:?}"
+                );
+            }
+        }
+        let bytes = OsString::from_vec(vec![b'1', 0xff]);
+        let unreadable = [
+            OsStr::new("--volume-bytes"),
+            &bytes,
+            OsStr::new("--keys-max"),
+            OsStr::new("1024"),
+            OsStr::new("--object-bytes"),
+            OsStr::new("4096"),
+        ];
+        assert_eq!(run(&unreadable), refused("--volume-bytes needs UTF-8"));
     }
 }
 
