@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 84 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -210,6 +210,18 @@
   flight together (APART in `failover/rollout/gate.rs`), beside the residual of a shard the directory omits that
   [RB-wave](RB-wave.md)'s What the code does states.
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
+  The value has a floor, the time of the drain it bounds: a transfer that has not withdrawn inside its deadline resumes
+  `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure and the tenure's log stands at
+  most half its delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more, the drain
+  runs no capture pass (`publication_stands` in `host/duties_roll.rs`): the floor is the stop of mutations, the
+  seal of the journal's open block and one certify of the store. Where no such checkpoint stands, the drain takes
+  the capture pass that runs already, or starts one, and the floor is the pass that is left: behind a walk of the
+  pool's slots, two device commands, one at a time, for one unit and one more for each 41 residents of the shard,
+  `2 * (1 + ceil(residents / 41))` commands, 44,760 for a shard of 917,504 residents. A tenure publishes ahead of
+  its journal's bound while fills go on (`publish_ahead` in `host/duties_capture.rs`), so behind its first
+  publication a shard stands in the first case; a tenure that restarted warm stands in the second until that
+  publication. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
+  its checkpoint once it stands, and starts no second pass.
   The wait for the command's decision has an escalation bound of its own, counted from the submission's recorded
   time, for which the tree fixes no value: `TBD - BLOCKS EXECUTION` until the owner sets it. No count of ticks
   bounds that wait: a tick that formed no zone view decides no command and leaves each one queued
