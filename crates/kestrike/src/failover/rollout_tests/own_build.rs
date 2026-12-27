@@ -83,9 +83,9 @@ fn installed_unread() -> (Gate, World, Action) {
 fn a_start_onto_a_target_whose_reports_this_build_cannot_read_is_refused_and_admits_nothing() {
     let current = FormatSet::current();
     let (present, target) = (reads_above(current), writes_above(current));
-    assert_eq!(compatible(&present, &target), Ok(()));
+    assert_eq!(compatible(&present, &target, false), Ok(()));
     assert_eq!(
-        compatible(&current, &target),
+        compatible(&current, &target, false),
         Err(FormatRefusal::PresentReads(Family::Report))
     );
     let (mut gate, mut world) = (gate(), solo());
@@ -257,7 +257,7 @@ fn a_target_that_differs_in_a_stored_format_outside_the_table_is_admitted() {
         target = with_row(target, family, versions);
     }
     assert_eq!(
-        compatible(&current, &target),
+        compatible(&current, &target, false),
         Err(FormatRefusal::PresentReads(Family::CoveragePage))
     );
     for (command, kind) in commands() {
@@ -332,7 +332,7 @@ fn a_start_waits_for_each_fresh_build_to_read_the_requests_this_build_writes() {
     };
     let present = with_row(current, family, row(sealed + 1));
     let target = with_row(current, family, row(sealed));
-    assert_eq!(compatible(&present, &target), Ok(()));
+    assert_eq!(compatible(&present, &target, false), Ok(()));
     let digest = OLD;
     let unwritten = Some(Detail::OwnWrites { family, digest });
     for (fresh, detail) in [(true, unwritten), (false, None)] {
@@ -351,7 +351,7 @@ fn a_start_waits_for_each_fresh_build_to_read_the_requests_this_build_writes() {
     }
     let probed = with_row(target, Family::Probe, Versions::both(1, 9));
     let refusal = FormatRefusal::PresentReads(Family::Probe);
-    assert_eq!(compatible(&present, &probed), Err(refusal));
+    assert_eq!(compatible(&present, &probed, false), Err(refusal));
     let listed = Some(Detail::Incompatible {
         host: host(1),
         digest,
@@ -384,7 +384,7 @@ fn an_admission_waits_for_its_host_s_fresh_build_to_read_the_requests_this_build
     let (reader, unread, target) = request_rows();
     let refused = (vec![], Some(Reason::Incompatible));
     for (present, expected) in [(unread, refused), (reader, (vec![(1, 1)], None))] {
-        assert_eq!(compatible(&present, &target), Ok(()));
+        assert_eq!(compatible(&present, &target, false), Ok(()));
         let (mut gate, mut world) = (gate(), solo());
         for hosted in world.hosts.values_mut() {
             hosted.fresh = false;
@@ -407,7 +407,7 @@ fn an_admission_waits_for_its_host_s_fresh_build_to_read_the_requests_this_build
 fn a_delivery_waits_for_its_host_s_fresh_build_to_read_the_requests_this_build_writes() {
     const THIRD: [u8; 32] = [0x2F; 32];
     let (reader, unread, target) = request_rows();
-    assert_eq!(compatible(&unread, &target), Ok(()));
+    assert_eq!(compatible(&unread, &target, false), Ok(()));
     for (later, expected) in [(reader, Ok(())), (unread, Err(Reason::Incompatible))] {
         let (mut gate, mut world) = (gate(), solo());
         let mut release = release(1, NEW);

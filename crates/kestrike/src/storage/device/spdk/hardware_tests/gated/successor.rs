@@ -644,7 +644,11 @@ impl Taking {
         let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
             (&gate, &standby, time),
-            (&link, crate::host::link::tests::run(std::process::id())),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                &mut crate::host::Settling::new(false),
+            ),
             (inputs, &|_| None),
             (client, &mut plane, local),
             Device {
