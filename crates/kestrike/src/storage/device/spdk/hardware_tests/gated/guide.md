@@ -376,12 +376,14 @@ owner's entry reads the refusal of a record above its own start, under the owner
 tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
 ahead of its launch and an owner ahead of its tenure, refuses a `cell-endings` entry of an earlier start
 that holds no `cell-open`, unless the accepted open of a later start answers it: only the owner of an
-accepted open writes that entry, and the record the lookup would answer with is gone. The lookup reads no
-other name beside `cell-open`: a start that left a tenure, took or end entry and no open is passed over
-as one whose owner ended ahead of an accepted open, and so is one that left a ready entry, which a gated
-owner also writes behind its accepted open alone. That last one is the lookup's open point: the crash
-cases' fixture lays a ready record ahead of an open, and three of those cases hold the lookup to pass
-it. And a successor's
+accepted open writes that entry, and the record the lookup would answer with is gone. The lookup lists
+the endings entries and the open records. Where a start's open record is missing and no endings entry
+stands for it, the lookup passes the start over, also where a gated ready entry shows that its open was
+accepted. A start that left a tenure, took or end entry and no open is passed over as one whose owner
+ended ahead of an accepted open. A ready entry is evidence that the open was accepted, since a gated
+owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
+open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
+the lookup to pass it. And a successor's
 restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
 cases" states. A wipe begins a cycle. The
 record is one more entry of the state
@@ -2164,12 +2166,12 @@ same names and bytes.
   restart that follows no accepted takeover. The takeover's start is the last start ahead of the restart
   that entered a tenure, the one whose `cell-tenure.<n>` stands: its `cell-successor.<n>` and
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
-  open, and the shard record must still name that takeover's tenure. Each start between the two must be a
-  try that a refused bind left: its `cell-start.<n>` stands for this run and cycle, with no
+  open, and the shard record must still name that takeover's tenure. Each start between the two must look
+  like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
   `cell-tenure.<n>`, no `cell-open.<n>` and no entry at `cell-ready.<n>`, `cell-took.<n>`, `cell-end.<n>`
-  or `cell-endings.<n>`. An entry at one of those four names, whatever it holds, is what stands of a
-  tenure whose tenure record and open record are gone, and the restart is refused by its name. So a caller
-  may ask a start whose bind was refused again, and a
+  or `cell-endings.<n>`. With no tenure record and no open record of the start, an entry at any of those
+  four names, whatever it holds, shows that an owner entered, and the restart is refused by its name. So a
+  caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
   is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
   reads, so it may be asked again behind a
