@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -316,6 +316,10 @@ entry, and a row that leaves `Recorded` shows no clear.
   - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
     three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
     withholds that end.
+  - A `StandbySilent` or `StandbyUnhealthy` row on a volume with three live attaches can wait on that same end:
+    the row of a shard whose named standby is silent reads the standby's state in place of `Closed` or
+    `NoCandidate` (`Zone::name_silent` in `failover/zone_loop/plan.rs`), and the hold withholds the end that
+    would free a slot for the successor's new attach.
   - A `NoCandidate` row with blocker `CensusFull` can hold a fresh need: a shard with no census entry while the
     census is at its cap. Where the candidate the plan chooses for it needs a new attach, the plan under either
     hold does not count the need as one the census alone stops (FRESH-FIRST, `Zone::admit` in
