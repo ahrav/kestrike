@@ -360,8 +360,11 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Filling.** Filled by one client behind the log's opening, an owner of
   1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
-  eviction, and the two records share a block, so 1,027 PUTs fill a
-  tenure's blocks.
+  eviction. In runs on a simulated device the two records shared a block
+  where no read fell between the PUTs, so a tenure took one PUT for each
+  block it wrote. Where reads fell between the PUTs, evictions took blocks
+  of their own, and a tenure took fewer PUTs, down to about half as many as
+  its blocks.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
   gives the reads that each shard adds to a tick of the reconciler. No
   document states a figure for the table's writes.

@@ -556,10 +556,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(example.rest.div_ceil(delta)),
         grouped(example.rest.div_ceil(delta - margin))
     ));
-    page.states(&format!(
-        "and the two records share a block, so {} PUTs fill a tenure's blocks",
-        grouped(delta)
-    ));
     let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
     page.states(&format!(
         "4 volumes of 1 TiB rest {} objects, under {} percent of the workload.",
