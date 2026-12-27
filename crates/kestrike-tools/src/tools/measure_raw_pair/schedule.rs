@@ -142,6 +142,10 @@ fn room<T>(of: &'static str, members: u128) -> Result<Vec<T>, Unbuilt> {
     reserved.map(|()| list).ok_or(Unbuilt::Room(of, bytes))
 }
 
+/// The three lists of a schedule: the rows of its open section, and the classes of its load and of its
+/// saturation section.
+type Lists = (Vec<Entry>, Vec<u8>, Vec<u8>);
+
 /// The three lists of a schedule, of no row each: room for `open` rows of the open section and for `load`
 /// and `saturation` rows of the two other sections, for which a schedule's workload names one count, its
 /// population. Each list takes its room once, through [`room`].
@@ -149,11 +153,7 @@ fn room<T>(of: &'static str, members: u128) -> Result<Vec<T>, Unbuilt> {
 /// # Errors
 ///
 /// [`Unbuilt::Room`] of the first of the three, in that order, that finds no memory.
-fn rooms(
-    open: u128,
-    load: u128,
-    saturation: u128,
-) -> Result<(Vec<Entry>, Vec<u8>, Vec<u8>), Unbuilt> {
+fn rooms(open: u128, load: u128, saturation: u128) -> Result<Lists, Unbuilt> {
     Ok((
         room("the schedule's open section", open)?,
         room("the schedule's load section", load)?,
