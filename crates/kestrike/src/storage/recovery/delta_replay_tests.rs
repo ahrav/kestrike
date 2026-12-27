@@ -2941,22 +2941,30 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
         let (first, fill) = (Record::Insert(w), Record::Insert(x.clone()));
         let own = Record::Insert(q.clone());
         let writes = [
-            (at(a, 10), vec![(0, &first)], "A's first block"),
+            (at(a, 10), vec![(0, &first)], "A's first block", vec![]),
             (
                 at(a, 11),
                 vec![(1, &removal), (2, &fill)],
                 "A's second block",
+                vec![10],
             ),
             (
                 at(b, 10),
                 vec![(0, &own)],
                 "B's block, at the LSN of A's first",
+                vec![10, 11],
             ),
         ];
         let mut medium = Medium::default();
-        for (block, records, write) in writes {
+        for (block, records, write, ahead) in writes {
             let units = packed_at(block, records);
             assert_eq!(units.len(), 1, "premise: {write} is one unit");
+            let mut held: Vec<u64> = medium.units.keys().copied().collect();
+            held.sort_unstable();
+            assert_eq!(
+                held, ahead,
+                "premise: the LSNs the medium holds ahead of {write}"
+            );
             medium.write(block.lsn, units);
         }
         let load = medium.replay(std::slice::from_ref(&p), 10, &[suffix(10, 11, 13)]);
