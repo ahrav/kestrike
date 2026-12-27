@@ -716,7 +716,9 @@ registry and to each other. A family's recording holds the fields, argv and inpu
 it records. The family `starting`, which `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
 lists, has no recording: `crates/kestrike-tools/src/quint_check/starting_tests.rs` and
 `crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. A case of `added_cases.json` stands
-in no recording either, and its family's test file holds it. The family CLI tests replay recorded
+in no recording either, and its family's test file holds it; the one exception is an added case of the
+suffix family that runs under `prefixed` and must end in a violation, which has a row in the
+`prefixed_violations` of `suffix_recorded.json`. The family CLI tests replay recorded
 outputs and refusals. The loss writer's recording test in
 `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
 counts.
@@ -724,7 +726,8 @@ counts.
 `crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
 declares beyond the rows of the recorded documents: its family, its name and the case the runner
 lists directly ahead of it. A change that declares a case adds its row there and leaves the recorded
-documents as they are. The name order of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds
+documents as they are, but for that one row of the suffix family. The name order of
+`crates/kestrike-tools/src/quint_check/names_tests.rs` holds
 each added case to that place, and `registered_names_and_outcomes_match_the_tree_pin` of that file
 holds every case's outcome to the registry. `compare` reads the runner's listing with the added cases
 taken out, as `holds_recording` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs` does for

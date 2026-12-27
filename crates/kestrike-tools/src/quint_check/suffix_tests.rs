@@ -186,9 +186,10 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
 /// `4e1feadb7e8bd91d120c44066c8e3f72aa2bc846`. A mutant's instance text names no property.
 const THIRTEEN_ACTIONS: &str = "8e9c7d3db8d1a63d64a60f6a25351fffbe778e8dcba11c48ba409adb3c1e364b";
 
-/// Each suffix case of `added_cases.json` is a recorded case with the parts changed that this test names. Its
-/// fields and argv come from that case's row, and so does its instance text, but for the mutant's, which
-/// [`THIRTEEN_ACTIONS`] holds.
+/// Each suffix case of `added_cases.json` ahead of the last is a recorded case with the parts changed that this test
+/// names. Its fields and argv come from that case's row, and so does its instance text, but for the mutant's, which
+/// [`THIRTEEN_ACTIONS`] holds. The last is the replay, which has no recorded row: [`replay`] holds its fields, and
+/// the case on its argv holds that and its case text.
 #[test]
 fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_parts_it_changes() {
     const RULE: &str = "InstalledFollowsDamageRule";
@@ -238,15 +239,10 @@ fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_par
         (mutant, mutant_argv, &unguarded, THIRTEEN_ACTIONS.to_owned()),
         (reach, reach_argv, &model, instance(&reach_text)),
     ];
-    let replay = replay();
     let listed = ADDED.iter().filter(|case| case.family == FAMILY);
     let listed: Vec<_> = listed.map(|case| case.name.as_str()).collect();
     let names = wanted.each_ref().map(|row| row.0.name.as_str());
-    assert!(
-        listed
-            .iter()
-            .eq(names.iter().chain([&replay.fields().name.as_str()]))
-    );
+    assert_eq!(listed, [names.as_slice(), &["suffix-replay"]].concat());
     let generated = cases(None).unwrap();
     for (wanted, words, copy, digest) in &wanted {
         let name = &wanted.name;
@@ -787,6 +783,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
                 f.trace.clone(),
             )
         })
+        // An added case has a row here in this family alone, whose reach witness was laid over the recording.
         .filter(|row| row.0 == FAMILY || !added(row.1))
         .collect();
     for family in ["detect", "tenure", "suffix"] {
