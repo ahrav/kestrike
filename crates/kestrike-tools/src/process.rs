@@ -1714,7 +1714,8 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
         let text = format!("pidfd_open returned 0, and descriptor 0 names no process {pid}");
         return Err(io::Error::other(text));
     }
-    // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and the result alone owns it.
+    // SAFETY: `pidfd_open` returned `opened`. If `opened == 0`, `zero_names(pid)` identified the
+    // descriptor as a process descriptor of `pid`. The result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
 
