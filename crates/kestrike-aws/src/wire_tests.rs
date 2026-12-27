@@ -1352,13 +1352,8 @@ fn keep_tls(
         .unwrap();
     let mut session = rustls::ServerConnection::new(config).unwrap();
     loop {
-        let (mut request, mut byte) = (Vec::new(), [0]);
-        while !request.ends_with(b"\r\n\r\n{}") {
-            let mut tls = rustls::Stream::new(&mut session, &mut stream);
-            if !matches!(tls.read(&mut byte), Ok(1)) {
-                return;
-            }
-            request.push(byte[0]);
+        if !read_request(&mut session, &mut stream) {
+            return;
         }
         let (mut records, mut closed) = (Vec::new(), false);
         for (nth, message) in script(requests.fetch_add(1, Ordering::SeqCst))
@@ -1390,6 +1385,19 @@ fn keep_tls(
             return;
         }
     }
+}
+
+/// `read_request` treats the first `\r\n\r\n{}` as the request boundary.
+fn read_request(session: &mut rustls::ServerConnection, stream: &mut TcpStream) -> bool {
+    let (mut request, mut byte) = (Vec::new(), [0]);
+    while !request.ends_with(b"\r\n\r\n{}") {
+        let mut tls = rustls::Stream::new(&mut *session, &mut *stream);
+        if !matches!(tls.read(&mut byte), Ok(1)) {
+            return false;
+        }
+        request.push(byte[0]);
+    }
+    true
 }
 
 struct KeptTls {
@@ -1514,6 +1522,87 @@ fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send
     let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
     assert_eq!(bodies, expected);
     assert_eq!(server.counts(), (2, 2));
+}
+
+/// A TLS 1.2 peer writes a HelloRequest behind its reply, in one flight.
+/// rustls has a pending `no_renegotiation` alert when the pool checks the
+/// connection. The check closes the connection while rustls still holds
+/// the alert: the peer reads end-of-stream with 0 bytes behind the
+/// request, and the next send opens a second connection.
+#[test]
+fn a_connection_whose_tls_layer_owes_a_write_closes_with_the_write_unsent() {
+    use rustls::crypto::cipher::{OutboundChunks, OutboundPlainMessage};
+    use rustls::{ConnectionTrafficSecrets, ContentType, ProtocolVersion, SupportedCipherSuite};
+    let own = |body: &str| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        (head + body).into_bytes()
+    };
+    let tls12 = CryptoProvider {
+        cipher_suites: vec![
+            rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        ],
+        ..ring()
+    };
+    let mut extracting = Arc::unwrap_or_clone(tls_config(&UNTRUSTED_CERTIFICATE, tls12));
+    extracting.enable_secret_extraction = true;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let mut stream = accept_one(&listener).unwrap();
+        let mut session = rustls::ServerConnection::new(Arc::new(extracting)).unwrap();
+        assert!(read_request(&mut session, &mut stream));
+        session.writer().write_all(&own("{\"own\":1}")).unwrap();
+        let mut flight = Vec::new();
+        while session.wants_write() {
+            session.write_tls(&mut flight).unwrap();
+        }
+        let Some(SupportedCipherSuite::Tls12(suite)) = session.negotiated_cipher_suite() else {
+            panic!("the session is TLS 1.2");
+        };
+        let (sequence, secrets) = session.dangerous_extract_secrets().unwrap().tx;
+        let ConnectionTrafficSecrets::Aes256Gcm { key, iv } = secrets else {
+            panic!("the suite is AES-256-GCM");
+        };
+        let (salt, explicit) = iv.as_ref().split_at(4);
+        let hello_request = OutboundPlainMessage {
+            typ: ContentType::Handshake,
+            version: ProtocolVersion::TLSv1_2,
+            payload: OutboundChunks::Single(&[0; 4]),
+        };
+        let mut encrypter = suite.aead_alg.encrypter(key, salt, explicit);
+        let record = encrypter.encrypt(hello_request, sequence).unwrap();
+        flight.extend(record.encode());
+        stream.write_all(&flight).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut behind = Vec::new();
+        let ended = stream
+            .read_to_end(&mut behind)
+            .map_err(|error| error.kind());
+        if let Some(second) = accept_one(&listener) {
+            let (script, requests) = (move |_| vec![own("{\"own\":2}")], AtomicUsize::new(0));
+            keep_tls(
+                second,
+                untrusted_config(),
+                Duration::ZERO,
+                &script,
+                &requests,
+            );
+        }
+        (ended, behind.len())
+    });
+    let server = KeptTls {
+        address,
+        counts: Arc::default(),
+    };
+    let wire = anchored();
+    let sends = [server.try_send(&wire), server.try_send(&wire)];
+    drop(wire);
+    assert_eq!(peer.join().unwrap(), (Ok(0), 0));
+    let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
+    let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
+    assert_eq!(bodies, expected);
 }
 
 const SWITCHING: &str =

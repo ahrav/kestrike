@@ -142,6 +142,9 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
     }
 }
 
+/// `Drained` is the TCP side of a kept connection. While `probing` is set,
+/// its read returns `WouldBlock` and clears the mark, and its write returns
+/// `ConnectionAborted` and keeps the mark.
 #[derive(Debug)]
 struct Drained<T> {
     transport: T,
@@ -154,6 +157,9 @@ impl<T: Transport> Transport for Drained<T> {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        if self.probing.load(Ordering::Relaxed) {
+            return Err(ureq::Error::Io(io::ErrorKind::ConnectionAborted.into()));
+        }
         self.transport.transmit_output(amount, timeout)
     }
 
@@ -172,10 +178,6 @@ impl<T: Transport> Transport for Drained<T> {
         self.transport.is_tls()
     }
 }
-
-/// `PROBE` bounds a write that the TLS layer still owes when `Whole` asks
-/// it for input.
-const PROBE: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 struct Whole<T> {
@@ -201,13 +203,14 @@ impl<T: Transport> Transport for Whole<T> {
             return false;
         }
         let probe = NextTimeout {
-            after: time::Duration::Exact(PROBE),
+            after: time::Duration::Exact(Duration::ZERO),
             reason: ureq::Timeout::Global,
             ..NextTimeout::default()
         };
         self.probing.store(true, Ordering::Relaxed);
         let _ = self.transport.await_input(probe);
-        !self.probing.swap(false, Ordering::Relaxed)
+        let stopped_short_of_a_tcp_read = self.probing.swap(false, Ordering::Relaxed);
+        !stopped_short_of_a_tcp_read
     }
 
     fn is_tls(&self) -> bool {

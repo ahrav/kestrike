@@ -642,6 +642,7 @@ fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
 struct Scripted {
     buffers: LazyBuffers,
     reads: VecDeque<Vec<u8>>,
+    writes: usize,
     open: bool,
 }
 
@@ -650,6 +651,7 @@ impl Scripted {
         Self {
             buffers: LazyBuffers::new(input, 1),
             reads: reads.into_iter().map(<[u8]>::to_vec).collect(),
+            writes: 0,
             open,
         }
     }
@@ -661,6 +663,7 @@ impl Transport for Scripted {
     }
 
     fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+        self.writes += 1;
         Ok(())
     }
 
@@ -713,10 +716,43 @@ fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
     assert!(whole.is_open());
 }
 
+#[test]
+fn under_a_probe_the_tcp_side_ends_a_read_and_a_write_itself() {
+    let probing = Arc::new(AtomicBool::new(true));
+    let mut drained = drained(Scripted::new(64, [b"reply"], true), &probing);
+    let kind = |ended: Result<bool, ureq::Error>| match ended {
+        Err(ureq::Error::Io(error)) => error.kind(),
+        other => panic!("a probe's read and write end in an I/O error: {other:?}"),
+    };
+    let wrote = drained.transmit_output(1, within(WAIT)).map(|()| true);
+    assert_eq!(kind(wrote), io::ErrorKind::ConnectionAborted);
+    assert!(probing.load(Ordering::SeqCst));
+    assert_eq!(
+        kind(drained.await_input(within(WAIT))),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!probing.load(Ordering::SeqCst));
+    let touched = |drained: &Drained<Scripted>| {
+        let below = &drained.transport;
+        (below.writes, below.reads.len())
+    };
+    assert_eq!(touched(&drained), (0, 1));
+    drained.transmit_output(1, within(WAIT)).unwrap();
+    assert_eq!(touched(&drained), (1, 1));
+}
+
+/// `Held` models the upper transport's response to an input probe.
+#[derive(Debug)]
+enum Held {
+    Input(&'static [u8]),
+    /// rustls sends a write it owes ahead of its read.
+    Write,
+}
+
 #[derive(Debug)]
 struct Holding {
     below: Drained<Scripted>,
-    answer: Option<Result<Vec<u8>, io::ErrorKind>>,
+    answer: Option<Held>,
 }
 
 impl Transport for Holding {
@@ -731,11 +767,14 @@ impl Transport for Holding {
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let held = match self.answer.take() {
             None => return self.below.await_input(timeout),
-            Some(Err(kind)) => return Err(ureq::Error::Io(kind.into())),
-            Some(Ok(held)) => held,
+            Some(Held::Write) => {
+                self.below.transmit_output(1, timeout)?;
+                return self.below.await_input(timeout);
+            }
+            Some(Held::Input(held)) => held,
         };
         let buffers = self.below.buffers();
-        buffers.input_append_buf()[..held.len()].copy_from_slice(&held);
+        buffers.input_append_buf()[..held.len()].copy_from_slice(held);
         buffers.input_appended(held.len());
         Ok(!held.is_empty())
     }
@@ -745,22 +784,29 @@ impl Transport for Holding {
     }
 }
 
+/// `is_open` reports the layer as closed when a probe encounters buffered
+/// input, end-of-stream, or a pending write. `Drained` refuses the pending
+/// write, so the socket's write count stays 0.
 #[test]
 fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
-    let owed_write_timed_out = Err(io::ErrorKind::TimedOut);
-    for answer in [Ok(&b"unasked"[..]), Ok(&b""[..]), owed_write_timed_out] {
+    for answer in [Held::Input(b"unasked"), Held::Input(b""), Held::Write] {
+        let row = format!("{answer:?}");
+        let held = match answer {
+            Held::Input(held) => held,
+            Held::Write => b"",
+        };
         let probing = Arc::new(AtomicBool::new(false));
         let transport = Holding {
             below: drained(Scripted::new(64, [], true), &probing),
-            answer: Some(answer.map(<[u8]>::to_vec)),
+            answer: Some(answer),
         };
         let mut whole = Whole { transport, probing };
-        assert!(!whole.is_open(), "{answer:?}");
+        assert!(!whole.is_open(), "{row}");
         assert!(!whole.probing.load(Ordering::SeqCst));
-        let held = answer.unwrap_or_default();
+        assert_eq!(whole.transport.below.transport.writes, 0, "{row}");
         assert_eq!(whole.buffers().input(), held);
         whole.buffers().input_consume(held.len());
-        assert!(whole.is_open(), "{answer:?}");
+        assert!(whole.is_open(), "{row}");
     }
 }
 
