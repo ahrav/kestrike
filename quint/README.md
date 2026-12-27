@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,041 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,049 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -284,7 +284,7 @@ The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
 `pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
 `register_fixtures`, `settle_fixtures`, `starting_fixtures`,
-`visit_fixtures` and `watchdog_fixtures` share the
+`suffix_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -675,7 +675,22 @@ suspicion gray, and a window with no heartbeat or an unobserved close reads
 it gray. The free scheduler varies the local kind, the counted gray vote and a
 second observer class independently, and a counted declared vote where two
 votes stand, the count the verdict's quorum rule passes before it reads vote
-kinds. `HealthyWindowNeverDeclares`,
+kinds. It also varies the observer's self-suspicion (`healthy`), its own health
+bit (`held`) and, where the kind reads declared, two declared peers
+(`declarations`). The health bit bars no nomination: `witnessHeldNominatesSilent`
+and `witnessHeldNominatesDeclared` reach the nomination of a silent and of a
+declared peer by an observer whose own bit is false. It counts as one
+declaration toward the brake of three, under which a declared kind reads gray:
+`witnessBrakedByOwnDeclaration` reaches the gray refusal beside two declared
+peers. `NominationNeedsHearing`, `NominationNeedsTrustedClock`,
+`NominationNeedsQuorum` and `BrakedDeclarationNeedsSecondClass` hold, and four
+controls break them for an observer whose own bit is false: a verdict that
+lets a self-suspecting observer nominate, one that passes an untrusted clock,
+one that takes one vote for a quorum, and a brake that leaves the observer's
+own declaration out. The detector decides how many declarations stand and
+whether the observer suspects itself, and its rule that a declared vote counts
+toward no quorum beside a silent suspicion lies outside the model, with
+the rules named below. `HealthyWindowNeverDeclares`,
 `DeclaredNeedsOnsetCount` and `GrayNominationHasSecondClass` hold: a gray kind
 or a counted gray vote nominates only with a second class, and declared or
 silent evidence nominates on one. Controls break the first by counting a
@@ -744,9 +759,10 @@ windows.
 close of a window that admitted a heartbeat and no healthy one. A control
 breaks it by reading a held declaration declared at an unobserved close. A
 nomination
-reads the last window close's reading. The host detector's DECLARED-FRESH and
-DECLARED-BRAKE rules, which read declared evidence gray after a healthy
-heartbeat and under correlated declarations, and its SELF-SUSPICION exemption
+reads the last window close's reading. The host detector's DECLARED-FRESH
+rule, which reads declared evidence gray after a healthy heartbeat, its count
+of the declarations that stand for DECLARED-BRAKE, which the model takes as
+evidence, and its SELF-SUSPICION exemption
 of fresh and recovering declarations lie outside the model: after a healthy
 heartbeat the model still nominates on the last close's declared reading,
 where the host detector refuses. Its DECLARED-CONFIRMED rule lies outside the
@@ -4260,7 +4276,7 @@ blocks it read whole.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 120 cases. `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 121 cases. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
@@ -4396,6 +4412,147 @@ recorded suffix follows below its certified end and no further, so the two
 apply the same records only where a tenure's blocks land in LSN order, no
 block lands behind a recovery, the load that raised the end installed over
 no damage, and no block that load took for a hole reads whole later.
+
+### Replay against the suffix log
+
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds thirty directed
+traces of the unchanged model, 369 steps together: the recipe of each
+run of the two tables above, the four planned-exit runs among them. The
+mutants, which run on an altered model text, have no trace,
+`suffix-mutant-release-before-durable` and every other one whose recipe is
+its own among them. Each trace carries its recipe, its step count, the
+uncertified limit its case binds (2 for `uncertifiedCap`, 4 for every other)
+and the model's SHA-256. `suffix_fixtures` writes them under the one seed
+`0x5f00`. Five recipes
+pick one of two pending blocks at a `complete`; at seven more seeds, each
+`0x10000` above the one before, those five recipes gave the same states.
+
+`crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
+of each: it drives a `SuffixLog` through each trace up to its first step other
+than a `fill`, `evict`, `replace`, `seal`, `land` or `complete`, and compares
+130 of the 369 steps, in twenty-nine traces. Of `handoffResumeAdmitsFill`,
+which opens with `stopFills`, the initial state alone is compared. No trace
+is driven to its last state, and 104 later steps of those six actions
+stand behind a stop. An append is `frame` and `record` with an INSERT,
+a REMOVE or a REPLACE, `seal` is `seal_cut`, `land` is `take_within` with
+the block copied to the unit the log maps it to, and `complete` is that and
+`written`. The log opens at the model's start, session 2 from LSN 0 to the
+reserved end 3, which it excludes, over a layout of four delta blocks. The
+model lacks a queue bound, a flush interval, a stall bound and a recovery I/O
+share, so the log's stand out of reach: each take gets a new share at tick 0
+that holds the block. The region is a byte image, a double of the device, and
+each block is packed and read under `BlockWrite::Atomic` alone, so nothing
+here speaks of the sealed encoding. The driver calls the log directly, below
+the owner's admission: a split record's entry names 600 extents, which the
+owner's publication path would refuse over this layout's entry cap of 41 rows
+and the log's append does not read.
+
+At the initial state and after each step the replay compares the head,
+the durable prefix, the capacity, the recorded suffix (its session, start,
+certified end and reserved end), whether the open block holds a record, the
+count of pending blocks and the front one's content, and each unit of the
+region: a landed block as `delta::open` reads it, and an empty one by the
+model's empty block and the bytes the image was made with. It compares the
+payload units held for a removal as `reusable` answers for the removal's
+position, with no right outstanding and admission open. The driver pairs each
+such unit with the position its append returned; no slot is retired, so no
+slot's stored position is read. Two values of the model are held to the driver
+and to no answer of the log: `ev`, the name of the step's action or
+`refusedRange` behind an append, and `nextId`, one past the entries that the
+taken appends brought.
+
+From its block's `seal` on, a record is compared by its blocks: each block the
+replay reads is compared with its part of the bytes the record's codec writes,
+under the number that a count of the taken appends gives the record, which
+both parts of a split record carry. Those bytes must decode to the record, and
+its own fields must name the model's kind and the key, the id and the unit of
+the entry it brings. A removal carries no unit: it must name the entry the
+driver appended for the model's old id, and that entry the removed key, id and
+unit. A pending block behind the front one is held to the part the driver
+sealed under its LSN. Where the model has no block pending, the log hands out
+one only behind a split record's append. The replay keeps that block, and the
+unit the log hands out for its LSN behind the `seal` must hold the same bytes.
+A read of the front block leaves the log printing as before.
+
+The replay compares each append's answer too: the block of a taken record's
+position, and for a refused one that the log is unchanged, that the record
+names what the model's does, and that the cause is the first bound it reaches
+by the model's state and the recorded limit, in the log's own order: a span
+that never fits, the tenure's bound, the capacity, the reserved end and the
+uncertified limit.
+
+A record split across two blocks moves the model's head at `seal`, where
+`record` seals and queues its first block and raises `head()` at the append:
+behind such an append (`splitCut` state 1, `splitTombFirstDamaged` and
+`splitTombLastDamaged` state 4) the log's head is the model's and that one
+block. The count that `SuffixLog::queued` returns is the model's pending
+blocks, that early block, the open block where it holds a record, and the
+landed block behind a `land`, which the log holds as its outstanding write.
+One trace reaches a `land` (`splitCut` state 3). There the log hands out no
+block, and the front one is read once that state, the last the replay drives,
+is compared and the landed write acknowledged, which is no step of the model.
+
+A trace is held to its own recipe by the names of the recorded actions. A
+driven step takes its picks as Quint recorded them: the lane's runner holds
+each file to the recipe and the limit registered for its name, and the bytes
+made again hold the picks. Every other variable of the model is compared
+nowhere; the record `suffix-trace-correspondence` lists them. No step of
+the 130 disagrees.
+
+The steps take `fill` 39 times, `evict` 4, `replace` 2, `seal` 43, `land`
+once and `complete` 41 times. Two appends are refused: the last `fill`
+of `logFull` at the reserved end and the `evict` of `uncertifiedCap`
+at the uncertified limit. No driven step moves the session, the start,
+the certified end, the reserved end or the capacity, so each is compared
+at its opening value, and no block takes an LSN above 2, so none wraps the
+region. Not reached are an append while a block is pending, a `complete`
+behind a `land`, a write of a split record's first block ahead of the `seal`,
+though the log hands it out from the append on, a REPLACE that fits one block,
+a refused `replace`, a refusal of a span that never fits, at the capacity or
+past both bounds, a refused I/O share and a charge kept past a failed write,
+since each take's share is new, and every action the driver has no step for:
+those of the store and of the pass, which this world does not hold; `corrupt`,
+for which the driver plants no fault; `lose`, which ends the tenure and with
+it the live log; `recover`, which opens a successor; `fallBack`, which drops
+the record behind a loss or a transfer; and those of the planned exit's
+machine.
+
+A driver that never tells the log of a completed block fails `tombLost`
+at state 3 on the durable prefix, and one that hands the log another version
+of an entry, or an entry on another unit, on two units, with a second extent
+on a model unit, under another key or under another id, fails it at state 2
+on the front block. One that removes
+another version of an entry fails `sameLevelDamage` at state 5, one that hands
+the log a REPLACE as an INSERT, or lands a split record's second block under
+another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a
+landed block handed back as failed fails `splitCut` at state 3, and a front
+block that a comparison keeps fails `damagedTombReused` at state 2. A split
+record's early block kept with a byte altered fails `splitCut` at state 2 on
+the early block. A log
+closed behind the first `fill` of `tombLost` holds no open record and fails
+at state 1 on the open record. A log
+closed ahead of the refused `fill` of `logFull` fails at state 10 on the
+cause, and a log under an uncertified limit of 4 takes the REMOVE that
+`uncertifiedCap` refuses at step 7. Each edit of the case's table to a
+recorded state, one or more for each compared variable and one of them at the
+initial state, fails its trace at
+that state. A trace of another model text, step count or stop, one with a
+malformed value, and one that records another action than its recipe's, is
+refused by name.
+
+The `suffix-replay` case makes the traces again with `suffix_fixtures`,
+requires each to equal its committed fixture byte for byte and replays them;
+the runner holds its report to the 130 steps the family declares as driven.
+Its result and its receipt state under `trace_bounds`, by the name of each
+trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
+the steps driven of it. They stand there in the place of the `constants` of
+every other case, since the defaults of the replay's own case text describe
+two of the thirty traces alone, `logFull` and `midRegion`. The replay is a
+simulation result: it shows agreement on these schedules and is
+exhaustive over no bound of the model or of the code. It rests on no
+assumption about a provider, and a reader who takes it to a deployment takes
+DEPLOYED-COMPOSITION of `docs/storage-assumptions.md` as well, which it does
+not establish.
 
 ## Saturation model
 

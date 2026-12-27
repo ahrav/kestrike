@@ -917,8 +917,8 @@ pub(super) const PEERS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::n
 pub(super) const SECONDARY_BDF: &str = "0000:00:07.0";
 
 /// Binds the fixture's ENI, with the volume when `volume` is set.
-pub(super) fn bind_eni(
-    binder: &Binder<FakeKernel>,
+pub(super) fn bind_eni<K: Kernel>(
+    binder: &Binder<K>,
     volume: Option<&str>,
     metadata: &FakeMetadata,
 ) -> Result<Mappings, BindError> {

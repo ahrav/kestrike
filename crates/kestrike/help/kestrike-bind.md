@@ -523,13 +523,19 @@ long. A bind that cannot take that lock, or that has waited for it for
 names `the route-step lock in <directory>` ahead of the error and
 prints the ENI's driver as the tool read it then. The bind has made no
 driver write for the ENI. It returns a controller that it had moved to
-`nvme` and removes the record. Where the controller's return fails,
+`nvme`, and a bind without `--earlier-boot` then removes the record.
+Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
 removal fails, a bind of an ENI alone prints that failure at its
 `mappings` step in the lock's place, and a bind that had moved a
 controller still prints the lock's line. The record stays where its
-unlink failed, and the next bind in the directory then refuses with
-`AlreadyBound`; it is gone where the removal failed behind the unlink.
+unlink failed, and the next bind in the directory without
+`--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
+removal failed behind the unlink.
+A bind with `--earlier-boot` removes no record there: it writes a
+record of the earlier boot in the place of its own, and where that
+write fails it prints `mappings failed`, whether or not it had moved a
+controller, as stated below for a bind behind a reboot.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4

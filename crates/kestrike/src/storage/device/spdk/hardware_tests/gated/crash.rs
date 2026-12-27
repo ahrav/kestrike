@@ -1125,10 +1125,13 @@ fn tried(
                 continue;
             }
             Replied::Hit {
+                version: stated,
                 bytes,
                 judged_error: false,
                 ..
-            } if pattern.intact(key, version, &bytes) => tally.exact += 1,
+            } if [0, version].contains(&stated) && pattern.intact(key, version, &bytes) => {
+                tally.exact += 1;
+            }
             Replied::Hit { .. } => {
                 tally.other.push(key);
                 return Ok(());
@@ -2761,9 +2764,8 @@ fn withheld(
     let unrecorded = || {
         let silent = interrupted.iter().find(|start| {
             let acted = |line: &Line| Some(line.session) == start.session;
-            let pointed = start
-                .instant()
-                .is_some_and(|instant| instant.point().is_some());
+            let pointed = start.ordinal == latest.ordinal
+                && (start.instant()).is_some_and(|instant| instant.point().is_some());
             start.record.is_none() && !pointed && ledger.lines.iter().any(acted)
         });
         silent.map(|start| {

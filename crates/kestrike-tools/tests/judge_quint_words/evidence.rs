@@ -55,8 +55,8 @@ pub(super) struct Made {
     pub trace: Option<usize>,
     /// The count of states that the case's violating trace exceeds.
     pub after: Option<usize>,
-    /// The model constants the case runs under, as JSON text.
-    pub constants: String,
+    /// The member of the case's bounds that states what the case ran under, with its name, as JSON text.
+    pub stated: String,
 }
 
 pub(super) struct Runner {
@@ -281,12 +281,9 @@ pub(super) fn runner() -> &'static Runner {
                 .iter()
                 .map(|(file, text)| format!("\"{file}\": \"{}\"", hexdigest(text.as_bytes())))
                 .collect();
-            let settings = DISPATCH.constants(case);
-            let settings = settings.unwrap_or_else(|refusal| panic!("{refusal}"));
-            let mut constants = Object::new();
-            for (key, value) in settings.entries() {
-                constants.insert(key.as_str(), Value::String(value.as_str().into()));
-            }
+            let stated = DISPATCH.stated(case);
+            let (stands, stated) = stated.unwrap_or_else(|refusal| panic!("{refusal}"));
+            let stated = json::line_sorted(&Value::Object(stated));
             let words = argv.iter().map(|word| Value::String(word.as_str().into()));
             cases.push(Made {
                 name: f.name.clone(),
@@ -302,7 +299,7 @@ pub(super) fn runner() -> &'static Runner {
                 digests: digests.join(", "),
                 trace: f.trace.as_ref().map(count),
                 after: f.after.as_ref().map(count),
-                constants: json::line_sorted(&Value::Object(constants)),
+                stated: format!("\"{stands}\": {stated}"),
             });
         }
         Runner {

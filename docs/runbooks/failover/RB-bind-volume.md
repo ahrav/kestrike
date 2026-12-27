@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 80 |
+| Revision | 81 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -1723,15 +1723,17 @@ What the read does not see:
     controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead
     of step 2, and take no name from the earlier run.
   - `kestrike-bind: network failed: the route-step lock in <directory>: <error>; device now <state>`, for a bind
-    that takes the ENI: the tool could not take the host's route-step lock, the entry `route-step.lock` of the
-    device lock directory that the line names, which a bind takes ahead of the ENI's second check and holds
-    through the ENI's move. The tool made no driver write for the ENI. `<state>` is the tool's read of the ENI's
-    driver and override behind the refusal: it names the ENI on `ena` unless another actor moved the ENI
-    meanwhile, and where it names another driver or none, escalate to `{escalation_owner}` with the output. The
-    controller had moved to `vfio-pci` by then, and the tool returned it to `nvme` ahead of this line and removed
-    its record. Where the record's unlink failed the record stays, and the next bind in the directory refuses
-    with `AlreadyBound`, whose item then holds; where the removal failed behind the unlink the record is gone;
-    this line shows neither failure. Where `<error>` reads
+    without `--earlier-boot` that takes the ENI: the tool could not take the host's route-step lock, the entry
+    `route-step.lock` of the device lock directory that the line names, which a bind takes ahead of the ENI's
+    second check and holds through the ENI's move. The tool made no driver write for the ENI. `<state>` is the
+    tool's read of the ENI's driver and override behind the refusal: it names the ENI on `ena` unless another
+    actor moved the ENI meanwhile, and where it names another driver or none, escalate to `{escalation_owner}`
+    with the output. The controller had moved to `vfio-pci` by then, and the tool returned it to `nvme` ahead of
+    this line and removed its record. Where the record's unlink failed the record stays, and the next bind in
+    the directory without `--earlier-boot` refuses with `AlreadyBound`, whose item then holds; where the removal
+    failed behind the unlink the record is gone; this line shows neither failure. This item does not hold for a
+    bind with `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that
+    run, by the `; device now` that its line holds. Where `<error>` reads
     `its holder kept it past the wait's bound of 180s`, the lock was held through the tool's one wait of 180
     seconds, by one holder or by several in turn: a release, a failed bind's rollback or a bind of an ENI by
     another owner on `{bind_host}`, or an `ip` that such a command started and that still writes its routes
