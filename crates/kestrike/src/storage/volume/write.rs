@@ -36,7 +36,7 @@ use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 
 /// The write commands at the device from which on a joined run stays open for more segments.
-const HOLD_WRITES: u32 = 6;
+const HOLD_WRITES: u32 = 12;
 
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
