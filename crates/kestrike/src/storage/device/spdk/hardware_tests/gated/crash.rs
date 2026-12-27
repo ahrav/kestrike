@@ -123,9 +123,9 @@ use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
-const WATCH: Duration = Duration::from_millis(10);
+pub(super) const WATCH: Duration = Duration::from_millis(10);
 /// The least time between two asks of a `fill` that waits for every acknowledged act to be owed.
-const ASK_AGAIN: Duration = Duration::from_millis(100);
+pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
 /// The cell's refusal of a stop mark that holds this boot's id, as [`marked`] returns it. The standing release
@@ -152,7 +152,7 @@ fn failed(why: &str) -> i32 {
 }
 
 /// The deadline of one wait: `limit_s` seconds behind the clock's reading at the call.
-fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Result<u64, String> {
+pub(super) fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Result<u64, String> {
     let end = clock().and_then(|now| now.checked_add(limit_s.checked_mul(1_000_000)?));
     end.ok_or_else(|| "the clock".to_owned())
 }
@@ -193,7 +193,7 @@ pub(super) fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
 }
 
 /// The state directory, the cycle's base and the ordinal of the start a command serves.
-type At<'a> = (&'a Path, &'a Base, u64);
+pub(super) type At<'a> = (&'a Path, &'a Base, u64);
 
 /// A command's clock and its pause: the wait between two refills of its stream and between two reads or two
 /// asks for the owner's record. The watcher of a fill and the fill's wait for that watcher's relay sleep on
@@ -216,7 +216,7 @@ pub(crate) type Timing<'t> = (
 /// that states the ask is read ahead of `limit_us`.
 /// `answer` returns an error that names both sessions when a record states the ask under a session other than
 /// `session`, the session of the start's open record.
-fn answer(
+pub(super) fn answer(
     at: At<'_>,
     session: u64,
     (clock, limit_us): Clock<'_>,

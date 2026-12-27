@@ -1052,7 +1052,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
+    assert!(at("takeover::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -3537,7 +3537,7 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let serving = "takeover::tenured(&mut rig, direct, arming, gated, taking);\n";
     let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
@@ -5033,7 +5033,7 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let handed = concat!(
-        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);\n",
         "    let stop_requested = requested.load(Ordering::Acquire);\n",
         "    road.caused(cause(\n",
         "        tenured.ended.as_deref(),\n",

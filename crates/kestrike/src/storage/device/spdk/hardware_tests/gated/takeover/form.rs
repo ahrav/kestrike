@@ -133,7 +133,7 @@ pub(crate) fn next(base: &Base, given: Option<Form>) -> Result<(), String> {
 /// The count of the named extents, the units directly below the owner's byte bound. Each is one [`UNIT`] long.
 pub(crate) const EXTENTS: usize = 4;
 pub(super) const UNIT: usize = IO_UNIT;
-const NAMED_BYTES: u64 = (EXTENTS * UNIT) as u64;
+pub(super) const NAMED_BYTES: u64 = (EXTENTS * UNIT) as u64;
 
 /// `shortened` is the shape a start of the form `given` runs over: `shape` with the named extents cut off its
 /// end, or `shape` itself for a start that was given no form.

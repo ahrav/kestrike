@@ -1770,7 +1770,7 @@ fn a_record_that_arms_a_hold_states_the_hold_s_regions_behind_its_header() {
 }
 
 /// The gated tenure composes the record once: it begins the record through `recorded`, runs the recorded tenure
-/// through `hold::tenured`, and counts a latched record as a tenure that did not serve.
+/// through `takeover::tenured`, which is `hold::tenured` where no takeover arms it, and counts a latched record as a tenure that did not serve.
 #[test]
 fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_record_latched() {
     let source = include_str!("commands.rs");
@@ -1785,7 +1785,7 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
     assert!(parked < begun, "{body}");
     let arms = "writes.arm(&sized.layout, park)";
     assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
-    let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
+    let ran = at("takeover::tenured(&mut rig, direct, arming, gated, taking);");
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
 }

@@ -330,6 +330,37 @@ entry at that name shows no entered tenure, so no reader of owner records counts
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
 end of those bytes are the named extents: no object, delta or checkpoint of the cache can lie there.
 
+### The recording disk and `pending`
+
+An armed owner runs its tenure over a disk of the harness's own, between the cache's cap and the driver. The
+disk passes every command and every terminal of the cache through unchanged. It issues writes of its own to the
+named extents, under tokens that no command of the cache carries, and keeps their terminals. The armed driver
+starts with four queue slots beside the cache's table depth; a driver that grants fewer refuses the start with
+`takeover-depth`.
+
+The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`, which the
+disk reads at most once in 10 ms, on the owner's thread.
+
+`pending` runs behind the fill, on the host of the former. It waits until the owner's journal is certified and
+persisted to its head, with every acknowledged act owed and no act in flight. Then it asks the disk to keep one
+write submitted for each named extent, and prints `PENDING <record>` once each extent had one. It exits 1 with
+no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, and 2 where the
+variable is unset.
+
+`cell-pending.<start>` is one JSON line:
+
+| Member | Value |
+| --- | --- |
+| `form`, `run`, `cycle`, `ordinal` | the cell's form, the run, the cycle and the start's ordinal |
+| `session`, `ask` | the tenure's session and the number of the ask it answers |
+| `extents` | the four named extents as `[start, end)`, in bytes of the device |
+| `first` | the sequence number of the stream's first write |
+| `ended` | `null` while the disk may still submit. Behind the end: `submitted`, the count of the writes; `terminals`, how many ended with each raw status; `outstanding`, the writes whose terminal the disk did not take. The driver's stop ended those, and each may have landed. |
+
+A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
+write's sequence number, each a little-endian number of eight bytes. The stream ends at a status that deposes
+the owner and at the tenure's hand-back.
+
 ## The clock's word
 
 | Variable | Value |

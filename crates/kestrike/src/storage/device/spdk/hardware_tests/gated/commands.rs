@@ -663,7 +663,9 @@ pub(crate) fn carried(
     let storage = sizing::storage(&wide, pattern, &sized.layout)
         .map_err(|why| format!("the sizing: {why}"))?;
     let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
-    fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
+    let lent = crash.takeover.map_or(0, |_| takeover::EXTENTS as u32);
+    let buffers = planned.pool(PoolKind::ReceiveWrite).count;
+    fills_held(buffers.saturating_sub(lent), &storage).map_err(|why| {
         format!(
             "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
              binds no device",
@@ -1216,7 +1218,8 @@ fn tenure(
     let begun = |limits| {
         let held = |arming| holding(arming, shape, pattern, instants::parked());
         let arming = recorded(base, ordinal, armed).map(held);
-        arming.map(|arming| (Direct::new(limits), limits, arming))
+        let spare = crash.takeover.map_or(0, |_| takeover::EXTENTS as u16);
+        arming.map(|arming| (Direct::sparing(limits, spare), limits, arming))
     };
     let placed = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => match limits().and_then(begun) {
@@ -1278,7 +1281,7 @@ fn tenure(
         serial: serial.to_owned(),
         run: base.run.clone(),
         cycle: base.cycle,
-        bytes: shape.bytes,
+        bytes: base.bytes,
         depth: shape.values().table_depth,
         budget: ENGINE_BUDGET,
         unstopped: false,
@@ -1317,7 +1320,15 @@ fn tenure(
     if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
         told(format_args!("CONNECT {line}"));
     }
-    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
+    let taking = crash.takeover.map(|_| takeover::Armed {
+        dir: lock.0.directory().anchored(),
+        base: base.clone(),
+        ordinal,
+        bound: base.bytes,
+        clock: clock_us,
+        patience_us: takeover::PATIENCE_US,
+    });
+    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
         tenured.ended.as_deref(),
@@ -2008,6 +2019,12 @@ fn owner() {
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text"]
 fn start() {
     commands::run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume whose gated start was given a takeover's form, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step pending runs it behind the fill"]
+fn pending() {
+    commands::run(takeover::pending_command);
 }
 
 #[test]
