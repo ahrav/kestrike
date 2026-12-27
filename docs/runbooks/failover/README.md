@@ -1462,7 +1462,8 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   `grep -c '^kestrike-reconciler: standard output: ' -- "$refusal"`: `install` put the file in place, and standard
   output refused its report. The line copies no text of a key: read it. It names the installed file, the kept copy
   and both digests, and stands for the `installed` line and exit 0. Record that copy as `$kept` with its digest,
-  remove `$refusal` and take the edit to its end.
+  remove `$refusal` and take the edit to its end. In a repair, record it apart and leave `$kept`, as behind the
+  `installed` line.
 - All three 0 behind another exit than 0, apart from an exit 1 of part 5 whose fourth count reads 1: leave
   `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or

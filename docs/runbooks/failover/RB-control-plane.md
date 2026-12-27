@@ -1015,8 +1015,11 @@
       name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
       an upgrade and of a way back in [the reconciler guide](../../agents/reconciler.md#deployment), which
       keeps a copy of each build's file. A way back that was under way when the unit stopped is held apart,
-      and the deployment's record shows it: one that was cut behind its rename leaves the former build's
-      file under the new executable, beside the copy of the new build's file that its first block kept. It
+      and the deployment's record shows it, by the entry that the guide's order writes ahead of its second
+      block: one that was cut behind its rename leaves the former build's
+      file under the new executable, beside the copy of the new build's file that its first block kept. Where
+      the line reads `format 1, expected 2` and a kept copy of format 2 is at hand, take a way back as under
+      way unless the record shows that none was. It
       is finished by the guide's order, from the install of the kept executable, which this step does not
       make: keep the unit stopped and escalate to `{escalation_owner}` with the line and that record, and
       take neither act below, since each puts the zone back on the build that was being taken back. In
