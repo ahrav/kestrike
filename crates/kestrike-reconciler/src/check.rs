@@ -32,9 +32,15 @@ pub struct Words {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Repeats(u64),
+    /// The candidate repeats the compared file's listing and keys at its version and states another `format`:
+    /// the version, and the phrase of the format that moved (`change::reformatted`).
+    Reformats(u64, String),
     Succeeds(Vec<String>),
     First(Vec<String>),
-    Uncompared { fails: String, listing: Vec<String> },
+    Uncompared {
+        fails: String,
+        listing: Vec<String>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,6 +65,10 @@ impl fmt::Display for Checked {
             Change::Repeats(version) => write!(
                 f,
                 "{admits}it repeats version {version}, with the same listing and keys"
+            ),
+            Change::Reformats(version, format) => write!(
+                f,
+                "{admits}it repeats version {version}, with the same listing and keys; {format}"
             ),
             Change::Succeeds(phrases) => match phrases.as_slice() {
                 // `phrases` opens with the version and ends with the host count.
@@ -339,7 +349,10 @@ pub(crate) fn prior(words: &Words) -> Result<Option<(PathBuf, Held)>, Refused> {
 
 fn followed(next: &Keyed, held: &Keyed, compared: &Path) -> Result<Change, Refused> {
     match next.0.follows(&held.0) {
-        Ok(Follows::Repeats) => Ok(Change::Repeats(next.0.version())),
+        Ok(Follows::Repeats) => Ok(match change::reformatted(&next.1, &held.1) {
+            None => Change::Repeats(next.0.version()),
+            Some(format) => Change::Reformats(next.0.version(), format),
+        }),
         Ok(Follows::Succeeds) => Ok(Change::Succeeds(change::phrases(next, held))),
         Err(refusal) => Err(Refused::Succession(compared.to_owned(), refusal)),
     }

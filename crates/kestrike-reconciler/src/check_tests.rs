@@ -101,13 +101,31 @@ fn a_candidate_equal_to_the_compared_file_repeats_it() {
     let same = candidate(&scratch, |_| {});
     let checked = check(&config, &same, None).unwrap();
     assert_eq!(checked.change, Change::Repeats(1));
+    let admits = format!(
+        "a loop that last admitted directory file {} admits it: ",
+        scratch.path().join("directory.json").display()
+    );
     assert_eq!(
         checked.to_string(),
-        format!(
-            "a loop that last admitted directory file {} admits it: it repeats version 1, with the same listing \
-             and keys",
-            scratch.path().join("directory.json").display()
-        )
+        format!("{admits}it repeats version 1, with the same listing and keys")
+    );
+    // The same listing and keys in another format repeat the directory and are another file to a build that
+    // reads the lower format alone, so the line names the format, beside a raised version as well.
+    let rewritten = candidate(&scratch, |directory| directory["format"] = json!(3));
+    let checked = check(&config, &rewritten, None).unwrap();
+    let moved = "format 2 -> 3".to_owned();
+    assert_eq!(checked.change, Change::Reformats(1, moved));
+    assert_eq!(
+        checked.to_string(),
+        format!("{admits}it repeats version 1, with the same listing and keys; format 2 -> 3")
+    );
+    let raised = candidate(&scratch, |directory| {
+        directory["format"] = json!(3);
+        directory["version"] = json!(2);
+    });
+    assert_eq!(
+        check(&config, &raised, None).unwrap().to_string(),
+        format!("{admits}version 1 -> 2; format 2 -> 3; 2 of at most 4096 hosts listed")
     );
 }
 
@@ -285,6 +303,7 @@ fn a_prior_of_another_zone_leaves_the_candidate_uncompared() {
 fn planted() -> Vec<(&'static str, Value)> {
     vec![
         ("/version", json!(2)),
+        ("/format", json!(3)),
         ("/zone_hold", json!(true)),
         ("/host_roles_max", json!(11)),
         ("/hosts/0/host", json!(13)),
@@ -330,8 +349,8 @@ fn a_first_file_ends_at_0_with_its_whole_listing_and_each_planted_value_reads_ap
         approved,
         format!(
             "no directory file stands at {}, so the candidate is compared with no earlier directory and passes \
-             the directory file's checks: version 1; zone_hold false; host_roles_max 10; host 11 listed, \
-             active, instance i-0000000000000000b, zone 1, partition 1, color 0, report key {key} \
+             the directory file's checks: version 1; format 2; zone_hold false; host_roles_max 10; host 11 \
+             listed, active, instance i-0000000000000000b, zone 1, partition 1, color 0, report key {key} \
              02d449a31fbb267c8f352e9968a79e3e5fc95c1bbeaa502fd6454ebde5a4bedc, request key {key} \
              52fe6094743bfd4f9be4321d98adc7e23c1ab622b0ba830e271d1ee1cbfd7850; host 12 listed, active, instance \
              i-0000000000000000c, zone 1, partition 2, color 1, report key {key} \
@@ -498,8 +517,8 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
     let opens = format!(
         "uncompared: it passes the directory file's checks, and directory file {} fails one: missing field \
          `format` at line 1 column 2; under `--uncompared` the candidate is compared with no earlier directory \
-         and passes the directory file's checks: version 2; zone_hold false; host_roles_max 10; host 11 \
-         listed, active, ",
+         and passes the directory file's checks: version 2; format 2; zone_hold false; host_roles_max 10; \
+         host 11 listed, active, ",
         configured.display()
     );
     assert!(line.starts_with(&opens), "{line}");
@@ -799,8 +818,8 @@ fn a_candidate_that_lists_disks_reads_their_count_ahead_of_its_changes() {
     assert_eq!(
         without.to_string(),
         format!(
-            "a loop that last admitted directory file {} admits it: version 4 -> 6; disk vol-0a removed; 2 of at most \
-             4096 hosts listed",
+            "a loop that last admitted directory file {} admits it: version 4 -> 6; format 3 -> 2; disk vol-0a \
+             removed; 2 of at most 4096 hosts listed",
             compared.display()
         )
     );

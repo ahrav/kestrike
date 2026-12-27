@@ -23,6 +23,7 @@ fn each_changed_field_gets_a_phrase_of_numbers_and_the_file_s_words() {
     let prior = keyed(&scratch, "prior.json", |_| {});
     let next = keyed(&scratch, "next.json", |directory| {
         directory["version"] = json!(2);
+        directory["format"] = json!(3);
         directory["host_roles_max"] = json!(12);
         directory["hosts"][0]["color"] = json!(2);
         directory["hosts"][1]["state"] = json!("retired");
@@ -34,6 +35,7 @@ fn each_changed_field_gets_a_phrase_of_numbers_and_the_file_s_words() {
         phrases,
         [
             "version 1 -> 2",
+            "format 2 -> 3",
             "host_roles_max 10 -> 12",
             "host 11 color 0 -> 2",
             "host 12 state active -> retired",
@@ -338,6 +340,7 @@ fn a_listing_names_every_value_of_a_directory_and_each_key_by_its_digest() {
     let key = "SHA-256 of its 32 bytes";
     let expected = [
         "version 1".to_owned(),
+        "format 3".to_owned(),
         "zone_hold false".to_owned(),
         "host_roles_max 10".to_owned(),
         format!(

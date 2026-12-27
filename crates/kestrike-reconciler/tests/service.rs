@@ -1163,8 +1163,8 @@ mod check {
             String::from_utf8_lossy(&admitted.stdout),
             format!(
                 "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
-                 admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
-                 added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
+                 admits it: version 1 -> 2; format 2 -> 3; disk vol-0a added, host 11, reach instance, units 8; \
+                 disk vol-0b added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
                  kestrike-reconciler: candidate {}: SHA-256 of its bytes {}\n",
                 next.display(),
                 scratch.path().join("directory.json").display(),
@@ -1898,16 +1898,20 @@ mod install {
             lock: scratch.write("lock", ""),
             scratch,
         };
-        let edited = text(&|directory| {
+        let edit = |directory: &mut Value| {
             raised(directory);
             directory["report_keys"][0]["key"] = json!("7e".repeat(32));
             directory["shards"][1]["layout"]["units"] = json!(128);
+        };
+        let edited = text(&|directory| {
+            edit(directory);
+            directory["format"] = json!(3);
         });
         let next = site.scratch.write(NEW, &edited);
         let digest = sha256sum(&next);
-        let phrases = "version 1 -> 2; zone_hold false -> true; host 11 report key replaced, SHA-256 of its 32 \
-                       bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
-                       changed, units 64 -> 128; 2 of at most 4096 hosts listed";
+        let phrases = "version 1 -> 2; format 2 -> 3; zone_hold false -> true; host 11 report key replaced, \
+                       SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; \
+                       shard 2 layout changed, units 64 -> 128; 2 of at most 4096 hosts listed";
         let line = format!(
             "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: {phrases}\n",
             next.display(),
@@ -1928,9 +1932,35 @@ mod install {
             assert!(Instant::now() < until && child.running(), "{}", log());
             std::thread::sleep(Duration::from_millis(10));
         }
+        // The same listing and keys in the former format repeat the directory: `install` names the format, and
+        // the loop, which prints no line for a repeat, compares its next admission with the file this one read.
+        let back = site.scratch.write(NEW, &text(&edit));
+        let repeated = site.install(&back, &sha256sum(&back));
+        assert_eq!(repeated.status.code(), Some(0), "{}", stderr(&repeated));
+        let repeats =
+            " admits it: it repeats version 2, with the same listing and keys; format 3 -> 2\n";
+        assert!(out(&repeated).contains(repeats), "{}", out(&repeated));
+        let printed = status_lines(&site.scratch).len();
+        await_line(&site.scratch, printed + 1, |_| true);
+        let third = text(&|directory| {
+            edit(directory);
+            directory["version"] = json!(3);
+        });
+        let third = site.scratch.write(NEW, &third);
+        let installed = site.install(&third, &sha256sum(&third));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        let alone = format!(
+            "directory file {}: admitted: version 2 -> 3; 2 of at most 4096 hosts listed\n",
+            site.configured.display()
+        );
+        let until = Instant::now() + Duration::from_secs(60);
+        while !log().contains(&alone) {
+            assert!(Instant::now() < until && child.running(), "{}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
-        assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
+        assert_eq!(log().matches(": admitted: ").count(), 2, "{}", log());
     }
 }
 

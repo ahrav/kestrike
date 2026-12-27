@@ -142,7 +142,9 @@ fn name_admitted(
 ) {
     let shown = path.display();
     match held {
-        Some(prior) if next.repeats(&prior.0) => (),
+        // A file that repeats the listing and the keys can state another format: the next admitted line then
+        // compares with the file this tick read, as `check` does.
+        Some(prior) if next.repeats(&prior.0) => prior.1 = keys,
         Some(prior) => {
             let next = (next.clone(), keys);
             let phrases = change::phrases(&next, prior).join("; ");

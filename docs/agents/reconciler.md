@@ -227,11 +227,18 @@ version word is answered ahead of the parse.
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
-  A phrase names the version, `zone_hold`, `host_roles_max`, a host added
+  A phrase names the version, the file's `format` where the candidate
+  states another than the compared file, as `format 2 -> 3`, right behind
+  the version, `zone_hold`, `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
   number, and a disk added with its host, reach and size, removed, or given
-  another of the three, by its volume ID. A changed layout prints each value that moved with its old and
+  another of the three, by its volume ID. A line with no `format` phrase is
+  of a candidate in the compared file's format: the directory holds no
+  member for the format, so the rule admits either format of the range the
+  build reads, and the phrase alone shows a file that goes to format 3 or
+  back to format 2 ([the zone's local disks](#the-zones-local-disks)).
+  A changed layout prints each value that moved with its old and
   its new one, and an added shard prints its four values. A phrase holds
   no key: beside each added or replaced key it holds the SHA-256 of the
   key's 32 bytes, the bytes that the file's 64 digits spell, so
@@ -245,7 +252,10 @@ version word is answered ahead of the parse.
   of one run of the loop never falls, and a file that lists more than the
   bound fails its check with `refused: TooMany`. A line of `check` whose
   one change is the version reads `; the version alone changed` ahead of
-  that count. The run's `admitted` line carries the
+  that count. A candidate that repeats the compared file's version,
+  listing and keys in another format reads
+  `it repeats version 7, with the same listing and keys; format 3 -> 2`,
+  and the loop, which names no repeat, prints no line for it. The run's `admitted` line carries the
   same phrases, so the digests reach the journal. A digest confirms a key
   to a reader who holds that key and shows where two entries hold one
   key. A reader without the key finds it only by hashing candidate keys,
@@ -263,7 +273,7 @@ version word is answered ahead of the parse.
   `--prior`, the candidate is the zone's first file. `check` exits 0 and
   its first line lists the whole candidate, each host with the digests of
   its two keys and each shard with its layout:
-  `no directory file stands at <path>, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
+  `no directory file stands at <path>, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; format 2; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
   Hold every value of that line to the approved one: each later version
   keeps a host's instance and zone and keeps a retired host retired, so no
   later edit sets right a wrong instance, two instances exchanged or a
@@ -2010,6 +2020,11 @@ takes the other order: first the file goes back to format 2 without `disks`,
 by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
 and the running loop admits it, and then the earlier build starts
 ([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
+The first line of `check` and of `install` names a format that moved, as
+`version 7 -> 8; format 3 -> 2; disk vol-0a removed`, and the run's
+`admitted` line does: an edit that takes `disks` out and leaves `format` at
+3 prints the same line without the phrase `format 3 -> 2`, and the earlier
+build refuses the file it leaves.
 
 The checks read the file and no device. A disk's volume ID is a word that a
 person gave at its bind, and the list holds no serial number, so a disk

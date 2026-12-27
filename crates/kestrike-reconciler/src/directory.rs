@@ -296,9 +296,10 @@ fn key(text: &str, kind: &str, host: u64) -> Result<[u8; 32], DirectoryError> {
     })
 }
 
-/// `Keys` retains the checked directory file's report and planned-request keys for comparison across listings.
-/// [`Keys::replaced`] identifies key changes by host number.
+/// `Keys` retains what the checked directory file holds beside its listing, for comparison across files: its
+/// `format` and its report and planned-request keys. [`Keys::replaced`] identifies key changes by host number.
 pub struct Keys {
+    format: u32,
     reports: BTreeMap<Host, [u8; 32]>,
     requests: BTreeMap<Host, [u8; 32]>,
 }
@@ -327,6 +328,12 @@ impl Keys {
             differing(&self.reports, &prior.reports),
             differing(&self.requests, &prior.requests),
         )
+    }
+
+    /// The file's `format`, within [`READS`]. A build whose range ends below it refuses the file whole, so a
+    /// comparison of two files names a format that moved.
+    pub fn format(&self) -> u32 {
+        self.format
     }
 
     pub fn report_digest(&self, host: Host) -> Option<String> {
@@ -443,7 +450,12 @@ pub(crate) fn checked(
         disks,
     };
     let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
-    Ok((directory, Keys { reports, requests }))
+    let keys = Keys {
+        format,
+        reports,
+        requests,
+    };
+    Ok((directory, keys))
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use kestrike::failover::zone_loop::directory::{
 
 use crate::directory::Keys;
 
-/// A directory with the keys of the file it was read from.
+/// A directory with the format and the keys of the file it was read from.
 pub type Keyed = (Directory<ReconcilerProjection>, Keys);
 
 const BYTES: &str = "SHA-256 of its 32 bytes";
@@ -104,11 +104,21 @@ fn disk(next: &DiskEntry, prior: &DiskEntry, out: &mut Vec<String>) {
     }
 }
 
+/// The phrase of a `format` that `next`'s file states and `prior`'s does not, as `format 2 -> 3`, or `None` where
+/// the two files state one format. No member of a [`Directory`] holds the format, so a comparison of the two
+/// directories alone reads a file rewritten in another format as unchanged.
+pub fn reformatted(next: &Keys, prior: &Keys) -> Option<String> {
+    let (from, to) = (prior.format(), next.format());
+    (from != to).then(|| format!("format {from} -> {to}"))
+}
+
 /// `phrases` always reports the version first, even when `next` and `prior` have the same version, and the host
-/// count of `next` last, even when the two list the same hosts.
+/// count of `next` last, even when the two list the same hosts. A format that moved stands second
+/// ([`reformatted`]).
 pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     let ((next, next_keys), (prior, prior_keys)) = (next, prior);
     let mut out = vec![format!("version {} -> {}", prior.version(), next.version())];
+    out.extend(reformatted(next_keys, prior_keys));
     if next.zone_hold() != prior.zone_hold() {
         let (from, to) = (prior.zone_hold(), next.zone_hold());
         out.push(format!("zone_hold {from} -> {to}"));
@@ -183,6 +193,7 @@ pub fn listing(first: &Keyed) -> Vec<String> {
     let (first, keys) = first;
     let mut out = vec![
         format!("version {}", first.version()),
+        format!("format {}", keys.format()),
         format!("zone_hold {}", first.zone_hold()),
         format!("host_roles_max {}", first.host_roles_max()),
     ];
