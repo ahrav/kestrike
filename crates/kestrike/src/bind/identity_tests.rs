@@ -9729,10 +9729,17 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
         // SAFETY: `openat2` reads the NUL-terminated path and one `open_how` record of the size given, both
         // alive and unchanged across the call, and writes through neither.
         let opened = unsafe { raw(libc::SYS_openat2, words) };
-        if opened < 0 {
-            return Err(io::Error::last_os_error().raw_os_error());
+        match opened {
+            // The call writes the error number for an answer of -1 alone.
+            -1 => return Err(io::Error::last_os_error().raw_os_error()),
+            // An answer of 0 and an answer below -1 are none of the kernel's for this call. Each reads as an
+            // answer with no error number, which no row expects, and an answer of 0 is owned by nobody, so
+            // descriptor 0 stays the file it was.
+            ..=0 => return Err(None),
+            _ => {}
         }
-        // SAFETY: a non-negative result is a descriptor the kernel opened for this call alone.
+        // SAFETY: the premise is that the kernel gave this positive answer. It is then a descriptor the kernel
+        // opened for this call alone.
         drop(unsafe { File::from_raw_fd(i32::try_from(opened).unwrap()) });
         Ok(())
     };
