@@ -282,7 +282,7 @@ fn an_unknown_omitted_count_grades_the_load_damaged_and_a_count_of_zero_does_not
 
 fn resumed_reads_none(gate: &mut Gate, world: &mut World, name: &str) {
     world.later(1);
-    let resumed = tick(gate, world, vec![Command::Resume]);
+    let resumed = tick(gate, world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted], "{name}");
     for _ in 0..3 {
         world.later(1);
@@ -347,7 +347,7 @@ fn an_overtaken_exit_halts_takeover_beside_an_unread_record_and_once_for_its_own
     world.unread.push(shard(1));
     assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     world.unread.clear();
     world.later(20);
@@ -403,7 +403,7 @@ fn a_takeover_grade_read_under_another_halt_owes_its_halt_behind_that_halt_s_res
     );
     world.inputs.store_alarm = false;
     world.later(1);
-    tick(&mut gate, &mut world, vec![Command::Resume]);
+    tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(
         (gate.halt(), gate.unreleased().count()),
         (Some(Reason::Takeover), 1)
@@ -439,7 +439,7 @@ fn a_displacement_read_past_the_progress_bound_halts_takeover_ahead_of_the_bound
             "{name}"
         );
         world.later(1);
-        tick(&mut gate, &mut world, vec![Command::Resume]);
+        tick(&mut gate, &mut world, vec![resumption()]);
         let behind = (gate.halt(), gate.unreleased().count());
         assert_eq!(behind, (Some(Reason::ProgressUnverified), 1), "{name}");
     }
