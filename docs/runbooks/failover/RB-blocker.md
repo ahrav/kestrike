@@ -4227,9 +4227,43 @@ report that carries the refused takeover. The service reads no agent's detector 
 a zone whose agents need longer, the row carries the blocker before the standby acts and loses it when the
 nomination arrives.
 
+The act goes by the cause. Read the standby host's fresh report
+([reading a host report](README.md#reading-a-host-report)): `detector.clock`, and the entry of the shard's active
+volume with `entries.phase` `standby`, `entries.role` `standby`, `entries.named` true and `entries.readiness`
+other than `detached`. An `untrusted` clock takes the repair of that host's clock
+source, and an absent wait entry the start of the standby's process on that host. Where the clock reads trusted
+and the wait entry stands, read that entry's `entries.recovery`. A `kind` `takeover` with the `outcome` `refused`
+and a `check` other than `unfenced` is a takeover that stopped ahead of the fence's check, which the count reads
+as no nomination: go to [a stopped takeover](#a-stopped-takeover). With the check `unfenced` the standby states
+its nomination and the loop cannot date it, as where two reports of that host come more than one report period
+and one tick apart: escalate to `{escalation_owner}` with the times of two reports. With neither, the third
+cause holds: the owner's host is gone, the standby's host is live, its
+process waits, and its detector publishes no nomination. Read `detector.peers` and `detector.nominations` of
+that report in two reports a report period apart. `detector.peers` counts the peers that the standby's detector
+counts as suspected for its own self-suspicion, of those it tracks, and names none of them. `detector.nominations` counts the
+nominations it published since its agent started, over all its shards. Where `detector.peers` counts no
+suspected peer, the standby's detector holds no such suspicion of the owner's host: the loop reads that host
+lost by its reports and its instance, and the detector reads it by its heartbeats and its probers' votes. Where
+it counts a suspected peer and `detector.nominations` stands still, the standby's arbiter declines the
+nomination, as it does where it gathers no quorum of DEAD votes (`Decline::Quorum` in `failover/arbiter.rs`).
+Then read each other host's fresh report. A `detector.self_suspect_us` above 0 is a host that suspects itself:
+it answers a DEAD reading UNKNOWN, so the standby counts no DEAD vote from it
+([a host that suspects itself](#a-host-that-suspects-itself)). A `detector.peers` that counts more suspected
+peers than the hosts the loop reads lost, on each host that tracks the standby, fits a standby whose heartbeats
+and probe requests reach no peer while its reports reach the store; the count names no host, so it shows that
+and proves nothing more. Where the row reads `Enrolling` with the need `Fresh`, the loop is naming another host
+and the shard is served once that host's takeover commits; read the row again one bound later. Where it reads
+`Protected` with the blocker past the bound, one of the four states of the next subsection holds. No decision names the operator's act for any of the three repairs: each reads
+`TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the
+shard's `target` from step 1, the standby's host and the readings. The row loses the blocker of the first two
+causes once the standby's report holds the wait entry and states no `untrusted` clock, and of the third once
+that report states the nomination or the count ends as stated above. A standby that nominates then takes
+the shard over on its detector's nomination.
+
 ### The loop names another host for the standby's place
 
-Past the same bound the loop acts (LOST-OWNER-SUCCESSOR in `failover/zone_loop/silent.rs`). The act and the
+Past the same bound the loop acts (LOST-OWNER-SUCCESSOR in `ZoneLoop::silent`, `Zone::need` in
+`failover/zone_loop/plan.rs`). The act and the
 blocker share the bound because both wait for one thing, a sound standby's stated nomination, and a standby
 that has stated none for that time is the one the row names. A shorter bound for the act, one silent window
 and one fresh window, names another host beside a standby that is heard again and takes its shard inside the
@@ -4278,39 +4312,6 @@ Four states stay with a person, and the row keeps the blocker of each:
 
 A row under QUORUM-PREMISE, a row whose `closed` reads `EntryCap` and a shard at its move bound keep their own
 blocker and get no successor.
-
-The act goes by the cause. Read the standby host's fresh report
-([reading a host report](README.md#reading-a-host-report)): `detector.clock`, and the entry of the shard's active
-volume with `entries.phase` `standby`, `entries.role` `standby`, `entries.named` true and `entries.readiness`
-other than `detached`. An `untrusted` clock takes the repair of that host's clock
-source, and an absent wait entry the start of the standby's process on that host. Where the clock reads trusted
-and the wait entry stands, read that entry's `entries.recovery`. A `kind` `takeover` with the `outcome` `refused`
-and a `check` other than `unfenced` is a takeover that stopped ahead of the fence's check, which the count reads
-as no nomination: go to [a stopped takeover](#a-stopped-takeover). With the check `unfenced` the standby states
-its nomination and the loop cannot date it, as where two reports of that host come more than one report period
-and one tick apart: escalate to `{escalation_owner}` with the times of two reports. With neither, the third
-cause holds: the owner's host is gone, the standby's host is live, its
-process waits, and its detector publishes no nomination. Read `detector.peers` and `detector.nominations` of
-that report in two reports a report period apart. `detector.peers` counts the peers that the standby's detector
-counts as suspected for its own self-suspicion, of those it tracks, and names none of them. `detector.nominations` counts the
-nominations it published since its agent started, over all its shards. Where `detector.peers` counts no
-suspected peer, the standby's detector holds no such suspicion of the owner's host: the loop reads that host
-lost by its reports and its instance, and the detector reads it by its heartbeats and its probers' votes. Where
-it counts a suspected peer and `detector.nominations` stands still, the standby's arbiter declines the
-nomination, as it does where it gathers no quorum of DEAD votes (`Decline::Quorum` in `failover/arbiter.rs`).
-Then read each other host's fresh report. A `detector.self_suspect_us` above 0 is a host that suspects itself:
-it answers a DEAD reading UNKNOWN, so the standby counts no DEAD vote from it
-([a host that suspects itself](#a-host-that-suspects-itself)). A `detector.peers` that counts more suspected
-peers than the hosts the loop reads lost, on each host that tracks the standby, fits a standby whose heartbeats
-and probe requests reach no peer while its reports reach the store; the count names no host, so it shows that
-and proves nothing more. Where the row reads `Enrolling` with the need `Fresh`, the loop is naming another host
-and the shard is served once that host's takeover commits; read the row again one bound later. Where it reads
-`Protected` with the blocker past the bound, one of the four states above holds. No decision names the operator's act for any of the three repairs: each reads
-`TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the
-shard's `target` from step 1, the standby's host and the readings. The row loses the blocker of the first two
-causes once the standby's report holds the wait entry and states no `untrusted` clock, and of the third once
-that report states the nomination or the count ends as stated above. A standby that nominates then takes
-the shard over on its detector's nomination.
 
 ## A standby whose host is silent beside a healthy instance
 
