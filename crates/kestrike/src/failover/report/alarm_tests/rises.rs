@@ -52,14 +52,30 @@ fn fires(row: &Value, set: Set, reads: &[Read]) -> Vec<usize> {
     on.iter().map(position).collect()
 }
 
-fn fires_at(histories: &[(&[Read], &[usize])]) {
+fn guards_the_store(row: &Value) -> bool {
+    let guards = row["guard"].as_array().unwrap().iter();
+    guards
+        .map(|filter| &filter["field"])
+        .any(|field| field == "zones.flags.store")
+}
+
+fn fires_at(
+    judged: impl Fn(&Value) -> bool,
+    histories: &[(&[Read], &[usize])],
+) -> Vec<&'static str> {
     let catalog = catalog();
+    let mut ids = Vec::new();
     for (id, set) in RISING {
         let row = row(&catalog, id);
+        if !judged(&row) {
+            continue;
+        }
         for &(reads, expected) in histories {
             assert_eq!(fires(&row, set, reads), expected, "{id}: {reads:?}");
         }
+        ids.push(id);
     }
+    ids
 }
 
 pub(crate) fn rising(catalog: &Value) -> Vec<&str> {
@@ -80,7 +96,7 @@ fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
 
 #[test]
 fn a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read() {
-    fires_at(&[
+    let whole: [(&[Read], &[usize]); 6] = [
         (&[Whole(1), Whole(1), Whole(1), Whole(1)], &[0]),
         (
             &[Whole(0), Whole(1), Whole(2), Whole(2), Whole(4)],
@@ -90,20 +106,51 @@ fn a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read(
         (&[Whole(2), Whole(1), Whole(2)], &[0, 2]),
         (&[Whole(2), Whole(0), Whole(1)], &[0, 2]),
         (&[Whole(2), Whole(2)], &[0]),
-    ]);
+    ];
+    assert_eq!(fires_at(|_| true, &whole), RISING.map(|(id, _)| id));
 }
 
 #[test]
 fn a_partial_record_leaves_the_last_count_unless_its_own_count_proves_a_rise() {
-    fires_at(&[
-        (&[Whole(1), Partial(0), Whole(1)], &[0]),
-        (&[Whole(1), Partial(0), Whole(2)], &[0, 2]),
-        (&[Whole(2), Partial(1), Whole(2)], &[0]),
-        (&[Whole(1), Partial(2), Whole(2)], &[0, 1]),
-        (&[Partial(1), Whole(1)], &[0]),
-        (&[Partial(1), Whole(2)], &[0, 1]),
-        (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
-    ]);
+    let held = fires_at(
+        guards_the_store,
+        &[
+            (&[Whole(1), Partial(0), Whole(1)], &[0]),
+            (&[Whole(1), Partial(0), Whole(2)], &[0, 2]),
+            (&[Whole(2), Partial(1), Whole(2)], &[0]),
+            (&[Whole(1), Partial(2), Whole(2)], &[0, 1]),
+            (&[Partial(1), Whole(1)], &[0]),
+            (&[Partial(1), Whole(2)], &[0, 1]),
+            (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
+        ],
+    );
+    assert_eq!(
+        held,
+        [
+            "quorum-unreachable",
+            "replacement-exhausted",
+            "replacement-held"
+        ]
+    );
+}
+
+/// `stale-serving` and `volume-lost` use a partial record's count as the baseline for the next comparison.
+#[test]
+fn a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one() {
+    let read = fires_at(
+        |row| !guards_the_store(row),
+        &[
+            (&[Whole(1), Partial(0), Whole(1)], &[0, 2]),
+            (&[Whole(1), Partial(0), Partial(1)], &[0, 2]),
+            (&[Whole(1), Partial(0), Whole(2)], &[0, 2]),
+            (&[Whole(2), Partial(1), Whole(2)], &[0, 2]),
+            (&[Whole(1), Partial(2), Whole(2)], &[0, 1]),
+            (&[Partial(1), Whole(1)], &[0]),
+            (&[Partial(1), Whole(2)], &[0, 1]),
+            (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
+        ],
+    );
+    assert_eq!(read, ["stale-serving", "volume-lost"]);
 }
 
 #[test]

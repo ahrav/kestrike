@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -458,7 +458,10 @@
     `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its
     lookup helpers, held by lookups that have not returned, refused the lookup
     ([the reconciler guide](../../agents/reconciler.md#name-service-and-network-path)), so escalate it to
-    `{escalation_owner}` alone, with the line. Change no resolver
+    `{escalation_owner}` alone, with the line. Clean readings beside a line that reads
+    `(step: lookup) after <time>: uncategorized error` can be the configuration's: the run asks for the
+    endpoint that the `region` it loaded builds, the readings ask for `{region}`'s, and a loaded `region`
+    that names no region gives that line at once. Say so to `{escalation_owner}`. Change no resolver
     file and no trust store under this runbook. In every other case escalate to `{escalation_owner}` with the
     line. A status of 500 or above, with or without a code and other than `RequestLimitExceeded`, is a
     server fault of EC2 and goes to `{escalation_provider}` or to `{escalation_owner}` by the CLI listing, as
@@ -888,7 +891,10 @@
     [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). Read the `step`, its
     `kind` and the two readings as that step's exit 1 branch does, and a `lookup` of another `kind` than
     `WouldBlock` or a cause of the TLS handshake by
-    [its step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer). Where the line reads
+    [its step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer). That branch reads
+    first the host that the line names behind the word `at`: a host other than
+    `dynamodb.{region}.amazonaws.com` shows a `region` of the unit's configuration that is another word
+    than `{region}`, and goes to `{escalation_owner}` with the line. Where the line reads
     `lookup` with `WouldBlock`, escalate to `{escalation_owner}` with the line. Where they name the
     host's name service or its network path, escalate to `{escalation_network}` with the line and
     the readings and tell `{escalation_owner}`; a referral to step H1 keeps the escalation that step
@@ -1058,7 +1064,8 @@
       and `status_key` at another directory file or key file. `writer` is the number under which a verifier
       looks up the status key and keeps its replay state
       ([the reconciler guide](../../agents/reconciler.md#status-output)). On this host `{config}` states it,
-      the first line of each run in the journal prints it as `writer=<n>` behind `zone=<zone>`, and each
+      the first line of each run in the journal prints it as `writer=<n>` behind `zone=<zone>` and
+      `name=<name>`, and each
       `status.sealed` carries it in clear. Each reconciler that runs at one time holds a number of its own, the
       reconcilers of the other zones on the same store table among them. Keep the unit stopped and escalate to
       `{escalation_owner}`. A line
