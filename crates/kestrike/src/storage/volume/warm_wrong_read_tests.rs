@@ -214,6 +214,52 @@ fn rooted_at(store: &Media, at: usize, root: &[u8]) -> Media {
     medium
 }
 
+/// Slot A holds a valid root whose format ID differs from slot B's and whose generation exceeds slot B's by one.
+fn another_id_in_slot_a(store: &Media, layout: &Layout, sealed: bool) -> Media {
+    use crate::storage::recovery::{FormatId, Root};
+    use crate::storage::volume_fixture::decoded_roots;
+    let slots = crate::storage::recovery::Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: layout.units,
+    };
+    let [_, Some((own, in_b))] = decoded_roots(store, slots) else {
+        panic!("premise: the store's slot B root")
+    };
+    let other = FormatId([!own.0[0]; 16]);
+    let root = Root::reset(
+        in_b.generation + 1,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let medium = copy_of(store);
+    if sealed {
+        crate::storage::volume::sealed_sim_tests::place_sectored_over(
+            &medium,
+            layout.units,
+            other,
+            &root,
+            Slot::A,
+        );
+    } else {
+        let mut bytes = medium.borrow_mut();
+        let block = &mut bytes[..IO_UNIT];
+        crate::storage::recovery::encode(Crc32c::detect(), slots, other, &root, Slot::A, block);
+    }
+    medium
+}
+
+/// Slot B holds the store's root resealed after the version change.
+fn another_version_in_slot_b(store: &Media) -> Media {
+    let medium = copy_of(store);
+    {
+        let mut bytes = medium.borrow_mut();
+        let block = &mut bytes[IO_UNIT..2 * IO_UNIT];
+        crate::storage::volume::sealed_sim_tests::another_version(block);
+        crate::storage::recovery::sealed_tests::reseal(block);
+    }
+    medium
+}
+
 fn own_format(store: &Media, named: NamedCheckpoint, layout: Layout) -> crate::storage::FormatId {
     relaunch_sourced(
         store,
@@ -285,7 +331,14 @@ impl Swept {
     }
 }
 
-fn warm_ground(name: &str, load: &dyn Fn(&Plan) -> End, swept: &mut Swept) {
+fn unread_nominal(end: &End) -> bool {
+    let failed = |(at, kind): &(u64, Kind)| {
+        *at < 2 * IO_UNIT as u64 && matches!(kind, Kind::Failed | Kind::Short)
+    };
+    end.planted.iter().any(failed)
+}
+
+fn warm_ground(name: &str, load: &dyn Fn(&Plan) -> End, swept: &mut Swept, passes_unread: bool) {
     let clean = load(&[]);
     let clean_open = clean.outcome == MetadataOutcome::Open;
     for plan in plans(clean.reads.len(), 3) {
@@ -301,7 +354,7 @@ fn warm_ground(name: &str, load: &dyn Fn(&Plan) -> End, swept: &mut Swept) {
         if !open && (drops || droppable) && !alike(&end) {
             broken.push("a drop");
         }
-        if short && !alike(&end) {
+        if short && !alike(&end) && !(passes_unread && unread_nominal(&end)) {
             broken.push("another open");
         }
         if end.writes != 0 || !end.unchanged {
@@ -364,6 +417,10 @@ fn warm_sweep(sealed: bool) {
             "a root of 12,288 bytes at byte 12,288",
             rooted_at(&store, 12_288, &wide_root(12_288, false, Slot::B)),
         ),
+        (
+            "a root of another ID in slot A above the store's",
+            another_id_in_slot_a(&store, &layout, sealed),
+        ),
     ];
     let labels = [
         Labeled::Committed(own),
@@ -376,10 +433,10 @@ fn warm_sweep(sealed: bool) {
         for label in labels {
             let name = format!("sealed {sealed}, {medium_name}, {label:?}");
             let load = |plan: &Plan| attach(medium, label, (named, layout), plan);
-            warm_ground(&name, &load, &mut swept);
+            warm_ground(&name, &load, &mut swept, sealed);
         }
     }
-    swept.judge("a warm attach", (!sealed).then_some(true));
+    swept.judge("a warm attach", Some(true));
 }
 
 fn damaged_behind(store: &Media, layout: &Layout, capturing: u64) -> (Media, Suffix) {
@@ -409,6 +466,10 @@ fn behind_sweep(sealed: bool) {
             "a root of 12,288 bytes at byte 12,288",
             rooted_at(&torn, 12_288, &wide_root(12_288, false, Slot::B)),
         ),
+        (
+            "a root of 8,192 bytes in slot A",
+            rooted_at(&torn, 0, &wide_root(8192, false, Slot::A)),
+        ),
     ];
     let mut swept = Swept::new();
     for (medium_name, medium) in &media {
@@ -416,10 +477,10 @@ fn behind_sweep(sealed: bool) {
             let name = format!("sealed {sealed}, {medium_name}, {label:?}");
             let load =
                 |plan: &Plan| attach_behind(medium, label, (named, layout, vec![damaged]), plan);
-            warm_ground(&name, &load, &mut swept);
+            warm_ground(&name, &load, &mut swept, false);
         }
     }
-    swept.judge("a refused load", Some(!sealed));
+    swept.judge("a refused load", Some(true));
 }
 
 fn cold_sweep(sealed: bool) {
@@ -437,6 +498,14 @@ fn cold_sweep(sealed: bool) {
         (
             "the store's own roots with a root of 8,192 bytes at byte 8,192",
             rooted_at(&store, 8192, &wide_root(8192, false, Slot::B)),
+        ),
+        (
+            "a root of 8,192 bytes in slot A",
+            rooted_at(&blank, 0, &wide_root(8192, false, Slot::A)),
+        ),
+        (
+            "the store's slot A root beside a root of another version",
+            another_version_in_slot_b(&store),
         ),
     ];
     let labels = [
@@ -633,4 +702,201 @@ fn two_reads_of_another_root_position_that_return_the_same_other_bytes_clear_it(
             "sealed {sealed}: two reads of byte 8,192 that return the same other bytes pass the comparison: {twice:?}"
         );
     }
+}
+
+fn root_reads(end: &End) -> Vec<u64> {
+    let area = crate::storage::recovery::ROOT_AREA as u64;
+    let reads = end.reads.iter().filter(|read| read.0 < area);
+    reads.map(|read| read.0).collect()
+}
+
+#[test]
+fn one_changed_read_of_a_nominal_slot_ends_a_shared_cold_open_on_an_atomic_area_slot_unreadable_where_the_clean_one_is_refused()
+ {
+    let (store, _, _, _, _, _) = checkpointed(3);
+    let label = Labeled::Shared;
+    let grounds = [
+        (
+            "a root of 8,192 bytes in slot A",
+            rooted_at(&media(MEDIA), 0, &wide_root(8192, false, Slot::A)),
+            Slot::A,
+        ),
+        (
+            "a root of another version in slot B",
+            another_version_in_slot_b(&store),
+            Slot::B,
+        ),
+    ];
+    for (name, medium, slot) in &grounds {
+        let clean = attach_cold(medium, label, &[]);
+        let refused = match slot {
+            Slot::A => clean.outcome == MetadataOutcome::FormatMismatch,
+            Slot::B => matches!(
+                clean.outcome,
+                MetadataOutcome::Unsupported { slot: Slot::B, .. }
+            ),
+        };
+        assert!(
+            refused && clean.writes == 0 && root_reads(&clean) == [0, 4096],
+            "{name}: premise: the clean open is refused on the two nominal reads: {clean:?}"
+        );
+        let at = slot.block() * 4096;
+        let plan = [(nth_read_at(&clean, at, 0), Kind::Changed)];
+        let wrong = attach_cold(medium, label, &plan);
+        assert_eq!(
+            wrong.planted,
+            [(at, Kind::Changed)],
+            "{name}: premise: the plant met its read"
+        );
+        assert_eq!(
+            (wrong.outcome, wrong.writes, wrong.unchanged),
+            (MetadataOutcome::SlotUnreadable { slot: *slot }, 0, true),
+            "{name}: one read that reports success over changed bytes holds the open: {wrong:?}"
+        );
+        assert_eq!(
+            root_reads(&wrong),
+            [0, 4096, at],
+            "{name}: the open ends at the slot's second read"
+        );
+    }
+    let blank = attach_cold(&media(MEDIA), label, &[]);
+    assert_eq!(
+        (blank.outcome, root_reads(&blank)),
+        (MetadataOutcome::Unformatted, vec![0, 4096, 0, 4096]),
+        "a first format reads each nominal slot twice"
+    );
+    let lost = copy_of(&store);
+    lost.borrow_mut()[IO_UNIT..2 * IO_UNIT].fill(0);
+    let beside = attach_cold(&lost, label, &[]);
+    assert_eq!(
+        (beside.outcome, root_reads(&beside)),
+        (MetadataOutcome::Open, vec![0, 4096, 4096]),
+        "a cold open beside a lost root reads that slot twice"
+    );
+    let whole = attach_cold(&store, label, &[]);
+    assert_eq!(
+        (whole.outcome, root_reads(&whole)),
+        (MetadataOutcome::Open, vec![0, 4096]),
+        "a cold open over two valid roots reads each slot once"
+    );
+}
+
+#[test]
+fn one_changed_read_of_slot_a_withholds_the_drop_of_a_refused_load_under_the_shared_label_on_an_atomic_area()
+ {
+    use crate::host::fallback::Held;
+    let (store, _, named, layout, capturing, _) = checkpointed(3);
+    let label = Labeled::Shared;
+    let (torn, damaged) = damaged_behind(&store, &layout, capturing);
+    let source = || (named, layout, vec![damaged]);
+    let medium = rooted_at(&torn, 0, &wide_root(8192, false, Slot::A));
+    let clean = attach_behind(&medium, label, source(), &[]);
+    assert_eq!(
+        (clean.verdict, clean.cold_root, clean.writes),
+        (Verdict::Hold(Held::Root), false, 0),
+        "premise: the clean attach is refused and the host's rule holds its checkpoint: {clean:?}"
+    );
+    let wrong = attach_behind(&medium, label, source(), &[(0, Kind::Changed)]);
+    let after = attach_behind(&medium, label, source(), &[]);
+    assert_eq!(
+        wrong.planted,
+        [(0, Kind::Changed)],
+        "premise: the plant met slot A's first read"
+    );
+    assert_eq!(
+        (wrong.outcome, wrong.verdict, wrong.cold_root),
+        (clean.outcome, clean.verdict, false),
+        "one read that reports success over changed bytes leaves the refusal held: {wrong:?}"
+    );
+    assert_eq!(
+        root_reads(&wrong),
+        [0, 4096, 0],
+        "the root reads end at slot A's second read"
+    );
+    assert!(
+        same_end(&after, &clean) && wrong.unchanged && wrong.writes == 0,
+        "the attach behind it ends as the clean one over the same bytes"
+    );
+    let whole = attach_behind(&torn, label, source(), &[]);
+    assert_eq!(
+        (whole.verdict, root_reads(&whole)),
+        (Verdict::Drop, vec![0, 4096]),
+        "a refused load over two valid roots drops on the gate's two reads: {whole:?}"
+    );
+    let lost = copy_of(&torn);
+    lost.borrow_mut()[..IO_UNIT].fill(0);
+    let beside = attach_behind(&lost, label, source(), &[]);
+    assert_eq!(
+        (beside.verdict, root_reads(&beside)),
+        (Verdict::Drop, vec![0, 4096, 0, 4096, 0]),
+        "a refused load beside a lost root drops behind a second read of each slot and the confirming read: {beside:?}"
+    );
+    let opened = attach(&lost, label, (named, layout), &[]);
+    assert_eq!(
+        (opened.outcome, root_reads(&opened)),
+        (MetadataOutcome::Open, vec![0, 4096]),
+        "a load that opens beside a lost root reads each slot once"
+    );
+}
+
+#[test]
+fn one_wrong_read_of_slot_a_beside_the_label_s_root_ends_a_sealed_warm_attach_slot_unreadable_where_the_clean_one_reads_other_device()
+ {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let label = Labeled::Committed(own_format(&store, named, layout));
+    let medium = another_id_in_slot_a(&store, &layout, true);
+    let clean = attach(&medium, label, (named, layout), &[]);
+    assert_eq!(
+        (
+            clean.outcome,
+            clean.resident,
+            clean.writes,
+            root_reads(&clean)
+        ),
+        (MetadataOutcome::OtherDevice, 0, 0, vec![0, 4096]),
+        "premise: the clean attach ends other-device beside a root of another ID in slot A"
+    );
+    for kind in [Kind::Changed, Kind::Above] {
+        let wrong = attach(&medium, label, (named, layout), &[(0, kind)]);
+        let after = attach(&medium, label, (named, layout), &[]);
+        assert_eq!(
+            wrong.planted,
+            [(0, kind)],
+            "{kind:?}: premise: the plant met slot A's read"
+        );
+        assert_eq!(
+            (wrong.outcome, wrong.resident, wrong.writes, wrong.unchanged),
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                0,
+                0,
+                true
+            ),
+            "{kind:?}: one wrong read of slot A holds the attach: {wrong:?}"
+        );
+        assert_eq!(
+            root_reads(&wrong),
+            [0, 4096, 0],
+            "{kind:?}: the attach ends at slot A's second read"
+        );
+        assert!(
+            same_end(&after, &clean),
+            "{kind:?}: the attach behind it ends other-device again over the same bytes"
+        );
+    }
+    let whole = attach(&store, label, (named, layout), &[]);
+    assert_eq!(
+        (whole.outcome, whole.resident, root_reads(&whole)),
+        (MetadataOutcome::Open, 3, vec![0, 4096]),
+        "a load over two roots of the label's ID reads each slot once"
+    );
+    let lost = copy_of(&store);
+    lost.borrow_mut()[..IO_UNIT].fill(0);
+    let beside = attach(&lost, label, (named, layout), &[]);
+    assert_eq!(
+        (beside.outcome, beside.resident, root_reads(&beside)),
+        (MetadataOutcome::Open, 3, vec![0, 4096, 0]),
+        "a load beside a lost root reads that slot twice"
+    );
 }

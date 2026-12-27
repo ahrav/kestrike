@@ -233,12 +233,12 @@ fn a_blank_device_is_unformatted_under_no_label_or_a_pending_one_behind_a_second
         let (outcome, commands) = attached(&media(MEDIA), Labeled::Shared, None);
         let shared = match sealed {
             true => twice.clone(),
-            false => vec![(READ, 0), (READ, 4096)],
+            false => vec![(READ, 0), (READ, 4096), (READ, 0), (READ, 4096)],
         };
         assert_eq!(
             (outcome, commands),
             (MetadataOutcome::Unformatted, shared),
-            "the shared label, sealed {sealed}: a sealed area's scan is read twice, and an atomic area has no scan"
+            "the shared label, sealed {sealed}: a sealed area's scan is read twice, and an atomic area reads its two nominal slots twice"
         );
         let (outcome, commands) = attached(&media(MEDIA), Labeled::Committed(FORMAT), None);
         let once: Vec<_> = once.iter().map(|&start| (READ, start)).collect();

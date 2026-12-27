@@ -994,11 +994,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             );
             Target::Root
         } else {
+            let again = match metadata.phase {
+                Phase::Again { .. } => sealed || self.authority.label != Labeled::Shared,
+                _ => false,
+            };
             Target::Probe {
                 slot,
                 charged: piece.is_some()
                     || metadata.cold_reads
-                    || matches!(metadata.phase, Phase::Scan { .. } | Phase::Again { .. }),
+                    || again
+                    || matches!(metadata.phase, Phase::Scan { .. }),
             }
         };
         let generation = written.map_or(0, |(_, session)| session);
@@ -1282,24 +1287,32 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     // A cold probe reads slot A at its recorded length, so the cold pair decides the stored answer.
                     let wider = self.metadata.wide_gate && probed.is_some();
                     self.metadata.cold_owed = sealed && (writes || wider);
-                    if checks && !sealed {
-                        return self.scan((a, probed), Slot::B.block());
+                    if checks {
+                        return match sealed {
+                            true => self.again((a, probed), 0),
+                            false => self.scan((a, probed), Slot::B.block()),
+                        };
                     }
-                    self.rooted(!sealed && writes);
+                    let settled = self.metadata.copies.unsettled(0).is_none();
+                    self.metadata.cold_owed |= writes && !settled;
+                    self.rooted(!sealed && writes && settled);
                 }
             }
             return;
         }
         if self.metadata.cold_reads {
-            return if writes {
-                self.scan((a, probed), Slot::B.block())
-            } else {
-                self.rooted(false)
+            return match (writes, sealed) {
+                (true, true) => self.scan((a, probed), Slot::B.block()),
+                (true, false) => self.again((a, probed), 0),
+                (false, _) => self.rooted(false),
             };
         }
         let cold_writes = !matches!(decide(&a, &probed, session), Decision::Refused(_));
-        if (sealed || checks) && cold_writes {
-            return self.scan((a, probed), Slot::B.block());
+        if cold_writes {
+            return match sealed || checks {
+                true => self.scan((a, probed), Slot::B.block()),
+                false => self.again((a, probed), 0),
+            };
         }
         self.decided(&a, &probed);
     }

@@ -592,14 +592,14 @@ fn under_the_shared_label_the_open_issues_the_two_nominal_reads_and_formats_over
             }
             assert_eq!(
                 open(&store, unit, Labeled::Shared, None),
-                refused(MetadataOutcome::Unformatted, &[0, block]),
+                refused(MetadataOutcome::Unformatted, &[0, block, 0, block]),
                 "unit {unit}"
             );
             assert_eq!(
                 formatted(&store, unit, Labeled::Shared),
                 Opened {
                     outcome: MetadataOutcome::Open,
-                    reads: vec![0, block],
+                    reads: vec![0, block, 0, block],
                     writes: vec![0, block],
                 },
                 "unit {unit}"

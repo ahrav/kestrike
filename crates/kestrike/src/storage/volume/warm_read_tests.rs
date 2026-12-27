@@ -4439,7 +4439,15 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
                 forced, resets,
                 "{case}: the cold attach over the same bytes"
             );
-            assert_eq!(reads, pair, "{case}: a load that opens reads the pair");
+            let second: &[(u64, u32)] = match (area, label) {
+                (BlockWrite::Sealed, Labeled::Committed(_)) => &[(0, 4096)],
+                _ => &[],
+            };
+            assert_eq!(
+                reads,
+                [&pair[..], second].concat(),
+                "{case}: a load that opens reads the pair, and under a committed label on a sealed area slot A a second time"
+            );
             assert_eq!(
                 cold_root,
                 area == BlockWrite::Atomic && forced == MetadataOutcome::Open,
@@ -4454,7 +4462,11 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
                 forced == MetadataOutcome::Open,
                 "{case}: behind the refusal the stored answer is the cold attach's"
             );
-            assert_eq!(reads, expected, "{case}: behind the refusal");
+            assert_eq!(
+                reads,
+                [&pair[..], second, &expected[pair.len()..]].concat(),
+                "{case}: behind the refusal"
+            );
         }
         let (warm, cold_root, reads, wrote) =
             rooted_under(&store, (named, layout), (ATTEMPT, Labeled::Shared), true);
@@ -5187,8 +5199,8 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     headed.borrow_mut()[..4096].copy_from_slice(&wide_root(8192, false, Slot::A)[..4096]);
     assert_eq!(
         attach(&headed, Labeled::Committed(own), None),
-        (MetadataOutcome::Open, nominal.clone()),
-        "a slot A header of a longer unit beside the valid slot B opens on the gate's two reads"
+        (MetadataOutcome::Open, [&nominal[..], &[(0, 4096)]].concat()),
+        "a slot A header of a longer unit beside the valid slot B opens behind a second read of slot A"
     );
     let blank = |store: &Media| {
         let blank = media(super::super::super::volume_fixture::MEDIA);
@@ -5604,8 +5616,11 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
         let before = medium.borrow().clone();
         assert_eq!(
             attach(medium, Labeled::Committed(own), None),
-            (MetadataOutcome::Open, nominal.clone()),
-            "a damaged {name} beside a valid root carrying the committed label"
+            (
+                MetadataOutcome::Open,
+                [&nominal[..], &[(peer.other().block() * 4096, 4096)]].concat()
+            ),
+            "a damaged {name} beside a valid root carrying the committed label is read a second time"
         );
         for label in [
             Labeled::Unlabeled,
@@ -5905,10 +5920,14 @@ fn a_sealed_warm_attach_under_a_label_decodes_each_nominal_root_block_once() {
             (MetadataOutcome::Open, 2, 2),
             "{label:?}: two nominal reads, each block decoded once"
         );
+        let reads = match label {
+            Labeled::Shared => 2,
+            _ => 3,
+        };
         assert_eq!(
             decodes(&headed, label),
-            (MetadataOutcome::Open, 2, 3),
-            "{label:?}: a slot A header of a longer unit is folded once and judged once on its block"
+            (MetadataOutcome::Open, reads, 3),
+            "{label:?}: a slot A header of a longer unit is folded once and judged once on its block, and its second read under a committed label decodes nothing"
         );
     }
 }
