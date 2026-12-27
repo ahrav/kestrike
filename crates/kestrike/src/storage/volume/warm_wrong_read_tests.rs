@@ -398,6 +398,7 @@ fn warm_sweep(sealed: bool) {
     let own = own_format(&store, named, layout);
     let headed = copy_of(&store);
     headed.borrow_mut()[..4096].copy_from_slice(&wide_root(8192, false, Slot::A)[..4096]);
+    let another_id = "a root of another ID in slot A above the store's";
     let media = [
         ("the store's own roots", copy_of(&store)),
         ("a longer root's first block in slot A", headed),
@@ -417,10 +418,7 @@ fn warm_sweep(sealed: bool) {
             "a root of 12,288 bytes at byte 12,288",
             rooted_at(&store, 12_288, &wide_root(12_288, false, Slot::B)),
         ),
-        (
-            "a root of another ID in slot A above the store's",
-            another_id_in_slot_a(&store, &layout, sealed),
-        ),
+        (another_id, another_id_in_slot_a(&store, &layout, sealed)),
     ];
     let labels = [
         Labeled::Committed(own),
@@ -433,7 +431,9 @@ fn warm_sweep(sealed: bool) {
         for label in labels {
             let name = format!("sealed {sealed}, {medium_name}, {label:?}");
             let load = |plan: &Plan| attach(medium, label, (named, layout), plan);
-            warm_ground(&name, &load, &mut swept, sealed);
+            let passes_unread =
+                sealed && *medium_name == another_id && label == Labeled::Committed(own);
+            warm_ground(&name, &load, &mut swept, passes_unread);
         }
     }
     swept.judge("a warm attach", Some(true));
