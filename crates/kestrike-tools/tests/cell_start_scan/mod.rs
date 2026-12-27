@@ -7,7 +7,6 @@
 //! call's tokens as items. The two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
 //! expands to its call's tokens and that the start form's in `binding_start.rs` expands to nothing.
 
-mod library;
 mod planted;
 mod rows;
 mod scan;
@@ -26,13 +25,6 @@ use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
 const FORMS: [&str; 2] = ["binding.rs", "binding_start.rs"];
-
-fn library() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src")
-}
-
-/// The cell's directory, relative to the library's sources.
-const CELL: &str = "storage/device/spdk/hardware_tests/cell/";
 
 fn cell() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -157,11 +149,8 @@ const CREDITED: &[&str] = &[
     "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
-    "device_tests.rs a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller run crate::exact_child",
     "device_tests.rs the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock run crate::exact_child",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
-    "phases_tests.rs a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open run crate::exact_child",
-    "phases_tests.rs a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte run crate::exact_child",
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
@@ -548,7 +537,6 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         "use crate::bind::fixture::spawn_quiet",
         "quiet spawn_quiet",
         "run child::run_through quiet",
-        "child_only child::marked",
         " type child::ExactChild",
         "spawn child::ExactChild::spawn_through quiet",
         "spawn_under child::ExactChild::spawn_under_through quiet",

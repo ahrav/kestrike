@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Case, Error, configuration, ends_in_lasso, ends_with, exit_status, kill_basis, killing,
-    needs_lasso, outcomes, parsed, state_counts, takes_step, tlc_words, uncovered,
+    needs_lasso, outcomes, parsed, state_counts, takes_step, uncovered,
 };
 use crate::environ::Environ;
 use crate::fixtures::close;
@@ -60,7 +60,6 @@ pub enum RunFailure {
     Invalid(String),
     Runtime(String),
     Limit(String),
-    Expired(String),
     Sigchld(String),
     Interrupted(i32),
     Stream(io::Error),
@@ -80,7 +79,7 @@ impl RunFailure {
             Self::Case(Error::Type(_)) => "TypeError",
             Self::Decode { .. } => "UnicodeDecodeError",
             Self::Runtime(_) => "RuntimeError",
-            Self::Limit(_) | Self::Expired(_) => "Limit",
+            Self::Limit(_) => "Limit",
             Self::Sigchld(_) => "Sigchld",
             Self::Interrupted(_) => "Interrupted",
         }
@@ -96,11 +95,9 @@ impl fmt::Display for RunFailure {
             Self::Case(error) => error.fmt(out),
             Self::Decode { name, error } => write!(out, "{name} is not UTF-8: {error}"),
             Self::Interrupted(signal) => write!(out, "interrupted by signal {signal}"),
-            Self::Invalid(text)
-            | Self::Runtime(text)
-            | Self::Limit(text)
-            | Self::Expired(text)
-            | Self::Sigchld(text) => out.write_str(text),
+            Self::Invalid(text) | Self::Runtime(text) | Self::Limit(text) | Self::Sigchld(text) => {
+                out.write_str(text)
+            }
         }
     }
 }
@@ -113,6 +110,7 @@ impl std::error::Error for RunFailure {
             | Self::Step { error, .. }
             | Self::Stream(error) => error.source(),
             Self::Case(error) => error.source(),
+            Self::Decode { error, .. } => error.source(),
             _ => None,
         }
     }
@@ -121,15 +119,6 @@ impl std::error::Error for RunFailure {
 impl From<Error> for RunFailure {
     fn from(error: Error) -> Self {
         Self::Case(error)
-    }
-}
-
-impl From<crate::ownership::PathError> for RunFailure {
-    fn from(error: crate::ownership::PathError) -> Self {
-        Self::IoAt {
-            path: error.path().to_owned(),
-            error: error.into_error(),
-        }
     }
 }
 
@@ -179,28 +168,24 @@ pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
     Ok(())
 }
 
-/// # Errors
-///
-/// `read_limited` returns [`RunFailure::IoAt`] with `path` if the read fails and
-/// [`RunFailure::Limit`] with `name` if the read yields more than `limit` bytes.
 pub(super) fn read_limited(
     reader: impl Read,
     limit: u64,
-    name: &dyn fmt::Display,
-    path: &Path,
+    name: &str,
+    failed: impl FnOnce(io::Error) -> RunFailure,
 ) -> Result<Vec<u8>, RunFailure> {
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(at(path))?;
+        .map_err(failed)?;
     if bytes.len() as u64 > limit {
         return Err(over_limit(name, limit));
     }
     Ok(bytes)
 }
 
-fn over_limit(name: &dyn fmt::Display, limit: u64) -> RunFailure {
+fn over_limit(name: &str, limit: u64) -> RunFailure {
     RunFailure::Limit(format!("{name} is larger than {limit} bytes"))
 }
 
@@ -224,7 +209,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         if !meta.is_file() {
             return Err(RunFailure::Invalid(format!("{key} is no regular file")));
         }
-        let bytes = read_limited(input, limit, &key, &path)?;
+        let bytes = read_limited(input, limit, &key.to_string(), at(&path))?;
         let output = directory.join(&name);
         let copy = OpenOptions::new()
             .create_new(true)
@@ -353,22 +338,9 @@ const CAPTURE_JOIN: Duration = Duration::from_secs(1);
 /// `REAP` bounds the polls for Java's exit status after SIGKILL.
 const REAP: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Observed {
-    Start,
-    Exit,
-    Deadline,
-    EndOfFile,
-    Cancelled,
-    /// The capture reader uses `Failed` for every error `drain` returns.
-    Failed,
-    /// `capture_end` uses `Lost` for a reader that dropped its handle before publishing a result.
-    Lost,
-}
-
-fn now(#[cfg_attr(not(test), expect(unused_variables))] observed: Observed) -> Instant {
+fn now() -> Instant {
     #[cfg(test)]
-    if let Some(held) = tests::held_clock(observed) {
+    if let Some(held) = tests::held_clock() {
         return held;
     }
     Instant::now()
@@ -401,11 +373,8 @@ impl Capture {
             #[cfg(test)]
             tests::adopt_clock(clock);
             before_read();
-            let (observed, result) = match drain(reader, limit, &name, &stopped) {
-                Ok((bytes, observed)) => (observed, Ok(bytes)),
-                Err(error) => (Observed::Failed, Err(error)),
-            };
-            let finished = now(observed);
+            let result = drain(reader, limit, &name, &stopped);
+            let finished = now();
             *publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((finished, result));
@@ -442,7 +411,7 @@ fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
     slot.take().or_else(|| {
         (Arc::strong_count(result) == 1).then(|| {
             (
-                now(Observed::Lost),
+                now(),
                 Err(RunFailure::Io(io::Error::other(
                     "the Java capture reader exited without a result",
                 ))),
@@ -456,14 +425,14 @@ fn drain(
     limit: u64,
     name: &str,
     cancel: &AtomicBool,
-) -> Result<(Vec<u8>, Observed), RunFailure> {
+) -> Result<Vec<u8>, RunFailure> {
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     while !cancel.load(Ordering::Relaxed) {
         match reader.read(&mut buf) {
-            Ok(0) => return Ok((bytes, Observed::EndOfFile)),
+            Ok(0) => break,
             Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
-                return Err(over_limit(&name, limit));
+                return Err(over_limit(name, limit));
             }
             Ok(count) => bytes.extend_from_slice(&buf[..count]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -473,7 +442,7 @@ fn drain(
             Err(error) => return Err(during("the read of", name)(error)),
         }
     }
-    Ok((bytes, Observed::Cancelled))
+    Ok(bytes)
 }
 
 fn wait_for_pipe(reader: &impl AsRawFd) -> io::Result<()> {
@@ -711,7 +680,7 @@ impl Java<'_> {
             },
         )
         .map_err(at(Path::new("java")))?;
-        let started = now(Observed::Start);
+        let started = now();
         let descriptor = match pin(child.id()) {
             Ok(descriptor) => descriptor,
             Err(error) => {
@@ -736,15 +705,6 @@ impl Java<'_> {
         launched: &mut LaunchedJava,
         capture: Option<&CaptureResult>,
     ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
-        self.supervise_with(launched, capture, LaunchedJava::end)
-    }
-
-    fn supervise_with(
-        &self,
-        launched: &mut LaunchedJava,
-        capture: Option<&CaptureResult>,
-        end: impl FnOnce(&mut LaunchedJava) -> io::Result<()>,
-    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut status = None;
         let outcome = self.observe(
             launched.started,
@@ -761,7 +721,7 @@ impl Java<'_> {
         );
         if outcome.is_err() {
             let ended = if status.is_none() {
-                end(launched)
+                launched.end()
             } else {
                 Ok(())
             };
@@ -777,7 +737,7 @@ impl Java<'_> {
         status: &mut Option<(ExitStatus, Instant)>,
         mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
         capture: Option<&CaptureResult>,
-        (mut now, mut wait): (impl FnMut(Observed) -> Instant, impl FnMut(bool, Duration)),
+        (mut now, mut wait): (impl FnMut() -> Instant, impl FnMut(bool, Duration)),
     ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut pause = process::FIRST_PAUSE;
         let mut bytes = None;
@@ -785,7 +745,7 @@ impl Java<'_> {
             if status.is_none() {
                 *status = poll()
                     .map_err(during("the wait for", "java"))?
-                    .map(|status| (status, now(Observed::Exit)));
+                    .map(|status| (status, now()));
             }
             check_interrupt(self.interrupt)?;
             if let Some((_, observed)) = *status {
@@ -805,7 +765,7 @@ impl Java<'_> {
             }
             let left = self
                 .limit
-                .saturating_sub(now(Observed::Deadline).saturating_duration_since(started));
+                .saturating_sub(now().saturating_duration_since(started));
             if left.is_zero() {
                 break;
             }
@@ -819,7 +779,7 @@ impl Java<'_> {
         if let (Some((exit, _)), Some(bytes)) = (*status, bytes) {
             return Ok((exit, Some(bytes)));
         }
-        Err(RunFailure::Expired(self.expiry.to_owned()))
+        Err(RunFailure::Limit(self.expiry.to_owned()))
     }
 
     fn capture_bytes(
@@ -836,7 +796,7 @@ impl Java<'_> {
 
     fn completed_by(&self, started: Instant, observed: Instant) -> Result<(), RunFailure> {
         if observed.saturating_duration_since(started) > self.limit {
-            return Err(RunFailure::Expired(self.expiry.to_owned()));
+            return Err(RunFailure::Limit(self.expiry.to_owned()));
         }
         Ok(())
     }
@@ -885,7 +845,7 @@ impl Java<'_> {
             Ok((status, bytes)) => Ok((status, bytes.expect("a completed capture has bytes"))),
             Err(mut error) => {
                 let joined = capture.cancel();
-                if !joined && let RunFailure::Limit(text) | RunFailure::Expired(text) = &mut error {
+                if !joined && let RunFailure::Limit(text) = &mut error {
                     text.push_str("; Java capture reader did not stop after cancellation");
                 }
                 Err(error)
@@ -1069,7 +1029,29 @@ pub(super) fn run_with(
     let sany_digest = python::hexdigest(sany.as_bytes());
     drop(sany);
     let workers = workers.to_string();
-    let tlc = tlc_words(case.liveness, paths.jar.as_os_str(), &workers, &module);
+    let tail = [
+        "tlc2.TLC",
+        "-workers",
+        workers.as_str(),
+        "-fp",
+        "0",
+        "-seed",
+        "1",
+        "-coverage",
+        "1",
+    ]
+    .into_iter()
+    .chain(
+        case.liveness
+            .then_some(["-lncheck", "final"])
+            .into_iter()
+            .flatten(),
+    )
+    .chain(["-config", "model.cfg", module.as_str()]);
+    let tlc = base
+        .into_iter()
+        .chain(tail.map(OsStr::new))
+        .collect::<Vec<_>>();
     let started = Instant::now();
     progress(out, &format!("RUN  {}", case.name))?;
     let path = directory.join("tlc.log");
@@ -1102,7 +1084,7 @@ pub(super) fn run_with(
         )));
     }
     log.seek(SeekFrom::Start(0)).map_err(at(&path))?;
-    let bytes = read_limited(&log, limits.log, &"tlc.log", &path);
+    let bytes = read_limited(&log, limits.log, "tlc.log", at(&path));
     let closed = close(log).map_err(at(&path));
     let bytes = bytes.and_then(|bytes| closed.map(|()| bytes))?;
     let code = process::exit_code(status);

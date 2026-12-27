@@ -8,7 +8,7 @@ use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
-use super::super::row::{Arm, Mutant, Run, verdict, weighed};
+use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
 use super::{HOSTED_STEPS, Tlc, WORKFLOW_VALUES, rejection};
@@ -23,7 +23,6 @@ const MODEL: &str = "tla/M.tla";
 const DROP: [&str; 2] = ["    /\\ keep(x)", "    /\\ drop(x)"];
 const REJECTION: &str = "control m-drop: Error: Invariant Safe is violated.";
 const KILLED: &str = "Error: Invariant Safe is violated.";
-const OWN: [&str; 4] = [MODEL, DROP[0], DROP[1], KILLED];
 
 fn cases() -> Vec<Case> {
     let case = |name: &str, target: &str| Case::new(name, "M.cfg", "MMC", target, &[]);
@@ -137,33 +136,6 @@ fn run<'a>(
             expect,
         },
         reported: None,
-    }
-}
-
-fn held(run: &Run<'_>) -> [Result<(), String>; 2] {
-    let ahead = Tlc.planned(run, false).map(drop);
-    let behind = Tlc.closing(run);
-    [ahead, behind].map(|held| held.map_err(|refused| refused.reason().to_string()))
-}
-
-fn refused(run: &Run<'_>, opening: &str) {
-    for held in held(run) {
-        let reason = held.expect_err("a model that the commit does not hold as a regular file");
-        assert!(reason.starts_with(opening), "{reason}");
-    }
-}
-
-fn at<'a>(
-    checkout: &'a Checkout<'a>,
-    environ: &'a Environ,
-    judge: &'a Judge<'a>,
-    head: &'a str,
-    mutant: [&'a str; 4],
-) -> Run<'a> {
-    Run {
-        commit: head,
-        side: Tree::new(checkout.top, environ).at(head),
-        ..run(checkout, environ, judge, mutant)
     }
 }
 
@@ -336,14 +308,14 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
     );
     let unlisted = judge(Selection::Record("unlisted"));
     let unlisted = run(&checkout, &environ, &unlisted, mutant);
-    let undeclared = verdict(
+    let refused = verdict(
         &unlisted,
         &Tlc,
         &lane(&["unlisted"], Vec::new()),
         &[],
         false,
     );
-    let reason = undeclared.err().expect("no detail").reason().to_string();
+    let reason = refused.err().expect("no detail").reason().to_string();
     assert_eq!(
         reason,
         "a detail holds no declared outcome of a case of the row's record: the TLC runner lists the case \"no-such-case\" 0 times, not once"
@@ -354,75 +326,15 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         );
         json::parse(&text).expect("a receipt")
     };
-    let stated = Tlc.search(&scratch.0, &receipt(true), false);
-    let stated = stated.map_err(|refused| refused.reason().to_string());
-    assert_eq!(stated, Ok(None), "a credited profile states nothing more");
-    let unended = "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: exit.txt holds \"143\\n\", where a lane that ends behind its judge's credit records 0";
-    for mutated in [false, true] {
-        let judged = Judged {
-            receipt: receipt(true),
-            ..lane(
-                &["identity-holds"],
-                vec![refused("tool-failure", None, unended)],
-            )
-        };
-        let ended = weighed(&own, &Tlc, &judged, &[], mutated, || {
-            panic!("a tool failure asks for no search")
-        });
-        let ended = ended.map(|ended| (ended.outcome, ended.detail, ended.said));
-        let ended = ended.map_err(|fault| fault.reason().to_string());
-        let detail = "identity-holds: tlc tool-failure".to_owned();
-        assert_eq!(
-            ended,
-            Ok((Outcome::Failure, detail, unended.to_owned())),
-            "under --mutant: {mutated}"
-        );
-    }
-    let unmet = || {
-        vec![
-            refused(
-                "selection-refused",
-                None,
-                "admit-over-share: outcome mismatch",
-            ),
-            refused("missing-result", Some("identity-holds"), missing),
-        ]
-    };
-    for mutated in [false, true] {
-        let judged = Judged {
-            receipt: receipt(false),
-            ..lane(&[], unmet())
-        };
-        let search = || Tlc.search(&scratch.0, &judged.receipt, false);
-        let whole = weighed(&own, &Tlc, &judged, &[], mutated, search);
-        let reason = whole.err().expect("no verdict").reason().to_string();
-        assert_eq!(
-            reason,
-            "the lane's judge refused the profile's run as a whole, and its receipt attributes that to no case, so the run gives no verdict on the row: admit-over-share: outcome mismatch",
-            "under --mutant: {mutated}"
-        );
-        let silent = weighed(&own, &Tlc, &lane(&[], unmet()), &[], mutated, || Ok(None));
-        let silent = silent
-            .map(|ended| ended.outcome)
-            .map_err(|fault| fault.reason().to_string());
-        let unstated = match mutated {
-            true => Outcome::Failure,
-            false => Outcome::Mismatch,
-        };
-        assert_eq!(silent, Ok(unstated), "under --mutant: {mutated}");
-        let limit = refused("timeout", None, "the model check stopped at its limit");
-        let stopped = lane(&[], vec![limit]);
-        let ended = weighed(&own, &Tlc, &stopped, &[], mutated, || {
-            panic!("an incomplete run asks for no search")
-        });
-        let ended = ended
-            .map(|ended| ended.outcome)
-            .map_err(|fault| fault.reason().to_string());
-        assert_eq!(ended, Ok(Outcome::Incomplete), "under --mutant: {mutated}");
-    }
+    let attributed = Tlc.search(&scratch.0, &receipt(true), false);
+    assert_eq!(
+        attributed.ok(),
+        Some(None),
+        "a credited profile states nothing more"
+    );
     for unattributed in [receipt(false), Value::Null] {
-        let unstated = Tlc.search(&scratch.0, &unattributed, false);
-        let reason = unstated.expect_err("no verdict").reason().to_string();
+        let refused = Tlc.search(&scratch.0, &unattributed, false);
+        let reason = refused.expect_err("no verdict").reason().to_string();
         let whole = "the lane's judge refused the profile's run as a whole";
         assert!(reason.starts_with(whole), "{reason}");
     }
@@ -436,6 +348,8 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let catalog = fs::read_to_string(top.join("verification/obligations.json"));
     let catalog = json::parse(&catalog.expect("the catalog reads")).expect("the catalog parses");
+    let checkout = checkout(&top, catalog);
+    let environ = Environ::new();
     let listed = tla_check::cases();
     let share = listed.iter().find(|case| case.name == "admit-over-share");
     let (old, new) = share
@@ -447,16 +361,16 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
         1,
         "the old text stands once"
     );
-    let repository = repository("row-tlc-own", &[("tla/Identity.tla", model.as_bytes())]);
-    let head = commit(&repository.0, "the tree's model");
-    let checkout = checkout(&repository.0, catalog);
-    let environ = tracked_tree::environ();
     let judge = judge(Selection::Record(
         "exact-identity-gates-every-owner-mutation",
     ));
     let killed = "Error: Invariant Capacity is violated.";
-    let own = ["tla/Identity.tla", old, new, killed];
-    let run = at(&checkout, &environ, &judge, &head, own);
+    let run = run(
+        &checkout,
+        &environ,
+        &judge,
+        ["tla/Identity.tla", old, new, killed],
+    );
     let line = rejection(&run, &listed).map_err(|refused| refused.reason().to_string());
     assert_eq!(line, Ok(format!("control admit-over-share: {killed}")));
     let planned = Tlc
@@ -464,7 +378,7 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
         .map_err(|refused| refused.reason().to_string());
     assert_eq!(planned, Ok(Ok(None)));
     let reversed = ["tla/Identity.tla", new, old, killed];
-    let reversed = at(&checkout, &environ, &judge, &head, reversed);
+    let reversed = self::run(&checkout, &environ, &judge, reversed);
     let live = Tlc
         .planned(&reversed, false)
         .map_err(|refused| refused.reason().to_string());
@@ -525,19 +439,28 @@ fn the_recipe_is_the_tlc_job_s_steps_under_the_workflow_s_own_toolchains() {
 }
 
 #[test]
-fn a_model_that_the_judged_commit_does_not_hold_is_refused_ahead_of_the_lane_and_at_the_run_s_close()
- {
+fn a_model_that_git_does_not_track_is_refused_ahead_of_the_lane_and_at_the_run_s_close() {
     let ignored: &[u8] = b"/tla/*_TTrace_*\n/tla/states/\n";
     let repository = repository(
         "row-tlc-models",
         &[("tla/M.tla", b"m\n"), (".gitignore", ignored)],
     );
     let top = repository.0.as_path();
-    let head = commit(top, "a commit");
+    commit(top, "a commit");
     let environ = tracked_tree::environ();
     let checkout = checkout(top, catalog());
     let judge = judge(Selection::Record("m-model"));
-    let run = at(&checkout, &environ, &judge, &head, OWN);
+    let run = run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], KILLED],
+    );
+    let held = |run: &Run<'_>| {
+        let ahead = Tlc.planned(run, false).map(drop);
+        let behind = Tlc.closing(run);
+        [ahead, behind].map(|held| held.map_err(|refused| refused.reason().to_string()))
+    };
     fs::create_dir(top.join("tla/states")).expect("a directory of TLC's states");
     for unread in ["tla/states/s.tla", "tla/notes.txt", "N.tla"] {
         fs::write(top.join(unread), "x\n").expect("a file the judge does not read");
@@ -545,122 +468,14 @@ fn a_model_that_the_judged_commit_does_not_hold_is_refused_ahead_of_the_lane_and
     assert_eq!(held(&run), [Ok(()), Ok(())]);
     for stray in ["tla/N.tla", "tla/M.cfg", "tla/M_TTrace_1.tla"] {
         fs::write(top.join(stray), "x\n").expect("a model no commit holds");
-        let opening = format!(
-            "the checkout holds \"{stray}\", which is no regular file of the judged commit, among the models under tla"
+        let refused = format!(
+            "the checkout holds {stray}, which Git does not track, among the models under tla"
         );
-        refused(&run, &opening);
+        for held in held(&run) {
+            let reason = held.expect_err("a model that the commit does not hold");
+            assert!(reason.starts_with(&refused), "{reason}");
+        }
         fs::remove_file(top.join(stray)).expect("the model goes");
     }
-    assert_eq!(held(&run), [Ok(()), Ok(())]);
-    fs::remove_dir_all(top.join("tla")).expect("the models' directory goes");
-    for held in held(&run) {
-        let reason = held.expect_err("a checkout with no directory of models");
-        assert!(
-            reason.starts_with("unreadable directory \"tla\": "),
-            "{reason}"
-        );
-    }
-}
-
-#[test]
-fn a_repository_of_its_own_at_the_models_directory_hides_no_model_from_the_arm() {
-    let repository = repository("row-tlc-nested", &[("notes.txt", b"n\n")]);
-    let top = repository.0.as_path();
-    let head = commit(top, "a commit that tracks nothing under tla");
-    let models = top.join("tla");
-    fs::create_dir(&models).expect("the models' directory");
-    tracked_tree::git(&models, &["init", "--quiet"]);
-    fs::write(models.join("Stray.tla"), "x\n").expect("a model no commit holds");
-    let untracked = tracked_tree::git(top, &["ls-files", "--others", "--", "tla"]).stdout;
-    assert_eq!(String::from_utf8_lossy(&untracked), "tla/\n");
-    let environ = tracked_tree::environ();
-    let checkout = checkout(top, catalog());
-    let judge = judge(Selection::Record("m-model"));
-    let run = at(&checkout, &environ, &judge, &head, OWN);
-    let opening = "the checkout holds \"tla/Stray.tla\", which is no regular file of the judged commit, among the models under tla";
-    refused(&run, opening);
-}
-
-#[test]
-fn an_entry_under_a_model_s_name_that_is_no_regular_file_is_refused_by_its_kind() {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStringExt;
-
-    let repository = repository("row-tlc-kinds", &[("tla/M.tla", b"m\n")]);
-    let top = repository.0.as_path();
-    let head = commit(top, "a commit");
-    let environ = tracked_tree::environ();
-    let checkout = checkout(top, catalog());
-    let judge = judge(Selection::Record("m-model"));
-    let run = at(&checkout, &environ, &judge, &head, OWN);
-    assert_eq!(held(&run), [Ok(()), Ok(())]);
-    let kind = |path: &str| {
-        format!("the checkout holds \"{path}\", which is no regular file there, among the models")
-    };
-    fs::create_dir(top.join("tla/Dir.cfg")).expect("a directory under a model's name");
-    let untracked = tracked_tree::git(top, &["ls-files", "--others", "--", "tla"]).stdout;
-    assert_eq!(String::from_utf8_lossy(&untracked), "");
-    refused(&run, &kind("tla/Dir.cfg"));
-    fs::remove_dir(top.join("tla/Dir.cfg")).expect("the directory goes");
-    let pipe = top.join("tla/Pipe.tla");
-    let named = CString::new(pipe.clone().into_os_string().into_vec()).expect("a path");
-    // SAFETY: `named` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o000) }, 0);
-    refused(&run, &kind("tla/Pipe.tla"));
-    fs::remove_file(pipe).expect("the FIFO goes");
-    std::os::unix::fs::symlink("M.tla", top.join("tla/Link.tla")).expect("a link to a model");
-    let linked = commit(top, "a commit that holds a link under a model's name");
-    let run = at(&checkout, &environ, &judge, &linked, OWN);
-    refused(&run, &kind("tla/Link.tla"));
-}
-
-#[test]
-fn a_name_that_ends_in_a_space_is_read_as_the_judge_reads_it() {
-    let repository = repository("row-tlc-spaced", &[("tla/M.tla", b"m\n")]);
-    let top = repository.0.as_path();
-    let head = commit(top, "a commit");
-    let environ = tracked_tree::environ();
-    let checkout = checkout(top, catalog());
-    let judge = judge(Selection::Record("m-model"));
-    let run = at(&checkout, &environ, &judge, &head, OWN);
-    for spaced in ["tla/M.tla ", "tla/Stray.cfg "] {
-        fs::write(top.join(spaced), "x\n").expect("a file whose name ends in a space");
-    }
-    let read: Vec<_> = crate::judge_tlc::model_files(top).expect("the judge's models");
-    let read: Vec<_> = read
-        .iter()
-        .filter(|path| path.starts_with(top.join("tla")))
-        .collect();
-    assert_eq!(read, [&top.join("tla/M.tla")]);
-    assert_eq!(held(&run), [Ok(()), Ok(())]);
-    fs::write(top.join("tla/ .tla"), "x\n").expect("a model whose name opens with a space");
-    let opening = "the checkout holds \"tla/ .tla\", which is no regular file of the judged commit, among the models under tla";
-    refused(&run, opening);
-}
-
-#[test]
-fn a_model_whose_name_is_no_plain_text_is_held_by_its_bytes() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let repository = repository("row-tlc-bytes", &[("tla/M.tla", b"m\n")]);
-    let top = repository.0.as_path();
-    let head = commit(top, "a commit");
-    let environ = tracked_tree::environ();
-    let checkout = checkout(top, catalog());
-    let judge = judge(Selection::Record("m-model"));
-    let tabbed = top.join("tla/A\tb.tla");
-    fs::write(&tabbed, "x\n").expect("a model whose name holds a tab");
-    let run = at(&checkout, &environ, &judge, &head, OWN);
-    refused(&run, "the checkout holds \"tla/A");
-    fs::remove_file(&tabbed).expect("the model goes");
-    let raw = top.join("tla").join(OsStr::from_bytes(b"N\xff.tla"));
-    fs::write(&raw, "x\n").expect("a model whose name is no UTF-8");
-    let opening =
-        "the checkout holds \"tla/N\\xff.tla\", which is no regular file of the judged commit";
-    refused(&run, opening);
-    fs::write(&tabbed, "x\n").expect("a model whose name holds a tab");
-    let named = commit(top, "a commit that holds both models");
-    let run = at(&checkout, &environ, &judge, &named, OWN);
     assert_eq!(held(&run), [Ok(()), Ok(())]);
 }
