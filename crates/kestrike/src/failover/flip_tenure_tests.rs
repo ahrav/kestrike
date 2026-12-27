@@ -40,13 +40,23 @@ fn bumped_with_a_spare() -> (Shared, ShardRecord, ShardRecord) {
         .unwrap();
     let mut reconciler = reconciler(&store);
     reconciler
-        .provision(shard(), created.active, layout())
+        .provision(
+            shard(),
+            created.active,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     reconciler
         .record_attach(created.active, host(OWNER), ERA)
         .unwrap();
     reconciler
-        .provision(shard(), spare_volume(), layout())
+        .provision(
+            shard(),
+            spare_volume(),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     let attached = reconciler
         .record_attach(spare_volume(), host(SPARE), ERA)

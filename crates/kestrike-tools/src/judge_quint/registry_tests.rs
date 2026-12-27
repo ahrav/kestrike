@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 35] = [
+const CITED: [(&str, &str, &str); 69] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -622,9 +622,114 @@ const CITED: [(&str, &str, &str); 35] = [
         "violation NoAckBeforeAuthoritative",
     ),
     (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-skips-seal",
+        "violation ServesOwnVolume",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-below-next-generation",
+        "violation ServesOwnVolume",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-ignores-version",
+        "violation ackedOnPage",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-drops-entries",
+        "violation ackedOnPage",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-ignores-fence",
+        "violation exitNeedsUnfenced",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-admits-first-generation",
+        "violation HostLossCreatesNothing",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-ignores-living-owner",
+        "violation exitNeedsLoss",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-flip-ignores-version",
+        "violation exitReplacesRead",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume",
+        "violation detachBehindSeal",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-withdrawal-keeps-page-version",
+        "violation sealBehindBarrier",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-ignores-move",
+        "violation sealReadsNoMove",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-skips-seal-replaces-fenced",
+        "violation exitNeedsUnfenced",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-suspecting-observer-nominates",
+        "violation NominationNeedsHearing",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-untrusted-clock-nominates",
+        "violation NominationNeedsTrustedClock",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-one-vote-nominates",
+        "violation NominationNeedsQuorum",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-brake-ignores-the-observer",
+        "violation BrakedDeclarationNeedsSecondClass",
+    ),
+    (
         "mint-single-reach-tenure-model",
         "mint-mutant-write-skips-a-version-at-the-write",
         "violation InDomain",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-lock",
+        "violation lockExcludes",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-noHold-H3",
+        "violation noH3",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-noHold-H4",
+        "violation noH4",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-shortHold-H3",
+        "violation noH3",
+    ),
+    (
+        "overlap-former-owner-window-bounds-admission-model",
+        "overlap-W-mutant-failedReadReplaces-H3",
+        "violation noH3",
     ),
     (
         "tenure-ended-attach-slot-reuse-model",
@@ -655,6 +760,51 @@ const CITED: [(&str, &str, &str); 35] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
+        "violation InvalidationNotReinstated",
+    ),
+    (
+        "preserve-takeover-chain-model",
+        "preserve-mutant-total-eviction-behind-a-fenced-crash",
+        "violation LossIsFaultLocal",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-mutant-resume-ignores-page-fence",
+        "violation NoPredecessorEffectAfterFB",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRereadRefusesBehindFence-skips-reread",
+        "violation EndedGrantsNothing",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments",
+        "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing",
+        "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation",
+        "violation admitEnd",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRerunRegisterIssuesNothing-registers",
+        "violation registerEnd",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAcquireRefusesBehindHolder-acquires",
+        "violation acquireEnd",
     ),
     (
         "binding-end-model",
@@ -756,6 +906,26 @@ const CITED: [(&str, &str, &str); 35] = [
         "endbind-mutant-end-counts-a-gone-instance",
         "ok unreached",
     ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-retrack-keeps-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-ends-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-keeps-declared-on-healthy",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-empty-window-declares-behind-reattempt",
+        "violation DeclaredNeedsOnsetCount",
+    ),
 ];
 
 fn later_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
@@ -810,7 +980,7 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
             let named = |record: &Value| text(get(record, "id")) == id;
             records.iter().position(named).expect("a cited record")
         };
-        let (starting, mint) = (at(CITED[0].0), at(CITED[8].0));
+        let (starting, mint) = (at(CITED[0].0), at(CITED[24].0));
         edit(records, starting, mint);
         planted
     };
@@ -829,13 +999,13 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
         };
         record.insert("controls", Value::Array(placed));
     };
-    let cites = |control: &Value| text(get(control, "test")) == CITED[8].1;
+    let cites = |control: &Value| text(get(control, "test")) == CITED[24].1;
     let lost = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted([&CITED[..8], &CITED[9..]].concat());
+    let fewer = sorted([&CITED[..24], &CITED[25..]].concat());
     assert_eq!(sorted(later_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);

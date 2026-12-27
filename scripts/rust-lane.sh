@@ -241,6 +241,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
+  run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
@@ -257,6 +258,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took
   run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
   run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
+  run::tests::a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_named
   run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status
   run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
   run::tests::a_panic_s_place_and_message_are_kept_as_one_line
@@ -1258,9 +1260,9 @@ workspace() {
     "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
     "${STABLE_CARGO[@]}"
   began=$SECONDS
-  deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+  deadline 1m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
-  echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
+  echo "classify-atomics build took $((SECONDS - began)) s of its 1m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
@@ -1377,6 +1379,12 @@ workspace() {
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
+  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG bash --posix -c '\unset -f cargo &&
+    "$@" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&
+    "$@" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&
+    "$@" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&
+    "$@" test --locked --manifest-path campaign-perf/bench/check/Cargo.toml' bash \
+    "${STABLE_CARGO[@]}"
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
   # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's
@@ -2433,12 +2441,6 @@ kani_setup() {
   export MALLOC_ARENA_MAX=2
 }
 
-kani_inexact() {
-  LC_ALL=C tr '\n' '\t' \
-    | { LC_ALL=C grep -zaE $'[\t\v\f\r]|\xc2[\x85\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\\\\(/|$)| $' || [ "$?" -eq 1 ]; } \
-    | LC_ALL=C tr '\0' '\n'
-}
-
 # Cargo writes libkestrike.d as the kestrike library's dependency record.
 kani_built() {
   local -a found
@@ -2453,7 +2455,7 @@ kani_unbuilt() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started recorded inexact stopped=''
+  local index count stem remaining begun left listed=1 named=0 opened started recorded inexact stopped=''
   # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end,d} "$EVIDENCE"/kani-*.{argv,txt,exit,end,d} \
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
@@ -2511,12 +2513,9 @@ kani() {
     --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
   bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
-  inexact=$(find . -mindepth 1 \( -path ./target -o -path ./.git \) -prune -o -printf '%P\0' | kani_inexact) \
-    || fail "the lane could not list the entries of the checkout for the check of their names"
-  if [ -n "$inexact" ]; then
-    printf -v inexact 'the checkout holds the name %q, which Cargo'\''s dependency record cannot state: it holds white space other than a space, ends in a space, or has a step that ends in a backslash; a line feed in the name shows here as \\t' "${inexact%%$'\n'*}"
-    fail "$inexact"
-  fi
+  inexact=$(bash scripts/tool.sh lane-read exact-names .) || named=$?
+  [ "$named" -ne 1 ] || fail "$inexact"
+  [ "$named" -eq 0 ] || fail "lane-read exact-names ended with status $named and judged no name of the checkout"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json

@@ -8,9 +8,10 @@
 //!   its environment: the inventory is this host's, from this boot, the
 //!   function stands on `vfio-pci` and shows an ENA's PCI id, and its command
 //!   register opens.
-//!   [`Claimed::stop`] shows that function's bus mastering off where the start
-//!   ends with no stop of its port proven, and writes its register only
-//!   where a port of the start's environment holds the function.
+//!   [`Claimed::stop`] shows that function stopped, its bus mastering off and
+//!   no request of its own pending, where the start ends with no stop of its
+//!   port proven, and writes its register only where a port of the start's
+//!   environment holds the function.
 //! - [`attach_port`] refuses an inventory from another instance or boot or
 //!   without an ENI, then attaches the PMD's port at the recorded address,
 //!   which must report the recorded MAC, and leases it from the
@@ -27,7 +28,9 @@
 //!   attached no port: it shows stopped each function the environment was
 //!   allowed that stands on `vfio-pci` or on no driver. It clears one the
 //!   start is shown to control, with the clear's read-back as its proof,
-//!   and reads one it is not shown to control, writing nothing.
+//!   and reads one it is not shown to control, writing nothing; on either
+//!   arm the function counts as stopped only where it then shows no request
+//!   pending.
 //! - [`PATCHES`] states two digests of the native patch set, as the binding
 //!   crate's library holds them: the one the linked install's build record
 //!   states and the one of the checkout the build read.
@@ -313,13 +316,13 @@ impl Claimed {
         self.mac
     }
 
-    /// Shows the function's bus mastering off for a start that ends with no stop of its port proven, or fails. `held` says whether a port of the start's environment holds the function, which alone shows the start to control it.
+    /// Shows the function stopped for a start that ends with no stop of its port proven, or fails: its bus mastering off and, read behind that, no request of its own pending. `held` says whether a port of the start's environment holds the function, which alone shows the start to control it.
     ///
-    /// Where `held`, this clears bus mastering and reads the clear back, as a port's stop does. Where not, the start is shown to control no function and this writes nothing: it reads the command register once and passes only where bus mastering reads off, so that a function another driver or another process holds takes no write of this start's.
+    /// Where `held`, this clears bus mastering, reads the clear back and waits until the function has no request pending, as a port's stop does. Where not, the start is shown to control no function and this writes nothing: it reads the command register once and goes on only where bus mastering reads off, so that a function another driver or another process holds takes no write of this start's, and then makes the same wait, which reads the function and writes nothing.
     ///
     /// # Errors
     ///
-    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, and `Other` for a register that reads bus mastering on.
+    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
     pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
         shown_stopped(&self.command, held)
     }
@@ -327,17 +330,17 @@ impl Claimed {
 
 /// Shows the function behind `command` stopped, or fails. `held` says whether the start is shown to control the function: a hosted start's claimed function by a port of its environment that reports the recorded MAC ([`Claimed::stop`]), a function of a start that claimed none by the readings of [`stop_allowed`].
 ///
-/// Where `held`, this clears bus mastering and reads the clear back, as a port's stop does. Where not, it writes nothing: it reads the command register once and passes only where bus mastering reads off, so that a function another driver or another process holds takes no write of this start's.
+/// Where `held`, this clears bus mastering, reads the clear back and waits until the function has no request pending, as a port's stop does. Where not, it writes nothing: it reads the command register once and goes on only where bus mastering reads off, so that a function another driver or another process holds takes no write of this start's, and then makes the same wait, which reads the function and writes nothing. A function whose bus mastering reads off can still wait for the data of a read it issued earlier, so the read alone shows no stop.
 ///
 /// # Errors
 ///
-/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, and `Other` for a register that reads bus mastering on.
+/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
 fn shown_stopped(command: &Command, held: bool) -> io::Result<()> {
     if held {
         return command.set_bus_master(false);
     }
     if command.command()? & BUS_MASTER == 0 {
-        return Ok(());
+        return command.no_request_pending();
     }
     let unheld = "bus mastering reads on, and the start is not shown to control the function";
     Err(io::Error::other(unheld))
@@ -441,10 +444,15 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///   holds its device claim of that function
 ///   ([`CallerStage::holds`](super::bringup::CallerStage::holds)). A stage that claimed nothing
 ///   holds none. The stop takes no lock of its own.
-/// - A function with control shown is cleared, and the clear's read-back is its proof.
+/// - A function with control shown is cleared, and the clear's read-back is its proof once the function
+///   shows no request pending behind it.
 /// - A function with no control shown takes no write. It counts as stopped where its command
-///   register reads bus mastering off, and makes the stop unproven where the register reads on or
-///   cannot be read: another holder may drive it, and a clear would stop that holder's device.
+///   register reads bus mastering off and, read behind that, it shows no request pending, and makes the
+///   stop unproven where the register reads on or cannot be read: another holder may drive it, and a
+///   clear would stop that holder's device.
+/// - On either arm a function whose Transactions Pending stays set through the wait, or cannot be
+///   read, makes the stop unproven ([`Command::no_request_pending`]): a read it issued earlier may
+///   still be answered from memory the release gives back.
 ///
 /// Which recorded function is opened at all turns on the bind module's judgment of its address and of
 /// its `config` path, and then on its driver link, each read here, at the stop:
@@ -527,23 +535,29 @@ fn absent(config: &Path) -> bool {
 
 /// Shows each function of `functions` stopped, each with whether the start is shown to control it:
 /// a function with control shown is cleared through [`Command::set_bus_master`], which
-/// refuses unless the clear reads back, and a function with none is read and not written, and passes
-/// only where its bus mastering reads off. The read-back, or that read, is the proof that the function issues no further
-/// memory request. That rests on the premise of [`pci`](super::pci), that a cleared enable stops a
-/// function's memory requests: that module asks host evidence for it on receive buffers, and nothing
-/// here shows it for what a function with no port can still write. The proof covers this release
-/// alone: a function whose bus mastering reads off can still hold the queue addresses the
-/// environment's probe programmed, so it shows nothing of what the function's next user finds
-/// programmed. Each clear is one write of the function's command register between two reads of it,
-/// each a configuration access, and waits on no thread of this process. It has no deadline: a
-/// configuration access can wait while the kernel holds the function's configuration access locked,
-/// as during a reset, and the clear then waits with it. Every function is tried, also behind one that
-/// gave no proof, so one function's refusal leaves no other function enabled.
+/// refuses unless the clear reads back and the function then shows no request pending, and a function
+/// with none is read and not written, and passes only where its bus mastering reads off and it then
+/// shows no request pending ([`Command::no_request_pending`]). The read-back, or that read, is the
+/// proof that the function issues no further memory request, and the wait behind it that no read the
+/// function issued earlier is still unanswered. That rests on the premises of [`pci`](super::pci), that
+/// a cleared enable stops a function's memory requests and that a function keeps Transactions Pending
+/// set while a read of its own is unanswered: that module asks host evidence for the first on receive
+/// buffers, and nothing here shows it for what a function with no port can still write. The proof
+/// covers this release alone: a function whose bus mastering reads off can still hold the queue
+/// addresses the environment's probe programmed, so it shows nothing of what the function's next user
+/// finds programmed. Each clear is one write of the function's command register between two reads of
+/// it, and the wait behind it is reads of the function's Device Status; each is a configuration
+/// access, and the stop waits on no thread of this process. The wait is bounded by its reads, about a
+/// second where the bit stays set, and no access has a deadline: a configuration access can wait
+/// while the kernel holds the function's configuration access locked, as during a reset, and the stop
+/// then waits with it. Every function is tried, also behind one that gave no proof, so one function's
+/// refusal leaves no other function enabled.
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a function did not open, its clear failed or did not read back, or, with no
-/// control shown, its command register reads bus mastering on or cannot be read.
+/// [`Unproven`] where a function did not open, its clear failed or did not read back, with no
+/// control shown its command register reads bus mastering on or cannot be read, or, on either arm,
+/// its Transactions Pending stays set through the wait or cannot be read.
 pub(crate) fn stop_functions(
     functions: impl IntoIterator<Item = io::Result<(Command, bool)>>,
 ) -> Result<(), Unproven> {

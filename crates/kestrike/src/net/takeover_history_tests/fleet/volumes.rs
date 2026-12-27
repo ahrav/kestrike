@@ -39,8 +39,8 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
 use super::super::Event;
-use super::hosts::Up;
-use super::reconcile::{Aim, Ending};
+use super::hosts::{REPORT_ROUNDS, Up};
+use super::reconcile::{Aim, Ending, RESTART_ROUNDS};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
@@ -109,7 +109,7 @@ impl Boundary {
 }
 
 /// On `tiny`, after the loss of s0's volume, reconciler 0 crashes in the step of `boundary`, right after that write
-/// ends as `ending`, and restarts [`RESTART_ROUNDS`](super::reconcile::RESTART_ROUNDS) rounds later. After an
+/// ends as `ending`, and restarts `down_rounds` rounds later. After an
 /// acknowledged write the step's next write, when it has one, does not commit, as when the crash precedes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReplaceCell {
@@ -143,6 +143,11 @@ impl ReplaceCell {
     /// Such a crash precedes the displaced volume's retirement and strands that volume.
     pub(crate) fn strands(self) -> bool {
         self.boundary == Boundary::Flip && self.ending != Ending::Lost
+    }
+
+    pub(crate) fn down_rounds(self) -> u64 {
+        let served = if self.strands() { REPORT_ROUNDS } else { 0 };
+        RESTART_ROUNDS + served
     }
 }
 
@@ -372,7 +377,7 @@ impl LocalRecords for FreshLocal {
 impl crate::failover::single_reach::HoldSource for FreshLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart reads the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach restart reads the hold"
         )
     }
 
@@ -381,7 +386,7 @@ impl crate::failover::single_reach::HoldSource for FreshLocal {
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart releases the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach restart releases the hold"
         )
     }
 }
@@ -389,7 +394,7 @@ impl crate::failover::single_reach::HoldSource for FreshLocal {
 impl crate::failover::single_reach::HoldRecords for FreshLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence writes the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence writes the hold"
         )
     }
 
@@ -398,7 +403,7 @@ impl crate::failover::single_reach::HoldRecords for FreshLocal {
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence releases the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence releases the hold"
         )
     }
 }
@@ -491,6 +496,10 @@ impl Fleet<'_> {
         }
         self.crashes += 1;
         let member = self.cells[at].holder;
+        // A parked holder's process stays parked through the fault.
+        if self.parked_on(at).contains(&member) {
+            return self.open_loss(live, vec![at], super::hosts::Ends::Hosts);
+        }
         let (pair, local) = self.cells[at]
             .local_of(member)
             .expect("the holder's local record");
@@ -680,7 +689,14 @@ impl Fleet<'_> {
         };
         double.volume(spare, available);
         let mut reconciler = self.recon_client(0);
-        reconciler.provision(shard, spare, layout).ok()?;
+        reconciler
+            .provision(
+                shard,
+                spare,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .ok()?;
         let era = crate::failover::records::ERA;
         let attached = reconciler.record_attach(spare, host, era).ok()?;
         let instance = crate::failover::sim::instance_of_host(host);
@@ -1058,6 +1074,10 @@ impl Fleet<'_> {
         member: usize,
     ) -> Result<Restarted, Stopped> {
         if self.hosts[member].up != Up::Running {
+            return Ok(Restarted::Held);
+        }
+        // A parked process is the member's running process for the shard.
+        if self.parked_on(at).contains(&member) {
             return Ok(Restarted::Held);
         }
         // A live tenure of the cell is another holder's, which this incarnation deposes when it ends or acquires

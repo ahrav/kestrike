@@ -96,6 +96,7 @@ fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
             Rerun::Unwound => "Exit::Rerun Unwound",
             Rerun::Takeover => "Exit::Rerun Takeover",
             Rerun::RoleChanged => "Exit::Rerun RoleChanged",
+            Rerun::RoleUnsettled => "Exit::Rerun RoleUnsettled",
             Rerun::Records => "Exit::Rerun Records",
             Rerun::Unactivated => "Exit::Rerun Unactivated",
             Rerun::Withdrawn => "Exit::Rerun Withdrawn",

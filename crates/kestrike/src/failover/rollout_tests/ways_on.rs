@@ -40,11 +40,13 @@ fn as_rollback(command: Command) -> Command {
     let Command::Start {
         release,
         authorization,
+        ..
     } = command
     else {
         unreachable!()
     };
     Command::Rollback {
+        order: mint(),
         release,
         authorization,
     }
@@ -123,7 +125,7 @@ fn a_halt_on_a_build_or_a_load_stands_through_a_resume_and_refuses_the_rollback(
         let (gate, world, canary) = halted_behind_a_canary(first, reason, spoil);
         let halted = (State::Halted, Some(reason));
         let abandon = Command::Abandon { id: canary };
-        let resumed = answer(&gate, &world, vec![Command::Resume]);
+        let resumed = answer(&gate, &world, vec![resumption()]);
         assert_eq!(resumed, (vec![Decision::Accepted], halted, Some(1)));
         let (unlisted, pair, id) = answer(&gate, &world, vec![abandon, back_to(&[])]);
         let refused = Decision::Refused(Reason::Digest);
@@ -144,7 +146,7 @@ fn a_halt_on_a_build_or_a_load_stands_through_a_resume_and_refuses_the_rollback(
     for (reason, spoil) in loads {
         let (gate, world, canary) = halted_behind_a_canary(plain(), reason, spoil);
         let halted = (State::Halted, Some(reason));
-        let resumed = answer(&gate, &world, vec![Command::Resume]);
+        let resumed = answer(&gate, &world, vec![resumption()]);
         assert_eq!(resumed, (vec![Decision::Accepted], halted, Some(1)));
         let (back, pair, id) = answer(&gate, &world, vec![back_to(&[])]);
         assert_eq!(back, [Decision::Refused(Reason::Busy)], "{reason:?}");
@@ -237,7 +239,7 @@ fn ways_on_from_a_build_halt(
     let mut ways = vec![
         (
             "a resume alone",
-            vec![Command::Resume],
+            vec![resumption()],
             vec![accepted],
             halted,
             1,
@@ -251,7 +253,7 @@ fn ways_on_from_a_build_halt(
         ),
         (
             "a resume and another id",
-            vec![Command::Resume, start(A, other.clone())],
+            vec![resumption(), start(A, other.clone())],
             vec![accepted, accepted],
             admitting,
             other_id,
@@ -265,7 +267,7 @@ fn ways_on_from_a_build_halt(
         ),
     ];
     for (way, release, reason) in apart {
-        let batch = vec![Command::Resume, start(A, release)];
+        let batch = vec![resumption(), start(A, release)];
         ways.push((way, batch, vec![accepted, refused(reason)], halted, 1));
     }
     for (way, commands, decisions, pair, id) in ways {
@@ -325,14 +327,14 @@ fn a_resume_beside_a_refused_start_of_another_id_leaves_the_build_halt_latched()
     let rows = [
         (
             "the other id lacks the digest too",
-            vec![Command::Resume, start(A, release(2, NEW))],
+            vec![resumption(), start(A, release(2, NEW))],
             vec![accepted, Decision::Refused(Reason::Digest)],
             halted,
             (1, vec![canary]),
         ),
         (
             "the canary of the installed id stands unreleased",
-            vec![Command::Resume, start(A, listed(2, NEW, whole.clone()))],
+            vec![resumption(), start(A, listed(2, NEW, whole.clone()))],
             vec![accepted, Decision::Refused(Reason::Busy)],
             halted,
             (1, vec![canary]),
@@ -341,7 +343,7 @@ fn a_resume_beside_a_refused_start_of_another_id_leaves_the_build_halt_latched()
             "the canary is abandoned in the same batch",
             vec![
                 Command::Abandon { id: canary },
-                Command::Resume,
+                resumption(),
                 start(A, listed(2, NEW, whole.clone())),
             ],
             vec![accepted, accepted, accepted],

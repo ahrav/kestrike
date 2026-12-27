@@ -27,6 +27,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::{Command, ExitStatus, Output, Stdio};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -40,7 +42,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started};
+use super::host::{Kernel, Started, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock};
 #[cfg(test)]
@@ -167,6 +169,21 @@ pub(super) struct Fixture {
 /// while it holds it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
+/// `ENTERED` stores each live membership's id and entering thread name, oldest membership first. For unnamed
+/// threads, `ENTERED` stores `an unnamed thread`. Every access happens under the lock of [`LIVE`], so the list
+/// holds one entry per counted membership.
+static ENTERED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// The caller holds the lock of [`LIVE`], so the names match the count the caller read.
+fn entered() -> String {
+    let entered = ENTERED.lock().unwrap_or_else(PoisonError::into_inner);
+    let threads: Vec<&str> = entered.iter().map(|(_, thread)| thread.as_str()).collect();
+    format!(
+        "; the threads that entered them, oldest first: {}",
+        threads.join(", ")
+    )
+}
+
 /// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
 /// `body` makes to its working directory affect only its thread. After `body` returns normally, the
 /// function checks that the caller's working directory matches its value before `body` ran. A panic
@@ -202,17 +219,27 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 }
 
 /// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
-/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began. The
+/// value holds the id of its entry in [`ENTERED`].
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
-pub(crate) struct Live(());
+pub(crate) struct Live(u64);
 
 #[cfg(test)]
 impl Live {
     pub(crate) fn enter() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         observed(Edge::Start);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self(())
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("an unnamed thread").to_owned();
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live += 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, name));
+        Self(id)
     }
 }
 
@@ -220,7 +247,13 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         observed(Edge::End);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live -= 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+        drop(live);
         LIVE.1.notify_all();
     }
 }
@@ -271,10 +304,12 @@ pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
 pub(super) const QUIET: Duration = Duration::from_secs(300);
 
 /// Returns the guard of [`LIVE`] once its count is zero, waiting at most
-/// `bound` from the call's entry into the wait with the lock held. A count
-/// still above zero at the bound sets `expired`, drops the guard and panics with the count and the bound.
+/// `bound` from the call's entry into the wait with the lock held. If the count remains above zero at the
+/// bound, the call sets `expired`, drops the guard and panics with the count, the bound and the name of the
+/// thread that entered each live membership, oldest first.
 /// A call that enters while `expired` is set and finds the count above zero panics at once and names the earlier
-/// expiry; one that entered with it unset waits up to its own bound, or returns once the count is zero. A
+/// expiry and the entering threads of the memberships live at its check. A call that finds `expired` unset waits
+/// up to its own bound and returns the guard if the count reaches zero. A
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
@@ -327,14 +362,15 @@ pub(crate) fn quiet_noting(
     }
     expired.store(true, Ordering::Relaxed);
     let count = *live;
+    let entered = entered();
     drop(live);
     if latched {
         panic!(
-            "{count} memberships live and an earlier wait of this process expired: this call did not wait"
+            "{count} memberships live and an earlier wait of this process expired: this call did not wait{entered}"
         )
     }
     panic!(
-        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
+        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live{entered}"
     )
 }
 
@@ -1554,13 +1590,14 @@ pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> m
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
-/// ENI's routes by its interface index, every IPv4 route of the host and
-/// the host's links. The last two name no device.
+/// ENI's routes by its interface index and every IPv4 route of the host,
+/// from one process, and the host's links, from a second. The last two
+/// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
     "ip -4 -o route show table all",
-    "ip -4 -o link show",
+    fake_links::LINKS,
 ];
 
 /// The local-table entry the kernel derives from the ENI's address, as the
@@ -1651,6 +1688,11 @@ pub(super) struct FakeKernel {
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Whether a program [`Kernel::start`] starts runs at its finish, through
+    /// [`run_once_finished`], where it otherwise runs whole at its feed. A
+    /// change [`during_run`](Self::during_run) makes then falls behind the
+    /// feed of every program started beside it.
+    pub(super) at_finish: Cell<bool>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1794,6 +1836,7 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            at_finish: Cell::new(false),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1942,6 +1985,9 @@ impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         let started = std::iter::once(program).chain(args.iter().copied());
         (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        if self.at_finish.get() {
+            return Ok(run_once_finished(self, program, args, None));
+        }
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
@@ -2103,12 +2149,8 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices: the lines a restore's
-                // route read lists through `ip -4 -o link show`, and the JSON of a restore's first
-                // listing.
-                None if line == ROUTE_READ[2] => {
-                    stdout.push_str(&fake_links::printed(&self.links()));
-                }
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
                 None if line == fake_links::LINKS => {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }

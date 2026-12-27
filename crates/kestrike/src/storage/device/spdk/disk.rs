@@ -423,7 +423,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     facts: AttachFacts,
     /// The record the attach formed from `facts`.
     acceptance: DeviceAcceptance,
-    /// The device lock of `address`. A successful detach releases it; the drop of an undetached driver leaves it held.
     device: Option<DeviceLock>,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
@@ -484,7 +483,7 @@ fn sent(kind: DeviceKind, pci: (u16, u16), own: Option<Pair>) -> Option<Exhid> {
 
 /// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
 /// on a returned refusal or an unwind, keeps the lock held until the process exits while the attached set names
-/// `address`, and releases the lock once a rollback detach has removed the address.
+/// `address`, and drops `device` once a rollback detach has removed the address.
 struct Custody<'a> {
     device: Option<DeviceLock>,
     address: &'a str,
@@ -560,10 +559,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (Some(reservation_limits), None, None),
+            Rule::Serving,
         )
     }
 
-    /// `attach_mapped` supplies `mapped` as the expected binding for admission.
+    /// `attach_mapped` requires admission to match `mapped` and applies [`Rule::Soak`] to single-reach entries.
     pub fn attach_mapped(
         host: &Host,
         lock: &'l OwnerLock,
@@ -583,6 +583,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (reservation_limits, Some(mapped), claim),
+            Rule::Soak,
         )
     }
 
@@ -597,6 +598,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             Option<&NvmeBinding>,
             Option<DeviceClaim>,
         ),
+        rule: Rule,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
@@ -605,7 +607,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let limited = reservation_limits.is_some();
-        let authority = fresh_authority(host, lock, metadata, expected, limited)?;
+        let authority = fresh_authority(host, lock, metadata, expected, limited, rule)?;
         Self::connect_admitted(
             host,
             lock,
@@ -1329,6 +1331,7 @@ impl BoundClaim {
 /// a withheld attachment runs ahead of its authority: `OwnerLock::prepare_authority` authenticates the assignment,
 /// reads the local record the fresh path persisted and confirms the instance through `metadata`. `expected` is the
 /// mapped device entry the caller holds, where it holds one, and `limited` whether it holds reservation limits.
+/// `rule` governs admission for single-reach entries.
 ///
 /// # Errors
 ///
@@ -1341,6 +1344,7 @@ pub(super) fn fresh_authority(
     metadata: &dyn crate::bind::Metadata,
     expected: Option<&NvmeBinding>,
     limited: bool,
+    rule: Rule,
 ) -> Result<AttachAuthority, SpdkAttachError> {
     let authority = lock
         .prepare_authority(host, metadata)
@@ -1349,7 +1353,7 @@ pub(super) fn fresh_authority(
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     let mapped = authority.mapped();
-    served(mapped)?;
+    served(mapped, rule)?;
     if !limited && reserves(mapped.kind, mapped.pci) {
         return Err(SpdkAttachError::ReservationLimits);
     }
@@ -1381,7 +1385,7 @@ pub(super) fn restart_authority(
         }
         single_entry(built, reach)?;
     } else {
-        served(authority.mapped())?;
+        served(authority.mapped(), Rule::Serving)?;
     }
     Ok(authority)
 }
@@ -1399,14 +1403,24 @@ pub(super) fn single_entry(
     recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
+/// The rule [`served`] applies to a single-reach entry.
+#[derive(PartialEq, Eq)]
+pub(super) enum Rule {
+    /// The entry passes [`serves_kind`](crate::storage::device::serves_kind).
+    Serving,
+    /// The entry passes [`serves_kind`](crate::storage::device::serves_kind) or
+    /// [`soaks_kind`](crate::storage::device::soaks_kind).
+    Soak,
+}
+
 /// # Errors
 ///
-/// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that
-/// [`serves_kind`](crate::storage::device::serves_kind) refuses.
-fn served(mapped: &NvmeBinding) -> Result<(), SpdkAttachError> {
-    let shared = crate::bind::identity_reach(mapped.kind, mapped.pci)
-        == crate::failover::records::Reach::Shared;
-    if shared || crate::storage::device::serves_kind(mapped.kind, mapped.pci) {
+/// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that `rule` refuses.
+fn served(mapped: &NvmeBinding, rule: Rule) -> Result<(), SpdkAttachError> {
+    let (kind, pci) = (mapped.kind, mapped.pci);
+    let shared = crate::bind::identity_reach(kind, pci) == crate::failover::records::Reach::Shared;
+    let soaked = rule == Rule::Soak && crate::storage::device::soaks_kind(kind, pci);
+    if shared || crate::storage::device::serves_kind(kind, pci) || soaked {
         Ok(())
     } else {
         Err(SpdkAttachError::Authority(AdmissionError::Unattached))
@@ -1460,8 +1474,6 @@ struct Configured {
 }
 
 impl<'l, N: Native> SpdkDisk<'l, N> {
-    /// `hold` gives the driver the device lock of its address. A successful detach releases the lock; the drop of an
-    /// undetached driver leaves it held.
     pub(super) fn hold(&mut self, device: DeviceLock) {
         self.device = Some(device);
     }
@@ -2333,7 +2345,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Detaches the stopped controller after the registration that leased it
     /// was undone. When `N::detach` returns zero, `detach` removes the driver's
-    /// address from the process's attached set, releases the device lock and
+    /// address from the process's attached set, drops its device-lock guard and
     /// drops the driver, and that drop frees the staging slots, any
     /// log-page request and a kept Host Identifier request.
     ///

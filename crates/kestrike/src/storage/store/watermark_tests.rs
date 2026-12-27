@@ -450,6 +450,7 @@ fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
     let mut log = FileLog::new(directory.join("mark")).unwrap();
     let kept: Vec<String> = log
         .swept(held.as_fd())
+        .1
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -514,6 +515,7 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
         let log = FileLog::new(log_path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -595,6 +597,7 @@ fn a_log_s_sweep_writes_back_and_syncs_the_live_log_ahead_of_a_marked_stage_s_un
         SYNCED.take();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -680,7 +683,7 @@ fn a_log_s_sweep_writes_back_every_byte_it_read_of_the_live_log() {
     })));
     let held = std::fs::File::open(&directory).unwrap();
     let log = FileLog::new(log_path.clone()).unwrap();
-    let kept = log.swept(held.as_fd()).len();
+    let kept = log.swept(held.as_fd()).1.len();
     let changed = DECODED.take().is_none();
     let left = (std::fs::read(&log_path).unwrap() == marks, staging.exists());
     std::fs::remove_dir_all(&directory).unwrap();
@@ -734,6 +737,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
         let log = FileLog::new(log_path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -823,6 +827,7 @@ fn a_log_s_sweep_writes_nothing_where_the_log_s_name_changes_behind_the_first_pi
         }));
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -907,6 +912,7 @@ fn a_log_s_sweep_of_another_directory_reads_and_writes_back_the_log_of_the_direc
     SYNCED.take();
     let kept: Vec<String> = log
         .swept(held.as_fd())
+        .1
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -965,6 +971,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_w
         }));
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1025,6 +1032,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
         put(staged);
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1153,6 +1161,7 @@ fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_re
     let swept = crate::bind::fixture::data_opened(&log_path, || {
         kept = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1226,6 +1235,7 @@ fn a_zero_slot_watermark_neither_proves_a_live_log_nor_reads_as_a_staged_empty_o
         let log = FileLog::new(log_path).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1286,6 +1296,7 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
         let loaded = log.load().map(drop).map_err(|error| error.kind());
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1307,5 +1318,53 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
         seen,
         [("shared", true, true), ("linked", true, true)],
         "(the live log, the stage stands, the log stands)"
+    );
+}
+
+/// After an in-place raise's `sync_data` succeeds, the `WRITTEN` hook runs before `dir.links_placed` rechecks the path.
+/// The hook renames another writer's file over the path: the raise returns `NotFound`, and a later load of
+/// the path reads the other writer's marks. The control keeps the path bound to the raised file and reads the raised marks.
+#[test]
+fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
+    use super::watermark::WRITTEN;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-raise-window", 0o700);
+    let (path, other) = (directory.join("mark"), directory.join("other"));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
+    let raised = marked(key, 2);
+    let mut seen = Vec::new();
+    for case in ["behind the sync", "control"] {
+        std::fs::remove_file(&path).ok();
+        FileLog::new(other.clone())
+            .unwrap()
+            .record(&theirs)
+            .unwrap();
+        let mut log = FileLog::new(path.clone()).unwrap();
+        log.record(&marked(key, 1)).unwrap();
+        if case == "behind the sync" {
+            let (from, to) = (other.clone(), path.clone());
+            WRITTEN.set(Some(Box::new(move || std::fs::rename(&from, &to).unwrap())));
+        }
+        let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
+        let reached = WRITTEN.take().is_none();
+        let loaded = (FileLog::new(path.clone()).unwrap().load()).map_err(|error| error.kind());
+        seen.push((case, reached, raise, loaded));
+        std::fs::remove_file(&other).ok();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen,
+        [
+            (
+                "behind the sync",
+                true,
+                Err(std::io::ErrorKind::NotFound),
+                Ok(theirs)
+            ),
+            ("control", true, Ok(()), Ok(raised)),
+        ],
+        "each case: whether the raise wrote in place and reached its sync, the raise, and a later load of \
+         the path"
     );
 }

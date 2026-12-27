@@ -134,7 +134,6 @@
   "portable-deadline-never-follows-the-live-deadline-verified",
   "prefix-floor-formula-verified",
   "prefix-translation-verified",
-  "preserve-takeover-chain-model",
   "put-cancel-and-invalidation-keep-custody",
   "q1-connect-replay-agrees",
   "read-predicate-verified",

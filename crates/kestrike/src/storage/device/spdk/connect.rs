@@ -171,6 +171,10 @@ impl FreshAdmission {
         self.authority.mapped()
     }
 
+    pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
+        self.authority.pair()
+    }
+
     #[cfg(test)]
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }

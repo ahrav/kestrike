@@ -163,6 +163,23 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
 }
 
 #[test]
+fn the_service_s_configuration_holds_no_release_of_the_unfenced_exit_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("unfenced-exit");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().unfenced_exit, None);
+    for value in [json!(true), json!("released"), json!({})] {
+        let error = refusal(&scratch, |config| config["unfenced_exit"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            message.contains("unknown field `unfenced_exit`"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_directory_field_is_refused_by_its_position() {
     let scratch = Scratch::new("unknown-directory");
     let path = scratch.config(|_| {});
@@ -590,12 +607,12 @@ fn a_file_of_another_format_is_refused_by_its_format() {
     assert!(stated.to_string().starts_with(named), "{stated}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(4);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(_, DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(4))),
         "{error:?}"
     );
 }
@@ -776,8 +793,31 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
          standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
          create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
          fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
-         attach_starts_per_window=7; owner, in the owners' unit: \
+         attach_starts_per_window=7, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+    // One start a window and a window as long as the target: the window admits one start inside the target,
+    // of the fixture directory's two shards. Seven starts in each of 1,032 windows admit more than both.
+    let narrow = scratch.config(|config| {
+        config["standby_target_us"] = json!(600_000_000);
+        config["attach_window_us"] = json!(600_000_000);
+        config["attach_starts_per_window"] = json!(1);
+    });
+    let limits = |times: String| {
+        let from = times.find("serves=").unwrap();
+        let to = times.find("; owner").unwrap();
+        times[from..to].to_owned()
+    };
+    let narrow = load(&narrow).unwrap();
+    assert_eq!(
+        limits(narrow.times()),
+        "serves=1 of 2 shards inside standby_target_us"
+    );
+    std::fs::remove_file(scratch.path().join("directory.json")).unwrap();
+    assert_eq!(
+        limits(narrow.times()),
+        "serves=1 of 2 shards inside standby_target_us",
+        "the count of the directory the service loaded, with no second read of the file"
     );
     assert_eq!(super::seconds(0), "0 s");
     assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");

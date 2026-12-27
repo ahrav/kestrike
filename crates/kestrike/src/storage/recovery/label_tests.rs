@@ -1,7 +1,8 @@
 use super::block::FormatId;
 use super::block::Layout;
 use super::root::{
-    self, Decision, Labeled, Probed, Root, decide, decide_under, warm_gate, warm_gate_under,
+    self, Decision, Labeled, Probed, Root, StoreLabel, decide, decide_kept, decide_under,
+    warm_gate, warm_gate_under,
 };
 use super::unwritten_tests::{armed, atomic_area, led_root, probed, seed};
 use super::{MetadataOutcome, Slot, Undecodable};
@@ -78,6 +79,10 @@ fn ranked(format: FormatId, (generation, sequence): (u64, u64)) -> Probed {
     Some(Ok((format, Root { sequence, ..reset })))
 }
 
+fn blank() -> Probed {
+    Some(Err(Undecodable::Blank))
+}
+
 const UNREADABLE: Probed = None;
 
 fn layout() -> Probed {
@@ -111,12 +116,14 @@ fn every_row_of_the_cold_label_table_holds() {
     let unreadable = |slot| refused(SlotUnreadable { slot });
     let rows: Vec<(Labeled, Probed, Probed, Decision)> = vec![
         (Unlabeled, invalid(), invalid(), Decision::Unformatted),
+        (Unlabeled, blank(), invalid(), Decision::Unformatted),
         (Unlabeled, below(OWN), invalid(), refused(OtherDevice)),
         (Unlabeled, invalid(), below(OTHER), refused(OtherDevice)),
         (Unlabeled, above(OWN), above(OWN), refused(OtherDevice)),
         (Unlabeled, UNREADABLE, invalid(), unreadable(Slot::A)),
         (Unlabeled, below(OWN), UNREADABLE, unreadable(Slot::B)),
         (Pending(OWN), invalid(), invalid(), Decision::Unformatted),
+        (Pending(OWN), invalid(), blank(), Decision::Unformatted),
         (Pending(OWN), below(OWN), invalid(), reset(OWN, Slot::B)),
         (Pending(OWN), below(OWN), below(OWN), reset(OWN, Slot::A)),
         (Pending(OWN), invalid(), below(OWN), reset(OWN, Slot::A)),
@@ -146,25 +153,14 @@ fn every_row_of_the_cold_label_table_holds() {
             below(OTHER),
             refused(OtherDevice),
         ),
-        (
-            Committed(OWN),
-            invalid(),
-            above(OTHER),
-            refused(OtherDevice),
-        ),
-        (Committed(OWN), invalid(), invalid(), refused(BlankDevice)),
-        (
-            Committed(OWN),
-            invalid(),
-            below(OTHER),
-            refused(OtherDevice),
-        ),
-        (
-            Committed(OWN),
-            below(OTHER),
-            invalid(),
-            refused(OtherDevice),
-        ),
+        (Committed(OWN), blank(), above(OTHER), refused(OtherDevice)),
+        (Committed(OWN), invalid(), above(OTHER), unreadable(Slot::A)),
+        (Committed(OWN), invalid(), below(OTHER), unreadable(Slot::A)),
+        (Committed(OWN), below(OTHER), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), blank(), blank(), refused(BlankDevice)),
+        (Committed(OWN), blank(), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), invalid(), blank(), unreadable(Slot::A)),
+        (Committed(OWN), invalid(), invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (
@@ -204,28 +200,80 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), below(OWN), UNREADABLE, None),
         (Committed(OWN), below(OWN), layout(), None),
         (Committed(OWN), foreign(), below(OWN), None),
-        (Committed(OTHER), foreign(), below(OWN), Some(OtherDevice)),
+        (
+            Committed(OTHER),
+            foreign(),
+            below(OWN),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 0x8003,
+            }),
+        ),
         (
             Committed(OWN),
             below(OTHER),
             below(OTHER),
             Some(OtherDevice),
         ),
-        (Committed(OWN), below(OWN), below(OTHER), Some(OtherDevice)),
-        (Committed(OWN), below(OTHER), below(OWN), Some(OtherDevice)),
-        (Committed(OWN), UNREADABLE, below(OTHER), Some(OtherDevice)),
-        (Committed(OWN), below(OTHER), UNREADABLE, Some(OtherDevice)),
-        (Committed(OWN), invalid(), below(OTHER), Some(OtherDevice)),
-        (Committed(OWN), below(OTHER), invalid(), Some(OtherDevice)),
-        (Committed(OWN), layout(), below(OTHER), Some(OtherDevice)),
-        (Committed(OWN), below(OTHER), layout(), Some(OtherDevice)),
+        (
+            Committed(OWN),
+            below(OWN),
+            below(OTHER),
+            Some(FormatMismatch),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            below(OWN),
+            Some(FormatMismatch),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            below(FormatId([0x33; 16])),
+            Some(FormatMismatch),
+        ),
+        (
+            Committed(OTHER),
+            tie_root(Slot::A, false),
+            tie_root(Slot::B, true),
+            Some(OtherDevice),
+        ),
+        (
+            Committed(OWN),
+            UNREADABLE,
+            below(OTHER),
+            unreadable(Slot::A),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            UNREADABLE,
+            unreadable(Slot::B),
+        ),
+        (Committed(OWN), blank(), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), invalid(), below(OTHER), unreadable(Slot::A)),
+        (Committed(OWN), layout(), below(OTHER), Some(FormatMismatch)),
+        (Committed(OWN), below(OTHER), layout(), Some(FormatMismatch)),
         (
             Committed(OWN),
             below(OTHER),
             unsupported(),
-            Some(OtherDevice),
+            Some(Unsupported {
+                slot: Slot::B,
+                version: 9,
+            }),
         ),
-        (Committed(OWN), below(OTHER), foreign(), Some(OtherDevice)),
+        (
+            Committed(OWN),
+            below(OTHER),
+            foreign(),
+            Some(Unsupported {
+                slot: Slot::B,
+                version: 0x8003,
+            }),
+        ),
         (Committed(OWN), layout(), invalid(), Some(FormatMismatch)),
         (Committed(OWN), invalid(), layout(), Some(FormatMismatch)),
         (Committed(OWN), layout(), layout(), Some(FormatMismatch)),
@@ -247,7 +295,10 @@ fn every_row_of_the_warm_label_table_holds() {
                 version: 0x8003,
             }),
         ),
-        (Committed(OWN), invalid(), invalid(), Some(BlankDevice)),
+        (Committed(OWN), blank(), blank(), Some(BlankDevice)),
+        (Committed(OWN), blank(), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), invalid(), blank(), unreadable(Slot::A)),
+        (Committed(OWN), invalid(), invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), invalid(), UNREADABLE, unreadable(Slot::B)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
@@ -311,8 +362,12 @@ fn every_row_of_the_warm_label_table_holds() {
             Committed(OWN),
             unsupported(),
             below(OTHER),
-            Some(OtherDevice),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 9,
+            }),
         ),
+        (Committed(OWN), below(OTHER), layout(), Some(FormatMismatch)),
         (
             Committed(OWN),
             unsupported(),
@@ -375,6 +430,7 @@ fn pairs() -> Vec<(Probed, Probed)> {
             below(OTHER),
             tie_root(slot, true),
             invalid(),
+            blank(),
             unsupported(),
             foreign(),
             layout(),
@@ -389,7 +445,7 @@ fn pairs() -> Vec<(Probed, Probed)> {
 }
 
 #[test]
-fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
+fn a_shared_record_takes_the_baseline_s_result_on_both_gates_outside_its_lower_root_rule() {
     for (a, b) in pairs() {
         assert_eq!(
             decide_under(&a, &b, &session(), Labeled::Shared),
@@ -400,6 +456,185 @@ fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
             warm_gate_under(&a, &b, Labeled::Shared),
             warm_gate(&a, &b),
             "{a:?} {b:?}"
+        );
+    }
+}
+
+/// `EARLIER` samples three session values below [`session`] with the same `g`.
+const EARLIER: [u64; 3] = [(1 << 32) + 2, (1 << 32) + 4, (1 << 32) + 14];
+
+#[test]
+fn a_shared_record_s_cold_decision_resets_over_the_lower_generation_of_two_format_ids_below_its_session()
+ {
+    let mut opened = 0;
+    for (at, &low) in EARLIER.iter().enumerate() {
+        for &high in &EARLIER[at + 1..] {
+            for (stale, kept) in [(0, 0), (9, 0), (0, 9)] {
+                let (lower, higher) = (ranked(OTHER, (low, stale)), ranked(OWN, (high, kept)));
+                for (a, b, first) in [(&lower, &higher, Slot::A), (&higher, &lower, Slot::B)] {
+                    let row =
+                        format!("{low}.{stale} below {high}.{kept}, written first at {first:?}");
+                    assert_eq!(
+                        decide_under(a, b, &session(), Labeled::Shared),
+                        reset(OWN, first),
+                        "{row}"
+                    );
+                    assert_eq!(
+                        decide(a, b, &session()),
+                        refused(MetadataOutcome::FormatMismatch),
+                        "{row}: premise: the baseline decision refuses the pair"
+                    );
+                    assert_eq!(warm_gate_under(a, b, Labeled::Shared), None, "{row}");
+                    let in_a = if first == Slot::A { OTHER } else { OWN };
+                    assert_eq!(
+                        root::warm_format(a, b, Labeled::Shared),
+                        Some(in_a),
+                        "{row}: the warm format is slot A's"
+                    );
+                    opened += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        opened, 18,
+        "three pairs of generations, three pairs of sequences, two slot orders"
+    );
+}
+
+#[test]
+fn a_shared_record_keeps_the_refusal_over_two_format_ids_at_one_generation_of_another_g_or_at_its_session()
+ {
+    use MetadataOutcome::{FormatMismatch, SlotUnreadable, Unsupported};
+    let at = session().get();
+    let own = |generation: u64, sequence: u64| ranked(OWN, (generation, sequence));
+    let other = |generation: u64, sequence: u64| ranked(OTHER, (generation, sequence));
+    let unsupported_in = |slot| Unsupported { slot, version: 9 };
+    let rows: Vec<(&str, Probed, Probed, MetadataOutcome)> = vec![
+        (
+            "one generation",
+            other(at - 2, 0),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "one generation, a higher sequence in B",
+            other(at - 2, 0),
+            own(at - 2, 1),
+            FormatMismatch,
+        ),
+        (
+            "one generation, a higher sequence in A",
+            other(at - 2, 1),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "the lower root of generation 0",
+            other(5, 0),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "both roots of generation 0",
+            other(4, 0),
+            own(5, 0),
+            FormatMismatch,
+        ),
+        (
+            "the higher root at the session",
+            other(at - 2, 0),
+            own(at, 0),
+            FormatMismatch,
+        ),
+        (
+            "the higher root above the session",
+            other(at - 2, 0),
+            own(at + 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "the higher root of the next generation",
+            other(at - 2, 0),
+            own(2 << 32, 0),
+            FormatMismatch,
+        ),
+        (
+            "both roots at or above the session",
+            other(at, 0),
+            own(at + 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "slot A unreadable",
+            UNREADABLE,
+            own(at - 2, 0),
+            SlotUnreadable { slot: Slot::A },
+        ),
+        (
+            "slot B unreadable",
+            other(at - 4, 0),
+            UNREADABLE,
+            SlotUnreadable { slot: Slot::B },
+        ),
+        (
+            "slot A of another version",
+            unsupported(),
+            own(at - 2, 0),
+            unsupported_in(Slot::A),
+        ),
+        (
+            "slot B of another version",
+            other(at - 4, 0),
+            unsupported(),
+            unsupported_in(Slot::B),
+        ),
+        (
+            "slot A of another layout",
+            layout(),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "slot B of another layout",
+            other(at - 4, 0),
+            layout(),
+            FormatMismatch,
+        ),
+    ];
+    for (row, a, b, outcome) in rows {
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let swapped = match outcome {
+                SlotUnreadable { .. } if a.is_none() => SlotUnreadable { slot: Slot::A },
+                SlotUnreadable { .. } => SlotUnreadable { slot: Slot::B },
+                Unsupported { .. } if *a == unsupported() => unsupported_in(Slot::A),
+                Unsupported { .. } => unsupported_in(Slot::B),
+                outcome => outcome,
+            };
+            assert_eq!(
+                decide_under(a, b, &session(), Labeled::Shared),
+                refused(swapped),
+                "{row}: {a:?} {b:?}"
+            );
+            assert_eq!(
+                decide(a, b, &session()),
+                refused(swapped),
+                "{row}: premise: the baseline decision"
+            );
+        }
+    }
+    let next = session_at(2, 7);
+    assert_eq!(next.get() >> 32, 2, "premise: a session of generation 2");
+    for (low, high) in [(EARLIER[0], EARLIER[1]), (EARLIER[2], (2 << 32) + 2)] {
+        let (a, b) = (other(low, 0), own(high, 0));
+        assert!(
+            low < high && high < next.get(),
+            "premise: both below the session"
+        );
+        assert_eq!(
+            decide_under(&a, &b, &next, Labeled::Shared),
+            refused(FormatMismatch),
+            "a root of generation 1 under a session of generation 2: {low} {high}"
         );
     }
 }
@@ -465,17 +700,17 @@ fn the_warm_gate_s_refusals_stand_and_no_recognizable_root_reads_blank_under_a_l
             if let Some(refusal) = warm_gate(&a, &b) {
                 assert_eq!(gated, Some(refusal), "{label:?} {a:?} {b:?}");
             }
-            let blank = (a.clone(), b.clone()) == (invalid(), invalid());
+            let zeroed = (a.clone(), b.clone()) == (blank(), blank());
             assert!(
-                gated != Some(MetadataOutcome::BlankDevice) || blank,
-                "{label:?} {a:?} {b:?}: only two invalid slots read blank"
+                gated != Some(MetadataOutcome::BlankDevice) || zeroed,
+                "{label:?} {a:?} {b:?}: only two zeroed slots read blank"
             );
         }
     }
 }
 
 fn blank_device_refuses_the_format() {
-    let decided = decide_under(&invalid(), &invalid(), &session(), Labeled::Committed(OWN));
+    let decided = decide_under(&blank(), &blank(), &session(), Labeled::Committed(OWN));
     assert_eq!(
         decided,
         refused(MetadataOutcome::BlankDevice),
@@ -523,8 +758,8 @@ fn two_id_pairs() -> Vec<(Labeled, Ranked, Ranked)> {
 }
 
 #[test]
-fn of_two_format_ids_only_a_committed_label_s_strictly_higher_root_opens() {
-    use MetadataOutcome::{FormatMismatch, OtherDevice};
+fn of_two_format_ids_of_another_generation_only_a_committed_label_s_strictly_higher_root_opens() {
+    use MetadataOutcome::FormatMismatch;
     assert!(
         RANKS
             .iter()
@@ -545,11 +780,11 @@ fn of_two_format_ids_only_a_committed_label_s_strictly_higher_root_opens() {
             }
             (Labeled::Committed(_), Some((_, own, other, _))) => {
                 *(if own == other { &mut tied } else { &mut higher }) += 1;
-                (refused(FormatMismatch), Some(OtherDevice))
+                (refused(FormatMismatch), Some(FormatMismatch))
             }
             (Labeled::Committed(_), None) => {
                 unmatched += 1;
-                (refused(FormatMismatch), Some(OtherDevice))
+                (refused(FormatMismatch), Some(FormatMismatch))
             }
             (Labeled::Shared, _) => {
                 unlabeled += 1;
@@ -584,7 +819,7 @@ fn a_root_at_or_above_the_label_s_root_is_refused() {
             let warm = warm_gate_under(a, b, label);
             assert!(
                 cold == refused(MetadataOutcome::FormatMismatch)
-                    && warm == Some(MetadataOutcome::OtherDevice),
+                    && warm == Some(MetadataOutcome::FormatMismatch),
                 "a root of another ID at or above the label's root is served: {a:?} {b:?} decides {cold:?} cold and {warm:?} warm"
             );
         }
@@ -604,7 +839,7 @@ fn negative_control_a_gate_that_takes_the_label_s_root_at_any_order_serves_besid
 }
 
 fn blank_device_refuses_the_warm_load() {
-    let gated = warm_gate_under(&invalid(), &invalid(), Labeled::Committed(OWN));
+    let gated = warm_gate_under(&blank(), &blank(), Labeled::Committed(OWN));
     assert_eq!(
         gated,
         Some(MetadataOutcome::BlankDevice),
@@ -660,13 +895,14 @@ fn gated(a: &[u8], b: &[u8]) -> (Option<MetadataOutcome>, Decision) {
     )
 }
 
-fn arbitrary_slots_read_blank() {
-    let blank = (
-        Some(MetadataOutcome::BlankDevice),
-        refused(MetadataOutcome::BlankDevice),
-    );
+fn arbitrary_slots_read_damaged() {
+    let both = |outcome| (Some(outcome), refused(outcome));
     let zeroed = vec![0; SLOTS.unit as usize];
-    assert_eq!(gated(&zeroed, &zeroed), blank, "two zeroed slots");
+    assert_eq!(
+        gated(&zeroed, &zeroed),
+        both(MetadataOutcome::BlankDevice),
+        "two zeroed slots"
+    );
     let mut words = SplitMix64::new(ARBITRARY);
     let mut seeded = [zeroed.clone(), zeroed];
     seeded.iter_mut().for_each(|slot| seed(&mut words, slot));
@@ -678,22 +914,87 @@ fn arbitrary_slots_read_blank() {
         );
         assert_eq!(
             gated(a, b),
-            blank,
-            "seed {ARBITRARY:#x}: two slots of arbitrary bytes, {bytes}, read blank under a committed label (Plant::MagicAlone fails here)"
+            both(MetadataOutcome::SlotUnreadable { slot: Slot::A }),
+            "seed {ARBITRARY:#x}: two slots of arbitrary bytes, {bytes}, read damaged under a committed label (Plant::MagicAlone fails here)"
         );
     }
 }
 
-/// With `armed`, the seeded slots carrying the root magic fail the `BlankDevice` assertion.
 #[test]
-fn two_slots_of_arbitrary_bytes_read_blank_under_a_committed_label_as_zeroed_slots_do() {
-    arbitrary_slots_read_blank();
-    let failed = armed(arbitrary_slots_read_blank);
+fn two_slots_of_arbitrary_bytes_read_damaged_under_a_committed_label_and_two_zeroed_slots_blank() {
+    arbitrary_slots_read_damaged();
+    let failed = armed(arbitrary_slots_read_damaged);
     assert!(
-        failed.contains("behind the root magic, read blank under a committed label (Plant::MagicAlone fails here)"),
+        failed.contains("behind the root magic, read damaged under a committed label (Plant::MagicAlone fails here)"),
         "{failed}"
     );
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[path = "label_pair_tests.rs"]
+pub(crate) mod grids;
 #[path = "label_position_tests.rs"]
 mod positions;
+
+#[test]
+fn every_row_of_the_store_label_table_holds() {
+    use MetadataOutcome::{FormatMismatch, OtherDevice, StaleSession};
+    use StoreLabel::{Committed, Nothing, Pending, Unrecorded, Unstated};
+    let own = valid(OWN, session().get() - 2);
+    let odd = valid(OWN, session().get() - 1);
+    let elder = valid(OWN, session().get() - (1 << 32));
+    let stale = above(OWN);
+    let opens = reset(OWN, Slot::B);
+    let rows = [
+        (Unstated, &own, opens),
+        (Unstated, &stale, refused(StaleSession)),
+        (Nothing, &own, refused(OtherDevice)),
+        (Nothing, &stale, refused(OtherDevice)),
+        (Pending(OWN), &own, opens),
+        (Pending(OTHER), &own, refused(OtherDevice)),
+        (Committed(OWN), &own, opens),
+        (Committed(OWN), &stale, refused(StaleSession)),
+        (Committed(OTHER), &stale, refused(OtherDevice)),
+        (Unrecorded, &own, opens),
+        (Unrecorded, &odd, refused(OtherDevice)),
+        (Unrecorded, &elder, refused(OtherDevice)),
+        (Unrecorded, &stale, refused(StaleSession)),
+    ];
+    let blank = invalid();
+    for (label, a, cold) in rows {
+        let decided = decide(a, &blank, &session());
+        let kept = decide_kept(decided, (a, &blank), &session(), label);
+        assert_eq!(kept, cold, "{label:?} over {a:?}");
+    }
+    let lower = valid(OTHER, session().get() - 4);
+    let level = valid(OTHER, session().get() - 2);
+    let shared = |b: &Probed| decide_under(&own, b, &session(), Labeled::Shared);
+    assert_eq!(
+        (shared(&lower), shared(&level)),
+        (reset(OWN, Slot::B), refused(FormatMismatch)),
+        "premise: the shared decision resets over the lower root of another ID and refuses two IDs at one generation"
+    );
+    let pairs = [
+        (Unstated, reset(OWN, Slot::B)),
+        (Unrecorded, refused(FormatMismatch)),
+        (Nothing, refused(FormatMismatch)),
+        (Pending(OWN), refused(FormatMismatch)),
+        (Committed(OWN), refused(FormatMismatch)),
+        (Committed(OTHER), refused(FormatMismatch)),
+    ];
+    for (label, over_lower) in pairs {
+        let kept = decide_kept(Decision::Unformatted, (&blank, &blank), &session(), label);
+        assert_eq!(kept, Decision::Unformatted, "{label:?}");
+        let kept = decide_kept(shared(&lower), (&own, &lower), &session(), label);
+        assert_eq!(
+            kept, over_lower,
+            "{label:?} over a lower root of another ID"
+        );
+        let kept = decide_kept(shared(&level), (&own, &level), &session(), label);
+        assert_eq!(
+            kept,
+            refused(FormatMismatch),
+            "{label:?} over two IDs at one generation"
+        );
+    }
+}

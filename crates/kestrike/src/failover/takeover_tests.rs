@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::arbiter::{Clock, Partition};
 use crate::failover::assignment_tests::record as local_record;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::detect::host::{Nominated, Reading, RepairDemand, Watch};
 use crate::failover::detect::tests::clock;
 use crate::failover::fresh::tests::registrant;
@@ -371,6 +371,8 @@ pub(crate) fn marked(volume: VolumeRecord) -> VolumeRecord {
     marked_for(volume, owner_host())
 }
 
+pub(crate) const UNREAD: Attachments<'static> = Attachments(&|_| Err(Unlisted));
+
 /// The takeover by `host` for the nomination of the target `store`'s shard record holds.
 pub(crate) fn takeover_of(store: &Shared, host: Host) -> Takeover<'static> {
     takeover(Target::of(&shard_now(store)), host)
@@ -380,6 +382,7 @@ pub(crate) fn takeover(target: Target, host: Host) -> Takeover<'static> {
     Takeover {
         restart: restart_tests::restart_of(shard(), holder_of(host)),
         target,
+        attachments: UNREAD,
     }
 }
 
@@ -2332,7 +2335,7 @@ fn nominated(store: &Shared) -> Takeover<'static> {
         target: Target::of(&shard_now(store)),
         until_us: 50,
     };
-    Takeover::nominated(standby_c(), &witness, 49)
+    Takeover::nominated(standby_c(), &witness, 49, UNREAD)
         .expect("an unexpired witness of this shard starts the takeover")
 }
 
@@ -3638,7 +3641,7 @@ pub(crate) fn nominated_by<'a>(
     healthy: bool,
 ) -> Option<Takeover<'a>> {
     let witness = watch.revalidate(nominated, now, clock, healthy)?;
-    Takeover::nominated(restart, &witness, now)
+    Takeover::nominated(restart, &witness, now, UNREAD)
 }
 
 /// C's same-host inputs: its holder of the shard's active volume and the fixture's bounds and limits.
@@ -3650,8 +3653,8 @@ fn standby_c() -> Restart<'static> {
 /// starts one takeover. At its first device call the device double reads the stored shard record naming C owner and
 /// no standby. After the run the stored shard record names C owner at `E + 1` with no standby and the same generation,
 /// active volume and spare, and the stored volume record remains unchanged. Running the same `Takeover` again
-/// returns `Check::Restart` before any device call, and `path.next` selects C's same-host restart. Only an observer
-/// that reports itself healthy and reads a trusted clock builds a takeover from the nomination.
+/// returns `Check::Restart` before any device call, and `path.next` selects C's same-host restart. An observer
+/// must read a trusted clock to build a takeover from the nomination.
 #[test]
 fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -3665,10 +3668,18 @@ fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
         (nominated.shard, nominated.nomination.target),
         (shard(), Target::of(&shard_record()))
     );
-    for (observed, healthy) in [(clock(40), false), (Clock::Untrusted, true)] {
+    for healthy in [false, true] {
         assert!(
-            nominated_by(standby_c(), &watch, &nominated, 40, observed, healthy).is_none(),
-            "{observed:?} {healthy}"
+            nominated_by(
+                standby_c(),
+                &watch,
+                &nominated,
+                40,
+                Clock::Untrusted,
+                healthy
+            )
+            .is_none(),
+            "an untrusted clock, healthy {healthy}"
         );
     }
     let path = nominated_by(standby_c(), &watch, &nominated, 40, clock(40), true).unwrap();
@@ -3725,7 +3736,7 @@ fn a_witness_starts_one_takeover_until_it_expires() {
     };
     for now in [50, 51, u64::MAX] {
         assert!(
-            Takeover::nominated(standby_c(), &witness, now).is_none(),
+            Takeover::nominated(standby_c(), &witness, now, UNREAD).is_none(),
             "expired at {now}"
         );
     }
@@ -3733,10 +3744,10 @@ fn a_witness_starts_one_takeover_until_it_expires() {
         shard: other_record().shard,
         ..witness
     };
-    assert!(Takeover::nominated(standby_c(), &elsewhere, 40).is_none());
+    assert!(Takeover::nominated(standby_c(), &elsewhere, 40, UNREAD).is_none());
 
     let reservation = a_holds_c_registered();
-    let first = Takeover::nominated(standby_c(), &witness, 49).unwrap();
+    let first = Takeover::nominated(standby_c(), &witness, 49, UNREAD).unwrap();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     first
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -3744,7 +3755,7 @@ fn a_witness_starts_one_takeover_until_it_expires() {
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 
     let settled = stored(&store);
-    let second = Takeover::nominated(standby_c(), &witness, 49).unwrap();
+    let second = Takeover::nominated(standby_c(), &witness, 49, UNREAD).unwrap();
     let mut card = Card::new(c_pair(), &reservation);
     let recorder = crate::storage::store::sim::Recorder::new(&store);
     let mut traced = Client::open(
@@ -4166,13 +4177,17 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     let mut watch = watch_for(d_host(), &[designated], 3);
     let h = detect::bounds().detect.h;
     let mut published = Vec::new();
-    for (sequence, t) in (1..=6).map(|n| (n, n * h)) {
+    let held = |sequence: u64| {
         let unhealthy = crate::failover::detect::beat::Header {
             healthy: false,
             ..detect::header(c_host().get(), 7, sequence)
         };
-        let beat = detect::sealed(&unhealthy, &[], d_host().get());
-        watch.heartbeat(&beat, detect::key, t - h / 2).unwrap();
+        detect::sealed(&unhealthy, &[], d_host().get())
+    };
+    for (sequence, t) in (1..=6).map(|n| (n, n * h)) {
+        watch
+            .heartbeat(&held(sequence), detect::key, t - h / 2)
+            .unwrap();
         let requests: Vec<_> = watch.probes().collect();
         for request in requests {
             for prober in PROBERS {
@@ -4189,6 +4204,7 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     assert_eq!(nominated.nomination.target, Target::of(&designated));
     let now = 6 * h;
     let restart = restart_tests::restart_of(shard(), holder_of(d_host()));
+    watch.heartbeat(&held(7), detect::key, now).unwrap();
     let path = nominated_by(restart, &watch, &nominated, now, clock(now), true).unwrap();
     let mut card = card_after_cas(&store, d_record.pair(), d_host(), &reservation);
     let recovered = path
@@ -4494,6 +4510,38 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
     assert_eq!(card.log, FULL);
 }
 
+#[test]
+fn a_wide_record_flips_to_a_narrow_cold_record_under_a_narrow_writer() {
+    use crate::failover::records::{Ancestry, SHARD_VERSION};
+    use crate::storage::store_tests::{NARROW_LIMIT, ending_at, narrow_writer, plant_chain};
+
+    let _narrow = narrow_writer();
+    for wide in [false, true] {
+        let record = ending_at(shard_record(), NARROW_LIMIT + u64::from(wide) * 2);
+        assert_eq!(
+            (record.within_limit().is_err(), record.version() == 6),
+            (wide, wide),
+            "premise: the wide row's record lies past the writer's bound in format 6"
+        );
+        let store = restart_tests::store(shard_record(), with_c());
+        plant_chain(&store, &record);
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let spare = record.spare.expect("the fixture names a spare");
+        writer.flip(&read).expect("the flip needs no journal");
+        let next = shard_now(&store);
+        assert_eq!(next.generation.get(), record.generation.get() + 1);
+        assert_eq!((next.active, next.owner), (spare.0, spare.1));
+        assert_eq!(next.attempts, 0);
+        assert_eq!(next.checkpoint, None);
+        assert_eq!(next.cut, 0);
+        assert_eq!(next.ancestry, Ancestry::default());
+        assert_eq!(next.standby, None);
+        assert!(next.version() <= SHARD_VERSION);
+        assert!(next.within_limit().is_ok());
+    }
+}
+
 /// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` at step 1: no read of the host-local record, no compare-and-swap, no device command
 /// and no page write, with no recovery hint, so the takeover's next step is a stop and the predecessor keeps its
@@ -4689,6 +4737,53 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
         let warm = taken.warm().map(|source| source.named());
         assert_eq!(warm, named, "row {at}: the warm source");
     }
+}
+
+#[test]
+fn a_takeover_judges_the_final_records_lsn_bound_before_its_warm_source() {
+    use crate::storage::store_tests::{NARROW_LIMIT, narrow_writer};
+    let crossed: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::ending_later_at(record, 1, NARROW_LIMIT + 2);
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    let path = takeover(Target::of(&shard_record()), c_host());
+
+    let narrow = narrow_writer();
+    let (result, card, store) = taken_over_with(Some(crossed));
+    let refused = result.expect_err("the narrow writer refuses the last read's record");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::PastLimit(restart_tests::past_limit(5)),
+            Some(own_target())
+        )
+    );
+    assert!(
+        matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+        "the next step is C's same-host restart"
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(
+        restart_tests::fences(&store),
+        unfenced,
+        "no coverage page is fenced"
+    );
+    drop(narrow);
+
+    let (result, card, store) = taken_over_with(Some(crossed));
+    let taken = result.expect("this build's writer completes on the same record");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(card.log, FULL);
+    let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+    assert_eq!(restart_tests::fences(&store), fenced);
+    let read = *taken.read().value();
+    assert_eq!(read, shard_now(&store), "the last read's record");
+    assert_eq!(
+        (read.cut, read.ancestry.as_slice()[0].end),
+        (NARROW_LIMIT - 14, NARROW_LIMIT + 2)
+    );
+    assert_eq!(read.checkpoint, crossed(shard_record()).checkpoint);
+    let warm = taken.warm().map(|source| source.named());
+    assert_eq!(warm, read.checkpoint, "the warm source");
 }
 
 /// C's live entry in `volume` set to `kind`.
@@ -6200,12 +6295,11 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
     for len in [MAX_EVENTS, MAX_EVENTS - 1] {
         let mut volume = with_c();
         let front = [
-            (EventKind::Detach, d_host(), None),
-            (EventKind::Detach, d_host(), None),
             (EventKind::Gone, b_host(), Some(instance_of(b_host()))),
             (EventKind::Detach, b_host(), None),
         ];
-        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += front.len() as u32);
+        let (gone, mark) = (2, 3);
+        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += gone + front.len() as u32);
         let planted = front.map(|(kind, host, instance)| AttachmentEvent {
             seq: 0,
             kind,
@@ -6214,12 +6308,11 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             instance,
         });
         volume.events.splice(0..0, planted);
-        (volume.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
-        volume.next = volume.events.len() as u32;
+        (volume.events.iter_mut().zip(gone..)).for_each(|(entry, seq)| entry.seq = seq);
+        volume.next = gone + volume.events.len() as u32;
         while volume.events.len() < len {
             volume.push(EventKind::Detach, d_host(), ERA).unwrap();
         }
-        let (gone, mark) = (2, 3);
         let late = Pair {
             key: attachment_key(mark).unwrap(),
             ..b_pair()

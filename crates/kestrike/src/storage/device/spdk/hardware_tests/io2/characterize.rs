@@ -12,8 +12,8 @@ use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::json;
 use super::super::cell::measure::{
     Checked, MARK_PAUSE, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun,
-    custody_ended, device, fits, inside, mark_written, marked as mark_refused, node_serial, queued,
-    regular, sealing_inputs, settled, shown_attribute, state_rule, tagged,
+    custody_ended, device, fitted, inside, mark_written, marked as mark_refused, node_serial,
+    queued, regular, sealing_inputs, settled, shown_attribute, state_rule, tagged,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, IDENTITY, LOAD_SOURCE, membered};
@@ -366,24 +366,38 @@ pub(super) fn fio_of(
     state: &Path,
     (clock, limit_us): Clock<'_>,
 ) -> Result<(PathBuf, String), String> {
-    let refused = || Reader::name("FIO");
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
+    let refused = |rule: &str| Reader::refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
         Some(Hashed::Late) => {
             Err("KESTRIKE_CELL_LIMIT_S: the limit passed in the read of fio's program".to_owned())
         }
-        Some(Hashed::Longer) | None => Err(refused()),
+        Some(Hashed::Longer) => Err(refused("a file that keeps its length under the read")),
+        None => Err(refused(&format!(
+            "a regular file with an execute bit of at most {FIO_BYTES} bytes that the command reads"
+        ))),
     }
 }
 
 /// Whether fio's program at `path` stands clear of the state directory `state`: at or below no name the cell's run writes there, which that check holds as taken where it cannot read it, and at or below neither name of the measure case's capture samples, by the entry of any level of the path or of a link's target it leads through. A path that is not clear is refused by fio's variable, and a state directory that cannot be resolved by the state's. The driver asks it of the state path ahead of the lock and again of the directory the lock holds.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
-    let named = std::fs::canonicalize(state).map_err(|_| Reader::name("STATE"))?;
-    match collides(&named, path).unwrap_or(true) || reserved(state, path) {
-        true => Err(Reader::name("FIO")),
-        false => Ok(()),
+    let unresolved = |error: std::io::Error| Reader::misplaced(state, Some(error.kind()));
+    let named = std::fs::canonicalize(state).map_err(unresolved)?;
+    let refused = |rule: &str| Err(Reader::refused("FIO", &path.display().to_string(), rule));
+    match collides(&named, path) {
+        Ok(true) => {
+            refused("a path at or below no name the cell's run writes in the state directory")
+        }
+        Err(error) => refused(&format!(
+            "a path the check walks against the names the cell's run writes in the state directory: the walk gave {:?}",
+            error.kind()
+        )),
+        Ok(false) if reserved(state, path) => refused(
+            "a path at or below neither name of the measure case's capture samples in the state directory",
+        ),
+        Ok(false) => Ok(()),
     }
 }
 
@@ -394,7 +408,8 @@ pub(super) fn aliased(
     held: &Path,
     fio: &Path,
 ) -> Result<(), String> {
-    compared(inputs, fio, |inputs| aliased_input(var, inputs, held))
+    let rule = "a path that the check reads to an entry apart from each entry the run reserves in the state directory and in the device directory";
+    compared(inputs, fio, rule, |inputs| aliased_input(var, inputs, held))
 }
 
 /// `unlocked` checks the shared inputs first, then `fio`, against the entry at the owner lock's name in `held`, the held form of the run's guarded directory, by device and inode (`measure::locked_input`). The run makes this check under its guard and ahead of its acquisition of the owner lock, which in a candidate's executor sets the mode of a lock file that stands to 0600, where the start form's acquisition sets no mode on a lock file that stands: an input or a fio program that is a second name of that file is refused by its variable with its mode as it stood and no lock taken.
@@ -404,13 +419,15 @@ pub(super) fn unlocked(
     held: &Path,
     fio: &Path,
 ) -> Result<(), String> {
-    compared(inputs, fio, |inputs| locked_input(var, inputs, held))
+    let rule = "a path that the check reads to an entry other than the owner lock's file in the state directory";
+    compared(inputs, fio, rule, |inputs| locked_input(var, inputs, held))
 }
 
 /// The refusal of the first input that `taken` names, of `inputs` first and then of `fio`, fio's program, which `taken` is handed in the workload's place and which is refused by fio's variable.
 fn compared(
     inputs: &Inputs,
     fio: &Path,
+    rule: &str,
     taken: impl Fn(&Inputs) -> Option<&'static str>,
 ) -> Result<(), String> {
     if let Some(name) = taken(inputs) {
@@ -422,7 +439,9 @@ fn compared(
     };
     match taken(&placed) {
         None => Ok(()),
-        Some("KESTRIKE_CELL_WORKLOAD") => Err(Reader::name("FIO")),
+        Some("KESTRIKE_CELL_WORKLOAD") => {
+            Err(Reader::refused("FIO", &fio.display().to_string(), rule))
+        }
         Some(name) => Err(name.to_owned()),
     }
 }
@@ -495,16 +514,27 @@ pub(super) fn fio_named_by(
     fio_listed(var, regular(list))
 }
 
-/// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It returns `Err("KESTRIKE_CELL_FIO")` if either requirement fails, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
+/// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It propagates the error of `Reader::path` for a path that is unset, not UTF-8 or not absolute, and returns a `Reader::refused` error if the mount list cannot be read, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
 pub(super) fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,
 ) -> Result<PathBuf, String> {
     let path = Reader(var).path("FIO")?;
-    let procfs = list.map_err(|_| Reader::name("FIO"))?;
-    let assigned = path.as_os_str().as_encoded_bytes().contains(&b'=');
-    match assigned || through_procfs(&path, &procfs_devices(&procfs)) {
-        true => Err(Reader::name("FIO")),
+    let refused = |rule: &str| Reader::refused("FIO", &path.display().to_string(), rule);
+    let unlisted = |error: std::io::Error| {
+        let kind = error.kind();
+        refused(&format!(
+            "a path held against the process's mount list {MOUNTS}: the read gave {kind:?}"
+        ))
+    };
+    let procfs = list.map_err(unlisted)?;
+    if path.as_os_str().as_encoded_bytes().contains(&b'=') {
+        return Err(refused(
+            "a path with no =, which /usr/bin/env reads as an assignment",
+        ));
+    }
+    match through_procfs(&path, &procfs_devices(&procfs)) {
+        true => Err(refused("a path that leads through no procfs mount")),
         false => Ok(path),
     }
 }
@@ -565,10 +595,7 @@ pub(super) fn unbound(step: Binding) -> Result<(), String> {
 /// Whether this case runs on the volume the cell's probe read, by the probe's step and the volume's bytes `size`: the volume stands with no binding on record, as [`unbound`] holds it, and it holds the run's span of `bytes` with the margin the cell's measure asks of a volume, one block of 4,096 bytes behind the span. A volume with no such block is refused by the bytes' variable, as the measure case refuses it, so the raw run writes no volume that the measure case refuses for its size.
 pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Result<(), String> {
     unbound(step)?;
-    match fits(bytes, size) {
-        true => Ok(()),
-        false => Err(Reader::name("BYTES")),
-    }
+    fitted(bytes, size)
 }
 
 /// What one open of a node gave of its attributes: its device number, and whether it is a block device.

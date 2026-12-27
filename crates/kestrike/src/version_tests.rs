@@ -60,12 +60,26 @@ fn a_value_of_another_form_panics_with_the_variable_s_name() {
 
 #[test]
 fn a_format_of_the_binary_s_own_prints_its_one_version_as_both_bounds_under_each_access() {
-    let line = |access| Format::Own("status.json", 4, access).line();
+    let line = |access| Format::Own("status.json", Versions::one(4), access).line();
     assert_eq!(line(Access::Reads), "family=status.json reads=4-4");
     assert_eq!(line(Access::Writes), "family=status.json writes=4-4");
     assert_eq!(
         line(Access::Both),
         "family=status.json reads=4-4 writes=4-4"
+    );
+}
+
+#[test]
+fn a_format_of_the_binary_s_own_prints_the_two_ends_of_each_range() {
+    let read = Format::Own("directory", Versions::both(2, 3), Access::Reads);
+    assert_eq!(read.line(), "family=directory reads=2-3");
+    let uneven = Versions {
+        reads: (2, 5),
+        writes: (3, 4),
+    };
+    assert_eq!(
+        Format::Own("log", uneven, Access::Both).line(),
+        "family=log reads=2-5 writes=3-4"
     );
 }
 
@@ -96,8 +110,8 @@ fn each_family_s_line_holds_the_declared_set_s_reads_and_writes_in_their_places(
 #[test]
 fn the_text_is_the_name_with_the_revision_or_unrecorded_and_one_line_a_format() {
     let formats = [
-        Format::Own("a", 1, Access::Reads),
-        Format::Own("b", 2, Access::Writes),
+        Format::Own("a", Versions::one(1), Access::Reads),
+        Format::Own("b", Versions::one(2), Access::Writes),
     ];
     assert_eq!(
         text("kestrike-x", Some(SHA1), &formats),
@@ -178,6 +192,8 @@ fn the_set_text_names_the_form_the_digest_and_each_family_once_and_reads_back_to
         "family=Heartbeat",
         "family=Probe",
         "family=AttachmentEra",
+        "family=TakeoverFence",
+        "family=WaveGrade",
     ];
     assert_eq!(named, families);
     assert_eq!(families.len(), Family::COUNT);
@@ -252,7 +268,7 @@ fn a_text_outside_the_form_is_refused_with_the_line_or_the_family_it_fails_on() 
         line("family=Census reads=1-1 writes=1-1\r\n"),
         line("Census reads=1-1 writes=1-1\n"),
         line("\n"),
-        (format!("{whole}\n"), SetRefusal::Line(24)),
+        (format!("{whole}\n"), SetRefusal::Line(26)),
         (
             census("family=Status reads=1-1 writes=1-1\n"),
             SetRefusal::Unknown("Status".to_owned()),
