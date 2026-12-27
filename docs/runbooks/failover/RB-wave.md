@@ -1350,24 +1350,35 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   end of
   that volume's attachment to the host, for a volume that holds no serving owner role. The detach is
   `{escalation_owner}`'s act, by a procedure of its own, and this step shows its end by two reads, each kept as
-  evidence, beside the gate's own confirmation, which it records as unread. Read 1, the role: read the report
-  the loop holds of each zone host, fresh or stale, a host the directory retired included. Read 1 closes only
-  where one of those reports lists the volume and none lists it with
-  `entries.role` `owner` and `entries.serving` `serving`; where one does, the volume holds a serving owner
-  role, the end of its attachment is outside this step, and the escalation names that entry. Read 1 does not
+  evidence, beside the gate's own confirmation, which it records as unread. Read 1, the role: read the shard
+  record of the volume's shard ([reading a store record](README.md#reading-a-store-record)) and record the time
+  of that read and the host the record names owner; then read the report
+  the loop holds of each zone host, fresh or stale, a host the directory retired included.
+  A listing of the volume whose `entries.serving` reads `null` counts as no listing for read 1. Such listings
+  include a waiting standby's entry, whose `entries.phase` reads `standby`; the entry of a process that has entered
+  no tenure, as the `entries.phase` `starting` entry of a held restart's rerun (`Agent::began_short` in
+  `host/agent.rs`); and the final entry of an owner process that ended held, with `entries.role` `owner`,
+  `entries.phase` `held` and `entries.ended` `held` (`VolumeEntry::held_shape`):
+  a held restart's diagnostic entry, or the final entry of a bring-up held on a warm
+  load, one whose `entries.metadata` reads `collided` or `metadata-failed` among them. A standby's entry is its
+  waiting process's own and shows nothing of an owner on another host. The final entry shows that
+  one process ended held and shows no serving state of the process behind it: the host agent seals it from its
+  latch through the next incarnation's `Starting` status (HELD-RESTART-LATCH in `host/agent.rs`) and can seal
+  that incarnation's `starting` entry once the latch ends, and that
+  incarnation can recover and serve while a held report still carries either entry.
+  Read 1 closes only where the report the loop holds of the host that the shard record names owner, with a
+  `sealed_at_us` later than the time recorded for the read of that record, gives a listing of the volume that
+  counts, and no held report lists the volume with `entries.serving` `pre-boundary` or `recovering`, or with
+  `entries.role` `owner` and `entries.serving` `serving`; where one lists it `serving` under the role `owner`,
+  the volume holds a serving owner
+  role, the end of its attachment is outside this step, and the escalation names that entry. A shard record
+  that is absent or cannot be read names no owner and leaves read 1 open. Read 1 does not
   close while the gate holds the volume's name and no held report lists the volume: the gate keeps a name past
   the entry that gave it, a report can drop the entry of a volume its host still serves, as the report of a
   restarted owner process can, and reports with no entry of the volume show nothing of its role, so the owner
   may be in flight.
-  Read 1 does not close while the gate holds the volume's name and every listing of that volume in the held
-  reports is the final entry of an owner process that ended held, with `entries.role` `owner`, `entries.phase`
-  `held`, `entries.ended` `held` and `entries.serving` `null` (`VolumeEntry::held_shape`):
-  a held restart's diagnostic entry, or the final entry of a bring-up held on a warm
-  load, one whose `entries.metadata` reads `collided` or `metadata-failed` among them. Such an entry shows that
-  one process ended held and shows no serving state of the process behind it: the host agent seals it from its
-  latch through the next incarnation's `Starting` status (HELD-RESTART-LATCH in `host/agent.rs`), and that
-  incarnation can recover and serve while a held report still carries the entry.
-  The escalation then names that entry, records read 1 as open, and the detach route stays closed for that
+  Where read 1 stays open the escalation names each listing of the volume that the held reports give, records
+  read 1 as open, and the detach route stays closed for that
   volume. Read 2, the control
   plane: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`
   returns the volume with a readable `Attachments` list, in which every record carries an
