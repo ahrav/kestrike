@@ -1048,8 +1048,9 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// release's last driver call, the one that consumes a quiesced volume or shuts the owner down, runs inside an
 /// unwind boundary too: an unwind there ends [`Rerun::Unwound`] with [`Held::Unwound`], the custody dropped in
 /// the frame that unwound. The parked status of a request to retire ([`Unbrought::requested`]) comes back only
-/// where the settled exit is still that request: a release that unwound ends the incarnation
-/// [`Rerun::Unwound`], which does not park. A caller
+/// where the settled exit is still that request, a request to retire at the target the status names: a release
+/// that unwound ends the incarnation [`Rerun::Unwound`], which does not park, and a request at another target is
+/// not the one the status was built for. A caller
 /// that steps its bring-up one turn a call builds the value this function takes with `serve::ended_short`, from
 /// the owner its last turn left short and that turn's exit.
 ///
@@ -1107,7 +1108,8 @@ where
     let held = released(gate, custody, now_us, patience_us);
     let exit = held.ending(exit);
     Settled {
-        requested: requested.filter(|_| matches!(exit, Exit::Retire(_))),
+        requested: requested
+            .filter(|status| matches!(exit, Exit::Retire(target) if status.target == Some(target))),
         exit,
         cause,
         fallback: fallen.map_or(Fell::Unwound, Fell::Back),
