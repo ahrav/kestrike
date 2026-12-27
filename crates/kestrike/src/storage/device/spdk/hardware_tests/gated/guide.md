@@ -327,6 +327,10 @@ alone writes: the gated start's record `cell-gated` stands outside it, as it sta
 list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
 by its name: its admission of an owner, its search for the tenure ahead of a start, which `fill` and `check`
 read, and its refusal of a record above the last start, which `start`, `fill`, `check` and `stop` read. The
+admission counts an entry of any type at the name and follows no link. The search and the refusal list each
+kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
+neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
+that is no regular file, is refused, so they neither count such an entry nor read it as absent. The
 reading holds a record's writer and the
 starts between the writer and itself by the same records. A wipe begins a cycle. The
 record is one more entry of the state
