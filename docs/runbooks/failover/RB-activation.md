@@ -895,11 +895,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   One owner's plan bounds the keys that a shard's volume takes (`Plan::of` in `host/plan.rs`), by two ceilings
   that no key of the configuration sets. The engine budget (`ENGINE_BUDGET`, 256 MiB) bounds the plan's entries
   with the volume's units: over a volume of 1 TiB the plan admits at most 766,961 keys where the largest object
-  holds 4 KiB or 64 KiB, and 255,653 where it holds 1 MiB. The warm load's guard (`GUARD_LIMIT`, 64 MiB) holds a
+  holds 4 KiB, 64 KiB or 253,888 bytes, the most the plan admits. The warm load's guard (`GUARD_LIMIT`, 64 MiB) holds a
   bit for each object slot and each payload unit of 4 KiB, so the plan admits no key count over a payload, the
   volume less its metadata prefix, above 2 TiB less 256 KiB.
-  So a service of 10 million keys takes 14 owners, each over a volume of 1 TiB, at objects of 4 KiB or 64 KiB,
-  and 40 at objects of 1 MiB. The count at 1 MiB is the plan's alone:
+  So a service of 10 million keys takes 14 owners, each over a volume of 1 TiB, at each of these sizes.
+  The plan refuses a larger object, and
   [step 3](#step-3-every-host-runs-on-storage-with-no-sequence-arena) holds a deployed host to objects of one
   extent. Two cases of `host/plan_tests.rs` compute these counts by `Plan::of` and the storage's own estimates:
   `one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_guard_s` and
