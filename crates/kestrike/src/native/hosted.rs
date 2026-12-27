@@ -997,17 +997,25 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
 /// The free hugepages of each page size, by the size in kB.
 pub(crate) type Free = BTreeMap<u64, u64>;
 
-/// Reads the free hugepages of each page size under `root`, the kernel's
-/// directory of hugepage pools; `None` where an entry or its count is
-/// unreadable.
+/// [`COUNT_BYTES`] allows 20 decimal digits for a `u64` count plus one line feed.
+const COUNT_BYTES: u64 = 21;
+
+/// `root` names the kernel's hugepage pool directory.
+/// `free_hugepages` returns `None` unless `root` opens as a directory on sysfs and every entry is a pool directory `hugepages-<size>kB` whose count file `free_hugepages` parses as a count.
+/// `free_hugepages` returns `None` if any count file exceeds [`COUNT_BYTES`].
 pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
+    let pools = HeldDirectory::open(root).ok()?;
+    if pools.file_system_type().ok()? != libc::SYSFS_MAGIC {
+        return None;
+    }
     let mut free = Free::new();
-    for entry in std::fs::read_dir(root).ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
+    for name in pools.names_where(|_| true).ok()? {
         let size = name.to_str()?.strip_prefix("hugepages-")?;
         let size = number(size.strip_suffix("kB")?)?;
-        let count = std::fs::read_to_string(entry.path().join("free_hugepages")).ok()?;
+        let pool = pools.placed(&name).ok()?;
+        let pool = HeldDirectory::duplicate(pool.as_fd()).ok()?;
+        let count = pool.regular_placed(OsStr::new("free_hugepages"), false);
+        let count = Host::bounded(count.ok()?, COUNT_BYTES)?;
         free.insert(size, number(count.trim())?);
     }
     Some(free)
