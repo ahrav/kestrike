@@ -108,59 +108,108 @@ fn digest(text: &str) -> Option<String> {
     crate::file::key(text).map(|_| text.to_owned())
 }
 
-fn words(mut args: &[String]) -> Option<Words> {
+const DIGEST: &str = "takes 64 lowercase hexadecimal digits";
+
+/// The optional words behind the options a command opens with.
+///
+/// # Errors
+///
+/// The word that breaks the rule of the optional words, with what it breaks: a word that is none of them, one
+/// that ends the line with no value, one given twice, a value outside its form, a `--prior` with no
+/// `--prior-sha256` or the reverse, or `--uncompared` beside `--prior`.
+fn words(mut args: &[String]) -> Result<Words, String> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
     loop {
         args = match args {
             [] => break,
-            [flag, path, rest @ ..] if flag == "--prior" && prior.is_none() => {
-                prior = Some(PathBuf::from(path));
-                rest
-            }
-            [flag, text, rest @ ..] if flag == "--prior-sha256" && sha256.is_none() => {
-                sha256 = Some(digest(text)?);
-                rest
-            }
-            [flag, host, rest @ ..] if flag == "--retire" => {
-                let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
-                let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
-                if words.retire.contains(&host) {
-                    return None;
+            [flag, rest @ ..] if flag == "--uncompared" => {
+                if words.uncompared {
+                    return Err(format!("`{flag}` is given twice"));
                 }
-                words.retire.push(host);
-                rest
-            }
-            [flag, rest @ ..] if flag == "--uncompared" && !words.uncompared => {
                 words.uncompared = true;
                 rest
             }
-            _ => return None,
+            [flag, value, rest @ ..]
+                if ["--prior", "--prior-sha256", "--retire"].contains(&flag.as_str()) =>
+            {
+                let twice = || format!("`{flag}` is given twice");
+                match flag.as_str() {
+                    "--prior" if prior.is_some() => return Err(twice()),
+                    "--prior" => prior = Some(PathBuf::from(value)),
+                    "--prior-sha256" if sha256.is_some() => return Err(twice()),
+                    "--prior-sha256" => {
+                        sha256 = Some(digest(value).ok_or(format!("`{flag}` {DIGEST}"))?);
+                    }
+                    _ => {
+                        let digits =
+                            !value.is_empty() && value.bytes().all(|digit| digit.is_ascii_digit());
+                        let host = digits.then(|| value.parse().ok().and_then(Host::new));
+                        let host = host.flatten().ok_or(format!(
+                            "`{flag}` takes a host's number, decimal digits from 1 to 18446744073709551615"
+                        ))?;
+                        if words.retire.contains(&host) {
+                            return Err(format!("`{flag} {value}` is given twice"));
+                        }
+                        words.retire.push(host);
+                    }
+                }
+                rest
+            }
+            [flag] if ["--prior", "--prior-sha256", "--retire"].contains(&flag.as_str()) => {
+                return Err(format!("`{flag}` has no value"));
+            }
+            [other, ..] => return Err(format!("`{other}` is none of the optional words")),
         };
     }
     words.prior = match (prior, sha256) {
-        (Some(path), Some(sha256)) if !words.uncompared => Some(Prior { path, sha256 }),
+        (Some(_), Some(_)) if words.uncompared => {
+            return Err("`--uncompared` and `--prior` are given together".to_owned());
+        }
+        (Some(path), Some(sha256)) => Some(Prior { path, sha256 }),
         (None, None) => None,
-        _ => return None,
+        (Some(_), None) => return Err("`--prior` came with no `--prior-sha256`".to_owned()),
+        (None, Some(_)) => return Err("`--prior-sha256` came with no `--prior`".to_owned()),
     };
-    Some(words)
+    Ok(words)
+}
+
+/// The values of the options `names`, with which `args` opens in that order, and the words behind them.
+///
+/// # Errors
+///
+/// The first word that breaks the order: the option that is missing, the word that stands in an option's
+/// place, or the option that ends the line with no value.
+fn leading<'a, const N: usize>(
+    names: [&str; N],
+    mut args: &'a [String],
+) -> Result<([&'a str; N], &'a [String]), String> {
+    let mut values = [""; N];
+    for (value, name) in values.iter_mut().zip(names) {
+        args = match args {
+            [flag, text, rest @ ..] if flag == name => {
+                *value = text.as_str();
+                rest
+            }
+            [flag] if flag == name => return Err(format!("`{name}` has no value")),
+            [] => return Err(format!("`{name}` is missing")),
+            [other, ..] => return Err(format!("`{other}` stands where `{name}` is expected")),
+        };
+    }
+    Ok((values, args))
 }
 
 const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
                      retires, and `--uncompared`, which excludes `--prior`";
 
 fn check(args: &[String]) -> Result<Command, String> {
-    let parsed = match args {
-        [flag, config, second, candidate, rest @ ..]
-            if flag == "--config" && second == "--candidate" =>
-        {
-            words(rest).map(|words| (config, candidate, words))
-        }
-        _ => None,
-    };
-    let (config, candidate, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file>` and then {WORDS} after check"
-    ))?;
+    let parsed = leading(["--config", "--candidate"], args)
+        .and_then(|(values, rest)| words(rest).map(|words| (values, words)));
+    let ([config, candidate], words) = parsed.map_err(|cause| {
+        format!(
+            "{cause}; expected `--config <file> --candidate <file>` and then {WORDS} after check"
+        )
+    })?;
     Ok(Command::Check {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
@@ -169,34 +218,23 @@ fn check(args: &[String]) -> Result<Command, String> {
 }
 
 fn install(args: &[String]) -> Result<Command, String> {
-    let parsed = match args {
-        [
-            flag,
-            config,
-            second,
-            candidate,
-            third,
-            sha256,
-            fourth,
-            lock,
-            fifth,
-            directory,
-            rest @ ..,
-        ] if flag == "--config"
-            && second == "--candidate"
-            && third == "--sha256"
-            && fourth == "--lock"
-            && fifth == "--directory" =>
-        {
-            let named = digest(sha256).zip(words(rest));
-            named.map(|(sha256, words)| (config, candidate, sha256, lock, directory, words))
-        }
-        _ => None,
-    };
-    let (config, candidate, sha256, lock, directory, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file>`, each \
-         digest as 64 lowercase hexadecimal digits, and then {WORDS} after install"
-    ))?;
+    let names = [
+        "--config",
+        "--candidate",
+        "--sha256",
+        "--lock",
+        "--directory",
+    ];
+    let parsed = leading(names, args).and_then(|(values, rest)| {
+        let sha256 = digest(values[2]).ok_or(format!("`--sha256` {DIGEST}"))?;
+        words(rest).map(|words| (values, sha256, words))
+    });
+    let ([config, candidate, _, lock, directory], sha256, words) = parsed.map_err(|cause| {
+        format!(
+            "{cause}; expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory \
+             <file>`, each digest as 64 lowercase hexadecimal digits, and then {WORDS} after install"
+        )
+    })?;
     Ok(Command::Install {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
@@ -212,8 +250,9 @@ fn install(args: &[String]) -> Result<Command, String> {
 /// # Errors
 ///
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. For empty input or
-/// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. It forwards errors
-/// from `check`.
+/// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. For `check` and
+/// `install` it names the word that breaks the command line and what it breaks, ahead of the words the command
+/// expects.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {

@@ -30,6 +30,12 @@ the text. A word behind either, other than `--version` or `-V`, is a
 refused command line: `--help --version` prints the version, since the
 version word is answered ahead of the parse.
 
+`check` and `install` take the options of their lines above in that order,
+and the optional words behind them in any order. A refused command line of
+either names the first word that breaks it and what it breaks, as
+`` `--lock` stands where `--sha256` is expected ``, ahead of the words the
+command expects and the usage.
+
 `init`, `verdict`, `check` and `install` each print a report on standard
 output. Where standard output refuses the report, as `/dev/full`, a pipe
 whose reader has gone and a file at the process's file size limit do, the

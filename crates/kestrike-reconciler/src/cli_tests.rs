@@ -262,3 +262,121 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
         assert_eq!(refused, "an argument holds a control character", "{line:?}");
     }
 }
+
+/// Each row is a command line that `check` or `install` refuses, with the cause its refusal opens with: the
+/// first word that breaks the line and what it breaks. A parser that answers every refused line with one
+/// sentence fails each row, and one that names a later word than the first that breaks the order fails the
+/// rows of two broken words.
+#[test]
+fn a_refused_check_or_install_names_the_first_word_that_breaks_its_command_line() {
+    let digest = "ab".repeat(32);
+    let upper = digest.to_uppercase();
+    let check = ["check", "--config", "/c", "--candidate", "/n"];
+    let install = [
+        &check[1..],
+        &["--sha256", &digest, "--lock", "/l", "--directory", "/d"],
+    ]
+    .concat();
+    let install = [&["install"], &install[..]].concat();
+    let swapped = [
+        &install[..5],
+        &["--lock", "/l", "--sha256", &digest, "--directory", "/d"],
+    ]
+    .concat();
+    let mut short = install.clone();
+    short[6] = "abc";
+    let host = "`--retire` takes a host's number, decimal digits from 1 to 18446744073709551615";
+    let rows: [(&[&str], &[&str], &str); 24] = [
+        (&check[..1], &[], "`--config` is missing"),
+        (&check[..2], &[], "`--config` has no value"),
+        (&check[..3], &[], "`--candidate` is missing"),
+        (&check[..4], &[], "`--candidate` has no value"),
+        (
+            &["check", "--candidate", "/n", "--config", "/c"],
+            &[],
+            "`--candidate` stands where `--config` is expected",
+        ),
+        (
+            &check[..3],
+            &["--directory", "/d", "--verbose"],
+            "`--directory` stands where `--candidate` is expected",
+        ),
+        (
+            &check,
+            &["--verbose"],
+            "`--verbose` is none of the optional words",
+        ),
+        (&check, &["--prior"], "`--prior` has no value"),
+        (
+            &check,
+            &["--prior", "/k"],
+            "`--prior` came with no `--prior-sha256`",
+        ),
+        (
+            &check,
+            &["--prior-sha256", &digest],
+            "`--prior-sha256` came with no `--prior`",
+        ),
+        (
+            &check,
+            &["--prior", "/k", "--prior-sha256", &upper, "--verbose"],
+            "`--prior-sha256` takes 64 lowercase hexadecimal digits",
+        ),
+        (
+            &check,
+            &["--prior", "/k", "--prior-sha256", &digest, "--prior", "/k"],
+            "`--prior` is given twice",
+        ),
+        (
+            &check,
+            &["--prior-sha256", &digest, "--prior-sha256", &digest],
+            "`--prior-sha256` is given twice",
+        ),
+        (
+            &check,
+            &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
+            "`--uncompared` and `--prior` are given together",
+        ),
+        (&check, &["--retire"], "`--retire` has no value"),
+        (&check, &["--retire", "0"], host),
+        (&check, &["--retire", "+13"], host),
+        (
+            &check,
+            &["--retire", "13", "--retire", "7", "--retire", "13"],
+            "`--retire 13` is given twice",
+        ),
+        (
+            &check,
+            &["--uncompared", "--uncompared"],
+            "`--uncompared` is given twice",
+        ),
+        (
+            &swapped,
+            &[],
+            "`--lock` stands where `--sha256` is expected",
+        ),
+        (
+            &short,
+            &["--verbose"],
+            "`--sha256` takes 64 lowercase hexadecimal digits",
+        ),
+        (&install[..9], &[], "`--directory` is missing"),
+        (&install[..10], &[], "`--directory` has no value"),
+        (
+            &install,
+            &["--sha256", &digest],
+            "`--sha256` is none of the optional words",
+        ),
+    ];
+    for (head, tail, cause) in rows {
+        let line: Vec<String> = (head.iter().chain(tail))
+            .map(|word| (*word).to_owned())
+            .collect();
+        let refused = parse(&line).expect_err("the command line is refused");
+        let expects = "; expected `--config <file> --candidate <file>";
+        let (named, expected) = refused.split_once(expects).unwrap_or((&refused, ""));
+        assert_eq!(named, cause, "{line:?}");
+        let command = format!("which excludes `--prior` after {}", head[0]);
+        assert!(expected.ends_with(&command), "{line:?}: {refused}");
+    }
+}
