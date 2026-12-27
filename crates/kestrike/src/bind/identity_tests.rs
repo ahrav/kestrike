@@ -7262,7 +7262,8 @@ fn an_entry_behind_a_link_that_a_mount_shows_is_refused_as_unreadable() {
 /// base. A whole sysfs that its parent link stacks at the base, over the sysfs that holds the tmpfs, hides the
 /// tmpfs, and the entry reads. The tmpfs listed ahead of a sysfs with no parent link between the two leaves the
 /// mount on top at the base to the order of the list, and the entry counts as covered. An entry that does not
-/// pass the directory reads under each table.
+/// pass the directory reads under each table. Where an entry reads, the case reads its text: an answer that the
+/// entry is absent is no refusal either.
 #[test]
 fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
     let fixture = Fixture::new(4096);
@@ -7283,6 +7284,17 @@ fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
         fixture.table(&table);
         assert_eq!(refused(&fixture, entry), expected, "{table:?}");
         assert!(!refused(&fixture, "example/result"));
+        let read = |listing: &str| fixture.host.kernel_text(&fixture.host.sys.join(listing));
+        assert_eq!(
+            read(entry).as_deref(),
+            (!expected).then_some("2"),
+            "the text behind the parent steps, {table:?}"
+        );
+        assert_eq!(
+            read("example/result").as_deref(),
+            Some("2"),
+            "the text of the entry that passes no directory, {table:?}"
+        );
     }
 }
 
