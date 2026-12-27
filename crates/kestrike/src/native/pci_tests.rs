@@ -3,6 +3,8 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::pci::{Access, Command, Function, attribute};
 use crate::bind::Host;
@@ -16,6 +18,20 @@ pub(super) fn command_at(dir: &Path) -> Option<u16> {
     let mut bytes = [0; 2];
     config.read_exact_at(&mut bytes, 4).ok()?;
     Some(u16::from_le_bytes(bytes))
+}
+
+/// Sets or clears Transactions Pending of the scripted function in `dir`, one that [`function_files`] wrote with a capability list, as a function does that has, or no longer has, a request of its own unanswered. The bit is the one of value 0x20 in Device Status, and the register's other bits are written clear.
+pub(super) fn set_pending(dir: &Path, pending: bool) {
+    set_device_status(dir, if pending { 0x0020 } else { 0 });
+}
+
+/// Writes `status` as Device Status of the scripted function in `dir`, one that [`function_files`] wrote with a capability list: the register 0x0A bytes into the PCI Express capability, which that list places at 0x50.
+fn set_device_status(dir: &Path, status: u16) {
+    let config = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("config"))
+        .unwrap();
+    config.write_all_at(&status.to_le_bytes(), 0x5A).unwrap();
 }
 
 /// Writes into `dir` the `config` and the write-only `reset` of a scripted function, as [`Dir::new`] describes them.
@@ -92,7 +108,7 @@ fn the_scripted_function_s_directory_is_the_test_user_s_own() {
 /// Clearing bus mastering clears only its bit and reads back; setting it restores the bit; the command reader reports the register either way.
 #[test]
 fn bus_master_changes_only_its_bit() {
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let function = Function::file_backed(&dir.0).unwrap();
     assert_eq!(function.command().unwrap(), 0x0406);
     function.set_bus_master(false).unwrap();
@@ -184,6 +200,160 @@ fn an_all_zero_read_back_proves_no_stop() {
         function.command().unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
+}
+
+/// A command register over the scripted function in `dir` whose waits for Transactions Pending run `pause` in place of each pause, with the pause's number from 1, beside the list that keeps the command register as each pause read it, in the pauses' order.
+fn paused(dir: &Dir, mut pause: impl FnMut(usize) + Send + 'static) -> (Command, Paused) {
+    let command = Command::file_backed(&dir.0).unwrap();
+    let seen = Paused::default();
+    let (kept, path) = (Arc::clone(&seen), dir.0.clone());
+    command.pause_with(move || {
+        let mut kept = kept.lock().unwrap();
+        kept.push(command_at(&path));
+        pause(kept.len());
+    });
+    (command, seen)
+}
+
+/// The command register as each pause of a wait read it, in the order of the pauses.
+type Paused = Arc<Mutex<Vec<Option<u16>>>>;
+
+/// A clear waits behind its read-back until the function has no request pending. The function's Transactions Pending reads set, and one pause of the wait clears it: the third in the first row, and in the second the 99th, the last pause a wait takes. The clear returns `Ok` behind that many pauses and no further one, and the command register read bus mastering off at each of them.
+///
+/// The case rejects a clear that asks nothing of the bit, which takes no pause; a wait ahead of the clear, whose pauses read bus mastering on; a wait of one retry, which gives up at its second read; and a wait that pauses last and reads no more, which gives up behind its 99th pause over a bit that pause cleared.
+#[test]
+fn a_clear_waits_behind_its_read_back_until_no_request_is_pending() {
+    for clears_at in [3, 99] {
+        let dir = Dir::new(0x0406, Some(false));
+        set_pending(&dir.0, true);
+        let answered = dir.0.clone();
+        let (command, seen) = paused(&dir, move |pause| {
+            if pause == clears_at {
+                set_pending(&answered, false);
+            }
+        });
+        let cleared = command.set_bus_master(false).map_err(|e| e.kind());
+        assert_eq!(cleared, Ok(()), "the bit clears at pause {clears_at}");
+        assert_eq!(*seen.lock().unwrap(), vec![Some(0x0402); clears_at]);
+    }
+}
+
+/// The wait ends. Over a function whose Transactions Pending never reads clear, the clear fails `TimedOut` behind 99 pauses, one between each two of its 100 reads of the bit, and the command register stays cleared. The first row's Device Status holds the bit alone; the second's reads all ones, as a failed read of the configuration space reaches its reader.
+///
+/// The case rejects a clear that returns `Ok` over a bit that stays set; a wait with no end, which the pause's own count fails at a pause past the bound; a clear that sets bus mastering again where its wait runs out; and, by its second row, a wait that takes a request for pending only where the whole register equals the bit, which returns `Ok` over a register of all ones.
+#[test]
+fn a_request_that_stays_pending_ends_the_wait_and_proves_no_stop() {
+    for status in [0x0020, 0xFFFF] {
+        let dir = Dir::new(0x0406, Some(false));
+        set_device_status(&dir.0, status);
+        let (command, seen) = paused(&dir, |_| {});
+        let cleared = command.set_bus_master(false).map_err(|e| e.kind());
+        let what = format!("Device Status {status:#06x}");
+        assert_eq!(cleared, Err(io::ErrorKind::TimedOut), "{what}");
+        assert_eq!(seen.lock().unwrap().len(), 99, "{what}");
+        assert_eq!(dir.command(), 0x0402, "{what}");
+    }
+}
+
+/// The control of the two cases above: over a function whose Transactions Pending reads clear, the clear returns `Ok` at its first read of the bit, with no pause. The first row's Device Status is zero; the second's holds the register's four error bits, of value 0x000F, and Transactions Pending clear.
+///
+/// By its second row the case rejects a wait that takes any set bit of Device Status for a request pending, which runs out over a register whose error bits stay set.
+#[test]
+fn a_clear_with_no_request_pending_takes_no_pause() {
+    for status in [0x0000, 0x000F] {
+        let dir = Dir::new(0x0406, Some(false));
+        set_device_status(&dir.0, status);
+        let (command, seen) = paused(&dir, |_| {});
+        let cleared = command.set_bus_master(false).map_err(|e| e.kind());
+        let what = format!("Device Status {status:#06x}");
+        assert_eq!(cleared, Ok(()), "{what}");
+        assert_eq!(*seen.lock().unwrap(), [], "{what}");
+        assert_eq!(dir.command(), 0x0402, "{what}");
+    }
+}
+
+/// The wait's pauses take their time. With no closure in the pause's place, a clear over a function whose Transactions Pending stays set fails `TimedOut` no sooner than 990 ms behind its start: the 99 pauses of 10 ms between its 100 reads. The bound is a lower one alone, since a host can hold the thread for longer.
+///
+/// The case rejects a wait whose pause is zero, which reads the bit 100 times in a row and gives up at once.
+#[test]
+fn a_wait_that_runs_out_takes_the_time_of_its_pauses() {
+    let dir = Dir::new(0x0406, Some(false));
+    set_pending(&dir.0, true);
+    let command = Command::file_backed(&dir.0).unwrap();
+    let began = Instant::now();
+    let cleared = command.set_bus_master(false).map_err(|e| e.kind());
+    let took = began.elapsed();
+    assert_eq!(cleared, Err(io::ErrorKind::TimedOut));
+    assert!(took >= Duration::from_millis(990), "the wait took {took:?}");
+}
+
+/// A function whose Transactions Pending cannot be read proves no stop. Each row is a `config` that shows no Device Status: one that lists no capabilities, one whose capability list loops, one whose list holds a power-management capability and no PCI Express capability, one of 64 bytes, as a `config` reads to a process the kernel shows the header alone, whose list starts past its end, one that holds the head of a PCI Express capability at 0x50 and ends at 0x58, ahead of that capability's Device Status, and one whose first entry reads all ones, as a failed read of the configuration space reaches its reader, and links to a PCI Express capability at 0x50 whose Device Status reads zero. Over each, the clear is written and reads back, and the call fails with no pause, by the kind its row names; setting bus mastering over the same `config` passes, since a set asks nothing of the bit.
+///
+/// The case rejects a clear that takes a function with no readable Device Status for one with nothing pending, one that takes a failed read of Device Status for a clear bit, one that asks the bit ahead of its write or of a set, and, by its last row, a wait that walks the list in a form of its own that passes over an entry of all ones: it reaches the capability behind that entry and returns `Ok`.
+#[test]
+fn a_function_whose_pending_transactions_cannot_be_read_proves_no_stop() {
+    use io::ErrorKind::{UnexpectedEof, Unsupported};
+    /// A row's name; the entries of its capability list, each at its offset as a capability's ID and the link to the next, and none for a function that lists no capabilities; the bytes of its `config`; and the kind its clear fails by.
+    type Row = (
+        &'static str,
+        &'static [(usize, [u8; 2])],
+        usize,
+        io::ErrorKind,
+    );
+    let rows: [Row; 6] = [
+        ("no capability list", &[], 256, Unsupported),
+        (
+            "a list that loops",
+            &[(0x40, [0x01, 0x40])],
+            256,
+            Unsupported,
+        ),
+        (
+            "no PCI Express capability",
+            &[(0x40, [0x01, 0])],
+            256,
+            Unsupported,
+        ),
+        (
+            "a `config` of 64 bytes",
+            &[(0x40, [0x01, 0])],
+            64,
+            UnexpectedEof,
+        ),
+        (
+            "a `config` that ends ahead of Device Status",
+            &[(0x40, [0x01, 0x50]), (0x50, [0x10, 0])],
+            0x58,
+            UnexpectedEof,
+        ),
+        (
+            "an entry of all ones ahead of the PCI Express capability",
+            &[(0x40, [0xFF, 0x50]), (0x50, [0x10, 0])],
+            256,
+            Unsupported,
+        ),
+    ];
+    let seen = rows.map(|(what, list, bytes, _)| {
+        let dir = Dir::new(0x0406, None);
+        let mut config = fs::read(dir.0.join("config")).unwrap();
+        if let Some((first, _)) = list.first() {
+            config[6] = 1 << 4;
+            config[0x34] = u8::try_from(*first).unwrap();
+        }
+        for (at, entry) in list {
+            config[*at..*at + 2].copy_from_slice(entry);
+        }
+        config.truncate(bytes);
+        fs::write(dir.0.join("config"), config).unwrap();
+        let (command, pauses) = paused(&dir, |_| {});
+        let cleared = command.set_bus_master(false).map_err(|e| e.kind());
+        let written = dir.command();
+        let set = command.set_bus_master(true).map_err(|e| e.kind());
+        let pauses = pauses.lock().unwrap().len();
+        (what, cleared, written, pauses, set, dir.command())
+    });
+    let required = rows.map(|(what, _, _, kind)| (what, Err(kind), 0x0402, 0, Ok(()), 0x0406));
+    assert_eq!(seen, required);
 }
 
 /// The address of the function a [`Scratch`] host's `sys` shows.

@@ -24,7 +24,7 @@ use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Version, Write};
+use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Write};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
@@ -124,6 +124,8 @@ pub struct Spans {
     pub volumes_us: u64,
     pub store_us: u64,
     pub store_reads: u64,
+    pub watermark_us: u64,
+    pub watermark_raises: u64,
 }
 
 impl Spans {
@@ -138,6 +140,11 @@ impl Spans {
     fn store(&mut self, took_us: u64) {
         self.store_us = self.store_us.saturating_add(took_us);
         self.store_reads = self.store_reads.saturating_add(1);
+    }
+
+    fn watermark(&mut self, took_us: u64) {
+        self.watermark_us = self.watermark_us.saturating_add(took_us);
+        self.watermark_raises = self.watermark_raises.saturating_add(1);
     }
 }
 
@@ -261,6 +268,42 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
 
     fn namespace(&self) -> Namespace {
         self.exchange.namespace()
+    }
+}
+
+pub struct Timed<L, C> {
+    log: L,
+    marks: Rc<Marks<C>>,
+}
+
+impl<L, C> Timed<L, C> {
+    pub fn new(log: L, marks: &Rc<Marks<C>>) -> Self {
+        Self {
+            log,
+            marks: Rc::clone(marks),
+        }
+    }
+}
+
+impl<L: WatermarkLog, C: FnMut() -> io::Result<u64>> WatermarkLog for Timed<L, C> {
+    fn load(&self) -> io::Result<Watermark> {
+        self.log.load()
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        let recorded = self.log.record(mark);
+        let _ = self.marks.read(Spans::watermark);
+        recorded
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        let raised = self.log.raise(mark, keys);
+        let _ = self.marks.read(Spans::watermark);
+        raised
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        self.log.reload()
     }
 }
 

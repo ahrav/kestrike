@@ -288,6 +288,17 @@ jobs:
           printf 'rate_limited=%s\n' "$limited" >> "$GITHUB_OUTPUT"
           exit 0
 
+      - name: Review comments behind the first run
+        if: steps.class.outputs.rate_limited == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          trusted='[.[][] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]'
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted" > "$RUNNER_TEMP/review/review-comments.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted" > "$RUNNER_TEMP/review/issue-comments.json"
+
       # `fallback` retries `review` with the same prompt.
       - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10
         id: fallback

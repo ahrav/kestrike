@@ -42,6 +42,7 @@ pub mod actuate;
 pub mod config;
 pub mod deploy;
 pub mod directory;
+pub mod disks;
 pub mod evidence;
 #[cfg(kani)]
 mod evidence_kani;
@@ -53,6 +54,8 @@ mod silent;
 #[cfg(test)]
 pub(crate) use silent::UNCOUNTED;
 mod slot;
+#[cfg(test)]
+pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
 pub mod sources;
 pub mod status;
 mod unserved;
@@ -137,6 +140,7 @@ pub struct ZoneLoop<S, L> {
     fences: reclaim::Fences,
     unfenced: reclaim::Unfenced,
     abandoned: reclaim::Abandoned,
+    attempts: reclaim::Attempts,
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
@@ -214,6 +218,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fences: reclaim::Fences::new(),
             unfenced: reclaim::Unfenced::new(),
             abandoned: reclaim::Abandoned::new(),
+            attempts: reclaim::Attempts::new(),
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),

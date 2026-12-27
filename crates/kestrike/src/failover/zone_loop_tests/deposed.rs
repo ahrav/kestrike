@@ -18,7 +18,7 @@ use super::directory::instance;
 use super::observe::{ZONE, entry};
 use super::world::Event;
 
-fn serving(record: &ShardRecord) -> VolumeEntry {
+pub(super) fn serving(record: &ShardRecord) -> VolumeEntry {
     let (number, generation) = (record.shard.get(), record.generation.get());
     VolumeEntry {
         serving: Some(State::Serving),
