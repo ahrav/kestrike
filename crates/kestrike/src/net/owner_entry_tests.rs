@@ -332,51 +332,57 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
 /// A page the tenure re-reads under its own fence lacks an interval that the tenure's acknowledged write stored. The
 /// tenure's one store client, which fenced every page, admits that page, since it stands above the client's mark, so
 /// the regression is the fencing's and the client's alarm stays clear. The owner withdraws the tenure for it through
-/// `cover_end`, and through `cover_evidence`, which reads the replies left behind one that ended the page job. The
-/// entry then reads the withdrawal `regression` beside a `clear` watermark, which no row on the client's alarm reads,
-/// and one paging row fires for it.
+/// `cover_end`, and through `cover_evidence`, which the duties call for each reply left behind one that ended the page
+/// job: here a re-read of the other page, which holds an entry of this one, so the fencing latches it as malformed and
+/// the authority takes no cause from it. The entry then reads the withdrawal `regression` beside a `clear` watermark,
+/// which no row on the client's alarm reads, and one paging row fires for it.
 #[test]
 fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
+    use super::coverage_room_tests::acknowledged;
     use crate::failover::records::CoveragePage;
     use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
-    use crate::storage::page_coverage::{Cover, page_of};
+    use crate::storage::page_coverage::{Cover, Withdraw, page_of};
     for evidence in [false, true] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
             let store = store_tests::seeded_under(scene.owner.tenure());
             let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-            let page = page_of(&key(1), fencing.pages());
+            let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
+            assert_ne!(page, other);
             scene.owner.install_coverage(fencing).unwrap();
-            super::coverage_room_tests::acknowledged(
-                &mut scene,
-                &mut tenure,
-                key(1),
-                versions(1, 1),
-            );
-            let mut budget = WorkBudget::new(1 << 12);
-            let mut acknowledged = Vec::new();
+            acknowledged(&mut scene, &mut tenure, key(1), versions(1, 1));
+            let stored = store_tests::page(&store, page);
+            assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
             let weaker = CoveragePage {
                 entries: Vec::new(),
-                ..store_tests::page(&store, page)
+                ..stored.clone()
             };
-            assert_eq!(weaker.fence, scene.owner.tenure().get(), "the own fence");
-            store_tests::plant_page(&store, Key::Page(store_tests::shard(), page), &weaker);
+            for (page, planted) in [(page, weaker), (other, stored)] {
+                store_tests::plant_page(&store, Key::Page(store_tests::shard(), page), &planted);
+            }
 
-            (scene.owner)
-                .invalidate_interval(&key(1), versions(5, 9), 4, &mut budget)
-                .unwrap();
-            let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
-            let refused = write.run(&mut tenure);
-            let Ok(Cover::Next(reread)) = (scene.owner).cover_end(refused, &mut acknowledged, now)
-            else {
-                panic!("the refused write re-reads its page");
+            let (mut budget, mut covered) = (WorkBudget::new(1 << 12), Vec::new());
+            let mut reread = |scene: &mut Scene<'_, '_>, n| {
+                (scene.owner)
+                    .invalidate_interval(&key(n), versions(5, 9), 4, &mut budget)
+                    .unwrap();
+                let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
+                let refused = write.run(&mut tenure);
+                match scene.owner.cover_end(refused, &mut covered, now) {
+                    Ok(Cover::Next(reread)) => reread.run(&mut tenure),
+                    ended => panic!("the refused write re-reads its page: {ended:?}"),
+                }
             };
-            let reply = reread.run(&mut tenure);
-            assert_eq!(scene.owner.authority_report().withdrawal, None);
+            let reply = reread(&mut scene, 1);
             if evidence {
+                let malformed = reread(&mut scene, 2);
+                let ended = scene.owner.cover_end(malformed, &mut Vec::new(), now);
+                assert_eq!(ended.unwrap_err(), Withdraw::Malformed { page: other });
+                assert_eq!(scene.owner.authority_report().withdrawal, None);
                 scene.owner.cover_evidence(&reply, now);
             } else {
-                let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+                assert_eq!(scene.owner.authority_report().withdrawal, None);
+                let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
                 assert!(ended.is_err(), "{ended:?}");
             }
             let observed = Observed {
