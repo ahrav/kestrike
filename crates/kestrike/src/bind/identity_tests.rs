@@ -9444,22 +9444,22 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
     }
 }
 
-/// A mount below the base's canonical name that holds a name looked up while the base resolves covers
-/// every entry below the base. The rule walks the lookups of the base's own resolution beside the entry's: here
-/// a `tmpfs` stands over a directory of the whole `proc` mount, and the base is a link whose text leads through
-/// that directory back to the mount's root, so the kernel looks a name up inside the `tmpfs` on the way to each
-/// entry below the base. It does so where the `tmpfs` holds a link on that way and where the text descends into it
-/// and steps back out with no link there. The base as spelled stands on the whole `proc` mount, and the boot ID
-/// still counts as covered: under the admitted bind, whose layout allows no second mount below the base, and
-/// under the whole `proc` alone. The same links with no record for the `tmpfs` read under both. A base spelled
-/// by a name that is not absolute is walked from the working directory: the same link read through it is
-/// refused with the record and reads without it. A link on the way that stands beside the base, in a directory
-/// of the root file system, is no place below the base and refuses nothing, also where a mount below the base
-/// stands at the link's own name: a place of the base's walk under no name of the base joins no judgment. A link
-/// below the base on that way that is a task's place link refuses every entry, as such a link on an entry's own
-/// way does: a base that is a link to `cwd` in a process's directory of the whole `proc`, itself a link back to
-/// the mount's root, is refused with no mount below the base, and the same text under a name that is no task's
-/// link reads.
+/// A mount below the base's canonical name that holds a name looked up while the base resolves is a candidate
+/// for every entry below the base, and the `tmpfs` of these rows covers the boot ID. The rule walks the lookups
+/// of the base's own resolution beside the entry's: here a `tmpfs` stands over a directory of the whole `proc`
+/// mount, and the base is a link whose text leads through that directory back to the mount's root, so the kernel
+/// looks a name up inside the `tmpfs` on the way to each entry below the base. It does so where the `tmpfs`
+/// holds a link on that way and where the text descends into it and steps back out with no link there. The base
+/// as spelled stands on the whole `proc` mount, and the boot ID still counts as covered: under the admitted
+/// bind, whose layout allows no second mount that the lookup reaches below the base, and under the whole `proc`
+/// alone. The same links with no record for the `tmpfs` read under both. A base spelled by a name that is not
+/// absolute is walked from the working directory: the same link read through it is refused with the record and
+/// reads without it. A link on the way that stands beside the base, in a directory of the root file system,
+/// is no place below the base and refuses nothing, also where a mount below the base stands at the link's own
+/// name: a place of the base's walk under no name of the base joins no judgment. A link below the base on that
+/// way that is a task's place link refuses every entry, as such a link on an entry's own way does: a base that
+/// is a link to `cwd` in a process's directory of the whole `proc`, itself a link back to the mount's root,
+/// is refused with no mount below the base, and the same text under a name that is no task's link reads.
 #[test]
 fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entry_below_it() {
     super::fixture::in_own_working_directory(|| {
