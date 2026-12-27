@@ -477,7 +477,7 @@ fn an_abandoned_restart_keeps_its_finished_host_s_slot_until_the_record_leaves_i
     world.put(gained);
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
-    let third = tick(&mut gate, &mut world, vec![Command::Resume]).admitted[0];
+    let third = tick(&mut gate, &mut world, vec![resumption()]).admitted[0];
     assert_eq!((third.host.get(), third.shard.0.get()), (1, 3));
     world.later(1);
     let abandon = Command::Abandon { id: third.id };
