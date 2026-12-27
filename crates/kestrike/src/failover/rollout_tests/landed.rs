@@ -773,8 +773,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 10), &BREAKS),
-        ["Status left the table at 10 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 11), &BREAKS),
+        ["Status left the table at 11 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";

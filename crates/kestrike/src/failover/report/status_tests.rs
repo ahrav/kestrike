@@ -915,7 +915,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 7, 8, 10] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
