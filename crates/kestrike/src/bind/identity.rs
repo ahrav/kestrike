@@ -4209,7 +4209,8 @@ impl<'a> Mounts<'a> {
     fn over_each(&self, top: usize, others: impl IntoIterator<Item = usize>) -> bool {
         let under: Vec<usize> =
             std::iter::successors(self.parent(top), |&lower| self.parent(lower)).collect();
-        (others.into_iter()).all(|index| index == top || under.contains(&index))
+        let below = position(&under);
+        (others.into_iter()).all(|index| index == top || below(index).is_some())
     }
 
     /// Two mounts of `reached` that name one parent ID, other than their
