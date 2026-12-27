@@ -591,7 +591,6 @@ fn service_values_outside_their_types_are_refused_by_field() {
     assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
 }
 
-/// A file of a later format reports its format, ahead of the fields the earlier shape does not know.
 #[test]
 fn a_file_of_another_format_is_refused_by_its_format() {
     let scratch = Scratch::new("format");
