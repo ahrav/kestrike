@@ -2080,3 +2080,78 @@ fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
         "a log that never opened"
     );
 }
+
+/// The limits of the COMMIT-BOUND cases: a queue that holds the widest record's blocks, and no uncertified bound.
+const COMMIT_LIMITS: SuffixLimits = SuffixLimits {
+    queue_blocks: 16,
+    ..LIMITS
+};
+
+/// A region of twice the committed blocks and ten more.
+const RESERVED: u64 = 2 * 1_027 + 10;
+
+/// The payload bytes a tenure commits under the atomic encoding: 1,027 whole payloads of 3,980 bytes.
+const COMMITTED: u64 = 1_027 * 3_980;
+
+/// Writes every sealed block of `log` and returns their payload bytes as a reader counts them: ten bytes ahead of
+/// the first part, and 16 of header and the body for each part.
+fn drained(log: &mut SuffixLog) -> u64 {
+    let mut bytes = 0;
+    while let Some((lsn, unit)) = take(log) {
+        let parts = decode(Crc32c::detect(), block(lsn), SESSION, &unit[..], Vec::new());
+        let parts = parts.expect("a sealed block decodes");
+        bytes += parts
+            .iter()
+            .fold(10, |sum, (_, body)| sum + 16 + body.len()) as u64;
+        log.written(lsn);
+    }
+    bytes
+}
+
+/// COMMIT-BOUND leaves a tenure the blocks of its region where each block holds one record: over a region of
+/// 2,064 blocks a tenure seals 2,064 one-extent INSERTs in a block each, twice what the committed blocks number
+/// and more, for 106 payload bytes a block, and the next append is refused `Exhausted` at the region's end. A
+/// bound counted in blocks, or in the bytes of a sealed payload's whole room, would refuse the 1,028th.
+#[test]
+fn a_tenure_takes_a_record_a_block_to_its_region_s_end_past_the_committed_blocks() {
+    let mut log = opened((COMMIT_LIMITS, RESERVED), (0, RESERVED), 0);
+    let mut bytes = 0;
+    for at in 0..RESERVED {
+        let taken = log.append(at, &insert(at as usize, 8 * at));
+        assert_eq!(taken, Ok(position(at, 0)), "record {at}");
+        assert_eq!(log.seal_cut(), at + 1);
+        bytes += drained(&mut log);
+        // The handoff waits for the region's last 32 blocks: 1,028 blocks of 106 bytes stand far under the payload.
+        assert_eq!(log.handoff_due(32), at + 1 + 32 >= RESERVED, "record {at}");
+    }
+    assert_eq!((log.head(), bytes), (RESERVED, RESERVED * 106));
+    refused(&mut log, RESERVED, &insert(0, 0), SuffixRefusal::Exhausted);
+}
+
+/// COMMIT-BOUND ends a tenure whose records fill their blocks at the payload a tenure commits, short of its
+/// region. A REPLACE of 2,115 extents holds 17,049 body bytes in five or six parts over four or five blocks it
+/// opens, 17,169 to 17,195 payload bytes, so 237 of them stay under 4,087,460 bytes and 239 pass it: the log
+/// takes 237 or 238 and refuses the next `Exhausted` with half its region unsealed, the payload of its blocks
+/// stays at or under the bound, and the refused record would have passed it. The handoff is due from the 231st
+/// record: 230 hold 3,954,850 bytes at the most, short of the bound less 32 whole payloads, 3,960,100, and 231
+/// hold 3,966,039 at the least. A log with no payload bound would seal such records to the region's 2,064th
+/// block, twice the payload.
+#[test]
+fn a_tenure_of_whole_blocks_ends_at_the_committed_payload_short_of_its_region() {
+    let mut log = opened((COMMIT_LIMITS, RESERVED), (0, RESERVED), 0);
+    let (mut taken, mut bytes, mut due) = (0_u64, 0_u64, None);
+    while log.append(taken, &widest()).is_ok() {
+        taken += 1;
+        bytes += drained(&mut log);
+        if due.is_none() && log.handoff_due(32) {
+            due = Some(taken);
+        }
+    }
+    refused(&mut log, taken, &widest(), SuffixRefusal::Exhausted);
+    log.seal_cut();
+    bytes += drained(&mut log);
+    assert!((237..=238).contains(&taken), "{taken} records");
+    assert!(bytes <= COMMITTED && bytes + 17_195 > COMMITTED, "{bytes}");
+    assert!(log.head() < RESERVED / 2 + 10, "block {}", log.head());
+    assert_eq!(due, Some(231));
+}

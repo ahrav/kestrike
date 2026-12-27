@@ -11,6 +11,9 @@
 //!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
 //!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
 //!   after it, is damage; any other hole is the tail.
+//! - COMMIT-BOUND: a block that carries the opened blocks of its suffix past the payload a tenure commits
+//!   (`delta::commit_under`) is a content hole ahead of its parts, and so is each later block of that suffix: no
+//!   log seals such a block, and [`charge`] counts no replay of it. The hole is damage of the limit's class.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
 //!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
@@ -39,8 +42,8 @@ use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span, verifies,
+    Assembler, Block, BlockHole, COMMIT_BLOCKS, INSERT_FIXED, Identity, PART_HEADER, Part, Record,
+    UNIT_LEN, blocks, commit_under, committed, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -87,7 +90,8 @@ pub struct SuffixReport {
     /// `limited` lists the LSNs of the damage holes whose block's first failure has class [`LoadCause::Limit`]: an
     /// insert that fails `limits` when the reader admits its session, its incarnation exceeds 0, and its
     /// expiry pair is absent or
-    /// well-formed, or a header key mismatch on a block that verifies under the other block-write encoding.
+    /// well-formed, a header key mismatch on a block that verifies under the other block-write encoding, or a
+    /// block that carries its suffix past the payload a tenure commits (COMMIT-BOUND of the suffix module).
     pub limited: Vec<u64>,
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
@@ -631,6 +635,20 @@ pub fn bytes(blocks: u64) -> Option<usize> {
         .checked_mul(UNIT_LEN + room() * (per_byte + parts))
 }
 
+/// The replay bound of suffixes that replay `suffixes` blocks each: [`bytes`] of a suffix's blocks up to
+/// [`COMMIT_BLOCKS`], and each block's unit alone past that count. The blocks of one tenure commit no more payload
+/// than that many whole ones (COMMIT-BOUND of the suffix module), a replay reads a block past that payload as a
+/// hole ahead of its parts, and the shares [`bytes`] charges follow the payload bytes. `None` when the bound
+/// overflows `usize`.
+pub fn charge(suffixes: impl IntoIterator<Item = u64>) -> Option<usize> {
+    suffixes.into_iter().try_fold(0_usize, |sum, blocks| {
+        let past = usize::try_from(blocks.saturating_sub(COMMIT_BLOCKS)).ok()?;
+        let units = past.checked_mul(UNIT_LEN)?;
+        sum.checked_add(bytes(blocks.min(COMMIT_BLOCKS))?)?
+            .checked_add(units)
+    })
+}
+
 /// # Errors
 ///
 /// `Limits` when `limits` are invalid.
@@ -651,6 +669,8 @@ fn records(
     for (level, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
         let (mut began, mut range) = (None::<u64>, None::<(u64, u64)>);
+        // The payload bytes of this suffix's blocks that opened, for COMMIT-BOUND.
+        let mut held = 0_u64;
         let (session, region) = (suffix.session, region_end(suffix, layout));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
@@ -688,13 +708,25 @@ fn records(
             } else {
                 Err(BlockHole::Unread)
             };
+            // COMMIT-BOUND: a block that carries its suffix past the payload a tenure commits is a hole of the
+            // limit's class ahead of its parts, so a replay keeps what [`charge`] counted for the suffix.
+            let over = decoded.as_ref().is_ok_and(|parts| {
+                held += committed(parts);
+                held > commit_under(write)
+            });
+            let decoded = if over {
+                Err(BlockHole::Content)
+            } else {
+                decoded
+            };
             load.other.extend((crossed && !below).then_some(lsn));
             let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
             let opened = decoded.is_ok();
             let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
             let ahead = lsn.saturating_sub(1).max(suffix.start.max(cut));
             let from = opened.then(|| began.unwrap_or(ahead));
-            let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
+            let limited = crossed || over;
+            let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, limited, from));
             let missed = matches!(failed, Some((BlockHole::Unread, ..)));
             if missed {
                 load.miss(lsn);

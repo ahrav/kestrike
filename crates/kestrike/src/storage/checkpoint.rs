@@ -71,7 +71,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
+use super::recovery::delta_replay::{charge as replay_charge, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
 use super::recovery::{CaptureEntry, CaptureError};
@@ -1751,10 +1751,10 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let blocks = replayed(ancestry, cut, layout)
-            .try_fold(0u64, |sum, lsns| {
-                sum.checked_add(lsns.end.saturating_sub(lsns.start))
-            })
+        let spans =
+            || replayed(ancestry, cut, layout).map(|lsns| lsns.end.saturating_sub(lsns.start));
+        spans()
+            .try_fold(0u64, |sum, blocks| sum.checked_add(blocks))
             .ok_or(ReaderRefusal::Slot)?;
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
@@ -1763,7 +1763,7 @@ impl SlotReader {
             destinations,
             windows,
         )
-        .zip(replay_bytes(blocks))
+        .zip(replay_charge(spans()))
         .and_then(|(slot, suffix)| slot.checked_add(suffix))
         .ok_or(ReaderRefusal::Memory)
     }

@@ -38,7 +38,7 @@ use super::sector::{self, WriteId};
 pub const PART_HEADER: usize = 16;
 
 /// The payload bytes before the first part.
-const PARTS_AT: usize = 10;
+pub(super) const PARTS_AT: usize = 10;
 
 const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
 const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
@@ -368,6 +368,21 @@ pub const fn room_under(write: BlockWrite) -> usize {
         BlockWrite::Atomic => ROOM,
         BlockWrite::Sealed => SECTORED_ROOM,
     }
+}
+
+/// The blocks whose whole payload a tenure's suffix commits at the most, whatever the blocks its region reserves:
+/// COMMIT-BOUND of the suffix module. A region of this many blocks or fewer never reaches the bound.
+pub const COMMIT_BLOCKS: u64 = 1_027;
+
+/// The payload bytes a tenure's suffix commits at the most under `write`: [`COMMIT_BLOCKS`] whole payloads.
+pub const fn commit_under(write: BlockWrite) -> u64 {
+    COMMIT_BLOCKS * room_under(write) as u64
+}
+
+/// The payload bytes a block of `parts` commits: the bytes before its first part, and each part's header and body.
+pub(super) fn committed(parts: &Decoded<'_>) -> u64 {
+    let held = |sum, (_, body): &Part<'_>| sum + PART_HEADER + body.len();
+    parts.iter().fold(PARTS_AT, held) as u64
 }
 
 impl Default for Packer {

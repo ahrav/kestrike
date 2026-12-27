@@ -3554,3 +3554,37 @@ fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_s
         );
     }
 }
+
+/// COMMIT-BOUND at a reader: a suffix whose blocks carry more payload than a tenure commits, which no log seals,
+/// replays as damage at the first block past that payload. Each block here holds 54 REMOVEs of 57 body bytes and
+/// no part of another record: ten bytes and 54 parts of 73, 3,952 payload bytes. A tenure commits 1,027 payloads
+/// of 3,980 bytes, 4,087,460, so 1,034 blocks stay under it at 4,086,368 bytes and the 1,035th passes it. The
+/// replay reads that block, LSN 1,034, as a content hole of the limit's class, excludes the 55,836 identities of
+/// the blocks ahead of it and none of the 324 from it on, and its report does not install. A replay with no
+/// bound would exclude all 56,160.
+#[test]
+fn a_suffix_past_the_payload_a_tenure_commits_is_damage_at_its_first_block_past_it() {
+    let removed: Vec<CaptureEntry> = (0..1_040 * 54)
+        .map(|at| wide(at, 8 * at as u64, 1))
+        .collect();
+    let records: Vec<Record> = (removed.iter())
+        .map(|entry| remove(entry, Cause::Evict))
+        .collect();
+    let mut medium = Medium::default();
+    for (lsn, held) in (0..).zip(records.chunks(54)) {
+        let sealed = packed_at(block(lsn), (54 * lsn..).zip(held));
+        assert_eq!(sealed.len(), 1, "block {lsn} holds its 54 REMOVEs");
+        medium.write(lsn, sealed);
+    }
+    let load = medium.replay(&[], 0, &[suffix(0, 1_040, 1_040)]);
+    let hole = Hole {
+        lsn: 1_034,
+        cause: BlockHole::Content,
+    };
+    assert_eq!(
+        (load.report.damage.clone(), load.report.limited.clone()),
+        (vec![hole], vec![1_034])
+    );
+    assert_eq!(load.report.excluded, ids(&removed[..1_034 * 54]));
+    assert!(load.entries.is_empty() && !load.installable());
+}

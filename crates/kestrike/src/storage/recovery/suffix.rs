@@ -9,6 +9,13 @@
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
 //!   and the start: an earlier tenure wrote it and its fence ended that write. A tenure writes at most `J` blocks.
+//! - COMMIT-BOUND: the payload bytes of a tenure's blocks, each block's bytes before its first part and its parts'
+//!   headers and bodies, number at most [`commit_under`] of the log's encoding, the whole payloads of
+//!   [`COMMIT_BLOCKS`](super::delta::COMMIT_BLOCKS) blocks, whatever `J` is: an append whose record would pass that
+//!   sum is refused `Exhausted`, as one past the tenure's `J` blocks is. A region reserves the units its blocks may
+//!   take, and what a replay holds for a suffix follows the payload its blocks carry, so a region of more than
+//!   `COMMIT_BLOCKS` blocks gives a tenure more seals and no more payload, and a region of that many blocks or
+//!   fewer never meets the bound.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -59,9 +66,18 @@ use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
-use super::delta::{Block, Change, Frame, Packer, UNIT_LEN, blocks, seal_under};
+use super::delta::{
+    Block, Change, Frame, PART_HEADER, PARTS_AT, Packer, UNIT_LEN, blocks, commit_under,
+    room_under, seal_under,
+};
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
+
+// COMMIT-BOUND's sum fits the log's count of it under either encoding.
+const _: () = assert!(
+    commit_under(BlockWrite::Atomic) <= u32::MAX as u64
+        && commit_under(BlockWrite::Sealed) <= u32::MAX as u64
+);
 
 /// The admission bounds of a tenure's suffix, in nanoseconds of the clock `record` and `flush_due` read. `queue_blocks`,
 /// `uncertified` and the region's `J` are each at least the five blocks a REPLACE of `EXTENT_LIMIT` extents spans
@@ -107,8 +123,8 @@ pub enum SuffixRefusal {
     /// The record never fits: no body, more blocks than the queue, the region or the uncertified bound holds, or
     /// parts past `u16::MAX`.
     Body,
-    /// The record's last block would pass the tenure's `J` blocks, which a handoff to a new tenure clears, or
-    /// `LSN_LIMIT`.
+    /// The record's last block would pass the tenure's `J` blocks, or its bytes the tenure's payload
+    /// (COMMIT-BOUND), which a handoff to a new tenure clears, or `LSN_LIMIT`.
     Exhausted,
     /// The record's last block would reach the capacity; a settled publication raising the floor clears it.
     Capacity,
@@ -185,6 +201,10 @@ pub struct SuffixLog {
     reserved: u64,
     capacity: u64,
     seq: u64,
+    /// The payload bytes of the records the tenure appended (COMMIT-BOUND): each record's body and part
+    /// headers and the first bytes of each block it opened, counted at the append. The bound fits a `u32`, and
+    /// at that width the count adds no byte to the log, whose size the engine's charge for the storage counts.
+    committed: u32,
     packer: Packer,
     /// The buffer an appended entry's overlap check sorts in, kept for its capacity.
     spans: Vec<u64>,
@@ -481,8 +501,14 @@ impl SuffixLog {
     pub fn handoff_due(&self, margin: u64) -> bool {
         self.open.is_some_and(|(_, j)| {
             let bound = self.exhausted(j);
+            // COMMIT-BOUND: the appended payload stands within `margin` whole payloads of the tenure's. A block
+            // holds a payload at the most and the open block less, so over a region of `COMMIT_BLOCKS` blocks or
+            // fewer the head stands within `margin` blocks of the bound wherever this holds.
+            let write = self.packer.write();
+            let spare = margin.saturating_mul(room_under(write) as u64);
             self.head.saturating_add(margin) >= bound
                 || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
+                || u64::from(self.committed).saturating_add(spare) >= commit_under(write)
         })
     }
 
@@ -569,12 +595,20 @@ impl SuffixLog {
         if span >= limits.queue_blocks || span as u64 >= j.min(limits.uncertified) {
             return Err(SuffixRefusal::Body);
         }
-        let (offset, _) =
+        let (offset, parts) =
             Packer::plan(write, self.packer.open.len(), len).ok_or(SuffixRefusal::Body)?;
         // When the head plus the offset exceeds `u64::MAX`, the saturated value reaches or exceeds the tenure's
         // bound, so the append returns `Exhausted` (LSN-WITHIN-LIMIT).
         let last = self.head.saturating_add(offset as u64);
         if last >= self.exhausted(j) {
+            return Err(SuffixRefusal::Exhausted);
+        }
+        // COMMIT-BOUND: the record adds its body, a header for each part and the first bytes of each block it
+        // opens, the open block where that is empty and one for each block past it.
+        let opens = offset + usize::from(self.packer.open.is_empty());
+        let adds = len + usize::from(parts) * PART_HEADER + opens * PARTS_AT;
+        let held = u64::from(self.committed) + adds as u64;
+        if held > commit_under(write) {
             return Err(SuffixRefusal::Exhausted);
         }
         if last >= self.capacity {
@@ -596,6 +630,7 @@ impl SuffixLog {
             return Err(SuffixRefusal::Stalled);
         }
         self.opened.get_or_insert(now);
+        self.committed = held as u32;
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;

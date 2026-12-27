@@ -7,8 +7,8 @@
 use super::*;
 use crate::storage::geometry::EXTENT_LIMIT;
 use crate::storage::recovery::checkpoint::Work;
-use crate::storage::recovery::delta::{Cause, identity_of};
-use crate::storage::recovery::delta_replay::bytes as replay_bytes;
+use crate::storage::recovery::delta::{COMMIT_BLOCKS, Cause, identity_of};
+use crate::storage::recovery::delta_replay::{bytes as replay_bytes, charge as replay_charge};
 
 /// Every suffix of these cases replays over a checkpoint of `SLOT` entries.
 const SLOT: usize = 41 * 64 * 2;
@@ -145,8 +145,22 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
         Shape::Wrapped => written / 2 + 2,
         _ => 0,
     };
-    let (layout, ck, mut ancestry, mut bytes) =
+    let (layout, ck, ancestry, bytes) =
         suffix_image_at(&entries, &levels, (&[], false), (from, false));
+    let image = (layout, ck, ancestry, bytes);
+    let what = format!("{kind:?} {shape:?}");
+    (read(image, limits, (from, shards), shape, &what), held)
+}
+
+/// The replay measurements of a load of `image`, a prefix image as [`suffix_image_at`] returns it, whose first
+/// suffix starts at `from`.
+fn read(
+    (layout, ck, mut ancestry, mut bytes): (Layout, NamedCheckpoint, Vec<Suffix>, Vec<u8>),
+    limits: LoadLimits,
+    (from, shards): (u64, usize),
+    shape: Shape,
+    what: &str,
+) -> Replayed {
     let region = crate::storage::recovery::delta::blocks(&layout);
     let delta = (layout.units - region) * IO_UNIT as u64;
     if shape == Shape::Tail {
@@ -178,10 +192,7 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
                 None => break,
             }
         }
-        assert!(
-            !pending.is_empty() || !slots.is_empty(),
-            "{kind:?} {shape:?}"
-        );
+        assert!(!pending.is_empty() || !slots.is_empty(), "{what}");
         while let Some(range) = pending.pop() {
             reads += 1;
             let fails = shape == Shape::Failed && !failed && pending.len() == 1;
@@ -196,7 +207,7 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
         }
     }
     let job = reader.decode().work().expect("the replay job");
-    assert!(matches!(job, Work::Replay(_)), "{kind:?} {shape:?}");
+    assert!(matches!(job, Work::Replay(_)), "{what}");
     reader.decode().landed(run(job));
     while let Some(range) = reader.next_read() {
         if range.start() < delta {
@@ -218,24 +229,19 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
         }
         slots.extend(std::iter::from_fn(|| reader.next_read()));
     }
-    assert!(reader.done(), "{kind:?} {shape:?}");
+    assert!(reader.done(), "{what}");
     let slot = reader.finish().unwrap();
-    assert_eq!(
-        (slot.verdict, slot.damage),
-        (Ok(()), None),
-        "{kind:?} {shape:?}"
-    );
+    assert_eq!((slot.verdict, slot.damage), (Ok(()), None), "{what}");
     let entries = slot.shards.iter().flatten().map(Chunk::len).sum();
     let load = (entries, slot.suffix.missed, slot.suffix.installable());
-    let replayed = Replayed {
+    Replayed {
         blocks,
         peak,
         raw,
         reads,
         rereads,
         load,
-    };
-    (replayed, held)
+    }
 }
 
 fn within(read: &Replayed, per_block: usize) -> bool {
@@ -310,6 +316,82 @@ fn a_charge_of_the_reads_alone_or_of_half_the_widest_replay_is_too_low() {
         assert!(
             kind == Kind::Removes || !within(&read, half),
             "{kind:?}: {read:?}"
+        );
+    }
+}
+
+/// A prefix image of the checkpoint `entries` and one suffix whose every block holds the next `each` of `records`
+/// and no part of another, as a log seals the changes of one poll, in the form [`suffix_image_at`] returns.
+fn sparse_image(
+    entries: &[CaptureEntry],
+    (records, each): (&[Record], usize),
+) -> (Layout, NamedCheckpoint, Vec<Suffix>, Vec<u8>) {
+    use crate::storage::recovery::delta::Block;
+    use crate::storage::recovery::delta_tests::packed_at;
+    let session = (3 << 32) | 2;
+    let (slot, ck, mut bytes) = slot_image(entries, false);
+    let end = records.len().div_ceil(each) as u64;
+    let layout = Layout {
+        units: slot.units + end + 2,
+        ..slot
+    };
+    bytes.resize(layout.units as usize * IO_UNIT, 0xEE);
+    for (lsn, held) in (0..).zip(records.chunks(each)) {
+        let first = Block {
+            shard: shard(),
+            session,
+            lsn,
+        };
+        let sealed = packed_at(first, (each as u64 * lsn..).zip(held));
+        assert_eq!(sealed.len(), 1, "block {lsn} holds its records");
+        let at = (slot.units + lsn) as usize * IO_UNIT;
+        bytes[at..at + IO_UNIT].copy_from_slice(&sealed[0][..]);
+    }
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: end,
+        end,
+    };
+    (layout, ck, vec![suffix], bytes)
+}
+
+/// A suffix of 8,195 blocks, the delta region of eight times 1,024 blocks and the three of a prefix's rounding,
+/// installs every record and replays within the charge of its blocks where each block holds one one-extent
+/// INSERT, 106 payload bytes, and where each holds five, 490 payload bytes and 4,015,550 in all, under the
+/// 4,087,460 a tenure commits. That charge is the charge of the 1,027 blocks whose whole payload a tenure commits
+/// and one unit for each of the 7,168 blocks past them, and the replay holds every block's unit.
+#[test]
+fn a_suffix_of_few_records_a_block_past_the_committed_blocks_replays_within_its_charge() {
+    const BLOCKS: usize = 8 * 1024 + 3;
+    let committed = replay_bytes(COMMIT_BLOCKS).unwrap();
+    let charge = replay_charge([BLOCKS as u64]).unwrap();
+    assert_eq!(
+        (COMMIT_BLOCKS, charge),
+        (1_027, committed + 7_168 * IO_UNIT)
+    );
+    for each in [1, 5] {
+        let entries = entries(SLOT);
+        let mut limits = load_limits(SLOT);
+        limits.slot_count = SLOT + each * BLOCKS + 64;
+        (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+        let insert = |serial| Record::Insert(suffix_entry(serial, SLOT, 5, 0, &limits));
+        let records: Vec<Record> = (1..=each * BLOCKS).map(insert).collect();
+        let image = sparse_image(&entries, (&records, each));
+        let what = format!("{each} records a block");
+        let read = read(image, limits, (0, 4), Shape::InOrder, &what);
+        assert_eq!(
+            (read.blocks, read.load, read.raw),
+            (
+                BLOCKS as u64,
+                (SLOT + each * BLOCKS, 0, true),
+                BLOCKS * IO_UNIT
+            ),
+            "{what}: {read:?}"
+        );
+        assert!(
+            read.raw < read.peak && read.peak <= charge,
+            "{what}: {read:?} {charge}"
         );
     }
 }
