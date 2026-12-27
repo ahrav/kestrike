@@ -612,6 +612,8 @@ mod anchor_certificate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_grace_ledger_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod area_listing;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arena_owner_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod attempt;
