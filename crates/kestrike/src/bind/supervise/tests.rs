@@ -1449,6 +1449,7 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused => "refused",
         Ended::Retired => "retired",
         Ended::Fault => "fault",
+        Ended::RoleChanged | Ended::Takeover => "none",
     };
     let labels = [
         Ended::Stopped,
@@ -1459,6 +1460,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused,
         Ended::Retired,
         Ended::Fault,
+        Ended::RoleChanged,
+        Ended::Takeover,
     ];
     for label in labels {
         assert_eq!(word(Some(label)), spelled(label));

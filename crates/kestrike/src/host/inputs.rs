@@ -142,6 +142,7 @@ pub fn single_restart<'a>(
         reach,
         execution,
         peers,
+        bounds: inputs.bounds,
         intervals: inputs.intervals,
     }
 }
