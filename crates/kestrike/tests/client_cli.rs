@@ -270,7 +270,7 @@ fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started
         };
         done.then_some(()).ok_or_else(std::io::Error::last_os_error)
     };
-    // SAFETY: Between `fork` and `exec`, the closure uses async-signal-safe operations to set the child's disposition and mask for the selected signal.
+    // SAFETY: `pre_exec` requires async-signal-safe code in the child when the parent has several threads. Between `fork` and `exec`, the `pre_exec` closure uses only stack-local storage and async-signal-safe operations. `sigemptyset`, `sigaddset`, `signal`, and `sigprocmask` are async-signal-safe; `last_os_error` reads only `errno`.
     unsafe { command.pre_exec(prepared) };
     Started::spawn(&mut command)
 }
