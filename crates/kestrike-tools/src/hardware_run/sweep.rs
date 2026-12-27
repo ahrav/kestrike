@@ -18,10 +18,13 @@
 //! for a role lasts until the role has exited and its pipe has ended: a role ends at its own
 //! deadlines, and its pipe ends once every process that inherited it has closed it.
 //!
-//! Each line the sweep writes of its own goes out through [`answer`], so it is one line whatever a
-//! name or a path in it holds. The report of an ended role is no such line: [`write_report`]
-//! writes `- <label> (episode <episode>): ` and the role's output as it stands, several lines
-//! where the role wrote several.
+//! Each line the sweep composes goes out through [`answer`], so it is one line whatever a name or
+//! a path in it holds. Two kinds of text are no such line. The help, fixed text of several lines,
+//! and the text of a usage fault, which the option reader composes, go out through [`written`].
+//! The report of an ended role is `- <label> (episode <episode>): ` and the role's output as the
+//! sweep decoded it: each ill-formed sequence replaced by U+FFFD, `\r\n` and `\r` read as `\n`,
+//! and the white space at both ends stripped. [`write_report`] writes that report with no
+//! character escaped, several lines where the role wrote several.
 //!
 //! The caller supplies directories whose owners it trusts. The sweep makes the custody directory
 //! with its missing parents, opens `fis.lock` and the markers in it, reads each role's environment

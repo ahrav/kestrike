@@ -1029,6 +1029,19 @@ fn end_precedes_output_and_the_caller_gets_the_stream_error() {
                 .unwrap_err();
             assert_eq!(e.to_string(), "flush failed");
             assert!(wrote);
+            let p = Place::new();
+            let mut wrote = false;
+            let mut flush_fault = Sink(|| {
+                wrote = true;
+                Ok(())
+            });
+            let refused = p.arguments(&role_args("host-pair", "absent"), true);
+            let e = p
+                .invoke(&refused, &mut flush_fault, &mut Vec::new())
+                .unwrap_err();
+            assert_eq!(e.to_string(), "flush failed");
+            assert!(wrote);
+            p.end("host-pair", "absent");
         },
     );
 }

@@ -783,9 +783,9 @@ fn a_manifest_that_cannot_be_read_is_refused_with_its_path() {
 const RAW: &str = "a\r\nb\u{2028}c\u{a0}d";
 const ESCAPED: &str = "a\\r\\nb\\u2028c\u{a0}d";
 
-/// `row` with one edit: the manifest's profile [`RAW`] is the JSON text `profile`.
-fn with_raw_profile(mut row: Value, profile: &str) -> Value {
-    let path = ["profiles", RAW].map(|name| Value::String(name.into()));
+/// `row` with one edit: the manifest's profile `name` is the JSON text `profile`.
+fn with_profile(mut row: Value, name: &str, profile: &str) -> Value {
+    let path = ["profiles", name].map(|name| Value::String(name.into()));
     let edit = vec![Value::Array(path.into()), Value::String(profile.into())];
     let Value::Object(members) = &mut row else {
         panic!("a row is an object")
@@ -800,7 +800,7 @@ fn with_raw_profile(mut row: Value, profile: &str) -> Value {
 fn a_name_that_holds_a_line_feed_leaves_the_sweep_s_refusal_on_one_line() {
     let place = Place::new();
     let args = r#"{"args": ["--manifest", "{root}/manifest", "--platform", "x"], "env": {}}"#;
-    let row = with_raw_profile(parsed(args), "{}");
+    let row = with_profile(parsed(args), RAW, "{}");
     place.lay(&row);
     let (code, text) = place.swept(&row, &place.run(), place.heard(None));
     let line = format!("rejected input: malformed hardware manifest: profile {ESCAPED}\n");
@@ -819,7 +819,7 @@ fn a_role_whose_name_holds_a_line_feed_leaves_its_unrun_line_whole() {
         r#"{"clockbound-host/host": {"says": "host\n"}}"#,
     );
     let copy = json::text(field(field(&manifest(&row), "profiles"), "clockbound-host"));
-    let row = with_raw_profile(row, &copy);
+    let row = with_profile(row, RAW, &copy);
     place.lay(&row);
     let (code, text) = place.swept(&row, &place.run(), place.heard(None));
     let lines = format!(
@@ -831,16 +831,18 @@ fn a_role_whose_name_holds_a_line_feed_leaves_its_unrun_line_whole() {
 }
 
 /// A row over the committed manifest whose custody directory is [`RAW`] under the place's root,
-/// with `laid`, the JSON text of one more member, which names what the place holds in it.
-fn raw_custody(laid: &str) -> Value {
+/// with `env` as the sweep's environment and `laid`, the JSON text of the row's further members.
+fn raw_custody(env: &str, laid: &str) -> Value {
     let custody = json::text(&Value::String(format!("{{root}}/{RAW}").into()));
     let row = format!(
         r#"{{"args": ["--manifest", "{{root}}/manifest", "--custody", {custody}, "--artifacts",
-            "{{root}}/artifacts", "--platform", "x86_64-nitro-ebs"],
-            "env": {{"KESTRIKE_HARDWARE_ROLES": "spdk-volume/owner"}}, {laid}}}"#
+            "{{root}}/artifacts", "--platform", "x86_64-nitro-ebs"], "env": {env}, {laid}}}"#
     );
     parsed(&row)
 }
+
+/// The environment of a sweep on a host provisioned for the committed profile's one owner.
+const OWNER: &str = r#"{"KESTRIKE_HARDWARE_ROLES": "spdk-volume/owner"}"#;
 
 /// The line of a reserved host is one line whatever the custody directory's name holds: the line
 /// names the reservation's file under that directory as the sweep was given it.
@@ -848,7 +850,7 @@ fn raw_custody(laid: &str) -> Value {
 fn a_custody_path_that_holds_a_line_feed_leaves_the_reserved_host_s_line_whole() {
     let place = Place::new();
     let name = json::text(&Value::String(RAW.into()));
-    let row = raw_custody(&format!(r#""dirs": [{name}]"#));
+    let row = raw_custody(OWNER, &format!(r#""dirs": [{name}]"#));
     place.lay(&row);
     let _held = reserve_host(&place.at(RAW)).unwrap().unwrap();
     let (code, text) = place.swept(&row, &place.run(), place.heard(None));
@@ -865,7 +867,7 @@ fn a_custody_path_that_holds_a_line_feed_leaves_the_reserved_host_s_line_whole()
 fn a_custody_path_that_holds_a_line_feed_leaves_the_held_marker_s_line_whole() {
     let place = Place::new();
     let marker = json::text(&Value::String(format!("{RAW}/x.json").into()));
-    let row = raw_custody(&format!(r#""files": {{{marker}: "not json"}}"#));
+    let row = raw_custody(OWNER, &format!(r#""files": {{{marker}: "not json"}}"#));
     place.lay(&row);
     let (code, text) = place.swept(&row, &place.run(), place.heard(None));
     let line = format!(
@@ -873,6 +875,33 @@ fn a_custody_path_that_holds_a_line_feed_leaves_the_held_marker_s_line_whole() {
          the groups and remove their markers under {{root}}/{ESCAPED} before any role runs here\n"
     );
     assert_eq!((code.unwrap(), place.shown(&text, &[])), (4, line));
+}
+
+/// The two lines a sweep writes of a role whose supervisor a signal ended are each one line
+/// whatever the role's label and the custody directory hold. The label holds ESC, which the
+/// variable of the provisioned roles admits, and the place holds no boot identity, so the
+/// marker's write fails and its line names the custody directory, [`RAW`], as the sweep was given
+/// it. The role's report ahead of the two lines names the label as it stands.
+#[test]
+fn a_dead_supervisor_s_custody_line_and_its_unwritten_marker_s_line_are_each_one_line() {
+    let place = Place::new();
+    let env = r#"{"KESTRIKE_HARDWARE_ROLES": "clock\u001bbound/host", "KESTRIKE_EPISODE": "e1"}"#;
+    let laid = r#""keep": [], "roles": {"clock\u001bbound/host": {"says": "dying\n", "dies": 9}}"#;
+    let committed = manifest(&parsed("{}"));
+    let copy = json::text(field(field(&committed, "profiles"), "clockbound-host"));
+    let row = with_profile(raw_custody(env, laid), "clock\u{1b}bound", &copy);
+    place.lay(&row);
+    fs::remove_file(place.at("boot")).unwrap();
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let lines = format!(
+        "{}- clock\u{1b}bound/host (episode e1): dying\n- clock\\x1bbound/host: custody unknown; \
+         its supervisor died by signal 9 and its case's process group may still run\n- \
+         clock\\x1bbound/host: the custody marker could not be written under \
+         {{root}}/{ESCAPED}: the boot identity at {{root}}/boot is unreadable, so no custody \
+         marker can be written\n{CREDITS}",
+        bind()
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (4, lines));
 }
 
 #[test]
@@ -924,7 +953,7 @@ fn a_start_that_fails_names_a_profile_whose_name_holds_a_line_feed_on_one_line()
         r#"{"clockbound-host/host": {"says": "never\n"}}"#,
     );
     let copy = json::text(field(field(&manifest(&row), "profiles"), "clockbound-host"));
-    let row = with_raw_profile(row, &copy);
+    let row = with_profile(row, RAW, &copy);
     place.lay(&row);
     let absent = [place.at("absent").into_os_string()];
     let (code, text) = place.swept(&row, &absent, place.heard(None));
