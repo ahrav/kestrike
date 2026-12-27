@@ -112,7 +112,14 @@ serial, and the bind refuses its absence with `serial-missing`. With
 `--serial`, `--volume` needs `vol` or `vol-` followed by 1 to 17
 lowercase hexadecimal digits. The bind refuses a statement the
 controller's model, PCI pair or serial contradicts and prints the
-refusal's code with what it read.
+refusal's code with what it read. Kind `ebs` has one row: the model
+`Amazon Elastic Block Store` on the PCI pair `1d0f:8061`. Under `ebs`
+the bind refuses a controller of that model on any other pair with
+`kind-pci`, and no option binds it: where no row of any kind names the
+pair read, the remedy lists the rows of the stated kind alone and gives
+the escalation. A virtualized instance showed `1d0f:8061`; one
+bare-metal instance showed `1d0f:0065` on its data volume and
+`1d0f:0061` on its root volume.
 
 `--allow-no-iommu` is an option of a bind. On a host with no guest IOMMU,
 a bind needs both `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode`
@@ -275,9 +282,24 @@ step before any route command, with the mappings file kept: on a host
 that names a table `all`, and in a network namespace whose route
 listings hold no route outside the main table. A bind's second `ip`
 program lists the IPv6 routes and looks the word up on its own, so a
-bind judges its IPv6 listings by a route of their own that lists a
-`table`, where the network namespace holds an IPv6 address; in a
-namespace with no IPv6 address it asks nothing of them.
+bind judges its IPv6 listings by a route of their own that, with no
+tunnel encapsulation, lists a
+`table`, where the network namespace holds an IPv6 address, and, on a
+host with IPv6, where it holds none and the kernel's own listing of its
+IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
+line other than the one the kernel lists for the root of a table that
+holds no route to `::/0`, whose
+destination and source read zero at the prefix length zero, whose
+metric reads `ffffffff` and whose flags read `00200200`. A reject route
+to `::/0` with no source at the metric `ffffffff`, which a caller
+wrote, prints that line word for word: it stands on the loopback
+device, is no route of an ENI, and a bind asks nothing for it. A
+namespace with no IPv6 address that
+holds an IPv6 route and none outside the main table binds no ENI. In a
+namespace with no IPv6 address whose kernel listing reads as root lines
+alone, or as empty, and on a host without IPv6, a bind asks no route
+that lists a `table` of its IPv6 listings; its other checks of them
+stand.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not
@@ -523,13 +545,19 @@ long. A bind that cannot take that lock, or that has waited for it for
 names `the route-step lock in <directory>` ahead of the error and
 prints the ENI's driver as the tool read it then. The bind has made no
 driver write for the ENI. It returns a controller that it had moved to
-`nvme` and removes the record. Where the controller's return fails,
+`nvme`, and a bind without `--earlier-boot` then removes the record.
+Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
 removal fails, a bind of an ENI alone prints that failure at its
 `mappings` step in the lock's place, and a bind that had moved a
 controller still prints the lock's line. The record stays where its
-unlink failed, and the next bind in the directory then refuses with
-`AlreadyBound`; it is gone where the removal failed behind the unlink.
+unlink failed, and the next bind in the directory without
+`--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
+removal failed behind the unlink.
+A bind with `--earlier-boot` removes no record there: it writes a
+record of the earlier boot in the place of its own, and where that
+write fails it prints `mappings failed`, whether or not it had moved a
+controller, as stated below for a bind behind a reboot.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -611,9 +639,12 @@ with a tunnel encapsulation shows no listing of every table, whatever
 `table` it lists. Two
 interfaces in one subnet hold prefix routes under one destination, so
 give the ENI's addresses a `metric` of their own. Any other IPv6 route
-of the ENI than its default route and the kernel's entries of its
-link-local address also
-refuses with `routes`; an IPv4 or IPv6 rule
+of the ENI than its default route and the kernel's own entries, those
+of its link-local address and the local table's `multicast ff00::/8`,
+which an ENI whose link is up and ready with IPv6 enabled holds with no
+IPv6 address as well, also
+refuses with `routes`, and with `tables` where the IPv6 listings are
+those of a table named `all` and leave it out; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
 `rules`. Behind the first line of `Eni(Management)`, `routes` and `rules`
 a bind prints three classes of the ENI's entries as the `ip` listings of
@@ -989,7 +1020,7 @@ run's listing as it stays outside every staging sweep's. The records
 are `mappings`, `authority`, `authority-refused-<digest>`,
 `authority-unconfirmed-<digest>`, `ready`, `end`, `host.key` and
 `assignment` in the state directory, and `shard-<n>`, `replacement-<n>`,
-`standbys-<n>`, `volume-<id>`, `page-<n>-<n>` and `watermark` in
+`standbys-<n>`, `volume-<id>`, `page-<n>-<n>`, `label` and `watermark` in
 `soak-store`. The run takes every entry at such a name, an entry that the
 lock's sweep removes among them, so a record that an earlier build
 published under such a name stays, under its new name. One entry stays

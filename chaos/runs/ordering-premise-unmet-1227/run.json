@@ -1,0 +1,155 @@
+{
+  "archive": "archive-order-control",
+  "archive_build_after": "fd9d278235eb72eb0f2ae29e4c4465c04387a3f71d7b21bb07baa85a3886f3d6",
+  "batch_s": 30,
+  "campaign": "ordering-premise-unmet-1227",
+  "campaign_binary": {
+    "path": "campaign",
+    "sha256": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "sha256_after": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "source_sha256_after": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "staged": "roots/ordering-premise-unmet-1227.harness/campaign"
+  },
+  "cgroup_root": "campaign",
+  "commands": {
+    "confirm": [
+      "roots/ordering-premise-unmet-1227.harness/campaign",
+      "confirm",
+      "--root",
+      "roots/ordering-premise-unmet-1227",
+      "--archive",
+      "archive-order-control"
+    ],
+    "findings": [
+      "roots/ordering-premise-unmet-1227.harness/campaign",
+      "findings",
+      "--state",
+      "roots/ordering-premise-unmet-1227/confirm/state"
+    ],
+    "listing": [
+      "roots/ordering-premise-unmet-1227.harness/campaign",
+      "sim",
+      "capabilities",
+      "--archive",
+      "archive-order-control",
+      "--artifacts",
+      "roots/ordering-premise-unmet-1227.harness/listing"
+    ],
+    "sweep": [
+      "roots/ordering-premise-unmet-1227.harness/campaign",
+      "sweep",
+      "--root",
+      "roots/ordering-premise-unmet-1227",
+      "--archive",
+      "archive-order-control",
+      "--campaign",
+      "ordering-premise-unmet-1227",
+      "--profiles",
+      "cluster-order-1,cluster-order-2,cluster-order-3",
+      "--workers",
+      "28",
+      "--batch",
+      "30",
+      "--for",
+      "600"
+    ],
+    "sweep-status": [
+      "roots/ordering-premise-unmet-1227.harness/campaign",
+      "sweep-status",
+      "--root",
+      "roots/ordering-premise-unmet-1227"
+    ]
+  },
+  "complete": true,
+  "confirm_dispatch": "queue_empty",
+  "confirm_exit": 0,
+  "constants": {
+    "checkpoint_bytes": 16777216,
+    "judge_wait_s": 600,
+    "ledger_bytes": 16777216,
+    "line_bytes": 16777216,
+    "output_bytes": 268435456,
+    "poll_s": 0.5,
+    "receipt_bytes": 16777216,
+    "stop_wait_s": 120
+  },
+  "counts": {},
+  "deadline_fired": false,
+  "deadline_s": 3600,
+  "defect": "cluster-order-1-premise-unmet",
+  "environment": [
+    "CAMPAIGN_CGROUP_ROOT",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER",
+    "XDG_RUNTIME_DIR"
+  ],
+  "error": null,
+  "findings_exit": 0,
+  "for_s": 600,
+  "harness": {
+    "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
+  },
+  "interpreter": "chaos-run-scenario 0.1.0",
+  "listing": {
+    "cluster-order-1": {
+      "class": "control",
+      "cluster": true,
+      "fails": null
+    },
+    "cluster-order-2": {
+      "class": "control",
+      "cluster": true,
+      "fails": null
+    },
+    "cluster-order-3": {
+      "class": "control",
+      "cluster": true,
+      "fails": null
+    }
+  },
+  "listing_exit": 0,
+  "mode": "control",
+  "profiles": [
+    "cluster-order-1",
+    "cluster-order-2",
+    "cluster-order-3"
+  ],
+  "restored": {
+    "archive_verified": true,
+    "cause": null,
+    "left_a_process": 0
+  },
+  "root": "roots/ordering-premise-unmet-1227",
+  "root_build": "fd9d278235eb72eb0f2ae29e4c4465c04387a3f71d7b21bb07baa85a3886f3d6",
+  "run_id": "ordering-premise-unmet-1227",
+  "runs": {
+    "cluster-order-1": {
+      "first": 0,
+      "next": 770901
+    },
+    "cluster-order-2": {
+      "first": 0,
+      "next": 768863
+    },
+    "cluster-order-3": {
+      "first": 0,
+      "next": 768319
+    }
+  },
+  "scenario": "ks-ordering-figure",
+  "scenario_row": "67388c71e7a19c7980fa5376d0f45d27323e25f84a0fae573d56bd1eb395e8ac",
+  "schema": 1,
+  "seconds": 605.155,
+  "signal": null,
+  "started": "2026-12-27T13:08:04Z",
+  "status_exit": 0,
+  "status_refusal": null,
+  "sweep_elapsed_s": 600.849,
+  "sweep_exit": 0,
+  "system_build": "fd9d278235eb72eb0f2ae29e4c4465c04387a3f71d7b21bb07baa85a3886f3d6",
+  "workers": 28
+}

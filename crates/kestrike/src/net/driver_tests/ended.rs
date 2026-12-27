@@ -1,7 +1,7 @@
 //! When the reader receives START or DATA for a GET it ended, it sends another CANCEL for that wire ID so the owner can release the slot. For a PUT that ended `Unknown` after exhausting its resends, the client sends one PUT CANCEL when it next accepts a datagram and one for each later PUT the owner refuses with `RequestPressure`.
 
 use crate::net::OwnerConfig;
-use crate::net::driver::{OperationId, Outcome, Request, Taken, Terminal};
+use crate::net::driver::{OperationId, Outcome, Request, Standing, Taken, Terminal};
 use crate::net::frame::{Kind, Status};
 use crate::net::link::Faults;
 use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
@@ -513,11 +513,16 @@ fn a_get_the_caller_cancels_during_the_outage_leaves_the_ended_upload_its_put_ca
             "the outage outlasts the upload's resends"
         );
         let get = scene.submit(key(1), Request::Get, &[], WAIT_US);
-        for _ in 0..50 {
+        for _ in 0..20 {
             scene.round();
         }
         assert!(scene.cancel(get), "a get in flight takes a cancel");
         assert_eq!(scene.end(get, 10).outcome, Outcome::Cancelled);
+        assert_eq!(
+            scene.driver.record().standing,
+            Standing::Up { silence_us: None },
+            "premise: a get cancelled inside the silence floor shows the policy nothing"
+        );
         while scene.turn < dark_from + 2_000 {
             scene.round();
         }

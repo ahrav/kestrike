@@ -3,13 +3,13 @@
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::client::ClientConfig;
 use crate::net::datagram::PeerId;
-use crate::net::fetch::{Decider, Outcome};
+use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, Outcome};
 use crate::net::frame::Status;
 use crate::net::link::Faults;
 use crate::net::owner::{OwnerConfig, OwnerError};
 use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{Scene, scene_built};
+use crate::net::put_tests::{SOURCES, Scene, scene_built, scene_with_client};
 use crate::net::requests::RequestId;
 use crate::net::serve::ServeConfig;
 use crate::net::session::Caps;
@@ -1134,4 +1134,78 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
             "one PUT meets the bound slot, and each later one publishes on another slot"
         );
     });
+}
+
+/// `READ_TURNS` gives the interval between device read completions in turns.
+const READ_TURNS: [u64; 5] = [5, 200, 800, 1_500, 4_000];
+
+/// `(retry_us, attempts, least, completes)`: `least` gives the minimum attempt count `check_ladder` should report on refusal. `completes[i]` gives the expected result for each of four GETs at `READ_TURNS[i]`: `true` means the GET completes with the published bytes.
+const LADDERS: [(u64, u32, Option<u32>, [bool; 5]); 6] = [
+    (1_000, 3, Some(15), [true, false, false, false, false]),
+    (3_000, 3, Some(7), [true, true, false, false, false]),
+    (3_000, 5, Some(7), [true, true, true, false, false]),
+    (3_000, 6, Some(7), [true, true, true, false, false]),
+    (3_000, 7, None, [true; 5]),
+    (3_000, 30, None, [true; 5]),
+];
+
+/// For rows in `LADDERS`, `check_ladder` admits exactly those whose four GETs return the published bytes at every `READ_TURNS` interval. At a `false` interval each GET ends `Failed(OwnerUnavailable)` or `Incomplete(OwnerUnavailable)`.
+#[test]
+fn a_refused_ladder_ends_on_a_healthy_owner_and_an_admitted_one_outlasts_each_read() {
+    let base = client_config(0);
+    for (retry_us, attempts, least, completes) in LADDERS {
+        let fetch = FetchConfig {
+            retry_us,
+            attempts,
+            ..base.fetch
+        };
+        let verdict = least.map_or(Ok(()), |least| {
+            Err(FetchLadderError::Attempts {
+                found: attempts,
+                retry_us,
+                least,
+            })
+        });
+        assert_eq!(fetch.check_ladder(), verdict);
+        assert_eq!(least.is_none(), completes == [true; 5]);
+        let client = ClientConfig { fetch, ..base };
+        for (period, complete) in READ_TURNS.into_iter().zip(completes) {
+            scene_with_client(OWNER, client, SOURCES, &PRINCIPALS, |mut scene| {
+                let object = publish(&mut scene);
+                drive(&mut scene, 40);
+                // The scene's own GET leaves the reader's table, whose two wire slots it shared with the upload.
+                let template = scene.template_id(0);
+                assert!(
+                    scene.clients[0].retire(template),
+                    "premise: the scene's own GET ended"
+                );
+                drained(&mut scene);
+                for get in 0..4 {
+                    let disk = Disk::slow(&scene, period);
+                    let ran = reads(&mut scene, (0, NAME, 1), disk, Then::Resumes(0), WAIT_US);
+                    let unavailable = Status::OwnerUnavailable;
+                    let completed = match ran.outcomes[0] {
+                        Some(Outcome::Complete) => {
+                            assert!(ran.bytes[0] == object, "GET {get} read other bytes");
+                            true
+                        }
+                        Some(Outcome::Failed(status) | Outcome::Incomplete(status)) => {
+                            assert_eq!(status, unavailable);
+                            false
+                        }
+                        end => panic!("GET {get} ended {end:?}"),
+                    };
+                    assert_eq!(
+                        completed, complete,
+                        "GET {get} of {attempts} resends at {retry_us} us, read every {period} turns: {:?}",
+                        ran.outcomes[0]
+                    );
+                    for command in scene.control.held() {
+                        scene.control.release(command.token);
+                    }
+                    drained(&mut scene);
+                }
+            });
+        }
+    }
 }

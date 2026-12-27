@@ -28,8 +28,8 @@ use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{
-    RunError, absent, at, create_new, decoded, hashed, open_regular, os_words, parsed_below,
-    read_json, read_json_below, sha256, text_of, unparsed, walked, write_new,
+    RunError, absent, at, create_new, decoded, ended, hashed, open_regular, os_words, parsed_below,
+    read_json, read_json_below, sha256, text_of, unparsed, walked, whole_lines_of, write_new,
 };
 use super::listing::{Line, parse_listing};
 use super::settings::Settings;
@@ -374,8 +374,8 @@ impl Sweep<'_, '_> {
             // The judges classify exits 3 and 4 as incomplete. For any other rejected exit, the end of
             // the sweep's standard error is the record file an invalid receipt names.
             if !matches!(code, 3 | 4) {
-                let refusal = relative(&text_of(&scratch.join("sweep.err")), self.places);
-                let refusal = crate::hook::unhosted(&refusal.to_string());
+                let refusal = relative(&whole_lines_of(&scratch.join("sweep.err")), self.places);
+                let refusal = ended(&crate::hook::unhosted(&refusal.to_string()));
                 write_new(&out.join("sweep-refusal.txt"), refusal)?;
             }
             return Ok(swept.status_exit.is_some());

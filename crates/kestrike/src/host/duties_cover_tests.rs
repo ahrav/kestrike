@@ -710,6 +710,222 @@ fn a_page_throttled_ten_times_in_a_row_waits_alone_while_another_page_is_acknowl
     });
 }
 
+#[test]
+fn an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_hold_ends_or_a_pair_is_held()
+ {
+    use crate::net::owner_drain_tests::COVER_SORTS;
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let (mut step, mut idle, mut sorts) = (0, 0, 0);
+        let (mut throttled_at, mut adopted_at) = (0, 0);
+        let mut slow: Option<Entry> = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                match step {
+                    0 => {
+                        probe.throttle(0, 1);
+                        slow = Some(entry(key_on(0, pages, 0)));
+                        hold(owner, slow.expect("set above"));
+                        hold(owner, entry(key_on(last, pages, 0)));
+                    }
+                    // The test holds a second pair for the last page before adoption of the job covering both pages.
+                    1 => hold(owner, entry(key_on(last, pages, 1))),
+                    5 => hold(owner, entry(key_on(last, pages, 2))),
+                    _ => {}
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                let sent = probe.log.borrow()[before..].to_vec();
+                let wrote = |page: u16| sent.contains(&(true, page));
+                match step {
+                    0 => {
+                        assert!(wrote(0) && wrote(last), "one job of both pages: {sent:?}");
+                        (step, throttled_at) = (1, now);
+                    }
+                    1 | 2 if !duties.acknowledged().is_empty() => {
+                        assert_eq!(owner.held_invalidations(), 2, "page 0's and the later one");
+                        (step, adopted_at) = (3, now);
+                    }
+                    1 => step = 2,
+                    3 if wrote(last) => {
+                        assert!(
+                            now <= adopted_at + 3 * ROUND_US,
+                            "the pair of the page that does not wait is written at once"
+                        );
+                        assert!(!wrote(0), "page 0 waits out its hold");
+                    }
+                    3 if !duties.acknowledged().is_empty() => {
+                        assert_eq!(owner.held_invalidations(), 1, "page 0's pair alone");
+                        (step, sorts) = (4, COVER_SORTS.get());
+                    }
+                    4 => {
+                        idle += 1;
+                        assert!(sent.is_empty(), "an idle turn: {sent:?}");
+                        if idle == 8 {
+                            assert_eq!(
+                                COVER_SORTS.get() - sorts,
+                                2,
+                                "eight idle turns sort the held pairs twice: once above the last \
+                                 page written and once from the lowest page"
+                            );
+                            step = 5;
+                        }
+                    }
+                    5 => {
+                        assert!(now < throttled_at + THROTTLE_WAIT_US, "inside the hold");
+                        assert!(
+                            wrote(last),
+                            "a pair held in the hold is written in its turn"
+                        );
+                        assert!(!wrote(0), "page 0 waits out its hold");
+                        step = 6;
+                    }
+                    6 if wrote(0) => {
+                        let bounds = THROTTLE_WAIT_US..=THROTTLE_WAIT_US + 10 * ROUND_US;
+                        assert!(bounds.contains(&(now - throttled_at)), "{now}");
+                        step = 7;
+                    }
+                    7 if duties.acknowledged().contains(&slow.expect("held")) => {
+                        return Some(Exit::Stopped);
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!((served.exit, step), (Exit::Stopped, 7));
+    });
+}
+
+/// A mutation drain and resume can leave the next turn with the same held-pair count but a different target page.
+#[test]
+fn a_pair_held_behind_a_drain_and_a_resume_inside_a_throttle_hold_is_written_on_the_next_turn() {
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let (mut step, mut throttled_at) = (0, 0);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                match step {
+                    0 => {
+                        probe.throttle(0, 1);
+                        hold(owner, entry(key_on(0, pages, 0)));
+                        hold(owner, entry(key_on(last, pages, 0)));
+                    }
+                    2 => {
+                        owner.drain(DrainStage::Mutations, now);
+                        assert!(owner.resume(Resume::Cut), "the resume reopens admission");
+                        assert_eq!(owner.held_invalidations(), 0);
+                    }
+                    3 => hold(owner, entry(key_on(last, pages, 1))),
+                    _ => {}
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                let sent = probe.log.borrow()[before..].to_vec();
+                let wrote = |page: u16| sent.contains(&(true, page));
+                match step {
+                    0 => {
+                        assert!(wrote(0) && wrote(last), "one job of both pages: {sent:?}");
+                        (step, throttled_at) = (1, now);
+                    }
+                    1 if duties.page_quiet == Some(1) => step = 2,
+                    2 => step = 3,
+                    3 => {
+                        assert!(now < throttled_at + THROTTLE_WAIT_US, "inside the hold");
+                        assert_eq!(owner.held_invalidations(), 1);
+                        assert!(wrote(last), "the last page's write, this turn: {sent:?}");
+                        return Some(Exit::Stopped);
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!((served.exit, step), (Exit::Stopped, 3));
+    });
+}
+
+fn throttled_without_end(lowest: bool, after: usize) {
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let store = stage.store.clone();
+        let bound = THROTTLE_VIEW_US + 10 * ROUND_US;
+        let mut slow: Option<(Entry, usize)> = None;
+        let mut other: Option<(Entry, u64, usize)> = None;
+        let mut acknowledged: Option<u64> = None;
+        let mut writes = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                let (stuck, free) = if lowest { (0, last) } else { (last, 0) };
+                if slow.is_none() {
+                    let held = entry(key_on(stuck, pages, 0));
+                    probe.throttle(stuck, u32::MAX);
+                    hold(owner, held);
+                    slow = Some((held, commits(&store, stuck)));
+                }
+                if writes == after && other.is_none() {
+                    let held = entry(key_on(free, pages, 0));
+                    hold(owner, held);
+                    other = Some((held, now, commits(&store, free)));
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                exclusive(&duties);
+                let sent = probe.log.borrow()[before..].to_vec();
+                let written = sent.iter().filter(|(_, page)| *page == stuck).count();
+                writes += written;
+                let (slow_entry, was) = slow.expect("held above");
+                assert_eq!(commits(&store, stuck), was, "page {stuck} commits");
+                assert!(!duties.acknowledged().contains(&slow_entry));
+                let Some((held, at, before)) = other else {
+                    assert!(duties.acknowledged().is_empty());
+                    return exit;
+                };
+                if let Some(at) = acknowledged {
+                    assert!(now <= at + bound, "no further write of page {stuck}");
+                    return (written > 0).then_some(Exit::Stopped).or(exit);
+                }
+                if duties.acknowledged().contains(&held) {
+                    assert!(commits(&store, free) > before && stored_covers(&store, free, held));
+                    assert_eq!(owner.held_invalidations(), 1, "page {stuck}'s entry");
+                    acknowledged = Some(now);
+                    return exit;
+                }
+                assert_eq!(written, 0, "page {stuck} is written ahead of page {free}");
+                assert!(now <= at + bound, "page {free}'s entry waits");
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(writes > after, "{writes} writes of the throttled page");
+    });
+}
+
+#[test]
+fn a_page_throttled_without_end_leaves_the_next_page_job_to_an_entry_of_another_page() {
+    throttled_without_end(true, 3);
+    throttled_without_end(false, 3);
+    throttled_without_end(false, 1);
+}
+
 /// One page job carries a throttled write of page 0 and a write of the last page whose outcome is unknown. The
 /// owner issues its next page request between THROTTLE_VIEW_US and THROTTLE_VIEW_US + 10 * ROUND_US after that
 /// job, and that request is the only page request of its turn.
@@ -1464,13 +1680,37 @@ const PACED_PAGE_CAP: u32 = 65_536;
 enum Answers {
     Each,
     NoPageWrite,
-    Throttled { share: u64 },
+    Throttled {
+        share: u64,
+    },
+    /// For the first `calls` page write calls, `First` forwards the first `most` page writes of a call to the inner
+    /// store in request order and throttles the rest.
+    First {
+        most: usize,
+        calls: usize,
+    },
+    /// `Figure` forwards a page write to the inner store when its reserve holds at least `page` units, which the
+    /// write then takes, and throttles any other. The reserve gains `units` a second up to `units`.
+    Figure {
+        units: u64,
+        page: u64,
+    },
+    /// `Below` throttles writes to pages numbered below `page` and permits writes to pages numbered `page` or higher.
+    Below {
+        page: u16,
+    },
 }
 
 #[derive(Clone, Copy)]
 enum Load {
-    Every { us: u64, most: u64 },
+    Every {
+        us: u64,
+        most: u64,
+    },
     InFlight(u64),
+    /// `Scattered(n)` counts held and queued INVALIDATEs toward `n`. The odd multiplier permutes the `u64` arrival
+    /// numbers before `numbered` encodes them.
+    Scattered(u64),
 }
 
 #[derive(Clone)]
@@ -1480,6 +1720,11 @@ struct Timed {
     now: Rc<Cell<u64>>,
     answers: Rc<Cell<Answers>>,
     drawn: Rc<Cell<u64>>,
+    /// `asked` counts page writes that `written` has processed under [`Answers::First`] in the current call.
+    asked: Rc<Cell<usize>>,
+    /// `reserve` holds the [`Answers::Figure`] reserve in millionths of a unit and the time of its last refill.
+    reserve: Rc<Cell<(u64, u64)>>,
+    throttled: Rc<Cell<u64>>,
     calls: Rc<RefCell<Vec<(u64, usize)>>>,
 }
 
@@ -1503,13 +1748,31 @@ impl Timed {
     }
 
     fn written(&mut self, key: &Key, write: &Write) -> Outcome {
-        match (self.answers.get(), key) {
-            (Answers::NoPageWrite, Key::Page(..)) => Outcome::Unknown,
-            (Answers::Throttled { share }, Key::Page(..)) if self.draw() % 1_000 < share => {
-                Outcome::Throttled
+        let asked = self.asked.get();
+        let admitted = match (self.answers.get(), key) {
+            (Answers::NoPageWrite, Key::Page(..)) => return Outcome::Unknown,
+            (Answers::Throttled { share }, Key::Page(..)) => self.draw() % 1_000 >= share,
+            (Answers::First { most, calls }, Key::Page(..)) => {
+                self.asked.set(asked + 1);
+                asked < most || self.calls.borrow().len() > calls
             }
-            _ => self.inner.write(key, write),
+            (Answers::Figure { units, page }, Key::Page(..)) => {
+                let at = self.now.get() + self.owed.get();
+                let (held, since) = self.reserve.get();
+                let held = (held + units * (at - since)).min(units * 1_000_000);
+                let cost = page * 1_000_000;
+                let left = if cost <= held { held - cost } else { held };
+                self.reserve.set((left, at));
+                cost <= held
+            }
+            (Answers::Below { page }, Key::Page(_, on)) => *on >= page,
+            _ => true,
+        };
+        if !admitted {
+            self.throttled.set(self.throttled.get() + 1);
+            return Outcome::Throttled;
         }
+        self.inner.write(key, write)
     }
 }
 
@@ -1526,6 +1789,7 @@ impl Store for Timed {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.charge(usize::from(matches!(key, Key::Page(..))));
+        self.asked.set(0);
         self.written(key, write)
     }
 
@@ -1540,6 +1804,7 @@ impl Store for Timed {
         pages.sort_unstable();
         pages.dedup();
         assert_eq!(pages.len(), sent, "one request of a page in a call");
+        self.asked.set(0);
         let written = writes.iter().map(|(key, write)| self.written(key, write));
         written.collect()
     }
@@ -1559,6 +1824,7 @@ struct Paced {
     waits: Vec<u64>,
     arrivals: u64,
     calls: Vec<(u64, usize)>,
+    throttled: u64,
     opened: u64,
 }
 
@@ -1583,6 +1849,9 @@ fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
             now: Rc::default(),
             answers: Rc::new(Cell::new(Answers::Each)),
             drawn: Rc::new(Cell::new(0x9e37_79b9_7f4a_7c15)),
+            asked: Rc::default(),
+            reserve: Rc::default(),
+            throttled: Rc::default(),
             calls: Rc::default(),
         };
         let lane = Lane::inline(
@@ -1616,10 +1885,16 @@ fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
                 if let Some(from) = opened {
                     let wanted = |arrivals: u64, waiting: usize| match load {
                         Load::Every { us, most } => arrivals < most && arrivals * us <= now - from,
-                        Load::InFlight(flying) => (waiting as u64) < flying,
+                        Load::InFlight(flying) | Load::Scattered(flying) => {
+                            (waiting as u64) < flying
+                        }
                     };
                     while wanted(arrivals, held.len() + backlog.len()) {
-                        backlog.push_back((numbered(arrivals), now));
+                        let key = match load {
+                            Load::Scattered(_) => arrivals.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                            _ => arrivals,
+                        };
+                        backlog.push_back((numbered(key), now));
                         arrivals += 1;
                     }
                 }
@@ -1661,6 +1936,7 @@ fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
             waits,
             arrivals,
             calls: store.calls.borrow().clone(),
+            throttled: store.throttled.get(),
             opened: opened.expect("the tenure opened"),
         }
     })
@@ -1757,7 +2033,117 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_ten_throttled_wait_unde
     );
 }
 
-fn answered_to_one_peer() -> (usize, u64) {
+#[test]
+fn sixty_four_invalidates_in_flight_over_1024_pages_keep_1400_a_second_at_one_page_write_in_a_hundred_throttled_and_1200_at_one_in_ten()
+ {
+    let run_us = 30_000_000;
+    for (share, floor) in [(10, 1_400), (100, 1_200)] {
+        let throttled = Answers::Throttled { share };
+        let paced = paced(1024, throttled, Load::Scattered(64), run_us);
+        let acknowledged = paced.waits.len() as u64;
+        assert!(
+            acknowledged >= floor * run_us / 1_000_000,
+            "{acknowledged} acknowledged in 30 s with {share} page writes in 1,000 throttled"
+        );
+    }
+}
+
+#[test]
+fn two_pages_throttled_without_end_leave_1000_acknowledged_invalidates_a_second_of_64_in_flight_over_1024_pages()
+ {
+    let run_us = 10_000_000;
+    let below = Answers::Below { page: 2 };
+    let paced = paced(1024, below, Load::Scattered(64), run_us);
+    let acknowledged = paced.waits.len() as u64;
+    assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
+    assert!(
+        acknowledged >= 1_000 * run_us / 1_000_000,
+        "{acknowledged} acknowledged in 10 s over {} page write calls",
+        paced.calls.len()
+    );
+}
+
+#[test]
+fn four_and_eight_pages_throttled_without_end_leave_11000_and_7000_acknowledged_invalidates_in_10_s_of_64_in_flight_over_1024_pages()
+ {
+    for (page, floor) in [(4, 11_000), (8, 7_000)] {
+        let below = Answers::Below { page };
+        let paced = paced(1024, below, Load::Scattered(64), 10_000_000);
+        let acknowledged = paced.waits.len();
+        assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
+        assert!(
+            acknowledged >= floor,
+            "{acknowledged} acknowledged in 10 s with {page} pages throttled, over {} page write calls",
+            paced.calls.len()
+        );
+    }
+}
+
+#[test]
+fn a_table_of_40000_write_units_throttles_under_200_page_writes_of_400_kb_a_second() {
+    let seconds = 10;
+    let figure = Answers::Figure {
+        units: 40_000,
+        page: 400,
+    };
+    let paced = paced(1024, figure, Load::Scattered(64), seconds * 1_000_000);
+    let sent: u64 = paced.calls.iter().map(|&(_, pages)| pages as u64).sum();
+    let committed = sent - paced.throttled;
+    assert!(
+        paced.throttled < 200 * seconds,
+        "the store throttled {} page writes of {sent} in {seconds} s",
+        paced.throttled
+    );
+    assert!(
+        committed >= 90 * seconds,
+        "{committed} page writes committed in {seconds} s of the 100 a second the table admits"
+    );
+}
+
+#[test]
+fn a_store_that_commits_one_page_write_a_call_takes_sixteen_requests_and_then_one_or_two_a_call() {
+    let at_once = Load::Every { us: 0, most: 64 };
+    let first = Answers::First {
+        most: 1,
+        calls: usize::MAX,
+    };
+    let paced = paced(64, first, at_once, 5_000_000);
+    assert_eq!(paced.waits.len(), 64, "every INVALIDATE is acknowledged");
+    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+    assert_eq!(sizes[..7], [16, 1, 2, 1, 2, 1, 2], "{sizes:?}");
+    assert!(sizes.iter().skip(1).all(|&pages| pages <= 2), "{sizes:?}");
+}
+
+#[test]
+fn four_page_jobs_with_no_throttled_reply_bring_a_job_of_one_request_back_to_sixteen() {
+    let at_once = Load::Every { us: 0, most: 64 };
+    let first = Answers::First { most: 1, calls: 5 };
+    let paced = paced(1024, first, at_once, 5_000_000);
+    assert_eq!(paced.waits.len(), 64, "every INVALIDATE is acknowledged");
+    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+    assert_eq!(sizes[..10], [16, 1, 2, 1, 2, 1, 2, 4, 8, 16], "{sizes:?}");
+}
+
+#[test]
+fn a_hundred_invalidates_a_second_over_1024_pages_with_one_page_write_in_ten_throttled_wait_under_a_second()
+ {
+    let every = Load::Every {
+        us: 10_000,
+        most: 3_000,
+    };
+    let mut paced = paced(1024, Answers::Throttled { share: 100 }, every, 40_000_000);
+    assert_eq!(paced.arrivals, 3_000);
+    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
+    paced.waits.sort_unstable();
+    let longest = paced.waits[paced.waits.len() - 1];
+    assert!(
+        longest < 1_000_000,
+        "the longest wait is {longest} us, and the median {} us",
+        paced.waits[paced.waits.len() / 2]
+    );
+}
+
+fn answered_to_one_peer(pairs: u64) -> (usize, u64) {
     use crate::host::serve::loop_tests::ROUND_CAP;
     use crate::net::SessionState;
     use crate::storage::store_tests::PAGES;
@@ -1779,7 +2165,7 @@ fn answered_to_one_peer() -> (usize, u64) {
                     answered += 1;
                 }
                 for _ in 0..4 {
-                    if sent < 64 && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
+                    if sent < pairs && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
                         sent += 1;
                     }
                 }
@@ -1788,7 +2174,7 @@ fn answered_to_one_peer() -> (usize, u64) {
                 }
             },
             |owner, now| {
-                if owner.held_invalidations() == 64 && duties.page_at == u64::MAX {
+                if owner.held_invalidations() as u64 == pairs && duties.page_at == u64::MAX {
                     duties.page_at = 0;
                 }
                 let before = duties.paging;
@@ -1811,7 +2197,14 @@ fn answered_to_one_peer() -> (usize, u64) {
 fn sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair() {
     use crate::net::owner_drain_tests::{Plant, with_plant};
     assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
-    assert_eq!(answered_to_one_peer(), (64, 0));
-    let unkept = with_plant(Plant::RefusedAnswerDropped, answered_to_one_peer);
+    assert_eq!(answered_to_one_peer(64), (64, 0));
+    let unkept = with_plant(Plant::RefusedAnswerDropped, || answered_to_one_peer(64));
     assert_eq!(unkept.0, 8, "the answers a ring of 8 takes in the turn");
+}
+
+/// The 8-slot reply ring limits how many answers it holds at once; the owner still answers all 256 pairs acknowledged in one turn.
+#[test]
+fn sixteen_pages_that_acknowledge_256_pairs_of_one_peer_in_one_turn_answer_every_pair() {
+    assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
+    assert_eq!(answered_to_one_peer(256), (256, 0));
 }
