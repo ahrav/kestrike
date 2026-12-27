@@ -675,13 +675,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
 
   The silent window has to exceed that sum. Where a term has no read, put no figure in its place: the gate stays closed, as the Deviation says. This is a condition of liveness: it makes no end safer. At or below the sum each refusal can be too old where the loop acts on it. The loop then ends no lost owner, and its shard keeps no owner.
   `fence-overdue` stays quiet where the first three terms alone pass the window, since the loop counts no wait on a refusal that is past it at the survey. It fires at its bound where only the fourth or the fifth takes the age past.
-  The service cannot read an agent's window and compares nothing, so this step does.
-  Compare also each zone's bound of a nomination that is due, twice the silent window and the fresh window
-  (`ZoneBounds::nomination_due_us`), with the time a sound standby takes from its owner's loss to the report that
-  states its nomination: its detector's onset count, one probe cycle with its judging window, one retry, twice
-  `STALE_US`, one `report_period_us` and one `tick_us`. The bound has to exceed that time. It follows the report
-  period down and the detector's times do not, so at or below that time a row reads `StandbyStalled` beside a
-  standby that is about to take its shard ([RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-does-not-act)).
+  The service cannot read an agent's window and compares nothing, so this step does. Compare also each zone's bound of a nomination that is due, twice the silent window and the fresh window (`ZoneBounds::nomination_due_us`), with the time a sound standby takes from its owner's loss to the report that states its nomination: its detector's onset count, one probe cycle with its judging window, one retry, twice `STALE_US`, one `report_period_us` and one `tick_us`. The bound has to exceed that time. It follows the report period down and the detector's times do not, so at or below that time a row reads `StandbyStalled` beside a standby that is about to take its shard ([RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-does-not-act)).
   Confirm also that each agent's detector window and its jitter come to 2 s or less: an owner counts a peer's store
   read only while it is at most `P_US` (10 s) old, and under a longer window an owner cut off alone beside one peer
   serves hits in the gaps between heartbeats, which can keep `owner-stalled` from firing.
@@ -693,7 +687,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
 - **Timeout:** none.
 - **Deviation:** the service still runs `NoReports`, a read can return an earlier report while a newer sealed one
   waits, the source of the path does not settle that, a host's longest local record read is `STALE_US` or longer, no sealed report of a host's build holds such an entry, a
-  zone's silent window is at or below that sum, its bound of a due nomination is at or below a sound standby's time to its nomination, or one of their terms is not read: the gate stays closed.
+  zone's silent window is at or below that sum, or one of its terms is not read: the gate stays closed. It stays closed too where a zone's bound of a due nomination is at or below a sound standby's time to its nomination, or a term of that time is not read.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the source the change installs, or the one an earlier change installed for the service, and the
