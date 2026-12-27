@@ -183,9 +183,8 @@ fn stream_matches(key: [u8; 16], body: &[u8], cuts: &[usize], expected: ([u8; 16
 #[test]
 fn a_stream_in_pieces_finishes_to_the_digest_and_the_checksum_of_the_body() {
     let mut rng = SplitMix64::new(0x00DA_7A02);
-    let lengths = (0..=1600usize).chain([
-        2047, 2048, 2049, 3071, 3072, 3073, 4095, 4096, 4097, 8043, 8044, 8045, 8191, 8192, 8193,
-        16_389,
+    let lengths = (0..=2100usize).chain([
+        3071, 3072, 3073, 4095, 4096, 4097, 8043, 8044, 8045, 8191, 8192, 8193, 16_389,
     ]);
     for len in lengths {
         let key: [u8; 16] = bytes(&mut rng);
@@ -223,4 +222,16 @@ fn a_fragment_cut_116_to_368_bytes_before_its_end_finishes_to_its_digest_and_che
     for second in (116..=368).step_by(4) {
         stream_matches(key, &body, &[8192 - second], expected);
     }
+}
+
+/// On aarch64 hosts with `neon`, `aes`, `sha3` and `crc`, the stream test exercises `Kernel::PolyvalCrc` at least once.
+#[test]
+fn the_joined_kernel_runs_and_matches_the_references() {
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    witness(
+        "polyval-crc",
+        detected!(aarch64: "neon", "aes", "sha3", "crc"),
+        || runs(Kernel::PolyvalCrc),
+        a_stream_in_pieces_finishes_to_the_digest_and_the_checksum_of_the_body,
+    );
 }

@@ -112,37 +112,55 @@ impl DataHash {
         crc: &mut RunningCrc,
         bytes: &[u8],
     ) {
-        crc.update(bytes);
-        self.absorb(absorbed, bytes);
-    }
-
-    /// XORing `absorbed.sum` into the first complete block lets [`digest`](Self::digest) continue the stream from its previous accumulator.
-    fn absorb(&self, absorbed: &mut Absorbed, bytes: &[u8]) {
         let mut rest = bytes;
-        let mut completed = None;
         if absorbed.held > 0 {
-            let take = (BLOCK - absorbed.held).min(rest.len());
-            absorbed.pending[absorbed.held..][..take].copy_from_slice(&rest[..take]);
-            absorbed.held += take;
-            rest = &rest[take..];
+            let (head, after) = rest.split_at((BLOCK - absorbed.held).min(rest.len()));
+            absorbed.pending[absorbed.held..][..head.len()].copy_from_slice(head);
+            absorbed.held += head.len();
+            crc.update(head);
+            rest = after;
             if absorbed.held < BLOCK {
                 return;
             }
-            completed = Some(std::mem::take(&mut absorbed.pending));
             absorbed.held = 0;
+            let block = std::mem::take(&mut absorbed.pending);
+            absorbed.sum = self.blocks(absorbed.sum, &block);
         }
         let (whole, tail) = rest.split_at(rest.len() / BLOCK * BLOCK);
-        let first = match (completed, whole.split_first_chunk::<BLOCK>()) {
-            (Some(block), _) => Some((block, whole)),
-            (None, Some((block, after))) => Some((*block, after)),
-            (None, None) => None,
-        };
-        if let Some((block, after)) = first {
-            let joined = u128::from_le_bytes(block) ^ u128::from_le_bytes(absorbed.sum);
-            absorbed.sum = self.digest([&joined.to_le_bytes(), after]);
+        if !whole.is_empty() {
+            absorbed.sum = self.blocks_and_fold(absorbed.sum, crc, whole);
         }
-        absorbed.pending[..tail.len()].copy_from_slice(tail);
-        absorbed.held = tail.len();
+        if !tail.is_empty() {
+            crc.update(tail);
+            absorbed.pending[..tail.len()].copy_from_slice(tail);
+            absorbed.held = tail.len();
+        }
+    }
+
+    /// XORing `sum` into the first block lets [`digest`](Self::digest) continue a stream of whole blocks from its previous accumulator.
+    fn blocks(&self, sum: [u8; BLOCK], blocks: &[u8]) -> [u8; BLOCK] {
+        let Some((first, after)) = blocks.split_first_chunk::<BLOCK>() else {
+            return sum;
+        };
+        let joined = u128::from_le_bytes(*first) ^ u128::from_le_bytes(sum);
+        self.digest([&joined.to_le_bytes(), after])
+    }
+
+    fn blocks_and_fold(
+        &self,
+        sum: [u8; BLOCK],
+        crc: &mut RunningCrc,
+        blocks: &[u8],
+    ) -> [u8; BLOCK] {
+        #[cfg(target_arch = "aarch64")]
+        if let Engine::Pmull(powers) = &self.engine
+            && let Some(register) = crc.instruction_register()
+        {
+            // SAFETY: `instruction_register` returned the register, so the CPU implements the CRC extension.
+            return unsafe { powers.blocks_and_fold(sum, register, blocks) };
+        }
+        crc.update(blocks);
+        self.blocks(sum, blocks)
     }
 
     /// Zero-pads the stream to a whole block and leaves `absorbed` empty.
@@ -195,9 +213,9 @@ fn stream(body: [&[u8]; 2], mut absorb: impl FnMut(&[u8])) {
 #[cfg(target_arch = "aarch64")]
 mod pmull {
     use std::arch::aarch64::{
-        uint8x16_t, vdupq_n_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,
-        vqtbl1q_u8, vreinterpretq_p64_u8, vreinterpretq_u8_p128, vreinterpretq_u8_u64,
-        vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
+        __crc32cd, uint8x16_t, vdupq_n_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,
+        vqtbl1q_u8, vreinterpretq_p64_u8, vreinterpretq_p128_u8, vreinterpretq_u8_p128,
+        vreinterpretq_u8_u64, vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
     };
 
     use super::{BLOCK, DATA_DIGEST_LEN};
@@ -245,6 +263,20 @@ mod pmull {
         pub(super) fn digest(&self, body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
             // SAFETY: only `new` builds a `Powers`, after runtime detection reported every CPU feature `digest` enables.
             unsafe { digest(self, body) }
+        }
+
+        /// Returns the accumulator after `blocks`, which continue the input accumulated in `sum`, and updates `register` over the same bytes with the CRC instructions.
+        ///
+        /// # Safety
+        ///
+        /// The CPU implements the CRC extension.
+        pub(super) unsafe fn blocks_and_fold(
+            &self,
+            sum: [u8; BLOCK],
+            register: &mut u32,
+            blocks: &[u8],
+        ) -> [u8; BLOCK] {
+            unsafe { blocks_and_fold(self, sum, register, blocks) }
         }
     }
 
@@ -505,6 +537,187 @@ mod pmull {
             )
         };
     }
+    // `steps_eor3` uses `no_crc` as the empty expansion for each pair's CRC slot.
+    macro_rules! no_crc {
+        ($($slot:tt)*) => {
+            ""
+        };
+    }
+    macro_rules! crc_pair {
+        (first) => {
+            concat!("add {half}, {data}, #512\n", crc_pair!(low, "0"))
+        };
+        (low, $off:literal) => {
+            crc_pair!("{data}", $off)
+        };
+        (high, $off:literal) => {
+            crc_pair!("{half}", $off)
+        };
+        ($base:literal, $off:literal) => {
+            concat!(
+                "ldp {a}, {b}, [",
+                $base,
+                ", #",
+                $off,
+                "]\n",
+                "crc32cx {crc:w}, {crc:w}, {a}\n",
+                "crc32cx {crc:w}, {crc:w}, {b}\n",
+                "ldp {a}, {b}, [",
+                $base,
+                ", #",
+                $off,
+                "+16]\n",
+                "crc32cx {crc:w}, {crc:w}, {a}\n",
+                "crc32cx {crc:w}, {crc:w}, {b}\n",
+            )
+        };
+    }
+    // `steps_eor3` and `steps_eor3_crc` share the loop. `$crc!` expands after each pair's loads with the slot's place in the step; `$named` supplies the named asm operands.
+    macro_rules! steps_asm {
+        ($crc:ident, $($named:tt)*) => {
+            std::arch::asm!(
+                "fmov d3, {low}",
+                "mov v3.d[1], {high}",
+                // The sums 0, `sum` and `sum` reduce to `sum`, so the first step takes the incoming accumulator as later steps take the sums before them.
+                "movi v8.2d, #0",
+                "mov v9.16b, v3.16b",
+                "mov v10.16b, v3.16b",
+                "fmov d11, {p1}",
+                "2:",
+                "add {pair}, {data}, #992",
+                "cmp {count}, #1",
+                "csel {pair}, {last}, {pair}, eq",
+                "movi v16.2d, #0",
+                "movi v17.2d, #0",
+                "movi v18.2d, #0",
+                "movi v19.2d, #0",
+                "movi v20.2d, #0",
+                "movi v21.2d, #0",
+                gather_a!("[{data}, #32]", "[{keys}, #64]", ""),
+                $crc!(first),
+                gather_b!("[{data}, #64]", "[{keys}, #128]", ""),
+                $crc!(low, "32"),
+                multiply_a!("[{keys}, #96]"),
+                reduce!(1),
+                gather_a!("[{data}, #96]", "[{keys}, #192]", ""),
+                $crc!(low, "64"),
+                multiply_b!("[{keys}, #160]"),
+                reduce!(2),
+                gather_b!("[{data}, #128]", "[{keys}, #256]", ""),
+                $crc!(low, "96"),
+                multiply_a!("[{keys}, #224]"),
+                reduce!(3),
+                gather_a!("[{data}, #160]", "[{keys}, #320]", ""),
+                $crc!(low, "128"),
+                multiply_b!("[{keys}, #288]"),
+                reduce!(4),
+                gather_b!("[{data}, #192]", "[{keys}, #384]", ""),
+                $crc!(low, "160"),
+                multiply_a!("[{keys}, #352]"),
+                reduce!(5),
+                gather_a!("[{data}, #224]", "[{keys}, #448]", ""),
+                $crc!(low, "192"),
+                multiply_b!("[{keys}, #416]"),
+                reduce!(6),
+                gather_b!("[{data}, #256]", "[{keys}, #512]", ""),
+                $crc!(low, "224"),
+                multiply_a!("[{keys}, #480]"),
+                gather_a!("[{data}, #288]", "[{keys}, #576]", ""),
+                $crc!(low, "256"),
+                multiply_b!("[{keys}, #544]"),
+                gather_b!("[{data}, #320]", "[{keys}, #640]", ""),
+                $crc!(low, "288"),
+                multiply_a!("[{keys}, #608]"),
+                gather_a!("[{data}, #352]", "[{keys}, #704]", ""),
+                $crc!(low, "320"),
+                multiply_b!("[{keys}, #672]"),
+                gather_b!("[{data}, #384]", "[{keys}, #768]", ""),
+                $crc!(low, "352"),
+                multiply_a!("[{keys}, #736]"),
+                gather_a!("[{data}, #416]", "[{keys}, #832]", ""),
+                $crc!(low, "384"),
+                multiply_b!("[{keys}, #800]"),
+                gather_b!("[{data}, #448]", "[{keys}, #896]", ""),
+                $crc!(low, "416"),
+                multiply_a!("[{keys}, #864]"),
+                gather_a!("[{data}, #480]", "[{keys}, #960]", ""),
+                $crc!(low, "448"),
+                multiply_b!("[{keys}, #928]"),
+                gather_b!("[{data}, #512]", "[{keys_hi}]", ""),
+                $crc!(low, "480"),
+                multiply_a!("[{keys}, #992]"),
+                gather_a!("[{data}, #544]", "[{keys_hi}, #64]", ""),
+                $crc!(high, "0"),
+                multiply_b!("[{keys_hi}, #32]"),
+                gather_b!("[{data}, #576]", "[{keys_hi}, #128]", ""),
+                $crc!(high, "32"),
+                multiply_a!("[{keys_hi}, #96]"),
+                gather_a!("[{data}, #608]", "[{keys_hi}, #192]", ""),
+                $crc!(high, "64"),
+                multiply_b!("[{keys_hi}, #160]"),
+                gather_b!("[{data}, #640]", "[{keys_hi}, #256]", ""),
+                $crc!(high, "96"),
+                multiply_a!("[{keys_hi}, #224]"),
+                gather_a!("[{data}, #672]", "[{keys_hi}, #320]", ""),
+                $crc!(high, "128"),
+                multiply_b!("[{keys_hi}, #288]"),
+                gather_b!("[{data}, #704]", "[{keys_hi}, #384]", ""),
+                $crc!(high, "160"),
+                multiply_a!("[{keys_hi}, #352]"),
+                gather_a!("[{data}, #736]", "[{keys_hi}, #448]", ""),
+                $crc!(high, "192"),
+                multiply_b!("[{keys_hi}, #416]"),
+                gather_b!("[{data}, #768]", "[{keys_hi}, #512]", ""),
+                $crc!(high, "224"),
+                multiply_a!("[{keys_hi}, #480]"),
+                gather_a!("[{data}, #800]", "[{keys_hi}, #576]", ""),
+                $crc!(high, "256"),
+                multiply_b!("[{keys_hi}, #544]"),
+                gather_b!("[{data}, #832]", "[{keys_hi}, #640]", ""),
+                $crc!(high, "288"),
+                multiply_a!("[{keys_hi}, #608]"),
+                gather_a!("[{data}, #864]", "[{keys_hi}, #704]", ""),
+                $crc!(high, "320"),
+                multiply_b!("[{keys_hi}, #672]"),
+                gather_b!("[{data}, #896]", "[{keys_hi}, #768]", ""),
+                $crc!(high, "352"),
+                multiply_a!("[{keys_hi}, #736]"),
+                gather_a!("[{data}, #928]", "[{keys_hi}, #832]", ""),
+                $crc!(high, "384"),
+                multiply_b!("[{keys_hi}, #800]"),
+                gather_b!("[{data}, #960]", "[{keys_hi}, #896]", ""),
+                $crc!(high, "416"),
+                multiply_a!("[{keys_hi}, #864]"),
+                gather_a!("[{pair}]", "[{keys_hi}, #960]", ""),
+                $crc!(high, "448"),
+                multiply_b!("[{keys_hi}, #928]"),
+                gather_b!("[{data}]", "[{keys}]", "eor v22.16b, v22.16b, v3.16b\n"),
+                $crc!(high, "480"),
+                multiply_a!("[{keys_hi}, #992]"),
+                multiply_b!("[{keys}, #32]"),
+                // The step's sums, the two sets joined, wait for the next pass or the end.
+                "eor v8.16b, v16.16b, v19.16b",
+                "eor v9.16b, v17.16b, v20.16b",
+                "eor v10.16b, v18.16b, v21.16b",
+                "add {data}, {data}, #1024",
+                "subs {count}, {count}, #1",
+                "b.ne 2b",
+                // The last step's sums reduce to the accumulator.
+                reduce!(),
+                "fmov {low}, d3",
+                "mov {high}, v3.d[1]",
+                $($named)*
+                out("v3") _,
+                out("v0") _, out("v1") _, out("v2") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _,
+                out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+                options(readonly, nostack),
+            )
+        };
+    }
     /// The accumulator after `count` steps of 64 blocks that start at `steps` and follow `sum`'s stream. The reduction of each step's sums runs among the first pairs of the next step, and the last step's after it. The accumulator arrives and leaves as an integer, in general registers, because a vector crosses into a function with other CPU features through memory.
     ///
     /// A step takes its blocks in pairs, blocks 2 and 3 first and on to 62 and 63, and blocks 0 and 1 last. `uzp1` and `uzp2` gather a pair's low halves and its high halves, one `eor` sums them, and six carry-less products with the pair's [`pair_keys`] follow: the low halves', the high halves' and the half sums', a block in each lane. Each kind's two products join one of two alternating sets of unreduced sums in a single `eor3` (see [`Sums`]). A pair's loads and gathering stand ahead of the products of the pair before it, in registers of their own. The step ends by joining the two sets into three registers, and the next pass reduces them (see [`Sums::reduce`]), one part of `reduce!` behind each of its first six pairs, into the accumulator that joins block 0, whose pair goes last; so the reduction's chain overlaps that step's independent products. After the last step the same parts run in a row. A pair costs 17 micro-operations, five of them loads.
@@ -526,105 +739,8 @@ mod pmull {
         let (low, high): (u64, u64);
         // SAFETY: the caller gives `count` steps at `steps` and 32 readable bytes at `last`. The loop runs once for each step: a pass reads the first 992 bytes of one step from `data`, which then advances by 1024, the step's last 32 bytes from `data + 992`, or from `last` in the last pass, and the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps, the 32 bytes at `last` or `entries`. Every register the instructions write is an output or a clobber, and they touch no stack.
         unsafe {
-            std::arch::asm!(
-                "fmov d3, {low}",
-                "mov v3.d[1], {high}",
-                // The sums 0, `sum` and `sum` reduce to `sum`, so the first step takes the incoming accumulator as later steps take the sums before them.
-                "movi v8.2d, #0",
-                "mov v9.16b, v3.16b",
-                "mov v10.16b, v3.16b",
-                "fmov d11, {p1}",
-                "2:",
-                "add {pair}, {data}, #992",
-                "cmp {count}, #1",
-                "csel {pair}, {last}, {pair}, eq",
-                "movi v16.2d, #0",
-                "movi v17.2d, #0",
-                "movi v18.2d, #0",
-                "movi v19.2d, #0",
-                "movi v20.2d, #0",
-                "movi v21.2d, #0",
-                gather_a!("[{data}, #32]", "[{keys}, #64]", ""),
-                gather_b!("[{data}, #64]", "[{keys}, #128]", ""),
-                multiply_a!("[{keys}, #96]"),
-                reduce!(1),
-                gather_a!("[{data}, #96]", "[{keys}, #192]", ""),
-                multiply_b!("[{keys}, #160]"),
-                reduce!(2),
-                gather_b!("[{data}, #128]", "[{keys}, #256]", ""),
-                multiply_a!("[{keys}, #224]"),
-                reduce!(3),
-                gather_a!("[{data}, #160]", "[{keys}, #320]", ""),
-                multiply_b!("[{keys}, #288]"),
-                reduce!(4),
-                gather_b!("[{data}, #192]", "[{keys}, #384]", ""),
-                multiply_a!("[{keys}, #352]"),
-                reduce!(5),
-                gather_a!("[{data}, #224]", "[{keys}, #448]", ""),
-                multiply_b!("[{keys}, #416]"),
-                reduce!(6),
-                gather_b!("[{data}, #256]", "[{keys}, #512]", ""),
-                multiply_a!("[{keys}, #480]"),
-                gather_a!("[{data}, #288]", "[{keys}, #576]", ""),
-                multiply_b!("[{keys}, #544]"),
-                gather_b!("[{data}, #320]", "[{keys}, #640]", ""),
-                multiply_a!("[{keys}, #608]"),
-                gather_a!("[{data}, #352]", "[{keys}, #704]", ""),
-                multiply_b!("[{keys}, #672]"),
-                gather_b!("[{data}, #384]", "[{keys}, #768]", ""),
-                multiply_a!("[{keys}, #736]"),
-                gather_a!("[{data}, #416]", "[{keys}, #832]", ""),
-                multiply_b!("[{keys}, #800]"),
-                gather_b!("[{data}, #448]", "[{keys}, #896]", ""),
-                multiply_a!("[{keys}, #864]"),
-                gather_a!("[{data}, #480]", "[{keys}, #960]", ""),
-                multiply_b!("[{keys}, #928]"),
-                gather_b!("[{data}, #512]", "[{keys_hi}]", ""),
-                multiply_a!("[{keys}, #992]"),
-                gather_a!("[{data}, #544]", "[{keys_hi}, #64]", ""),
-                multiply_b!("[{keys_hi}, #32]"),
-                gather_b!("[{data}, #576]", "[{keys_hi}, #128]", ""),
-                multiply_a!("[{keys_hi}, #96]"),
-                gather_a!("[{data}, #608]", "[{keys_hi}, #192]", ""),
-                multiply_b!("[{keys_hi}, #160]"),
-                gather_b!("[{data}, #640]", "[{keys_hi}, #256]", ""),
-                multiply_a!("[{keys_hi}, #224]"),
-                gather_a!("[{data}, #672]", "[{keys_hi}, #320]", ""),
-                multiply_b!("[{keys_hi}, #288]"),
-                gather_b!("[{data}, #704]", "[{keys_hi}, #384]", ""),
-                multiply_a!("[{keys_hi}, #352]"),
-                gather_a!("[{data}, #736]", "[{keys_hi}, #448]", ""),
-                multiply_b!("[{keys_hi}, #416]"),
-                gather_b!("[{data}, #768]", "[{keys_hi}, #512]", ""),
-                multiply_a!("[{keys_hi}, #480]"),
-                gather_a!("[{data}, #800]", "[{keys_hi}, #576]", ""),
-                multiply_b!("[{keys_hi}, #544]"),
-                gather_b!("[{data}, #832]", "[{keys_hi}, #640]", ""),
-                multiply_a!("[{keys_hi}, #608]"),
-                gather_a!("[{data}, #864]", "[{keys_hi}, #704]", ""),
-                multiply_b!("[{keys_hi}, #672]"),
-                gather_b!("[{data}, #896]", "[{keys_hi}, #768]", ""),
-                multiply_a!("[{keys_hi}, #736]"),
-                gather_a!("[{data}, #928]", "[{keys_hi}, #832]", ""),
-                multiply_b!("[{keys_hi}, #800]"),
-                gather_b!("[{data}, #960]", "[{keys_hi}, #896]", ""),
-                multiply_a!("[{keys_hi}, #864]"),
-                gather_a!("[{pair}]", "[{keys_hi}, #960]", ""),
-                multiply_b!("[{keys_hi}, #928]"),
-                gather_b!("[{data}]", "[{keys}]", "eor v22.16b, v22.16b, v3.16b\n"),
-                multiply_a!("[{keys_hi}, #992]"),
-                multiply_b!("[{keys}, #32]"),
-                // The step's sums, the two sets joined, wait for the next pass or the end.
-                "eor v8.16b, v16.16b, v19.16b",
-                "eor v9.16b, v17.16b, v20.16b",
-                "eor v10.16b, v18.16b, v21.16b",
-                "add {data}, {data}, #1024",
-                "subs {count}, {count}, #1",
-                "b.ne 2b",
-                // The last step's sums reduce to the accumulator.
-                reduce!(),
-                "fmov {low}, d3",
-                "mov {high}, v3.d[1]",
+            steps_asm!(
+                no_crc,
                 low = inout(reg) sum as u64 => low,
                 high = inout(reg) (sum >> 64) as u64 => high,
                 data = inout(reg) steps => _,
@@ -634,17 +750,107 @@ mod pmull {
                 keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
                 count = inout(reg) count => _,
                 p1 = in(reg) P1,
-                out("v3") _,
-                out("v0") _, out("v1") _, out("v2") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
-                out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _,
-                out("v16") _, out("v17") _, out("v18") _, out("v19") _,
-                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
-                out("v24") _, out("v25") _, out("v26") _, out("v27") _,
-                out("v28") _, out("v29") _, out("v30") _, out("v31") _,
-                options(readonly, nostack),
             );
         }
         u128::from(low) | u128::from(high) << 64
+    }
+
+    /// Computes the [`steps_eor3`] accumulator over `count` whole steps. After each pair's loads, four CRC instructions update `crc` over the step's next 32 bytes in address order.
+    ///
+    /// # Safety
+    ///
+    /// `count` is at least 1; `steps` points to `count` steps of 1,024 readable bytes; the CPU has `neon`, `aes`, `sha3` and `crc`.
+    #[inline(never)]
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    unsafe fn steps_eor3_crc(
+        entries: &[Entry; PAIRS],
+        sum: u128,
+        crc: u32,
+        steps: *const u8,
+        count: usize,
+    ) -> (u128, u32) {
+        let (low, high): (u64, u64);
+        let register: u32;
+        // SAFETY: the caller gives `count` steps of 1,024 readable bytes at `steps`. The digest's loads are those of `steps_eor3`, with `last` inside the last step. The CRC loads read 16 bytes at offsets 0 to 496 from `data` and from `half`, which is `data + 512`, so they stay inside the step at `data`. Every register the instructions write is an output or a clobber, and they touch no stack.
+        unsafe {
+            steps_asm!(
+                crc_pair,
+                low = inout(reg) sum as u64 => low,
+                high = inout(reg) (sum >> 64) as u64 => high,
+                data = inout(reg) steps => _,
+                pair = out(reg) _,
+                last = in(reg) steps.wrapping_add(count * STEP_LEN - PAIR_LEN),
+                keys = in(reg) entries.as_ptr(),
+                keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
+                count = inout(reg) count => _,
+                p1 = in(reg) P1,
+                half = out(reg) _,
+                crc = inout(reg) crc => register,
+                a = out(reg) _,
+                b = out(reg) _,
+            );
+        }
+        (u128::from(low) | u128::from(high) << 64, register)
+    }
+
+    /// `run` contains 1 to 63 whole blocks. The function returns the [`fold`] accumulator and updates `crc` with both words of each block as part of the fold.
+    #[inline(never)]
+    #[target_feature(enable = "neon,aes,crc")]
+    fn fold_and_crc(entries: &[Entry; PAIRS], sum: u128, mut crc: u32, run: &[u8]) -> (u128, u32) {
+        let words = |crc: u32, block: &[u8; BLOCK]| {
+            let (low, high) = block.split_at(8);
+            let low = u64::from_le_bytes(low.try_into().unwrap_or_default());
+            let high = u64::from_le_bytes(high.try_into().unwrap_or_default());
+            __crc32cd(__crc32cd(crc, low), high)
+        };
+        let (mut blocks, _) = run.as_chunks::<BLOCK>();
+        debug_assert!(blocks.len() < STEP && run.len().is_multiple_of(BLOCK));
+        let mut table = &entries[PAIRS - blocks.len().div_ceil(2)..];
+        let joins = vreinterpretq_u8_p128(sum);
+        let mut sums = if blocks.len() % 2 == 1
+            && let ([head, rest @ ..], [entry, after @ ..]) = (blocks, table)
+        {
+            (blocks, table) = (rest, after);
+            crc = words(crc, head);
+            Sums::lone(veorq_u8(block(head), joins), keys(entry))
+        } else if let ([x, y, rest @ ..], [entry, after @ ..]) = (blocks, table) {
+            (blocks, table) = (rest, after);
+            crc = words(words(crc, x), y);
+            Sums::pair(veorq_u8(block(x), joins), block(y), keys(entry))
+        } else {
+            return (sum, crc);
+        };
+        while let ([x, y, rest @ ..], [entry, after @ ..]) = (blocks, table) {
+            (blocks, table) = (rest, after);
+            crc = words(words(crc, x), y);
+            sums.add(block(x), block(y), keys(entry));
+        }
+        (vreinterpretq_p128_u8(sums.reduce()), crc)
+    }
+
+    /// `blocks` continues the input accumulated in `sum`. [`fold_and_crc`] handles the remainder modulo 64 first; [`steps_eor3_crc`] then handles 64-block steps.
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    fn blocks_and_fold(
+        powers: &Powers,
+        sum: [u8; BLOCK],
+        register: &mut u32,
+        blocks: &[u8],
+    ) -> [u8; BLOCK] {
+        #[cfg(test)]
+        crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCrc);
+        debug_assert!(blocks.len().is_multiple_of(BLOCK));
+        let count = blocks.len() / BLOCK;
+        let (head, steps) = blocks.split_at(count % STEP * BLOCK);
+        let (mut sum, mut crc) = (u128::from_le_bytes(sum), *register);
+        if !head.is_empty() {
+            (sum, crc) = fold_and_crc(&powers.entries, sum, crc, head);
+        }
+        if count >= STEP {
+            (sum, crc) =
+                unsafe { steps_eor3_crc(&powers.entries, sum, crc, steps.as_ptr(), count / STEP) };
+        }
+        *register = crc;
+        sum.to_le_bytes()
     }
 
     /// The accumulator's bytes after `run` then `more`, as [`absorb`] defines them, or `sum`'s when both are empty, for a run of at most a step. The run is one step of `n` blocks, the last one zero-padded when partial: the accumulator joins the first block, block `k` takes H^(n - k), and the products reduce once. The blocks go pair by pair from the table entry that holds the first block's power; when that power is its entry's second, which an odd `n` makes it, the first block goes alone through [`Sums::lone`].
