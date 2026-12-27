@@ -58,8 +58,6 @@ const _: () = {
     assert!(bytes == 67_408 && bytes.div_ceil(Shaper::FLOOR / 1_000_000) == 135);
 };
 
-const AHEAD: u8 = u8::MAX;
-
 const ANSWERED: u8 = 1;
 const OWED: u8 = 2;
 
@@ -559,6 +557,7 @@ struct Staged {
     bytes: u64,
     /// The visit's frames ahead of this one: those the visit sent in earlier polls plus those staged before it in this poll. Replies use zero.
     burst: u8,
+    ahead: bool,
 }
 
 /// Where a staged frame came from and what its staging changed: a reply left its peer's ring, a START, COMPLETE or ERROR cleared its request's due flag, and a DATA fragment advanced its request's send position.
@@ -996,6 +995,7 @@ impl ServeCore {
             source: Source::Reply(at as u32),
             bytes,
             burst: 0,
+            ahead: false,
         });
         Step::Sent
     }
@@ -2190,11 +2190,17 @@ impl ServeCore {
                 _ => break,
             };
             from = slot + 1;
-            let mut passed = false;
+            let (mut burst, mut passed) = (0, false);
             while self.ahead.1 > 0 && self.staged.len() < budget {
                 let need = self.egress_need;
-                match self.stage_one(requests, slot, AHEAD, now_us) {
-                    Step::Sent => self.ahead.1 -= 1,
+                match self.stage_one(requests, slot, burst, now_us) {
+                    Step::Sent => {
+                        burst += 1;
+                        self.ahead.1 -= 1;
+                        if let Some(frame) = self.staged.last_mut() {
+                            frame.ahead = true;
+                        }
+                    }
                     Step::Idle | Step::Passed => {
                         self.unmark(slot);
                         passed = true;
@@ -2294,7 +2300,7 @@ impl ServeCore {
     }
 
     /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again.
-    /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` and `cursor` at the earliest unaccepted reply and request sources, where the next poll starts.
+    /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` at the earliest unaccepted reply, `cursor` at the earliest unaccepted frame of the data round, and `ahead.0` at the earliest unaccepted frame of the short-request pass, where the next poll starts.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
         for frame in &staged[..taken] {
@@ -2340,7 +2346,7 @@ impl ServeCore {
                 | Source::Error(id, _)
                 | Source::Data { id, .. } => {
                     let slot = u32::from(id.slot());
-                    if frame.burst == AHEAD {
+                    if frame.ahead {
                         self.ahead.0 = slot;
                     } else {
                         self.cursor = slot;
@@ -2565,6 +2571,7 @@ impl ServeCore {
             source,
             bytes,
             burst,
+            ahead: false,
         });
         Step::Sent
     }
