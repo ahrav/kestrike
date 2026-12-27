@@ -87,7 +87,8 @@
 {"family": "loss", "name": "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume", "after": "loss-unfenced-mutant-flip-ignores-version"},
 {"family": "loss", "name": "loss-unfenced-mutant-withdrawal-keeps-page-version", "after": "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume"},
 {"family": "loss", "name": "loss-unfenced-mutant-seal-ignores-move", "after": "loss-unfenced-mutant-withdrawal-keeps-page-version"},
-{"family": "loss", "name": "loss-unfenced-mutant-seal-writes-no-receipt-back", "after": "loss-unfenced-mutant-seal-ignores-move"},
+{"family": "loss", "name": "loss-unfenced-mutant-seal-ignores-withdrawn-spare", "after": "loss-unfenced-mutant-seal-ignores-move"},
+{"family": "loss", "name": "loss-unfenced-mutant-seal-writes-no-receipt-back", "after": "loss-unfenced-mutant-seal-ignores-withdrawn-spare"},
 {"family": "loss", "name": "loss-unfenced-mutant-hold-writes-no-page-back", "after": "loss-unfenced-mutant-seal-writes-no-receipt-back"},
 {"family": "loss", "name": "loss-unfenced-mutant-step-skips-seal-replaces-fenced", "after": "loss-unfenced-mutant-hold-writes-no-page-back"},
 {"family": "loss", "name": "loss-succession-typecheck", "after": "loss-unfenced-mutant-step-skips-seal-replaces-fenced"},
@@ -214,6 +215,7 @@
 {"family": "detect", "name": "detect-mutant-suspecting-observer-nominates", "after": "detect-reach-witnessBrakedByOwnDeclaration"},
 {"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates"},
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
-{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"}
+{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
+{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"}
 ]
 }

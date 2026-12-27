@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 84 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1277,6 +1277,11 @@ one page together: step F1 reads every shard of the zone.
   carries the nomination, where the owner's latest entry on the active volume is no live attach, or where a flip is
   pending: a receipt pending at `Created` whose volume the shard record names spare. A receipt pending at `Open` or
   `Issued`, or at `Created` ahead of that naming, holds no fence of a takeover back. The records prove the last two.
+  For `fence-overdue` alone a fourth kind of shard has a source and no fence: one whose pending receipt reads
+  `held: false` and `cause: owner-lost-unfenced`, at any phase. The loop counts the loss stage of such a receipt from
+  its first survey (`staged` in `failover/zone_loop/replace.rs`) and alarms `Fence` past the stage's bound on each
+  tick on which its step waits. Hold each such shard to the source "a replacement of an unfenced generation that
+  waits" below.
   Where the owner's entry is live and the report alone shows the fence, the shard is a candidate: the loop can have
   started no fence of it. A stray attachment on a shard with none of the three stops no fence, and this step leads to
   no detach of it, nor of a candidate's. Then hold each shard with a fence to these sources, in this order. Behind a
@@ -1305,6 +1310,12 @@ one page together: step F1 reads every shard of the zone.
     second time (`failover/zone_loop/replace.rs`), so the count rises on every tick.
 
   For `fence-overdue`:
+  - A replacement of an unfenced generation that waits: the shard's pending receipt reads `held: false` and
+    `cause: owner-lost-unfenced`. Its step waits past the loss stage's bound where the record's owner serves or
+    answers again while page 0 reads unfenced, where the loop holds no release for the cause, where the survey's
+    read of page 0 fails, or where the table policy denies the page write. Detach nothing for it:
+    [RB-route-ownership step U3](RB-route-ownership.md#step-u3-read-the-cause-of-a-candidates-receipts) reads the
+    receipt and the page and names the way on.
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
     nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the owner's end: the
     standby has to report again, or the loop has to name another. Behind the owner's ended entry the end of another

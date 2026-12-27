@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -248,7 +248,12 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     without the third stops at the page write with its spare named, page 0 unchanged and no flip. No build
     outside the tests meets the first two, so none writes this cause. A receipt of this cause that the store
     retains reads by its own state under every build: a held one turns its shard's row to `ReplacementHeld`, and
-    `replacement-held` pages for it.
+    `replacement-held` pages for it. A loop without the first two creates, attaches and writes nothing under an
+    unheld one while page 0 reads unfenced and the active volume reads available, and once that volume reads lost
+    for the loss run it writes the receipt again as `cause: loss`, at the same attempt where it stood open and at
+    the next attempt behind a created volume, which it retires first. The lost volume is then replaced as any lost
+    volume is, held beside another impaired volume ([RB-correlated-hold](RB-correlated-hold.md)), with no page
+    write.
   - The same cause with `run` at 2 or above: the generation that the earlier such replacement made lost its
     first owner ahead of its fence as well. The receipt starts with `held: true` and the loop creates nothing
     under it. Before a release, read why two first owners in a row were lost ahead of their fence: each host's
@@ -261,7 +266,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     tick that started the receipt or on a later tick while it was pending, or a host other than `<host>` that
     owns a shard of the zone read lost on the tick that started it. A second shard of the same lost host
     holds nothing. [RB-correlated-hold](RB-correlated-hold.md) diagnoses the zone's volumes, and its step 4
-    releases the receipt by its request and this `cause:` line; the active volume of such a shard can read
+    releases the receipt by its request, this `cause:` line and its `attempt:` line; the active volume of such a
+    shard can read
     available throughout.
   - The same cause with `phase: open` and `attempt:` above `create_attempts_max` (default 3): the loop retired
     each volume it created under the receipt and sends no further create. Decode coverage page 0 as step U2

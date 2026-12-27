@@ -265,7 +265,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, attacher, closed_by_takeover, created, displaced, drained, evidenced,
-    flips, listed_layout, next_generation, outgrown, peers, pending, refuses, stated,
+    flips, listed_layout, lost_alone, next_generation, outgrown, peers, pending, refuses, stated,
     unfenced_exit, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{
@@ -1546,7 +1546,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let sealed = matches!(exit, Exit::Outside | Exit::Sealed);
         let admitted = evidenced(&self.bounds, view, held);
         match receipt.phase {
-            Phase::Issued if exit == Exit::Ended => true,
+            Phase::Issued if exit == Exit::Ended || lost_alone(&self.bounds, held) => true,
             Phase::Issued => admitted || settles_by_read(provider, &receipt.layout),
             Phase::Open => admitted,
             Phase::Created(made) => {
