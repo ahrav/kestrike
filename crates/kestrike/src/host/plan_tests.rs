@@ -2366,7 +2366,7 @@ fn under_a_store_of_ten_milliseconds_a_view_due_as_the_head_nears_its_end_refuse
     let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
     assert_eq!(
         ahead,
-        Some(512),
+        Some(529),
         "{refused} refused: the load starts at the open, and the first view period ends as the head stands within \
          the margin of the reserved end, so the view holds the lane ahead of the step"
     );

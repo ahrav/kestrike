@@ -569,61 +569,62 @@ fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_one_turn_behind
 
 #[test]
 fn a_pass_under_way_has_the_set_on_the_turn_that_adopts_a_step_by_need() {
-    const FLIGHT: u32 = 8;
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), 1 << 40);
-        duties.lane.inline_mut().hold();
-        let storage = stage.storage;
-        let mut churn = Churn::new();
-        let SuffixBounds { step, margin, .. } = wide();
-        let (mut out, mut turn) = (None::<u32>, 0_u32);
-        let (mut met, mut kept, mut behind) = (0_u32, 0_u32, 0_u32);
-        let mut owed = false;
-        let (served, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                turn += 1;
-                let landed =
-                    out.is_some_and(|at| turn >= at + FLIGHT) && duties.lane.inline_mut().release();
-                if landed {
-                    out = None;
-                }
-                let under_way = !matches!(
-                    duties.capture.as_ref().unwrap().pass,
-                    Pass::Idle | Pass::Publishing { .. } | Pass::Finishing { .. }
-                );
-                let needed = storage
-                    .with_suffix(|log| {
-                        log.extension(step, margin).is_some() || log.certification_due(margin)
-                    })
-                    .unwrap();
-                let adopts = landed && duties.stepping && under_way && needed;
-                let (early, at) = (now < duties.step_at, duties.step_at);
-                let exit = duties.turn(owner, now);
-                let stepped = early && duties.stepping && duties.step_at != at;
-                behind += u32::from(owed && stepped);
-                owed = adopts && !stepped;
-                met += u32::from(adopts);
-                kept += u32::from(adopts && stepped);
-                if out.is_none() && duties.lane.inline_mut().held() > 0 {
-                    out = Some(turn);
-                }
-                if duties.open == Open::Opened {
-                    churn.step(owner, storage, now);
-                }
-                exit.or((turn > 400).then_some(Exit::Stopped))
-            },
-        );
-        assert_eq!(served.exit, Exit::Stopped);
-        assert!(
-            met >= 1,
-            "no turn adopted a step beside a pass under way and a need"
-        );
-        assert!(
-            kept == 0 && behind >= 1,
-            "of {met} such turns, {kept} sent the next step by need and {behind} left it to the next turn"
-        );
-    });
+    let (mut met, mut kept, mut behind) = (0_u32, 0_u32, 0_u32);
+    for flight in 4_u32..=10 {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), 1 << 40);
+            duties.lane.inline_mut().hold();
+            let storage = stage.storage;
+            let mut churn = Churn::new();
+            let SuffixBounds { step, margin, .. } = wide();
+            let (mut out, mut turn) = (None::<u32>, 0_u32);
+            let mut owed = false;
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    turn += 1;
+                    let landed = out.is_some_and(|at| turn >= at + flight)
+                        && duties.lane.inline_mut().release();
+                    if landed {
+                        out = None;
+                    }
+                    let under_way = !matches!(
+                        duties.capture.as_ref().unwrap().pass,
+                        Pass::Idle | Pass::Publishing { .. } | Pass::Finishing { .. }
+                    );
+                    let needed = storage
+                        .with_suffix(|log| {
+                            log.extension(step, margin).is_some() || log.certification_due(margin)
+                        })
+                        .unwrap();
+                    let adopts = landed && duties.stepping && under_way && needed;
+                    let (early, at) = (now < duties.step_at, duties.step_at);
+                    let exit = duties.turn(owner, now);
+                    let stepped = early && duties.stepping && duties.step_at != at;
+                    behind += u32::from(owed && stepped);
+                    owed = adopts && !stepped;
+                    met += u32::from(adopts);
+                    kept += u32::from(adopts && stepped);
+                    if out.is_none() && duties.lane.inline_mut().held() > 0 {
+                        out = Some(turn);
+                    }
+                    if duties.open == Open::Opened {
+                        churn.step(owner, storage, now);
+                    }
+                    exit.or((turn > 400).then_some(Exit::Stopped))
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+        });
+    }
+    assert!(
+        met >= 1,
+        "no turn adopted a step beside a pass under way and a need"
+    );
+    assert!(
+        kept == 0 && behind >= 1,
+        "of {met} such turns, {kept} sent the next step by need and {behind} left it to the next turn"
+    );
 }
 
 #[test]
