@@ -347,15 +347,14 @@ fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
             let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
             let page = page_of(&key(1), fencing.pages());
             scene.owner.install_coverage(fencing).unwrap();
+            super::coverage_room_tests::acknowledged(
+                &mut scene,
+                &mut tenure,
+                key(1),
+                versions(1, 1),
+            );
             let mut budget = WorkBudget::new(1 << 12);
             let mut acknowledged = Vec::new();
-            (scene.owner)
-                .invalidate_interval(&key(1), versions(1, 1), 4, &mut budget)
-                .unwrap();
-            (scene.owner)
-                .cover_pending(&mut tenure, &mut acknowledged, now)
-                .unwrap();
-            assert_eq!(acknowledged, [(key(1), versions(1, 1))]);
             let weaker = CoveragePage {
                 entries: Vec::new(),
                 ..store_tests::page(&store, page)
