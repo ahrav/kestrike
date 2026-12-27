@@ -638,7 +638,7 @@
    "in": ["`zones.classes.silent` is above 0 on six statuses in a row",
           "lists a host in the zone that it does not retire",
           "`Builder::host` in `failover/report/status/build.rs`",
-          "`missing` is `quiet`"],
+          "`missing` is `quiet`. A firing of either row that stands when the service starts again over a directory that lists a host stays standing under the new run's hold: a status under the hold counts nothing and ends nothing, so no status of that run ends it."],
    "out": ["the two rows then fire"]},
   {"case": "the_committed_standby_capacity_guide_reads_the_fresh_need_count_in_the_part_and_over_every_read_shard",
    "hand": "first",

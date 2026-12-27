@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 171 |
+| Revision | 172 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -3311,8 +3311,15 @@ owner's host alone reaches the device of such a shard, so no standby takes the s
 and writes nothing for it while the row reads so. Outside its warm-up the loop gives the shard this state while the
 owner's host does not answer: the loop has seen no report advance of that host, or the last one is older than the
 fresh window (`report_period_us` times `fresh_periods` of `{config}`; `assess` in `failover/zone_loop/plan.rs`). The
-reconciler service of this tree installs no source of host reports, so its warm-up never ends and no row of it reads
-so for a host. A host with a fresh report has just answered and gives its shard no such reading, whatever the
+reconciler service of this tree installs no source of host reports, so no host answers it. Its warm-up stays on for a
+run whose every admitted directory listed a host in the zone, and no row of such a run reads so for a host. A run
+that admitted a directory with no host in the zone leaves its warm-up at the settle time, the larger of
+`attach_settle_us` and twice `report_period_us`, 30 s at the default times,
+and keeps it off under a later directory that lists hosts ([RB-route-control-plane](RB-route-control-plane.md)).
+From that tick each shard of single reach reads `LossUnconfirmed`, with the class `Blocked`, for the rest of the
+run, over a sound host and a sound device as well, wherever its volume's health and its replacement give it no
+other state. The row then says nothing of the host or of the device: the Deviation of step I1 reads that run.
+A host with a fresh report has just answered and gives its shard no such reading, whatever the
 provider's listing says of the instance. The state says that the loop cannot tell whether the device is lost, and it
 never says that the device is lost. The evidence of a lost tenure
 ([RB-retirement](RB-retirement.md#a-single-reach-shard)), and a receipt whose mark reads as the shard record does,
@@ -3332,7 +3339,9 @@ Deviation of step I1 tells the two apart.
   owner's last bump. With `binding: none` and `attempts: 0`, take the instance from the one `event:` line of the active
   volume's record (`kestrike-record 'volume#<volume id>'`). A record that gives no instance by either line takes the
   last line of the table.
-- **Action:** read the state of that instance from the provider:
+- **Action:** on the reconciler service of this tree, read `holds.warm_up` of the row's document first: where it
+  reads false, the row takes no line of the table and goes by the Deviation's sentences on a run that left its
+  warm-up. In every other case read the state of that instance from the provider:
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id> --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,launch:LaunchTime}'`.
   Take the line of the table below that fits the answer. The step changes nothing: an act on an instance that the
   table names is no act of this step. [RB-retirement](RB-retirement.md#a-single-reach-shard) says how to read whether
@@ -3349,7 +3358,22 @@ Deviation of step I1 tells the two apart.
 - **Expected invariant:** one line fits, and the shard record keeps naming the owner while the row stands.
 - **Timeout:** none.
 - **Deviation:** the read fails with another error than `InvalidInstanceID.NotFound`: take nothing from it and read
-  again. The row can stand for the active volume's
+  again.
+  A run that left its warm-up, which `holds.warm_up` false shows on the reconciler service of this tree:
+  this service leaves its warm-up only behind a tick whose directory listed
+  no host in the zone, and each shard of single reach then reads `LossUnconfirmed` until the service starts again,
+  wherever its volume's health and its replacement give it no other state. The table does not apply to such a row:
+  the row shows nothing of the host and nothing of the device, either way. `shard-blocked` has stood since the run's
+  third status outside the hold and fires for no shard that blocks behind it: a row that turns `VolumeImpaired`
+  raises no firing, so read the zone's rows at each read of the document. On a row of reach `attached`, read the
+  state and status of the active volume as [RB-correlated-hold](RB-correlated-hold.md) step 1 does: a volume in
+  state `error` is recorded and goes to [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone). No listing
+  shows a disk of reach `instance`: record its health as unread. Record each row with the document's `holds` and
+  `complete`, and escalate to `{escalation_owner}` with them as a run that left its warm-up. A start of the unit
+  over a directory that lists a host of the zone puts the hold back, and the rows then read `Protected`. No step of
+  the runbooks starts a running unit for it: name that start in the escalation. The rest of this
+  Deviation is for a service that reads host reports.
+  The row can stand for the active volume's
   unconfirmed loss in place of a silent host. Tell the two by the owner's own report
   ([reading a host report](README.md#reading-a-host-report)): where the owner's host still seals reports and the last
   one is no older than the fresh window, the host answers and the row stands for the volume. Open

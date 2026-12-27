@@ -3117,8 +3117,9 @@ The files:
   a lower format by its `format`. A plan under the warm-up hold admits no
   start and gives no slot a step, so its rows name no limit and its
   `unit_holders` are the slots that `inflight` counts. This service's
-  loop stays under that hold while its admitted directory lists a host
-  in the zone, as the paragraph on the report source below states.
+  loop stays under that hold in a run whose every admitted directory
+  listed a host in the zone, as the paragraph on the report source below
+  states.
 
   Two states keep a limit's starts or units with one shard, and the
   rows show each. In the first a shard's record names a lost standby and
@@ -3234,7 +3235,23 @@ time has passed and each source has read complete on some tick of the run
 (the store: answered, as below), so it stays on for a run whose every
 admitted directory listed a host in the zone. An admitted directory with no host in the zone counts as a
 complete report read, and a later directory that adds hosts does not
-restore the hold. A directory refused before the run admits one yields a
+restore the hold.
+Behind an ended hold this service still hears no host.
+A shard of single reach then reads `LossUnconfirmed` with the class
+`Blocked` for the rest of the run, over a sound host and a sound device
+as well, wherever its volume's health and its replacement give it no
+other state. `shard-blocked` fires at the third such status and stands for
+the rest of the run, so a shard that blocks later, as one whose volume's
+status turns `impaired`, raises no firing of its own. `host-silent`,
+`shard-silent` and `no-standby-past-target` fire where the hold kept them
+quiet, and a firing of one of those three that stands when the service
+starts again stays standing under the next run's hold, since a status
+under the hold ends nothing. A start over a directory that lists a host
+in the zone puts the hold back for that run. So the zone's first
+directory lists the zone's hosts, and where the service started ahead of
+them, a stop and a start of the unit behind the first install that lists
+one put the run under the hold.
+A directory refused before the run admits one yields a
 document with no shard rows; once a directory is admitted, a refused
 reread marks its shards `Unobserved`.
 
