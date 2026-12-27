@@ -417,6 +417,11 @@ const EXTENT_UNITS: u64 = EXTENT_PAYLOAD / IO_UNIT as u64 + 1;
 /// the cap, so maintenance holds the objects at rest to the keys less those PUTs whatever the spare. A sizing
 /// of fewer keys than the spare holds a second slot for each key and no more. `None` where a term passes its
 /// type.
+///
+/// The spare does not count the objects that rest above the keys less the PUTs while evictions lag the PUTs
+/// of new keys: an eviction follows the claim that took a slot, and the victim's slot returns behind its
+/// certification and its journal block. A pool takes as many such PUTs ahead of the evictions as it has free
+/// slots, and the claim past them is refused for lack of a slot.
 fn spare(keys: u64, extents: u64, puts: u32) -> Option<u64> {
     let puts = u64::from(puts);
     let charge = extents.checked_mul(EXTENT_UNITS)?;
