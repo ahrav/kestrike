@@ -1299,13 +1299,14 @@ impl Replay {
         }
     }
 
-    /// Reads what the last driven state `st` leaves unread in the log: each pending block in turn, then the open record
+    /// Reads what the last driven state `st` leaves unread in the log: each block still pending, then the open record
     /// in the block that a seal gives it, each compared as [`front`](Self::front) does. The world ends here, so no
     /// acknowledgment and no seal among these calls is a step of the model.
     fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
         if let Some(lsn) = self.landed.take() {
             world.log().written(lsn as u64);
         }
+        self.unread(world, &mut st)?;
         let before = st.clone();
         if let [open] = before.open.as_slice() {
             let head = before.lsn_head as i64;
@@ -1320,9 +1321,16 @@ impl Replay {
             }
             st.lsn_head += 1 + u64::from(open.split);
             self.act(world, Step::Seal, (&before, &st))?;
+            self.unread(world, &mut st)?;
         }
+        Ok(())
+    }
+
+    /// Reads each block that `st` holds pending as the front one, in the order the log hands them out, and
+    /// acknowledges it.
+    fn unread(&mut self, world: &mut World<'_>, st: &mut State) -> Result<(), String> {
         while let Some(lsn) = st.pending.iter().map(|block| block.lsn).min() {
-            self.front(world.log(), &st)
+            self.front(world.log(), st)
                 .map_err(|error| format!("block {lsn} left unread: {error}"))?;
             take(world.log()).ok_or("no block waits for its write")?;
             world.log().written(lsn as u64);
