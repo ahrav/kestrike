@@ -95,8 +95,8 @@ fn a_standby_whose_entry_leaves_for_less_than_the_bound_stays_protected() {
     }
 }
 
-/// While H3 publishes nothing the shard reads `StandbyUnknown`. The bound restarts at the first survey that reads
-/// H3 live again.
+/// H3 publishes nothing from 50 s to 400 s: the shard reads `StandbyUnknown` through 140 s and `StandbySilent`
+/// from 150 s. The bound restarts at the first survey that reads H3 live again.
 #[test]
 fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again() {
     let mut fixture = zone(1);

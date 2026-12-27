@@ -1676,9 +1676,7 @@ impl<'a> Zone<'a> {
         }
     }
 
-    /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
-    /// the active volume, the entry names another host than that standby and the owner, and the entry's target holds
-    /// the record's generation and owner at the record's attempt or an earlier one, which an owner bump leaves.
+    /// For the shard's census entry, [`displaced`] identifies the SLOT-HOST.
     fn displaced(&self, records: &ShardRecords) -> Option<Host> {
         let shard = records.record.shard;
         displaced(
