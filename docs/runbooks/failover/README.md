@@ -1504,24 +1504,24 @@ plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
 gated steps take a gate (`StandbyGate`, `OperatorRelease`) that test builds
 construct; a lab build under the lab cfg `kestrike_lab`, which no shipped
-binary is, constructs a `StandbyGate` as well. Seven of its write steps take no
+binary is, constructs a `StandbyGate` as well. Eight of its write steps take no
 gate (`Reconciler::provision_first`, `create_shard`,
-`provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
-the service calls none of them. So every step here that drives a reconciler
+`provision`, `record_attach`, `record_attach_bound`, `add_spare`, `retire`
+and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
-gated step that is the change that opens the production gate. Six of the seven
+gated step that is the change that opens the production gate. Seven of the eight
 writes that take no gate take a volume and a shard from their caller as
 separate inputs. `provision_first` names the shard on a volume record it
 creates, on an absent record alone. `provision` names the shard on a record
-it creates and on a stored record that names no shard and equals the record
-it creates in every other field. Four act on a volume that the
-store already holds: `retire`, `retire_spare`, `add_spare` and `create_shard`.
-`retire`, `retire_spare` for a volume short of retired and for a volume its
-shard record names in no role, and
+it creates and, on shared reach, on a stored record that names no shard and
+equals the record it creates in every other field. Five act on a volume that
+the store already holds: `record_attach_bound`, `retire`, `retire_spare`, `add_spare` and `create_shard`.
+`record_attach_bound`, `retire`, `retire_spare` for a volume short of retired
+and for a volume its shard record names in no role, and
 `add_spare` write only where the volume's own record names that shard;
 `create_shard` creates a shard record only under the witness of
 `provision_first` for that shard and volume. For a step that
-drives one of the six it is any change that gives that write a caller outside
+drives one of the seven it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
 or not it opens a gate.
 [RB-activation](RB-activation.md) lists the conditions each of those changes
