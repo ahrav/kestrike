@@ -93,7 +93,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
                 match named {
                     Ok(()) => Ok(0),
                     // The manifest's check names a profile, a role or a case as the manifest does,
-                    // and `say` escapes each control character of the refusal, so it is one line.
+                    // and `say` escapes each control character, U+2028 and U+2029 of the refusal,
+                    // so it is one line.
                     Err(refusal) => {
                         let line = crate::text::Text::from(refusal.to_string());
                         crate::python::say(&mut err, &line).map(|()| 1)
