@@ -69,7 +69,7 @@ fn over_links(config: Config, mut step: impl FnMut(&mut OwnersSide<'_>, &Handle,
         };
         let parts = Parts {
             view,
-            releases: &releases[0],
+            releases,
             arena,
         };
         let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);

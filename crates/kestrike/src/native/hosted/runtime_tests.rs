@@ -723,10 +723,10 @@ fn link_start(
             };
             let parts = || Parts {
                 view,
-                releases,
+                releases: std::slice::from_ref(releases),
                 arena: sourced,
             };
-            assert_eq!(source_slots(arena), sources);
+            assert_eq!(source_slots(arena.config(), 1), sources);
             if custody == Custody::RefusedTwice {
                 let early = Charged {
                     config: Config {
@@ -1539,7 +1539,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1614,7 +1614,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");

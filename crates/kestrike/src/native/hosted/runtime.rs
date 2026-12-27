@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, each endpoint's row, the port's last read and its recoveries under the lock of the turn's report, and the note a call of the counters leaves; the starter alone shares the start's one word with it; and nothing else is shared.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release boards, the source slots, the driver with its engine clients, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, each endpoint's row, the port's last read and its recoveries under the lock of the turn's report, and the note a call of the counters leaves; the starter alone shares the start's one word with it; and nothing else is shared.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
@@ -14,7 +14,8 @@
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases over the scripted stages lend it, since their port has no device behind it.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
-//! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that holds endpoint 0 alone under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of the owner with that number, the first included, so an owner whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` until an activating READY of that endpoint names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and the one endpoint, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
+//! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that lists each of the configuration's clients once under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of an endpoint with that number, the first included, so an endpoint whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` while no endpoint of the slot serves, until an activating READY of one of them names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and its endpoints, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint, which the first other shards that reach the table take.
+//! - A CLIENT FOR EACH ENDPOINT THE SLOT LISTS: the body builds the request driver over every client of the configuration, each with a release board, an equal share of the source slots and a boot nonce of its own, so a request of a started client goes to an endpoint that its slot lists, the owner or a standby that took the slot over at a higher tenure, and to no other. The deployment writes the slot's list before the start; the runtime adds no endpoint to it, and a host outside it is reached only by a start from another configuration.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end and left no network function in reach. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it. It stays the same way with a start that ended with its network function in reach, whose release may have run to its end: the device may still be live.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
@@ -69,6 +70,7 @@ use crate::net::{
 use crate::storage::device::connect::hold;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
+    ValidatedBufferConfig,
 };
 
 /// The longest the polling thread waits between two turns while it holds a request, in microseconds. No readiness signal tells the thread that the device holds a datagram, so a reply waits for the next turn: this period bounds that wait from the thread's side, beside the driver's own returned time, which is never later than the request's deadline.
@@ -86,7 +88,7 @@ pub enum Stage {
     Dataplane(bringup::Stage),
     /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
     Memory,
-    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The slot list, the client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
+    /// The request driver with its engine clients, one for each endpoint the slot lists, each of whose constructions checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus a client's batch is refused here, and so are a client's fetch boxes below its clamped fetch window, and the clients' fetch boxes together above the receive pool's data capacity. The slot list, each client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
     Driver,
 }
 
@@ -838,8 +840,10 @@ where
                 budget,
                 ..
             } = dataplane;
-            // The release board is made here for this one driver, so it carries no lease of an earlier client, and it stands in this frame, which outlives the driver that borrows it.
-            let releases = Releases::new(charged.config.clients[0].caps.slots, budget);
+            // A release board for each client of this one driver, made here, so none carries a lease of an earlier client, and each stands in this frame, which outlives the driver that borrows it. ONE SHAPE FOR EVERY CLIENT'S TABLE: each board numbers the request slots every client's table has, which a client's own cap does not pass. Each board debits the start's one budget, in endpoint order.
+            let slots = charged.config.request_slots();
+            let boards = (charged.config.clients.iter()).map(|_| Releases::new(slots, budget));
+            let releases: Result<Vec<Releases>, _> = boards.collect();
             // THE TRANSPORT IS ON LOAN: it stays this frame's, and its port goes back to the release whatever the driver's construction answers.
             let mut burst = transport;
             let served = match &releases {
@@ -887,7 +891,7 @@ where
                         }
                     };
                     #[cfg(test)]
-                    returned(shell, charged, view, releases);
+                    returned(shell, charged, view, &releases[0]);
                     served
                 }
                 Err(exceeded) => Err((Stage::Memory, Failure::Budget(*exceeded))),
@@ -1286,19 +1290,21 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
     }
 }
 
-/// What the transport's owner lends the runtime's body beside the transport: the receive view, the release board, which stands in the owner's frame for the driver's life, and the arena whose `ReadResponse` pool gives the source slots.
+/// What the transport's owner lends the runtime's body beside the transport: the receive view, the release boards, one for each client in endpoint order, which stand in the owner's frame for the driver's life, and the arena whose `ReadResponse` pool gives the source slots.
 pub(crate) struct Parts<'m, P: Platform> {
     pub(crate) view: &'m PacketPool<'m>,
-    pub(crate) releases: &'m Releases,
+    pub(crate) releases: &'m [Releases],
     pub(crate) arena: &'m BufferArena<P>,
 }
 
-/// The source slots of the runtime's one uploading client: every `ReadResponse` buffer of the lent arena, up to the 65,536 a frame's slot index names. The count is the pool's, so a service sets it by sizing that pool, and no other field of the configuration names it.
-pub(crate) fn source_slots<P: Platform>(arena: &BufferArena<P>) -> u32 {
-    (arena.config().pool(PoolKind::ReadResponse).count).min(1 << 16)
+/// The source slots of each uploading client of `clients` clients over `arena`: an equal share of the arena's `ReadResponse` buffers, up to the 65,536 a frame's slot index names, with the buffers of a remainder left in the pool. EACH CLIENT PUTS FROM SLOTS OF ITS OWN: an engine client's source slots are its own from its build on, each holding its buffer, so the clients of one slot divide the pool, and a client of a slot of two holds half of it. The share of the one client of a slot of one endpoint is every buffer. The count is the pool's, so a service sets it by sizing that pool for its clients, and no other field of the configuration names it. The configuration's check asks this function whether a share holds a buffer, so the start shares out what the check judged.
+pub(crate) fn source_slots(arena: &ValidatedBufferConfig, clients: usize) -> u32 {
+    let buffers = arena.pool(PoolKind::ReadResponse).count;
+    let share = (u32::try_from(clients).ok()).and_then(|clients| buffers.checked_div(clients));
+    share.map_or(0, |share| share.min(1 << 16))
 }
 
-/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, with the driver dropped, and ahead of the release of the pools.
+/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes that `releases`, the first client's release board, still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, with the driver dropped, and ahead of the release of the pools.
 #[cfg(test)]
 pub(crate) fn returned(
     shell: &Shell,
@@ -1335,7 +1341,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     transport: OnLoan<'_, D>,
     parts: Parts<'m, P>,
     budget: &mut EngineBudget,
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     lent: impl FnOnce(),
     mut between: impl FnMut(u64),
 ) -> Result<(), (Stage, Failure)> {
@@ -1346,24 +1352,25 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     // THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the board stands in this frame, and the loop hands it to the loan's look behind each turn. A loan with no second word gets no board, and its turns do nothing for a port.
     let board = transport.port.map(|_| PortBoard::new(shell));
-    let slots = source_slots(parts.arena);
-    let sources = (sources(parts.arena, slots, budget))
-        .map_err(|refused| memory(Failure::Sources(refused)))?;
-    // The table holds what the driver's build asks for the configuration's slots and clients: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
-    let routes = routes_needed(config.slots.len(), config.clients.len());
+    // EACH CLIENT PUTS FROM SLOTS OF ITS OWN: an equal share of the arena's `ReadResponse` buffers for each client, taken in endpoint order beside the client's release board. A share the arena or the budget refuses refuses the start, and the shares taken ahead of it go back to the pool as this frame drops them.
+    let endpoints = config.clients.len();
+    let share = source_slots(parts.arena.config(), endpoints);
+    let mut peers = Vec::with_capacity(endpoints);
+    for releases in parts.releases {
+        let sources = (sources(parts.arena, share, budget))
+            .map_err(|refused| memory(Failure::Sources(refused)))?;
+        peers.push(PeerMemory { releases, sources });
+    }
+    // The table holds what the driver's build asks for the configuration's slots and clients: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint, which the first other shards that reach the table take.
+    let routes = routes_needed(config.slots.len(), endpoints);
     let routes = NonZeroU32::new(u32::try_from(routes).unwrap_or(u32::MAX));
     let routes = ShardRoutes::new(routes.unwrap_or(NonZeroU32::MIN), budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
-    // The configuration's checks leave one slot that holds endpoint 0 alone under a shard number. A list that holds a zero, which those checks refuse, is no slot list of the driver's.
+    // The configuration's checks leave one slot that lists each client once under a shard number. A list that holds a zero, which those checks refuse, is no slot list of the driver's.
     let slots = (config.slots()).ok_or((Stage::Driver, Failure::Driver(DriverError::Slots)))?;
-    // The start's one fill serves the driver's one client: the driver draws one boot nonce for each client it builds, and its memory here holds one. A second call has no fill left and no nonce's bytes to hand out twice: it is answered as a fill of no byte, which refuses the build at the driver's stage.
-    let mut nonce = Some(nonce);
-    let nonce = |filled: &mut [u8; 16]| match nonce.take() {
-        Some(fill) => fill(filled),
-        None => Err(EntropyError::Unavailable { code: 0 }),
-    };
     let mut driver = Driver::new(
         DriverConfig {
+            // A CLIENT FOR EACH ENDPOINT THE SLOT LISTS: the driver is built over every client of the configuration, so a request goes to an endpoint the slot lists, the owner or a standby that took the slot over, and to no other.
             clients: &config.clients,
             entries: config.entries,
             limits: config.limits(),
@@ -1377,10 +1384,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         DriverMemory {
             receive: parts.view,
             endpoint: charged.endpoint,
-            peers: vec![PeerMemory {
-                releases: parts.releases,
-                sources,
-            }],
+            peers,
             routes: Arc::new(routes),
         },
         &transport,
@@ -1390,6 +1394,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         }],
         config.key_epoch,
         budget,
+        // The driver draws one boot nonce for each client it builds, each from the start's fill, and refuses a fill that hands two of its clients one nonce.
         nonce,
     )
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
@@ -1416,7 +1421,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         // A case's witness of the received fragments the engine holds: the receive view's data leases as this turn left them.
         #[cfg(test)]
         shell.leased(parts.view.report().data);
-        // A case's witness of the session the client's activating READYs left: the driver's row of the one endpoint as this turn of the serving loop left it. A turn of the planted start's wait writes none.
+        // A case's witness of the session the client's activating READYs left: the driver's row of the first endpoint as this turn of the serving loop left it. A turn of the planted start's wait writes none.
         #[cfg(test)]
         shell.peered(driver.peers().next());
         between(until_us);
