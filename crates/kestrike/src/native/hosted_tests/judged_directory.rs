@@ -197,12 +197,7 @@ fn a_start_holds_its_state_path_to_the_one_directory_its_two_paths_share() {
         private_dir(&other);
         plant_in(&other, "later");
         let mappings = client.state.join("mappings");
-        let key_file = client.root.join("principal.key");
-        let changed = [
-            ("--mappings", mappings.to_str().unwrap()),
-            ("--key-file", key_file.to_str().unwrap()),
-        ];
-        client.start = start_with(step, &link, ROUTED, &changed).1;
+        client.start = Client::start_in(&client.root, step, &link, &mappings).1;
         client.went_on(&client.admit(DEADLINE), step);
         client.plant();
         let (named, target) = (link.clone(), other.clone());

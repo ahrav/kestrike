@@ -1,9 +1,12 @@
+//! A lock case's [`Client`] holds a `Live` membership from its making to its drop, and its drop removes its scratch root. [`files`] lists each entry of a directory by its kind.
+
 use std::cell::RefCell;
 use std::os::unix::fs::symlink;
 
 use super::*;
 use crate::bind::fixture::{EDGES, Edge};
 
+/// `Client::new` reports `Edge::Start` when the client joins `Live`; dropping the client reports `Edge::End`.
 #[test]
 fn a_lock_case_s_client_is_a_live_member_from_its_making_to_its_drop() {
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -17,6 +20,7 @@ fn a_lock_case_s_client_is_a_live_member_from_its_making_to_its_drop() {
     assert_eq!(*seen.borrow(), [Edge::Start, Edge::End], "and as dropped");
 }
 
+/// Dropping a client after its scratch root has been renamed panics with a message beginning `remove <root>: `.
 #[test]
 fn a_lock_case_s_client_fails_its_case_where_it_cannot_remove_its_scratch_root() {
     let client = Client::new("serve", false);
@@ -33,6 +37,7 @@ fn a_lock_case_s_client_fails_its_case_where_it_cannot_remove_its_scratch_root()
     assert!(reported, "{said:?}");
 }
 
+/// [`files`] uses the entry name as the key for a regular file and appends `/directory`, `/link`, or `/socket` for a directory, symlink, or socket, respectively.
 #[test]
 fn the_snapshot_of_a_directory_lists_each_entry_by_its_kind() {
     let root = private_scratch("snapshot");

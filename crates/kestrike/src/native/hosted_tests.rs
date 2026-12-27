@@ -3572,13 +3572,8 @@ impl Client {
         for directory in [&state, &bound] {
             private.create(directory).unwrap();
         }
-        let mappings = bound.join("mappings");
-        let key_file = key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
-        let changed = [
-            ("--mappings", mappings.to_str().unwrap()),
-            ("--key-file", key_file.to_str().unwrap()),
-        ];
-        let (kind, start) = start_with(step, &state, ROUTED, &changed);
+        key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
+        let (kind, start) = Self::start_in(&root, step, &state, &bound.join("mappings"));
         let client = Self {
             root,
             state,
@@ -3589,6 +3584,16 @@ impl Client {
         };
         client.plant();
         client
+    }
+
+    /// [`key_file`] writes `root/principal.key`.
+    fn start_in(root: &Path, step: &str, state: &Path, mappings: &Path) -> (Kind, Start) {
+        let key_file = root.join("principal.key");
+        let changed = [
+            ("--mappings", mappings.to_str().unwrap()),
+            ("--key-file", key_file.to_str().unwrap()),
+        ];
+        start_with(step, state, ROUTED, &changed)
     }
 
     /// Writes the two records an earlier start left.

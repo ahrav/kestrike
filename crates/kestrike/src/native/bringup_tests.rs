@@ -1541,8 +1541,9 @@ pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOn
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let refused = checked(&open, user);
     let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    let outcome = ExactChild::spawn(id, &env).map(|child| child.finish(until));
+    let within = Duration::from_secs(60);
+    let spawned = ExactChild::spawn(id, &env);
+    let outcome = spawned.map(|child| child.finish(std::time::Instant::now() + within));
     let left = std::fs::read_dir(&open).map(Iterator::count);
     let removed = std::fs::remove_dir_all(&root);
     assert_eq!(

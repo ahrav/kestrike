@@ -57,12 +57,7 @@ fn client_under_escaped_names() -> (Client, Mappings) {
         directory
     });
     let entry = bound.join("mappings");
-    let key_file = client.root.join("principal.key");
-    let changed = [
-        ("--mappings", entry.to_str().unwrap()),
-        ("--key-file", key_file.to_str().unwrap()),
-    ];
-    client.start = start_with("serve", &state, ROUTED, &changed).1;
+    client.start = Client::start_in(&client.root, "serve", &state, &entry).1;
     (client.state, client.bound) = (state, bound);
     client.plant();
     let inventory = mappings(false);
@@ -88,6 +83,12 @@ fn a_start_refuses_a_proc_file_system_that_the_mount_table_spells_in_another_cas
         assert_ne!(&spelled, directory, "premise: another spelling");
         let table = format!("table-{name}");
         let host = host_under(&client, &table, &[row(26, 25, &spelled, "proc")]);
+        let mounts = host.proc_mounts().unwrap();
+        let other = mounts.contains(&spelled) && !mounts.contains(directory);
+        assert!(
+            other,
+            "premise: {said}: the table names its proc mount at {spelled:?} alone: {mounts:?}"
+        );
         let found = std::fs::metadata(directory).unwrap();
         MARKED.set(Some((found.dev(), found.ino())));
         crate::bind::STAND_IN_TYPE.set(Some(proc_at_the_marked_directory));
@@ -127,6 +128,12 @@ fn a_start_admits_a_path_whose_proc_mount_a_later_mount_covers() {
         };
         let rows = [row(26, 25, at, "proc"), row(27, 26, at, "tmpfs")];
         let host = host_under(&client, "table", &rows);
+        let mounts = host.proc_mounts();
+        let named = mounts.as_ref().is_ok_and(|mounts| mounts.contains(at));
+        assert!(
+            named,
+            "premise: {covered}: the table names a proc mount at {at:?}: {mounts:?}"
+        );
         let started = admitted_on(&host, &client.start, Duration::ZERO);
         let (_locks, given, run) = started.unwrap_or_else(|refused| panic!("{covered}: {refused}"));
         assert_eq!(given, inventory, "{covered}: the inventory");
