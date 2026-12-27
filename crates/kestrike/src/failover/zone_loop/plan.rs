@@ -63,6 +63,7 @@
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
 //!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
 //!   shard's active volume.
+//!   `holds_at_device` classifies a reported entry for this rule and for DEVICE-HOLD-GUARD.
 //! - DEPOSED-WAITS: `Zone::choose` excludes a host while its last accepted report shows a serving machine that
 //!   stands on the shard's active volume (`Zone::unwithdrawn`). `Zone::unwithdrawn` also applies to hosts named
 //!   by a census entry or the record's standby field.
@@ -865,6 +866,18 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
     } else {
         device_hold(entry).then_some(Blocker::DeviceFailureHold)
     }
+}
+
+/// Classifies a reported entry for the reservation rules DEVICE-HOLD and DEVICE-HOLD-GUARD: true for a
+/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump` or `Coverage`
+/// returns false because both checks are store steps.
+fn holds_at_device(entry: &VolumeEntry) -> bool {
+    let store_step = entry.held_shape() == Some(HeldShape::Refusal)
+        && matches!(
+            entry.recovery.check,
+            Some(RecoveryCheck::Bump | RecoveryCheck::Coverage)
+        );
+    device_hold(entry) && !store_step
 }
 
 /// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
@@ -1881,7 +1894,7 @@ impl<'a> Zone<'a> {
                 entry.phase,
                 None | Some(OwnerPhase::Starting | OwnerPhase::Recovering)
             );
-            device_hold(entry) || entry.held_unrefused_load() || (early && !serving(entry))
+            holds_at_device(entry) || entry.held_unrefused_load() || (early && !serving(entry))
         });
         let active = &records.active;
         let attached = (active.hosts_with_attach_event())
@@ -1895,16 +1908,8 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let report = self.hosts.get(&host).and_then(|view| view.report.as_ref());
         let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-        let store_step = |entry: &VolumeEntry| {
-            let check = entry.recovery.check;
-            entry.held_shape() == Some(HeldShape::Refusal)
-                && matches!(check, Some(RecoveryCheck::Bump | RecoveryCheck::Coverage))
-        };
         entries.any(|entry| {
-            entry.shard == record.shard
-                && entry.volume == record.active
-                && device_hold(entry)
-                && !store_step(entry)
+            entry.shard == record.shard && entry.volume == record.active && holds_at_device(entry)
         })
     }
 
