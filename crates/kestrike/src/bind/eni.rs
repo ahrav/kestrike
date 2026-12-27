@@ -91,7 +91,8 @@
 //! and the IPv6 listings refuse nothing. A namespace with no IPv6 address
 //! that holds an IPv6 route and none outside the main table therefore
 //! refuses beside listings of every table, as a namespace does whose only
-//! IPv6 addresses hold no local-table entry. The capture drops what the kernel derives: the `secondary` and `dynamic`
+//! IPv6 addresses hold no local-table entry and whose listings hold no
+//! other route that lists its table. The capture drops what the kernel derives: the `secondary` and `dynamic`
 //! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
@@ -1720,8 +1721,8 @@ impl Host {
         // own, in names files it reads on its own, so its listings are judged by a witness of their own:
         // an address in use has an entry in the local table, so where the namespace holds an IPv6 address
         // a listing of every table holds a route that lists its table; where its only addresses have no
-        // such entry, as a tentative address on a device that is down, the capture refuses as beside a
-        // narrowed listing. A namespace with no
+        // such entry, as a tentative address on a device that is down, and no other route lists its
+        // table, the capture refuses as beside a narrowed listing. A namespace with no
         // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
         // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
         // no witness stands and the namespace holds no address, that listing decides, read here, behind
