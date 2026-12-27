@@ -25,7 +25,9 @@ write and no mutating provider call
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
 lists the gates. So this page sizes a zone that no program starts.
 No run on a device stands behind a figure here: each is what the plan
-computes. The page states no throughput and no latency.
+computes. The page states no throughput and no latency of a request. The one
+time it gives for an outage, a lost host's, is a sum of the zone loop's
+constants ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
 
 ## What one owner holds
 
@@ -265,6 +267,35 @@ whoever creates a shard needs that figure first.
   warm-up hold for a run whose every directory lists a host in the zone
   ([RB-route-standby-capacity](runbooks/failover/RB-route-standby-capacity.md),
   last paragraph).
+
+  Until the standby serves, the shard has no serving process, for a sum of
+  four times. The standby's detector reads the host silent behind its onset
+  count of empty windows and the votes of one probe round. The caller of the
+  host agent sets the window and the count (`DetectBounds` in
+  `crates/kestrike/src/failover/detect.rs`), and test code alone builds an
+  agent, so this page has no figure for that span. The standby's refused
+  takeover reaches the zone loop in its host's next report, the loop ends the
+  owner's attach on the tick that reads it and calls the detach on the next
+  tick: from the detector's reading to the detach, one tick at the least and
+  at the most one report period and two ticks. The loop marks the owner's
+  entry two settle times and two ticks behind the detach, 620 s at a
+  `detach_settle_us` of 300 s and a `tick_us` of 10 s
+  (`crates/kestrike/src/failover/zone_loop/config.rs`). So at those values
+  and a report period of 10 s the mark stands 630 to 650 s behind the
+  detector's reading. The standby's agent sends its nomination once in each
+  detector window, and the takeover that the first one behind the mark
+  starts writes the shard record. The successor's start follows, and no
+  document gives its time. A host that stays silent through the detector's
+  span and the seal of the standby's next report loses its shards the same
+  way, whatever is heard of it behind that seal: the loop ends the owner's
+  attach on that report
+  ([the reconciler guide](agents/reconciler.md#a-tick-that-runs-over)), an
+  owner that reads its attach ended withdraws
+  (`crates/kestrike/src/failover/poll.rs`), and no takeover writes ahead of
+  the mark. The page `shard-unserved` counts a shard that nobody serves to
+  1,083 s at that configuration, so it stays quiet through a takeover whose
+  successor serves inside that bound
+  ([RB-shard-unserved](runbooks/failover/RB-shard-unserved.md#what-the-code-does)).
 
   From the takeover on the shard answers at its standby's address, and so it
   does behind a planned handoff and a drain of its owner's host. A client
