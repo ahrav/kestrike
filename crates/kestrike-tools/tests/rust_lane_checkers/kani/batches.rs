@@ -260,10 +260,9 @@ fn a_name_cargo_s_record_cannot_state_fails_the_kani_lane_ahead_of_the_listing()
     assert_eq!(
         fixture.lane.read("evidence/failure.txt"),
         format!(
-            "the checkout holds the name {}, which Cargo's dependency record cannot state: it \
-             holds white space other than a space, ends in a space, or has a step that ends in a \
-             backslash; a line feed in the name shows here as \\t\n",
-            fixture.lane.quoted(&named)
+            "the checkout holds the name '{tracked}\\t', which Cargo's dependency record cannot \
+             state: it holds white space other than a space, ends in a space, or has a step that \
+             ends in a backslash\n"
         )
     );
     assert!(

@@ -76,6 +76,8 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
+pub(crate) const BUILD: [u8; 32] = [0x0D; 32];
+
 pub(super) fn unvalued() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData)
 }
@@ -205,7 +207,7 @@ impl Fixture {
             shards,
             listing: None,
             headroom: unavailable_headroom(),
-            digests: BTreeMap::new(),
+            digests: (1..=hosts).map(|number| (number, BUILD)).collect(),
             suspects: BTreeMap::new(),
             health: BTreeMap::new(),
             stated: BTreeMap::new(),

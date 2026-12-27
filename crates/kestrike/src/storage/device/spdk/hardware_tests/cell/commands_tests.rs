@@ -12504,7 +12504,7 @@ fn forwarded_outside_a_hold(lines: usize) -> bool {
     installed && blocked && logged && again
 }
 
-/// Returns `text` without the forwarded lines and the queue's count line, then the number of forwarded lines and the count.
+/// Returns `text` without the forwarded lines and the queue's count line, then the number of forwarded lines and the count. An absent count line reads as zero; a count line that states zero panics.
 fn without_the_forwards(text: &str) -> (String, usize, usize) {
     const COUNTED: &str = "spdk-sys: the queue of DPDK's log lines dropped ";
     let forwarded = text.matches(FORWARDED_PORT).count();
@@ -12514,6 +12514,7 @@ fn without_the_forwards(text: &str) -> (String, usize, usize) {
     };
     let (count, behind) = behind.split_once(" lines\n").expect("the count's end");
     let dropped = count.parse().expect("the count of dropped lines");
+    assert_ne!(dropped, 0, "a count line of no dropped line");
     (format!("{ahead}{behind}"), forwarded, dropped)
 }
 
