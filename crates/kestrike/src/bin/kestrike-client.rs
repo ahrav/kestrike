@@ -480,7 +480,9 @@
 //! start's identity, which no other start has), `first`, `second`,
 //! `start_us` and `us.<Stage>` for each stage, in microseconds. `start_us`
 //! runs from behind the first count to the last stage's end and holds the
-//! start's checks of its configuration and the start of its polling thread
+//! start's checks of its configuration, the start of its polling thread and
+//! that thread's claim of the network function and its read and lay of the
+//! mark of the boot, with the lay's two syncs, which no `us.<Stage>` holds,
 //! ahead of the first stage, and the
 //! two count reads behind the arena's and the environment's stages; each
 //! `us.<Stage>` is the time since the stage before it, or since the end of

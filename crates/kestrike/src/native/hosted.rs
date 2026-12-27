@@ -159,8 +159,10 @@
 //!   `Service` there beside `ready=true`: ready is a fact of the start's
 //!   history, and the verdict is held to both. `start_us` runs from
 //!   behind the first count to the end of the bring-up's last stage, and so
-//!   holds the configuration's checks, the table's allocation and the
-//!   polling thread's start ahead of the first stage.
+//!   holds the configuration's checks, the table's allocation, the
+//!   polling thread's start, the function's claim and the mark's read and
+//!   lay, with the lay's two syncs, ahead of the first stage; no `us.` key
+//!   holds them.
 //! - MARK: a start is refused in a boot in which an earlier start left a
 //!   network function in reach of memory. The record is the mark of the
 //!   boot, the entry `cell-unstopped` of the mappings' directory, which
