@@ -157,12 +157,9 @@ fn log_bound(records: u64, bounds: &SuffixBounds) -> Result<u64, String> {
         .ok_or_else(|| "pattern: the delta blocks".to_owned())
 }
 
-pub(crate) fn tenure_log(
-    shape: &Wide<'_>,
-    pattern: Pattern,
-    bounds: &SuffixBounds,
-) -> Result<u64, String> {
-    log_bound(retirements(shape, pattern)?, bounds)
+pub(crate) fn tenure_log(pattern: Pattern, bounds: &SuffixBounds) -> Result<u64, String> {
+    let records = pattern.fills.checked_add(pattern.invalidations);
+    log_bound(records.ok_or("pattern: the retired records")?, bounds)
 }
 
 /// `carried` accepts a recorded layout when its slot count, slot size, and entry cap match `needed` and its prefix

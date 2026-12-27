@@ -104,8 +104,8 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
-    Exercise, USAGE, clean, end_status, in_host_time, last_start, opening as opened, ordinals,
-    record_name, reserved,
+    Exercise, USAGE, accepted_opens, clean, end_status, in_host_time, last_start,
+    opening as opened, ordinals, record_name, reserved, unbound,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{BOUNDS, Book, LEDGER, Ledger, Line, refusal};
@@ -1982,51 +1982,6 @@ pub(super) fn read_start(
         true => Ok(judged),
         false => Err(unnamed(&handed.name)),
     }
-}
-
-/// `accepted_opens` lists every accepted open of the cycle up to start `last`, the judged start's among them:
-/// each start whose open record reads warm or cold and names a session, with that session, by rising ordinal.
-///
-/// # Errors
-///
-/// `accepted_opens` returns the failure of the listing, the refusal of an open record it reads, and an error
-/// for an open record that the listing named and that is absent at its read.
-fn accepted_opens(dir: &Path, base: &Base, last: u64) -> Result<Vec<(u64, u64)>, String> {
-    let any_launch = Base {
-        launch: None,
-        ..base.clone()
-    };
-    let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
-    let mut listed = ordinals(dir, "open").map_err(unlisted)?;
-    listed.retain(|ordinal| *ordinal <= last);
-    listed.sort_unstable();
-    listed.dedup();
-    let mut opens = Vec::new();
-    for ordinal in listed {
-        let Some((open, _)) = opened(dir, ordinal, &any_launch)? else {
-            return Err(format!(
-                "{} left its name behind the listing of the open records",
-                record_name("open", ordinal)
-            ));
-        };
-        if let (Opened::Warm | Opened::Cold, Some(session)) = (open.open, open.session) {
-            opens.push((ordinal, session));
-        }
-    }
-    Ok(opens)
-}
-
-/// `unbound` names the first ledger row that stands under a session that no start of `opens` names, where one
-/// stands: `opens` lists the accepted opens of the cycle, as [`accepted_opens`] reads them. The sender of a row
-/// labels it with the session it connected under, which an accepted open names, so such a row is no row of a
-/// command of the cycle, and no rule places it against a start's record.
-fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
-    let named = |line: &&Line| !opens.iter().any(|&(_, session)| session == line.session);
-    let line = ledger.lines.iter().find(named)?;
-    Some(format!(
-        "the ledger holds a row under session {}, which no accepted open of the cycle names",
-        line.session
-    ))
 }
 
 /// `changed` reads what the reuse records of the cycle's starts carry to the `check` of start `last`: a hit

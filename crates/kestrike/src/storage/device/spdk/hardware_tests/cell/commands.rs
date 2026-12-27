@@ -3699,7 +3699,7 @@ pub(crate) fn checked<'p, C: Call>(
     if let Some(why) = strayed {
         return failed(&why);
     }
-    if let Err(reason) = super::replace::witnessed(exercise, &pattern, &ledger) {
+    if let Err(reason) = super::replace::witnessed(exercise, last, &pattern, &ledger) {
         return usage(&reason);
     }
     let start_us = start_reading(&start, seen.boot.as_deref(), seen.host_time);

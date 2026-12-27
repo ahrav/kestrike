@@ -1789,7 +1789,7 @@ fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_ce
             identity: identity.clone().filter(|_| known),
             probe: &probe,
             node: &|_| Ok(NODES.0.to_owned()),
-            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            root: &|_, _, _| Ok(vec![0; ROOT_BYTES]),
             clock: &|| Some(1),
             wait: &|_| {},
         };
@@ -1955,7 +1955,7 @@ fn replace_runs_to_exit_0_with_its_generation_line_and_exit_1_where_the_line_doe
             identity: Some(cell.host.clone()),
             probe: &|_: &Base, _: &OwnerLock| Ok(device.clone()),
             node: &|_| Ok(NODES.0.to_owned()),
-            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            root: &|_, _, _| Ok(vec![0; ROOT_BYTES]),
             clock: &|| Some(now.get()),
             wait: &|us| now.set(now.get() + us),
         };

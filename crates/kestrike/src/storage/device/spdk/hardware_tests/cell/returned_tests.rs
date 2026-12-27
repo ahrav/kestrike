@@ -746,9 +746,25 @@ fn a_return_to_the_gated_owner_passes_its_stated_code_alone() {
         (0, (true, retired, Some("shown")))
     );
 
-    let (_cycle, exercise, former, changed) = judged(retired, (1, 2));
-    let read = recorded_as(&exercise, last, (&former, retired), changed.as_ref());
-    assert_eq!(read, Some(false), "a role read of the former's tenure");
+    for (tenure, what) in [
+        ((1, 2), "a role read of the former's tenure"),
+        (
+            (2, 2),
+            "a role read of a tenure that no start of the successor opened",
+        ),
+    ] {
+        let (_cycle, exercise, open, changed) = judged(retired, tenure);
+        let read = recorded_as(&exercise, last, (&open, retired), changed.as_ref());
+        assert_eq!(read, Some(false), "{what}");
+    }
+    let (_cycle, exercise, open, changed) = judged(retired, (2, 1));
+    let mut unstepped = changed.expect("the generation record");
+    unstepped.change.former.attempts = 0;
+    assert_eq!(
+        tenured(&exercise, open.clone(), Some(&unstepped)),
+        open,
+        "a change that gives no session of its former"
+    );
 }
 
 #[test]

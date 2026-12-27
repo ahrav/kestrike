@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::channel::{Call, Desk, Replied, Reply, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
-use super::ledger::{Book, Header, Ledger};
+use super::ledger::{Book, Header, Ledger, Line};
 use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cpus, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
@@ -116,11 +116,12 @@ Under another event and in the measure binary, start refuses a device of another
 of another identity.
 A check of a replace reads the open record of the start before the judged one and cell-generation.<ordinal>
 of the judged start, or of the first of the starts ahead of it that left neither an open record nor a
-tenure record, ahead of its connect, and exits 2 where either stands and is refused. It reads the generation
+tenure record, ahead of its connect, and exits 2 where either stands and is refused, or where one of those
+starts holds no start record. It reads the generation
 record's nine members by name and value, and the record may hold further members. In the event arm check
 exits 2 ahead of its first request where cell-check.<ordinal> of the judged start stands, so a start is
-checked once and the first report stays, and where the ledger does not hold the pattern's whole fill or
-leaves no key invalidated or no key live. Each key whose last ledger line is
+checked once and the first report stays, and where the ledger does not hold the pattern's whole fill, holds a
+row under a session that no accepted open of the cycle names, or leaves no key invalidated or no key live. Each key whose last ledger line is
 an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
 judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
 the generation record is absent; its successor generation is not its former generation and one, its
@@ -183,8 +184,8 @@ open refused, ahead of its connect; its open record names the tenure of the shar
 successor's.
 Rule 5 takes store-superseded as the fixture owner's second code of a return, and no start of this build
 records it. The gated owner's code of a returned disk is Exit::Retired. Behind a generation change the
-event arm of a check of a return passes one history alone: the judged open reads its owner's code with that
-generation and session, the identity record names the generation record's former serial, the first start at
+event arm of a check of a return passes one history alone: the judged open reads its owner's code with the
+former's generation and session, or for the gated owner with those of the successor's accepted open, the identity record names the generation record's former serial, the first start at
 or behind the record's ordinal left an accepted open at the successor generation and each later one a refused
 open of that code, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
@@ -1464,6 +1465,55 @@ pub(crate) fn unopened(dir: &Path, ordinal: u64, base: &Base) -> String {
         Ok(None) => why.to_owned(),
         Err(unread) => format!("{why}; {unread}"),
     }
+}
+
+/// `accepted_opens` lists every accepted open of the cycle up to start `last`, the judged start's among them:
+/// each start whose open record reads warm or cold and names a session, with that session, by rising ordinal.
+///
+/// # Errors
+///
+/// `accepted_opens` returns the failure of the listing, the refusal of an open record it reads, and an error
+/// for an open record that the listing named and that is absent at its read.
+pub(crate) fn accepted_opens(
+    dir: &Path,
+    base: &Base,
+    last: u64,
+) -> Result<Vec<(u64, u64)>, String> {
+    let any_launch = Base {
+        launch: None,
+        ..base.clone()
+    };
+    let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
+    let mut listed = ordinals(dir, "open").map_err(unlisted)?;
+    listed.retain(|ordinal| *ordinal <= last);
+    listed.sort_unstable();
+    listed.dedup();
+    let mut opens = Vec::new();
+    for ordinal in listed {
+        let Some((open, _)) = opening(dir, ordinal, &any_launch)? else {
+            return Err(format!(
+                "{} left its name behind the listing of the open records",
+                record_name("open", ordinal)
+            ));
+        };
+        if let (Opened::Warm | Opened::Cold, Some(session)) = (open.open, open.session) {
+            opens.push((ordinal, session));
+        }
+    }
+    Ok(opens)
+}
+
+/// `unbound` names the first ledger row that stands under a session that no start of `opens` names, where one
+/// stands: `opens` lists the accepted opens of the cycle, as [`accepted_opens`] reads them. The sender of a row
+/// labels it with the session it connected under, which an accepted open names, so such a row is no row of a
+/// command of the cycle, and no rule places it against a start's record.
+pub(crate) fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
+    let named = |line: &&Line| !opens.iter().any(|&(_, session)| session == line.session);
+    let line = ledger.lines.iter().find(named)?;
+    Some(format!(
+        "the ledger holds a row under session {}, which no accepted open of the cycle names",
+        line.session
+    ))
 }
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {

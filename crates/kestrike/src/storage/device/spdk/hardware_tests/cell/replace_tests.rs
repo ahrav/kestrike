@@ -443,6 +443,16 @@ fn a_second_check_of_one_start_of_a_replace_is_refused_and_a_start_with_no_owner
         &change_record(&base, 2, &change()),
     );
 
+    std::fs::remove_file(dir.join("cell-start.3")).unwrap();
+    for arm in [&event, &control] {
+        assert_eq!(
+            recorded(arm, 4, &judged),
+            Err("no start record stands".to_owned()),
+            "an ordinal with no start record"
+        );
+    }
+    alone(3);
+
     publish(dir, "cell-check.4", "a first report\n");
     let once = "cell-check.4 stands: a replace is checked once";
     assert_eq!(recorded(&event, 4, &judged), Err(once.to_owned()));
@@ -509,7 +519,25 @@ fn a_check_of_a_replace_asks_the_whole_fill_an_invalidated_key_and_a_live_key_of
     drop(book);
     let pattern = &filled.pattern;
     let event = exercise(&filled.base, Event::Replace, Arm::Event);
-    assert_eq!(witnessed(&event, pattern, &whole), Ok(()));
+    let (dir, base) = (filled.scratch.path(), &filled.base);
+    for (ordinal, open, tenure) in [
+        (1, Opened::Cold, (1, 1)),
+        (2, Opened::Refused, (1, 3)),
+        (3, Opened::Cold, (2, 1)),
+    ] {
+        started(dir, base, ordinal, &open_of(open, Some(tenure)), None);
+    }
+    assert_eq!(witnessed(&event, 3, pattern, &whole), Ok(()));
+    let under = |tenure: (u64, u32)| {
+        let mut ledger = whole.clone();
+        ledger.lines[0].session = session(tenure.0, tenure.1);
+        witnessed(&event, 3, pattern, &ledger)
+    };
+    assert_eq!(under((2, 1)), Ok(()), "the successor's own row");
+    for tenure in [(1, 2), (1, 3)] {
+        let why = under(tenure).unwrap_err();
+        assert!(why.contains("no accepted open of the cycle names"), "{why}");
+    }
     let fates = |fate| (0..KEYS).filter(move |&key| pattern.fate(key) == fate);
     let behind = |op: Op, keys: Vec<u64>| {
         let mut ledger = whole.clone();
@@ -542,9 +570,12 @@ fn a_check_of_a_replace_asks_the_whole_fill_an_invalidated_key_and_a_live_key_of
     let control = exercise(&filled.base, Event::Replace, Arm::Control);
     let plain = exercise(&filled.base, Event::Plain, Arm::Event);
     for (ledger, why) in &unwitnessed {
-        assert_eq!(witnessed(&event, pattern, ledger), Err((*why).to_owned()));
-        assert_eq!(witnessed(&control, pattern, ledger), Ok(()), "{why}");
-        assert_eq!(witnessed(&plain, pattern, ledger), Ok(()), "{why}");
+        assert_eq!(
+            witnessed(&event, 3, pattern, ledger),
+            Err((*why).to_owned())
+        );
+        assert_eq!(witnessed(&control, 3, pattern, ledger), Ok(()), "{why}");
+        assert_eq!(witnessed(&plain, 3, pattern, ledger), Ok(()), "{why}");
     }
 }
 
@@ -843,7 +874,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     let places = [
         "letchanged=matchsuper::replace::recorded(exercise,last,&opening){",
         "ledgered(exercise,&pattern,&opening,(peered,boundary))",
-        "ifletErr(reason)=super::replace::witnessed(exercise,&pattern,&ledger){returnusage(&reason);}",
+        "ifletErr(reason)=super::replace::witnessed(exercise,last,&pattern,&ledger){returnusage(&reason);}",
         "connect(exercise,&pattern,&opening)",
         "letresult=super::replace::ruled(result,changed);letreport=check_report(",
     ]

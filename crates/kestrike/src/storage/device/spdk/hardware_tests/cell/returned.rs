@@ -181,14 +181,19 @@ fn held(exercise: &Exercise, last: u64, (open, code): (&Opening, &str), changed:
     let passed = |start: &Option<Option<Opening>>| *start == Some(None);
     let tenure = stepped(&changed.change);
     let named = identity_serial(dir, base).is_ok_and(|serial| serial == former.serial);
-    let named_tenure = match open.composition {
-        Composition::Fixture => (Some(former.generation), tenure),
-        Composition::Cache { .. } => (Some(successor.generation), open.session),
-    };
-    let tenured = tenure.is_some() && (open.generation, open.session) == named_tenure;
     let mut behind = (changed.ordinal..=last).map(|ordinal| start_of(dir, base, ordinal));
     let b = behind.find(|start| !passed(start)).flatten().flatten();
     let b = b.filter(|b| accepted(b, successor.generation));
+    let named_tenure = match open.composition {
+        Composition::Fixture => (Some(former.generation), tenure),
+        Composition::Cache { .. } => (
+            Some(successor.generation),
+            b.as_ref().and_then(|b| b.session),
+        ),
+    };
+    let tenured = tenure.is_some()
+        && open.session.is_some()
+        && (open.generation, open.session) == named_tenure;
     let refused =
         behind.all(|start| start.is_some_and(|open| open.is_none_or(|open| superseded(&open))));
     let mut earlier = (1..changed.ordinal)
@@ -235,10 +240,17 @@ pub(crate) fn tenured(exercise: &Exercise, open: Opening, changed: Option<&Chang
         && open.open == Opened::Refused
         && matches!(open.composition, Composition::Cache { .. });
     let read = |changed: &&Changed| open.generation == Some(changed.change.successor.generation);
-    match changed.filter(|_| refused).filter(read) {
-        Some(Changed { change, .. }) => Opening {
-            generation: Some(change.former.generation),
-            session: stepped(change),
+    let former = changed
+        .filter(|_| refused)
+        .filter(read)
+        .and_then(|changed| {
+            let session = stepped(&changed.change)?;
+            Some((changed.change.former.generation, session))
+        });
+    match former {
+        Some((generation, session)) => Opening {
+            generation: Some(generation),
+            session: Some(session),
             ..open
         },
         None => open,

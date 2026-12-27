@@ -965,10 +965,10 @@ impl Scope<'_> {
             .any(|ordinal| matches!(held(&self.dir, WORDS.0, ordinal, &base), Ok(Some(_))))
     }
 
-    fn stated(&self, status: &Status) {
+    fn stated(&self, status: &Status, ended: bool) {
         let name = record_name(super::status::STATUS, self.ordinal);
         let of = (self.run.as_str(), self.cycle, self.ordinal);
-        let written = super::status::kept(status, of)
+        let written = super::status::kept((status, ended), of)
             .map_err(|error| format!("{error:?}"))
             .and_then(|line| {
                 (self.written(&name, line.as_bytes(), Put::Replacing))
@@ -2164,6 +2164,7 @@ where
             None => released,
         }
     };
+    let latest = Cell::new(None);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
         let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
@@ -2187,7 +2188,7 @@ where
         let (state, stated) = mpsc::channel::<Status>();
         let keeper = move || {
             while let Ok(first) = stated.recv() {
-                scope.stated(&stated.try_iter().last().unwrap_or(first));
+                scope.stated(&stated.try_iter().last().unwrap_or(first), false);
             }
         };
         let kept = std::thread::Builder::new()
@@ -2268,6 +2269,7 @@ where
             |owner, duties, now| {
                 dutied.set(true);
                 if let Some(status) = link.status.take() {
+                    latest.set(Some(status));
                     let _ = state.send(status);
                 }
                 installed.set(owner.recovery_report().warm.installed);
@@ -2401,8 +2403,8 @@ where
     }
     let last = link.status.take();
     PARKED.set(Some((left, last)));
-    if let Some(status) = last.or(handed.get().flatten()) {
-        scope.stated(&status);
+    if let Some(status) = last.or(handed.get().flatten()).or(latest.get()) {
+        scope.stated(&status, true);
     }
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));

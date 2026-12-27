@@ -21,6 +21,7 @@ use super::super::cell::tools::{Printed, window};
 use super::super::cell::units::{Systemd, Units, named, none_above, prefix};
 use super::authority::{held_by, stated_by, unlocked, written};
 use super::commands::usage;
+use super::root::Nodes;
 use crate::bind::{AUTHORITY_NAME, MappingsError, REFUSAL_PREFIX};
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{CreateError, Health, ListedLayout, Provider, Receipt};
@@ -656,7 +657,7 @@ where
     Ok(value)
 }
 
-pub(crate) type Root<'r> = &'r dyn Fn(&Path, u64) -> Result<Vec<u8>, String>;
+pub(crate) type Root<'r> = &'r dyn Fn(&Path, &str, u64) -> Result<Vec<u8>, String>;
 
 pub(crate) struct Reads<'r> {
     pub(crate) identity: Option<(String, String)>,
@@ -764,7 +765,7 @@ pub(crate) fn replaced_by<U: Units>(
         device: &device,
         local: &local,
         node: reads.node,
-        root: &|| (reads.root)(&base.device, base.limit_s),
+        root: &|| (reads.root)(&base.device, &device.serial, base.limit_s),
     };
     let acted = acted(&mut lock.0, &given, |(lost, spare), units| Played {
         report: (lost, Health::Lost),
@@ -807,23 +808,9 @@ pub(super) fn node_within<T: Send + 'static>(
     }
 }
 
-pub(crate) fn root_within(node: &Path, limit_s: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let node = node.to_owned();
-    node_within(limit_s, move || {
-        let mut bytes = vec![0; ROOT_BYTES];
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&node)?;
-        file.read_exact(&mut bytes)?;
-        Ok(bytes)
-    })
-}
-
 pub(super) fn replace_command(var: Var<'_>) -> i32 {
     let host = CellHost::system();
+    let nodes = Nodes::system(&host);
     let reads = Reads {
         identity: host.instance_and_boot(),
         probe: &|base, lock| device(base, &host, lock),
@@ -831,7 +818,7 @@ pub(super) fn replace_command(var: Var<'_>) -> i32 {
             let found = host.resolved(serial)?;
             Ok(found.namespace().to_owned())
         },
-        root: &root_within,
+        root: &|node, serial, limit| nodes.root(node, serial, limit),
         clock: &boot_us,
         wait: &|us| std::thread::sleep(std::time::Duration::from_micros(us)),
     };

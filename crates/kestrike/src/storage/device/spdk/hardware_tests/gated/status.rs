@@ -19,11 +19,13 @@ struct Kept {
     run: String,
     cycle: u64,
     ordinal: u64,
+    ended: bool,
+    entry: bool,
     status: String,
 }
 
 pub(crate) fn kept(
-    status: &Status,
+    (status, ended): (&Status, bool),
     (run, cycle, ordinal): (&str, u64, u64),
 ) -> Result<String, LinkError> {
     let mut bytes = [0; STATUS_LEN];
@@ -33,19 +35,20 @@ pub(crate) fn kept(
         run: run.to_owned(),
         cycle,
         ordinal,
+        ended,
+        entry: status.entry.is_some(),
         status: hex(&bytes),
     }))
 }
 
-pub(crate) fn last(dir: &Path, base: &Base, ordinal: u64) -> Result<Status, String> {
+pub(crate) fn last(dir: &Path, base: &Base, ordinal: u64) -> Result<(Status, bool), String> {
     let name = record_name(STATUS, ordinal);
     let kept: Option<Kept> = recorded(dir, STATUS, ordinal, base)?;
-    let kept = kept.ok_or_else(|| {
-        format!("{name} is missing: the owner of start {ordinal} published no status")
-    })?;
+    let kept =
+        kept.ok_or_else(|| format!("{name} is missing: no status of start {ordinal} was written"))?;
     let decoded = unhex(&kept.status).and_then(|bytes| decode(&bytes).ok());
     match decoded {
-        Some(Message::Status(status)) => Ok(*status),
+        Some(Message::Status(status)) => Ok((*status, kept.ended)),
         _ => Err(format!("{name} holds no status")),
     }
 }

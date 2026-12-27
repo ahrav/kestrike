@@ -208,6 +208,8 @@ fn signed_over(
 
 pub(crate) fn standing_key(lock: &crate::bind::OwnerLock) -> Result<[u8; 32], Unlaid> {
     let unread = |why: String| Unlaid::Unassigned(format!("{HOST_KEY_NAME}: {why}"));
+    (lock.verified_assignment())
+        .map_err(|error| Unlaid::Unassigned(format!("the standing assignment: {error:?}")))?;
     let read = state::read_bounded(&lock.directory().anchored(), HOST_KEY_NAME, 32)
         .map_err(|error| unread(format!("{:?}", error.kind())))?;
     read.and_then(|key| key.try_into().ok())
@@ -220,9 +222,12 @@ pub(crate) fn relaid(
     (signed, key): (&Assigned, &[u8; 32]),
 ) -> Result<(), Unlaid> {
     signed_over(lock, record, (signed, key))?;
-    (lock.verified_assignment())
-        .map(drop)
-        .map_err(|error| Unlaid::Unread(format!("{ASSIGNMENT_NAME}: {error:?}")))
+    let unread = |why: String| Unlaid::Unread(format!("{ASSIGNMENT_NAME}: {why}"));
+    match lock.verified_assignment() {
+        Ok(read) if *read.fields() == signed.assignment(record) => Ok(()),
+        Ok(_) => Err(unread("another assignment".to_owned())),
+        Err(error) => Err(unread(format!("{error:?}"))),
+    }
 }
 
 pub(crate) fn written(

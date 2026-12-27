@@ -1,6 +1,9 @@
-use std::io::{Read, Seek, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::fs::File;
+use std::io;
+use std::io::Write;
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,8 +14,9 @@ use super::super::cell::exercise::{
     ending, identity_serial, last_start, opening, ordinals, record_name,
 };
 use super::super::cell::inputs::{Base, Reader, placed};
-use super::super::cell::measure::tagged;
+use super::super::cell::measure::{node_serial, shown_attribute, shown_identity, tagged};
 use super::super::cell::owner::{FORM, Opened};
+use super::super::cell::replace::{unchanged, unstaged};
 use super::super::cell::returned::change_of;
 use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
@@ -20,9 +24,10 @@ use super::super::cell::units::Units;
 use super::authority::{held_by, reason, relaid, standing_key, stated_by, zoned};
 use super::commands::usage;
 use super::instants::{line, recorded};
-use super::replace::{ROOT_BYTES, Root, at_rest, blank, node_within};
+use super::replace::{ROOT_BYTES, at_rest, blank, node_within};
 use super::returned::unhex;
 use super::zone::{Disks, with_lock};
+use crate::bind::{ASSIGNMENT_NAME, AUTHORITY_NAME};
 use crate::failover::records::Reach;
 
 pub(crate) const ROOT: &str = "root";
@@ -41,7 +46,7 @@ struct Kept {
     area: String,
 }
 
-fn standing(dir: &Path, base: &Base) -> Result<Option<(Kept, Vec<u8>)>, String> {
+fn standing(dir: &Path, base: &Base) -> Result<Option<(Kept, [u8; ROOT_BYTES])>, String> {
     let made =
         ordinals(dir, ROOT).map_err(|error| format!("the root records: {:?}", error.kind()))?;
     let ordinal = match made[..] {
@@ -53,43 +58,130 @@ fn standing(dir: &Path, base: &Base) -> Result<Option<(Kept, Vec<u8>)>, String> 
     let kept: Option<Kept> = recorded(dir, ROOT, ordinal, base)?;
     let kept = kept.ok_or_else(|| format!("{name} stood in the listing and stands no longer"))?;
     let area = unhex(&kept.area)
-        .filter(|area| area.len() == ROOT_BYTES && sha256_of(area) == kept.sha256)
+        .and_then(|area| <[u8; ROOT_BYTES]>::try_from(area).ok())
+        .filter(|area| sha256_of(area) == kept.sha256)
         .ok_or_else(|| format!("{name} holds no whole root area"))?;
     Ok(Some((kept, area)))
 }
 
-pub(crate) fn kept(dir: &Path, base: &Base) -> Result<Value, String> {
-    let zeroed = |(kept, _): (Kept, Vec<u8>)| json!({"serial": kept.serial, "bytes": ROOT_BYTES, "sha256": kept.sha256, "zeroed": true});
-    Ok(standing(dir, base)?.map_or(Value::Null, zeroed))
+pub(crate) fn kept(dir: &Path, base: &Base) -> Result<Option<(String, Value)>, String> {
+    let shown = |(kept, _): (Kept, [u8; ROOT_BYTES])| {
+        let row = json!({"serial": kept.serial, "bytes": ROOT_BYTES, "sha256": kept.sha256});
+        (kept.serial, row)
+    };
+    Ok(standing(dir, base)?.map(shown))
 }
 
-pub(crate) fn overwritten(node: &Path, area: Vec<u8>, limit_s: u64) -> Result<(), String> {
-    let node = node.to_owned();
-    let same = node_within(limit_s, move || {
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_EXCL)
-            .open(&node)?;
-        file.write_all(&area)?;
-        file.sync_all()?;
-        file.rewind()?;
-        let mut back = vec![0; area.len()];
-        file.read_exact(&mut back)?;
-        Ok(back == area)
-    });
-    match same.map_err(|why| format!("the root area's write: {why}"))? {
-        true => Ok(()),
-        false => Err("the root area does not read back as written".to_owned()),
+pub(crate) struct Raw {
+    pub(crate) file: File,
+    pub(crate) rdev: u64,
+    pub(crate) block: bool,
+}
+
+pub(crate) type Open = Arc<dyn Fn(&Path, bool) -> io::Result<Raw> + Send + Sync>;
+
+pub(crate) fn direct(node: &Path, write: bool) -> io::Result<Raw> {
+    let alone = if write { libc::O_EXCL } else { 0 };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(write)
+        .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK | alone)
+        .open(node)?;
+    let meta = file.metadata()?;
+    Ok(Raw {
+        rdev: meta.rdev(),
+        block: meta.file_type().is_block_device(),
+        file,
+    })
+}
+
+const ALIGNED: usize = 4096;
+
+fn aligned<T>(act: impl FnOnce(&mut [u8]) -> io::Result<T>) -> io::Result<T> {
+    let mut bytes = vec![0; ROOT_BYTES + ALIGNED];
+    let at = bytes.as_ptr().align_offset(ALIGNED);
+    act(&mut bytes[at..at + ROOT_BYTES])
+}
+
+fn read_from(file: &File) -> io::Result<Vec<u8>> {
+    aligned(|bytes| {
+        file.read_exact_at(bytes, 0)?;
+        Ok(bytes.to_vec())
+    })
+}
+
+pub(crate) struct Area(File);
+
+impl Area {
+    pub(crate) fn overwritten(&self, area: &[u8; ROOT_BYTES]) -> Result<(), String> {
+        let written = aligned(|bytes| {
+            bytes.copy_from_slice(area);
+            self.0.write_all_at(bytes, 0)
+        });
+        let back = written
+            .and_then(|()| self.0.sync_all())
+            .and_then(|()| read_from(&self.0))
+            .map_err(|error| format!("the root area's write: {:?}", error.kind()))?;
+        match back == area {
+            true => Ok(()),
+            false => Err("the root area does not read back as written".to_owned()),
+        }
     }
 }
 
-type Writing<'n> = &'n dyn Fn(&Path, Vec<u8>, u64) -> Result<(), String>;
+#[derive(Clone)]
+pub(crate) struct Nodes {
+    pub(crate) sys: PathBuf,
+    pub(crate) open: Open,
+}
+
+impl Nodes {
+    pub(crate) fn system(host: &CellHost) -> Self {
+        Self {
+            sys: host.sys().to_path_buf(),
+            open: Arc::new(direct),
+        }
+    }
+
+    fn own(&self, node: &Path, serial: &str, raw: &Raw) -> bool {
+        let number = format!("{}:{}", libc::major(raw.rdev), libc::minor(raw.rdev));
+        let numbered = node.file_name().and_then(|namespace| {
+            let namespace = self.sys.join("block").join(namespace);
+            shown_attribute(&self.sys, &namespace.join("dev"))
+        });
+        let own = shown_identity(&self.sys, &node_serial(&self.sys, raw.rdev));
+        raw.block && numbered == Some(number) && own.as_deref() == Some(serial)
+    }
+
+    pub(crate) fn area(
+        &self,
+        (node, serial): (&Path, &str),
+        write: bool,
+        limit_s: u64,
+    ) -> Result<(Area, Vec<u8>), String> {
+        let (nodes, node, serial) = (self.clone(), node.to_owned(), serial.to_owned());
+        node_within(limit_s, move || {
+            let raw = (nodes.open)(&node, write)?;
+            if !nodes.own(&node, &serial, &raw) {
+                let node = node.display();
+                return Ok(Err(format!(
+                    "{node} is no block device of its namespace's numbers and the serial {serial}"
+                )));
+            }
+            let bytes = read_from(&raw.file)?;
+            Ok(Ok((Area(raw.file), bytes)))
+        })?
+    }
+
+    pub(crate) fn root(&self, node: &Path, serial: &str, limit_s: u64) -> Result<Vec<u8>, String> {
+        self.area((node, serial), false, limit_s)
+            .map(|(_, bytes)| bytes)
+    }
+}
 
 pub(crate) struct Node<'n> {
     pub(crate) identity: Option<(String, String)>,
-    pub(crate) read: Root<'n>,
-    pub(crate) write: Writing<'n>,
+    pub(crate) nodes: &'n Nodes,
 }
 
 struct Rest<'r> {
@@ -154,27 +246,63 @@ fn blanked(
             "a root record stands: a cycle zeroes one area".to_owned(),
         ));
     }
-    super::super::cell::replace::unchanged(dir).map_err(refused)?;
+    unchanged(dir).map_err(refused)?;
     presented(base, disks, volume).map_err(refused)?;
-    let area = (node.read)(&base.device, base.limit_s).map_err(refused)?;
-    if area.len() != ROOT_BYTES || area.iter().all(|byte| *byte == 0) {
-        return Err(refused("the disk holds no root to keep".to_owned()));
-    }
+    let disk = (base.device.as_path(), disks.serial.as_str());
+    let (area, bytes) = (node.nodes.area(disk, true, base.limit_s)).map_err(refused)?;
+    let whole = <&[u8; ROOT_BYTES]>::try_from(&bytes[..]).ok();
+    let whole = whole.filter(|bytes| bytes.iter().any(|byte| *byte != 0));
+    let whole = whole.ok_or_else(|| refused("the disk holds no root to keep".to_owned()))?;
     let kept = Kept {
         form: FORM,
         run: base.run.clone(),
         cycle: base.cycle,
         ordinal: rest.last,
         serial: disks.serial.clone(),
-        sha256: sha256_of(&area),
-        area: hex(&area),
+        sha256: sha256_of(whole),
+        area: hex(whole),
     };
     let name = record_name(ROOT, rest.last);
     state::lodged_first(dir, &name, line(&kept).as_bytes())
         .map_err(|error| failed(format!("{name}: {:?}", error.kind())))?;
-    (node.write)(&base.device, vec![0; ROOT_BYTES], base.limit_s)
-        .map_err(|why| failed(format!("{why}; {name} holds the bytes")))?;
-    self::kept(dir, base).map_err(failed)
+    zeroed(&area, whole, &|| backed(dir, base, (&kept, whole))).map_err(failed)?;
+    Ok(json!({
+        "serial": kept.serial,
+        "bytes": ROOT_BYTES,
+        "sha256": kept.sha256,
+        "zeroed": true,
+    }))
+}
+
+fn backed(
+    dir: &Path,
+    base: &Base,
+    (kept, whole): (&Kept, &[u8; ROOT_BYTES]),
+) -> Result<(), String> {
+    match standing(dir, base)? {
+        Some((stood, bytes)) if stood == *kept && bytes == *whole => Ok(()),
+        _ => Err(format!(
+            "{} does not hold the bytes that stood on the disk",
+            record_name(ROOT, kept.ordinal)
+        )),
+    }
+}
+
+fn zeroed(
+    area: &Area,
+    whole: &[u8; ROOT_BYTES],
+    backed: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    backed().map_err(|why| format!("{why}; the root area stands as it stood"))?;
+    let Err(why) = area.overwritten(&[0; ROOT_BYTES]).and_then(|()| backed()) else {
+        return Ok(());
+    };
+    match area.overwritten(whole) {
+        Ok(()) => Err(format!("{why}; the root area is written back")),
+        Err(back) => Err(format!(
+            "{why}; the root area is unknown, since its way back failed: {back}"
+        )),
+    }
 }
 
 fn brought_back(
@@ -201,14 +329,18 @@ fn brought_back(
     if kept.is_none() && disks.reach == Reach::Attached {
         return Err(refused("no root record of the volume stands".to_owned()));
     }
+    let name = record_name(RESTORED, rest.last);
+    unstaged(dir, &[ASSIGNMENT_NAME, AUTHORITY_NAME, &name]).map_err(refused)?;
     let key = standing_key(lock).map_err(|unlaid| refused(reason(&unlaid)))?;
     let sha256 = match kept {
         Some((kept, _)) if kept.serial != disks.serial => {
             return Err(refused("the root record is of another disk".to_owned()));
         }
-        Some((kept, area)) => {
-            blank((node.read)(&base.device, base.limit_s)).map_err(refused)?;
-            (node.write)(&base.device, area, base.limit_s).map_err(failed)?;
+        Some((kept, bytes)) => {
+            let disk = (base.device.as_path(), disks.serial.as_str());
+            let (area, read) = (node.nodes.area(disk, true, base.limit_s)).map_err(refused)?;
+            blank(Ok(read)).map_err(refused)?;
+            area.overwritten(&bytes).map_err(failed)?;
             Some(kept.sha256)
         }
         None => None,
@@ -223,7 +355,6 @@ fn brought_back(
         "volume": volume,
         "root": sha256.map(|sha256| json!({"bytes": ROOT_BYTES, "sha256": sha256})),
     });
-    let name = record_name(RESTORED, rest.last);
     state::publish(dir, &name, format!("{value}\n").as_bytes())
         .map_err(|error| failed(format!("{name}: {:?}", error.kind())))?;
     Ok(value)
@@ -286,3 +417,7 @@ pub(crate) fn stepped_by<U: Units>(
         }
     })
 }
+
+#[cfg(test)]
+#[path = "root_tests.rs"]
+mod root_tests;

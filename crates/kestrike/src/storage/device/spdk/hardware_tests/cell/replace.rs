@@ -1,11 +1,8 @@
-//! With `KESTRIKE_CELL_EVENT=replace`, `start` records a generation change when the supplied device differs from
-//! the device in the identity record. `start` records the change in `cell-generation.<ordinal>`, which `check` reads.
-
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::exercise::{Exercise, held, opening, ordinals, record_name};
+use super::exercise::{Exercise, accepted_opens, held, opening, ordinals, record_name, unbound};
 use super::inputs::Base;
 use super::ledger::Ledger;
 use super::ops::Op;
@@ -133,6 +130,21 @@ pub(crate) struct Intent {
     pub(crate) active: String,
     pub(crate) label: String,
     pub(crate) successor: String,
+}
+
+#[cfg(test)]
+impl Intent {
+    pub(crate) fn precedes(
+        &self,
+        (record, active): (&crate::failover::records::ShardRecord, &str),
+        slotted: &str,
+    ) -> bool {
+        let former = &self.former;
+        let tenure = (former.generation, former.owner, self.active.as_str());
+        tenure == (record.generation.get(), record.owner.get(), active)
+            && former.attempts < record.attempts
+            && self.successor == slotted
+    }
 }
 
 pub(crate) fn intent_record(base: &Base, intent: &Intent) -> String {
@@ -268,6 +280,8 @@ pub(crate) fn recorded(
         if opening(dir, before, base)?.is_some() || super::exercise::entered(dir, before, base)? {
             break;
         }
+        super::exercise::started(dir, before, base)?;
+        super::commands::unentered(dir, before)?;
         made = before;
     }
     let change = changed(dir, made, base)?;
@@ -321,6 +335,7 @@ pub(crate) fn ruled(mut result: Value, recorded: Option<bool>) -> Value {
 
 pub(crate) fn witnessed(
     exercise: &Exercise,
+    last: u64,
     pattern: &super::pattern::Pattern,
     ledger: &Ledger,
 ) -> Result<(), String> {
@@ -329,6 +344,10 @@ pub(crate) fn witnessed(
     }
     if super::rules::unwritten(pattern, ledger).is_some() {
         return Err("the ledger does not hold the pattern's whole fill".to_owned());
+    }
+    let base = &exercise.base;
+    if let Some(why) = unbound(ledger, &accepted_opens(&base.state, base, last)?) {
+        return Err(why);
     }
     let mut last = vec![None; usize::try_from(pattern.keys).unwrap_or(0)];
     for line in &ledger.lines {

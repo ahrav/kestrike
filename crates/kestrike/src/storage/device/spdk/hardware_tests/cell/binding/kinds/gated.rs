@@ -14,8 +14,7 @@ use super::super::super::super::gated::commands::{
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
 use super::super::super::super::gated::owner::RESTART_PLAYED;
-use super::super::super::super::gated::replace::root_within;
-use super::super::super::super::gated::root::{Node, Step, overwritten, stepped_by};
+use super::super::super::super::gated::root::{Node, Nodes, Step, stepped_by};
 use super::super::super::super::gated::zone::{Disks, Seams, looped_by};
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
@@ -608,9 +607,10 @@ fn ticks_us(clock: libc::clockid_t) -> Option<u64> {
 pub(super) fn loop_command(var: Var<'_>) -> i32 {
     on_disk(var, |var, disks| {
         let host = Host::system();
+        let nodes = Nodes::system(&host);
         let seams = Seams {
             identity: host.instance_and_boot(),
-            root: &root_within,
+            root: &|node, serial, limit| nodes.root(node, serial, limit),
             clock: &|| ticks_us(libc::CLOCK_BOOTTIME),
             wall: &|| ticks_us(libc::CLOCK_REALTIME),
             wait: &|us| std::thread::sleep(Duration::from_micros(us)),
@@ -624,10 +624,10 @@ pub(super) fn loop_command(var: Var<'_>) -> i32 {
 fn root_command(step: Step, var: Var<'_>) -> i32 {
     on_disk(var, |var, disks| {
         let host = Host::system();
+        let nodes = Nodes::system(&host);
         let node = Node {
             identity: host.instance_and_boot(),
-            read: &root_within,
-            write: &overwritten,
+            nodes: &nodes,
         };
         let units = |base: &Base| Systemd::new(base.limit_s);
         let caller = (0, (own_euid(), &host));

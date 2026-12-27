@@ -12,7 +12,7 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::owner::Opened;
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::replace::{Report, changed};
+use super::super::cell::replace::{INTENT, Intent, Report, Side, changed, intent_record};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::units::{Live, Stopped, Units};
@@ -20,20 +20,22 @@ use super::authority::{ATTACHMENT, INSTANCE, VOLUME, ZONE, based};
 use super::owner::Tenured;
 use super::owner_reach_tests::{alone, bound, reach_of, rebound};
 use super::owner_tests::{Run, entry, rig, shape, shard_record, tenured_by};
-use super::replace::{ROOT_BYTES, root_within};
-use super::root::{Node, Step, overwritten, stepped_by};
+use super::replace::ROOT_BYTES;
+use super::root::{Node, Nodes, Raw, Step, direct, stepped_by};
 use super::status::last;
 use super::zone::{
-    Disks, OTHER, Ran, Reports, SIBLING, Seams, Sources, bounds, directory, holds, looped_by, run,
-    stood,
+    Called, Disks, OTHER, Ran, Reports, SIBLING, Seams, Sources, Watched, attached, bounds,
+    directory, holds, looped_by, run, sealed_entry, stood,
 };
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
-use crate::failover::attachments::InstanceId;
-use crate::failover::records::{Reach, VolumeId, VolumeState};
+use crate::failover::attachments::{ControlPlane, InstanceId};
+use crate::failover::loss::Provider;
+use crate::failover::records::{Reach, ShardRecord, VolumeId};
 use crate::failover::report::{Ended as End, Metadata, Phase, VolumeEntry};
 use crate::failover::restart::LocalSource;
 use crate::failover::zone_loop::directory::DiskEntry;
+use crate::failover::zone_loop::sources::{Attacher, RequestSink};
 use crate::failover::zone_loop::tests::observe;
 use crate::host::link::Status;
 use crate::storage::owner_fixture::TestPlatform;
@@ -41,46 +43,68 @@ use crate::storage::owner_fixture::TestPlatform;
 const KINDS: [DeviceKind; 2] = [DeviceKind::Nvme, DeviceKind::Hdd];
 const SECOND: &str = "vol-0fedcba9876543210";
 const NODE: &str = "nvme1n1";
+const SEED: &str = "7449363237465751553";
+const KEYS: &str = "12";
 const DWELL_US: u64 = 300_000_000;
+const FIRST_US: u64 = 1_000;
+const TICK_US: u64 = 10_000_000;
 
-pub(crate) fn moved(lock: &crate::bind::OwnerLock, second: &str) {
+fn parked_at(record: &ShardRecord, lost: VolumeId) -> Status {
+    let (shard, generation) = (record.shard, record.generation.get());
+    let entry = observe::entry(lost.as_str(), shard.get(), generation, record.attempts);
+    Status {
+        entry: Some(VolumeEntry {
+            metadata: Some(Metadata::BlankDevice),
+            ..entry
+        }),
+        ended: Some(End::Refused),
+        ..Status::idle(shard, lost, crate::host::link::tests::run(1), Phase::Parked)
+    }
+}
+
+type Tampers<'t> = &'t dyn Fn(&mut Sources);
+
+fn ran_over(lock: &crate::bind::OwnerLock, second: &str, tamper: Tampers<'_>) -> Ran {
     let second = VolumeId::new(second).unwrap();
     let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).unwrap();
     let before = stood(&mut client, shard, (None, second)).unwrap();
-    let record = before.record;
-    let lost = record.active;
-    let own = (lost.as_str(), record.generation.get());
-    let parked = VolumeEntry {
-        metadata: Some(Metadata::BlankDevice),
-        ..observe::entry(own.0, shard.get(), own.1, record.attempts)
-    };
-    let status = Status {
-        entry: Some(parked),
-        ended: Some(End::Refused),
-        ..Status::idle(shard, lost, crate::host::link::tests::run(1), Phase::Parked)
-    };
+    let (record, lost) = (before.record, before.record.active);
+    let entry = sealed_entry(&parked_at(&record, lost)).unwrap();
     let instance = InstanceId::new("i-0123456789abcdef0").unwrap();
     let listed = (host, instance, &[7; 32]);
+    let units = 1 << 20;
     let disk = DiskEntry {
         host,
         volume: second,
         reach: record.reach,
-        units: 1 << 20,
+        units,
     };
     let zone = directory((shard, before.layout), listed, disk).unwrap();
-    let period = (&status, Reports::Period);
-    let mut sources = Sources::new(listed, period, &[lost, second], 0).unwrap();
+    let volumes = attached(record.reach, (lost, units), (second, units));
+    let mut sources = Sources::new(listed, (entry, Reports::Period), &volumes, 0).unwrap();
+    tamper(&mut sources);
     let now = Cell::new(1);
     let timed: (&dyn Fn() -> Option<u64>, &dyn Fn(u64)) =
         (&|| Some(now.get()), &|us| now.set(now.get() + us));
     let bounds = bounds("us-east-1a", Path::new("/")).unwrap();
-    run(client, (bounds, &zone), &mut sources, lost, timed).unwrap();
-    let (mut client, _) = crate::soak::gated_client(lock).unwrap();
-    let after = stood(&mut client, shard, (Some(lost), second)).unwrap();
-    assert_eq!(
-        (after.record.active, after.state),
-        (second, VolumeState::Retired)
+    let watched = Watched {
+        before: record,
+        second,
+        entry,
+    };
+    run(client, (bounds, &zone), &mut sources, &watched, timed).unwrap()
+}
+
+pub(crate) fn moved(lock: &crate::bind::OwnerLock, second: &str) {
+    let ran = ran_over(lock, second, &|_| {});
+    assert!(
+        holds(&ran, true, (true, false), (TICK_US, DWELL_US)),
+        "{ran:?}"
     );
+    let second = VolumeId::new(second).unwrap();
+    let (mut client, (shard, _, _)) = crate::soak::gated_client(lock).unwrap();
+    let after = stood(&mut client, shard, (None, second)).unwrap();
+    assert_eq!(after.record.active, second);
 }
 
 struct Units0(Vec<Live>);
@@ -106,7 +130,12 @@ struct Cycle {
     mapped: NvmeBinding,
     second: String,
     workload: std::path::PathBuf,
+    node: std::path::PathBuf,
+    root: Vec<u8>,
+    clock_ends_us: u64,
 }
+
+const BLANK: &str = "AWS0A0A0A0A0A0A0A0A0";
 
 impl Cycle {
     fn new(kind: DeviceKind) -> Self {
@@ -130,7 +159,11 @@ impl Cycle {
             DeviceKind::Nvme => "AWS0B0B0B0B0B0B0B0B0".to_owned(),
             _ => crate::bind::serial_of(SECOND).unwrap(),
         };
+        let node = setup.state.with_extension("node");
         let cycle = Self {
+            node,
+            root: vec![0; ROOT_BYTES],
+            clock_ends_us: u64::MAX,
             setup,
             base,
             host,
@@ -200,8 +233,8 @@ impl Cycle {
             ("LIMIT_S", "160"),
             ("WC_MANIFEST", "/etc/kestrike/wc.json"),
             ("WORKLOAD", texts[1]),
-            ("SEED", "7"),
-            ("KEYS", "8"),
+            ("SEED", SEED),
+            ("KEYS", KEYS),
             (INSTANCE, &self.host.0),
             (VOLUME, SECOND),
             (ATTACHMENT, "attach-2"),
@@ -228,14 +261,76 @@ impl Cycle {
         ran
     }
 
+    fn own(&self) -> [(&'static str, String); 2] {
+        [
+            (VOLUME, self.mapped.volume.clone()),
+            ("SERIAL", self.mapped.serial.clone()),
+        ]
+    }
+
+    fn stepped(&mut self, step: Step, given: &[(&str, &str)]) -> (i32, Option<Value>) {
+        let sys = self.setup.state.with_extension("sys");
+        let nodes = numbered(&sys, &self.mapped.serial, &self.node);
+        self.stepped_on(step, given, &nodes)
+    }
+
+    fn stepped_on(
+        &mut self,
+        step: Step,
+        given: &[(&str, &str)],
+        nodes: &Nodes,
+    ) -> (i32, Option<Value>) {
+        let identity = Some(self.host.clone());
+        let own = self.own();
+        let own = own.iter().map(|(name, word)| (*name, word.as_str()));
+        let given: Vec<_> = given.iter().copied().chain(own).collect();
+        self.commanded(&given, |var, disks| {
+            let node = Node { identity, nodes };
+            let (host, mut out) = (Host::system(), Vec::new());
+            let caller = (own_euid(), (0, &host));
+            let idle = |_: &Base| Units0(Vec::new());
+            let exit = stepped_by(step, var, caller, idle, (disks, &node), &mut out);
+            let text = String::from_utf8(out).unwrap();
+            let line = text.trim().split_once(' ').map(|(_, line)| line.to_owned());
+            (exit, line.map(|line| serde_json::from_str(&line).unwrap()))
+        })
+    }
+
+    fn lost(&mut self, served: &Sim<'_>) {
+        let record = shard_record(&self.setup);
+        match self.reach() {
+            Reach::Instance => {
+                let intent = Intent {
+                    ordinal: 2,
+                    former: Side {
+                        serial: self.mapped.serial.clone(),
+                        generation: record.generation.get(),
+                        owner: record.owner.get(),
+                        attempts: record.attempts,
+                    },
+                    active: self.mapped.volume.clone(),
+                    label: "11".repeat(16),
+                    successor: BLANK.to_owned(),
+                };
+                self.publish(&record_name(INTENT, 2), &intent_record(&self.base, &intent));
+                self.publish(IDENTITY, &identity(&self.base, BLANK, NODE));
+            }
+            Reach::Attached | Reach::Shared => {
+                std::fs::write(&self.node, &served.media.borrow()[..2 * ROOT_BYTES]).unwrap();
+                assert_eq!(self.stepped(Step::Blank, &[]).0, 0);
+            }
+        }
+    }
+
     fn looped(&mut self, given: &[(&str, &str)]) -> (i32, Option<Value>) {
         let identity = Some(self.host.clone());
-        let now = Cell::new(1_000);
+        let now = Cell::new(FIRST_US);
+        let (root, ends) = (self.root.clone(), self.clock_ends_us);
         self.commanded(given, |var, disks| {
             let seams = Seams {
                 identity,
-                root: &|_, _| Ok(vec![0; ROOT_BYTES]),
-                clock: &|| Some(now.get()),
+                root: &|_, _, _| Ok(root.clone()),
+                clock: &|| Some(now.get()).filter(|now| *now < ends),
                 wall: &|| Some(1 << 40),
                 wait: &|us| now.set(now.get() + us),
             };
@@ -247,6 +342,31 @@ impl Cycle {
             let line = text.trim().strip_prefix("LOOP ").map(str::to_owned);
             (exit, line.map(|line| serde_json::from_str(&line).unwrap()))
         })
+    }
+}
+
+pub(crate) fn numbered(sys: &Path, serial: &str, node: &Path) -> Nodes {
+    let (block, device) = (
+        sys.join("block").join(NODE),
+        sys.join("dev/block/259:7/device"),
+    );
+    std::fs::create_dir_all(&block).unwrap();
+    std::fs::create_dir_all(&device).unwrap();
+    std::fs::write(block.join("dev"), "259:7\n").unwrap();
+    std::fs::write(device.join("serial"), format!("{serial}\n")).unwrap();
+    let node = node.to_owned();
+    let open = move |_: &Path, write: bool| {
+        let raw = direct(&node, write)?;
+        assert!(!raw.block, "premise: a regular file stands in for the disk");
+        Ok(Raw {
+            rdev: libc::makedev(259, 7),
+            block: true,
+            ..raw
+        })
+    };
+    Nodes {
+        sys: sys.to_owned(),
+        open: std::sync::Arc::new(open),
     }
 }
 
@@ -265,7 +385,8 @@ enum Medium {
     Damaged,
 }
 
-fn refused_on(cycle: &Cycle, medium: Medium) -> Tenured {
+fn refused_on(cycle: &mut Cycle, served: &Sim<'_>, medium: Medium) -> Tenured {
+    cycle.lost(served);
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut disk, _) = rig(&arena);
     match medium {
@@ -305,7 +426,7 @@ fn a_parked_entry_moves_the_shard_once_and_the_returned_disk_takes_no_driver() {
         let (mut disk, drivers) = rig(&arena);
         let served = cycle.started(1, &mut disk, &put);
         assert_eq!(served.open, Opened::Cold, "{served:?}");
-        let parked = refused_on(&cycle, medium);
+        let parked = refused_on(&mut cycle, &disk, medium);
         let (read, other): (_, &[_]) = match medium {
             Medium::Labelled => ("OtherDevice", &[(OTHER, "vol-0c")]),
             Medium::Blank | Medium::Damaged => ("BlankDevice", &[]),
@@ -331,8 +452,12 @@ fn a_parked_entry_moves_the_shard_once_and_the_returned_disk_takes_no_driver() {
         assert_eq!(row["evidence"], format!("the owner's parked entry: {read}"));
         let whole = row["surveys"]["whole"].as_u64().unwrap();
         assert_eq!(row["surveys"]["made"], whole);
-        let interval = [0, 1].map(|at| row["boottime_us"][at].as_u64().unwrap());
-        assert!(interval[1] - interval[0] > DWELL_US, "{row}");
+        let dwell = &row["dwell"];
+        let read = ["parked_us", "began_us", "moved_us"].map(|at| dwell[at].as_u64().unwrap());
+        assert_eq!(read[..2], [FIRST_US, FIRST_US + DWELL_US], "{row}");
+        assert!(read[2] > read[1] && row["boottime_us"][1].as_u64() > Some(read[2]));
+        assert_eq!(row["survey_read"], row["tenure"]["after"], "{row}");
+        assert_eq!(row["survey_read"]["volume"], SECOND);
         assert_eq!(row["called"], serde_json::json!([]));
 
         let (dir, base) = (&cycle.setup.state, &cycle.base);
@@ -385,7 +510,8 @@ fn a_parked_entry_moves_the_shard_once_and_the_returned_disk_takes_no_driver() {
 }
 
 #[test]
-fn a_report_that_no_longer_comes_and_a_damaged_root_move_nothing_through_the_dwell() {
+fn a_report_that_no_longer_comes_moves_nothing_through_the_dwell_and_a_damaged_root_ends_it_ahead()
+{
     if !hosted() {
         return;
     }
@@ -393,30 +519,29 @@ fn a_report_that_no_longer_comes_and_a_damaged_root_move_nothing_through_the_dwe
     for kind in KINDS {
         let _supplied = crate::storage::device::assume_supplies(kind);
         let cycle = |medium: Option<Medium>| {
-            let cycle = Cycle::new(kind);
+            let mut cycle = Cycle::new(kind);
             let arena = shape().arena(TestPlatform::heap(4096));
             let (mut disk, _) = rig(&arena);
             let served = cycle.started(1, &mut disk, &put);
             assert_eq!(served.open, Opened::Cold, "{served:?}");
             let read = last(&cycle.setup.state, &cycle.base, 1).unwrap();
             assert_eq!(
-                read.phase,
-                Phase::Serving,
+                (read.0.phase, read.1),
+                (Phase::Serving, true),
                 "premise: the last status of the owner"
             );
             if let Some(medium) = medium {
-                refused_on(&cycle, medium);
+                refused_on(&mut cycle, &disk, medium);
             }
             cycle
         };
         let replacing = ("EVENT", "replace");
         let one = (Reports::WORD, "one");
         type Row<'r> = (Option<Medium>, &'r [(&'r str, &'r str)], bool);
-        let rows: [Row<'_>; 4] = [
+        let rows: [Row<'_>; 3] = [
             (None, &[one], true),
             (None, &[], true),
             (Some(Medium::Blank), &[replacing, one], false),
-            (Some(Medium::Damaged), &[replacing], false),
         ];
         for (medium, given, passes) in rows {
             let mut cycle = cycle(medium);
@@ -444,36 +569,357 @@ fn a_report_that_no_longer_comes_and_a_damaged_root_move_nothing_through_the_dwe
             let (again, line) = cycle.looped(given);
             assert_eq!((again, line), (2, None), "one run behind a start");
         }
+        let mut damaged = cycle(Some(Medium::Damaged));
+        let before = shard_record(&damaged.setup);
+        let status = state::read(&damaged.setup.state, "cell-status.2")
+            .unwrap()
+            .unwrap();
+        assert!(status.contains("\"entry\":false"), "{status}");
+        assert_eq!(
+            damaged.looped(&[replacing]),
+            (2, None),
+            "a status with no entry"
+        );
+        assert_eq!(shard_record(&damaged.setup), before, "{kind:?}");
+    }
+}
+
+fn parked_cycle(kind: DeviceKind) -> Cycle {
+    let mut cycle = Cycle::new(kind);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut disk, _) = rig(&arena);
+    assert_eq!(cycle.started(1, &mut disk, &put).open, Opened::Cold);
+    refused_on(&mut cycle, &disk, Medium::Blank);
+    cycle
+}
+
+fn unlaid(cycle: &Cycle, what: &str) {
+    let (dir, base) = (&cycle.setup.state, &cycle.base);
+    assert_eq!(changed(dir, 3, base), Ok(None), "{what}");
+    let named = identity_serial(dir, base).unwrap();
+    assert_ne!(named, cycle.second, "{what}");
+    let local = LocalSource::local(&cycle.setup.lock).unwrap();
+    assert_ne!(local.binding().volume, SECOND, "{what}");
+    let assigned = cycle.setup.lock.verified_assignment().unwrap();
+    assert_ne!(assigned.fields().volume, SECOND, "{what}");
+}
+
+#[test]
+fn a_moved_shard_under_a_failed_row_or_a_cut_run_lays_no_record_and_ends_the_cycle() {
+    if !hosted() {
+        return;
+    }
+    let _live = crate::bind::fixture::Live::enter();
+    for kind in KINDS {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let mut cycle = parked_cycle(kind);
+        let (exit, row) = cycle.looped(&[]);
+        let row = row.expect("the loop's line");
+        assert_eq!(
+            (exit, &row["ok"], &row["moved"]),
+            (1, &false.into(), &true.into()),
+            "a move that the command did not ask: {row}"
+        );
+        let stands = state::read(&cycle.setup.state, "cell-loop.2").unwrap();
+        assert_eq!(stands, Some(format!("{row}\n")));
+        unlaid(&cycle, "a failed row");
+
+        let mut cycle = parked_cycle(kind);
+        let before = shard_record(&cycle.setup);
+        cycle.clock_ends_us = FIRST_US + DWELL_US + 1;
+        assert_eq!(
+            cycle.looped(&[("EVENT", "replace")]),
+            (1, None),
+            "a run cut behind its claim"
+        );
+        cycle.clock_ends_us = u64::MAX;
+        for event in [&[("EVENT", "replace")][..], &[]] {
+            assert_eq!(
+                cycle.looped(event),
+                (2, None),
+                "a receipt stands: {event:?}"
+            );
+        }
+        assert_eq!(shard_record(&cycle.setup), before, "{kind:?}");
+        unlaid(&cycle, "a cut run");
+    }
+}
+
+type Spoils<'s> = &'s dyn Fn(&mut Cycle);
+
+#[test]
+fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_admit_it() {
+    if !hosted() {
+        return;
+    }
+    let _live = crate::bind::fixture::Live::enter();
+    let gone = |name: &'static str| {
+        move |cycle: &mut Cycle| std::fs::remove_file(cycle.setup.state.join(name)).unwrap()
+    };
+    let staged = |name: &'static str| {
+        move |cycle: &mut Cycle| std::fs::create_dir(cycle.setup.state.join(name)).unwrap()
+    };
+    let unended = |cycle: &mut Cycle| {
+        let line = state::read(&cycle.setup.state, "cell-status.2")
+            .unwrap()
+            .unwrap();
+        let periodic = line.replace("\"ended\":true", "\"ended\":false");
+        assert_ne!(periodic, line, "premise: the parked owner's last status");
+        cycle.publish("cell-status.2", &periodic);
+    };
+    let shared: [(&str, Spoils<'_>); 7] = [
+        ("a byte on the second disk", &|cycle| {
+            cycle.root[ROOT_BYTES - 1] = 1
+        }),
+        ("a short read", &|cycle| cycle.root.truncate(ROOT_BYTES - 1)),
+        ("the former disk again", &|cycle| {
+            cycle.second = cycle.mapped.serial.clone()
+        }),
+        ("a device not handed back", &|cycle| {
+            rebound(&cycle.setup, &cycle.mapped)
+        }),
+        ("a staged assignment", &staged("assignment.tmp")),
+        ("a staged local record", &staged("authority.tmp")),
+        ("an end record beside a periodic status", &unended),
+    ];
+    let own: [(DeviceKind, &str, Spoils<'_>); 5] = [
+        (DeviceKind::Nvme, "no intent", &gone("cell-intent.2")),
+        (DeviceKind::Nvme, "an intent of another tenure", &|cycle| {
+            let line = state::read(&cycle.setup.state, "cell-intent.2")
+                .unwrap()
+                .unwrap();
+            let other = line.replace("\"generation\":1", "\"generation\":2");
+            assert_ne!(other, line);
+            cycle.publish("cell-intent.2", &other);
+        }),
+        (DeviceKind::Hdd, "no root record", &gone("cell-root.1")),
+        (DeviceKind::Hdd, "a cut root record", &|cycle| {
+            cycle.publish("cell-root.1", "{}\n")
+        }),
+        (
+            DeviceKind::Hdd,
+            "a start record gone",
+            &gone("cell-start.2"),
+        ),
+    ];
+    let shared =
+        (KINDS.iter()).flat_map(|kind| shared.iter().map(|&(what, spoil)| (*kind, what, spoil)));
+    for (kind, what, spoil) in shared.chain(own) {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let mut cycle = parked_cycle(kind);
+        spoil(&mut cycle);
+        let before = shard_record(&cycle.setup);
+        assert_eq!(
+            cycle.looped(&[("EVENT", "replace")]),
+            (2, None),
+            "{kind:?}: {what}"
+        );
+        assert_eq!(shard_record(&cycle.setup), before, "{kind:?}: {what}");
+        let row = state::read(&cycle.setup.state, "cell-loop.2").unwrap();
+        assert_eq!(row, None, "{kind:?}: {what}");
+    }
+
+    let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut killed = parked_cycle(DeviceKind::Nvme);
+    unended(&mut killed);
+    gone("cell-end.2")(&mut killed);
+    let (exit, row) = killed.looped(&[("EVENT", "replace")]);
+    assert_eq!((exit, &row.unwrap()["last_status"]), (0, &false.into()));
+}
+
+#[test]
+fn a_row_fails_without_the_dwell_the_successor_s_survey_or_a_quiet_stand_in() {
+    let good = Ran {
+        surveys: 43,
+        whole: 43,
+        parked_us: Some(20 * TICK_US),
+        began_us: Some(20 * TICK_US + DWELL_US),
+        moved_us: Some(24 * TICK_US + DWELL_US),
+        ..Ran::default()
+    };
+    let ran = |change: &dyn Fn(&mut Ran)| {
+        let mut ran = good.clone();
+        change(&mut ran);
+        ran
+    };
+    let rows = [
+        (
+            "a move behind the dwell",
+            ran(&|_| {}),
+            true,
+            (true, false),
+            true,
+        ),
+        (
+            "a move begun one microsecond early",
+            ran(&|ran| ran.began_us = Some(20 * TICK_US + DWELL_US - 1)),
+            true,
+            (true, false),
+            false,
+        ),
+        (
+            "a move begun ahead of the parked entry",
+            ran(&|ran| ran.began_us = Some(0)),
+            true,
+            (true, false),
+            false,
+        ),
+        (
+            "no survey that read the parked entry",
+            ran(&|ran| ran.parked_us = None),
+            true,
+            (true, false),
+            false,
+        ),
+        (
+            "no survey that read the successor",
+            ran(&|ran| ran.moved_us = None),
+            true,
+            (true, false),
+            false,
+        ),
+        (
+            "a store that stands",
+            ran(&|_| {}),
+            true,
+            (false, true),
+            false,
+        ),
+        (
+            "a called stand-in",
+            ran(&|ran| ran.called = vec!["attach"]),
+            true,
+            (true, false),
+            false,
+        ),
+        (
+            "no move asked and none made",
+            ran(&|_| {}),
+            false,
+            (false, true),
+            true,
+        ),
+        (
+            "one whole survey more than the dwell's",
+            ran(&|ran| ran.whole = 31),
+            false,
+            (false, true),
+            true,
+        ),
+        (
+            "the dwell's whole surveys alone",
+            ran(&|ran| ran.whole = 30),
+            false,
+            (false, true),
+            false,
+        ),
+        (
+            "a discarded act",
+            ran(&|ran| ran.discarded = 1),
+            false,
+            (false, true),
+            false,
+        ),
+        (
+            "a version that moved",
+            ran(&|_| {}),
+            false,
+            (false, false),
+            false,
+        ),
+        (
+            "a move that nothing asked",
+            ran(&|_| {}),
+            false,
+            (true, false),
+            false,
+        ),
+        (
+            "a called stand-in beside a store that stands",
+            ran(&|ran| ran.called = vec!["admits"]),
+            false,
+            (false, true),
+            false,
+        ),
+    ];
+    for (what, ran, replacing, stood, passes) in rows {
+        let held = holds(&ran, replacing, stood, (TICK_US, DWELL_US));
+        assert_eq!(held, passes, "{what}");
     }
 }
 
 #[test]
-fn a_run_with_no_whole_survey_or_a_called_stand_in_is_a_failed_row() {
-    let ran = |whole, called: &[&'static str]| Ran {
-        surveys: 43,
-        whole,
-        discarded: 0,
-        boot_us: (0, DWELL_US),
-        called: called.to_vec(),
+fn a_survey_is_whole_only_where_the_loop_holds_the_owner_s_entry_and_both_listings() {
+    let _live = crate::bind::fixture::Live::enter();
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let cycle = Cycle::new(kind);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut disk, _) = rig(&arena);
+    assert_eq!(cycle.started(1, &mut disk, &put).open, Opened::Cold);
+    let instance = InstanceId::new("i-0123456789abcdef0").unwrap();
+    let record = shard_record(&cycle.setup);
+    let entry = sealed_entry(&parked_at(&record, record.active)).unwrap();
+    let other = VolumeEntry {
+        metadata: None,
+        ..entry
     };
-    let rows = [
-        (ran(36, &[]), true, true, false, true),
-        (ran(0, &[]), true, true, false, false),
-        (ran(36, &["attach"]), true, true, false, false),
-        (ran(36, &[]), true, false, true, false),
-        (ran(43, &[]), false, false, true, true),
-        (ran(30, &[]), false, false, true, false),
-        (ran(0, &[]), false, false, true, false),
-        (ran(43, &[]), false, true, false, false),
-        (ran(43, &["detach"]), false, false, true, false),
+    let sources = |key: [u8; 32], entry| {
+        let listed = (record.owner, instance, &key);
+        Sources::new(listed, (entry, Reports::Period), &[], 0).unwrap()
+    };
+    let rows: [(&str, Tampers<'_>); 3] = [
+        ("a report under another key", &|held| {
+            *held = sources([8; 32], entry)
+        }),
+        ("another entry", &|held| *held = sources([7; 32], other)),
+        ("no listing", &|held| {
+            held.zone = crate::failover::standbys::Zone(2)
+        }),
     ];
-    for (ran, replacing, moved, kept, passes) in rows {
+    for (what, tamper) in rows {
+        let ran = ran_over(&cycle.setup.lock, SECOND, tamper);
         assert_eq!(
-            holds(&ran, replacing, (moved, kept), 30),
-            passes,
-            "{ran:?} {replacing}"
+            (ran.surveys, ran.whole, ran.parked_us),
+            (43, 0, None),
+            "{what}: {ran:?}"
         );
+        assert!(
+            !holds(&ran, false, (false, true), (TICK_US, DWELL_US)),
+            "{what}"
+        );
+        assert_eq!(shard_record(&cycle.setup), record, "{what}");
     }
+}
+
+#[test]
+fn each_call_of_a_stand_in_is_noted() {
+    let (volume, instance) = (
+        VolumeId::new(SECOND).unwrap(),
+        InstanceId::new("i-0123456789abcdef0").unwrap(),
+    );
+    let layout = crate::failover::sim::layout();
+    let mut called = Called::default();
+    called.attach(volume, instance);
+    assert!(called.attachments(&volume).is_err());
+    assert!(called.create("token", layout).is_err());
+    assert!(called.admits(&layout).is_ok());
+    assert!(called.settle("token", layout).is_err());
+    assert!(called.read_volume(volume).is_err());
+    called.deliver(
+        crate::failover::sim::host(1),
+        &[0; crate::failover::planned::REQUEST_LEN],
+    );
+    let calls = [
+        "attach",
+        "attachments",
+        "create",
+        "admits",
+        "settle",
+        "read_volume",
+        "deliver",
+    ];
+    assert_eq!(called.calls(), calls);
 }
 
 #[test]
@@ -503,7 +949,7 @@ fn a_loop_beside_a_live_owner_is_refused_ahead_of_the_store_s_open() {
             let owner = held.then(|| crate::bind::OwnerLock::acquire(&state).unwrap());
             let seams = Seams {
                 identity: identity.clone(),
-                root: &|_, _| panic!("a refused loop reads no disk"),
+                root: &|_, _, _| panic!("a refused loop reads no disk"),
                 clock: &|| panic!("a refused loop reads no clock"),
                 wall: &|| panic!("a refused loop reads no clock"),
                 wait: &|_| panic!("a refused loop waits for nothing"),
@@ -532,56 +978,49 @@ fn a_volume_s_kept_root_area_is_zeroed_whole_and_comes_back_whole_with_its_recor
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut disk, _) = rig(&arena);
     cycle.started(1, &mut disk, &put);
-    let node = cycle.setup.state.with_extension("node");
+    let node = cycle.node.clone();
     let mut whole = disk.media.borrow()[..2 * ROOT_BYTES].to_vec();
     (whole[ROOT_BYTES - 1], whole[ROOT_BYTES]) = (0x5a, 0xa5);
     std::fs::write(&node, &whole).unwrap();
     let own = cycle.mapped.clone();
-    let first = [
-        (VOLUME, own.volume.as_str()),
-        ("SERIAL", own.serial.as_str()),
-    ];
-    let stepped = |cycle: &mut Cycle, step, given: &[(&str, &str)]| {
-        let identity = Some(cycle.host.clone());
-        cycle.commanded(given, |var, disks| {
-            let node = Node {
-                identity,
-                read: &|_, limit| root_within(&node, limit),
-                write: &|_, area, limit| overwritten(&node, area, limit),
-            };
-            let (host, mut out) = (Host::system(), Vec::new());
-            let caller = (own_euid(), (0, &host));
-            let idle = |_: &Base| Units0(Vec::new());
-            stepped_by(step, var, caller, idle, (disks, &node), &mut out)
-        })
-    };
     assert_eq!(
-        stepped(&mut cycle, Step::Return, &first),
-        2,
+        cycle.stepped(Step::Return, &[]),
+        (2, None),
         "no change stands"
     );
-    assert_eq!(stepped(&mut cycle, Step::Blank, &first), 0);
+    let (exit, row) = cycle.stepped(Step::Blank, &[]);
+    assert_eq!((exit, &row.unwrap()["zeroed"]), (0, &true.into()));
     let blank = std::fs::read(&node).unwrap();
     assert!(blank[..ROOT_BYTES].iter().all(|byte| *byte == 0));
     assert!(
         blank[ROOT_BYTES..] == whole[ROOT_BYTES..],
         "bytes behind the root area"
     );
+    std::fs::write(&node, &whole).unwrap();
     assert_eq!(
-        stepped(&mut cycle, Step::Blank, &first),
-        2,
+        cycle.stepped(Step::Blank, &[]),
+        (2, None),
         "an area is kept once"
     );
+    assert!(
+        std::fs::read(&node).unwrap() == whole,
+        "a refused blank writes nothing"
+    );
+    std::fs::write(&node, &blank).unwrap();
 
     disk.media.borrow_mut()[..ROOT_BYTES].copy_from_slice(&blank[..ROOT_BYTES]);
     let parked = cycle.started(2, &mut disk, &put);
     assert_eq!(parked.code, "MetadataOutcome::BlankDevice", "{parked:?}");
     let (exit, row) = cycle.looped(&[("EVENT", "replace")]);
     assert_eq!(exit, 0, "{row:?}");
-    assert_eq!(row.unwrap()["root"]["zeroed"], true);
+    let root = &row.unwrap()["root"];
     assert_eq!(
-        stepped(&mut cycle, Step::Return, &first),
-        2,
+        (&root["serial"], root.get("zeroed")),
+        (&own.serial.as_str().into(), None)
+    );
+    assert_eq!(
+        cycle.stepped(Step::Return, &[]),
+        (2, None),
         "the successor's start is the last"
     );
     let open = state::read(&cycle.setup.state, "cell-open.1")
@@ -598,7 +1037,7 @@ fn a_volume_s_kept_root_area_is_zeroed_whole_and_comes_back_whole_with_its_recor
     ] {
         cycle.publish(&record_name(kind, 3), &line);
     }
-    assert_eq!(stepped(&mut cycle, Step::Return, &first), 0);
+    assert_eq!(cycle.stepped(Step::Return, &[]).0, 0);
     assert!(std::fs::read(&node).unwrap() == whole, "the volume's bytes");
     let local = LocalSource::local(&cycle.setup.lock).unwrap();
     assert_eq!(local.binding().volume, own.volume);

@@ -5,11 +5,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{Host as CellHost, OwnerLock, Resolved};
-use super::super::cell::commands::{
-    Var, admitted_workload, pinned, roomed, stated_as, told, worded,
-};
+use super::super::cell::commands::{Var, pinned, roomed, stated_as, told, worded};
 use super::super::cell::exercise::{
-    Exercise, identity_serial, last_start, opening, record_name, started,
+    Exercise, composed, ending, identity_serial, last_start, opening, record_name, started,
 };
 use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::{clock_us, fits, tagged};
@@ -26,23 +24,26 @@ use super::authority::{
     Assigned, held_by, reason, relaid, standing_key, stated_by, unlocked, zoned,
 };
 use super::commands::{carried, usage};
-use super::instants::Given;
+use super::instants::{Armed, Given};
 use super::owner::{BOUNDS, REPORT_PERIOD_US, WINDOW_US, limits};
 use super::replace::{CUT, Root, at_rest, blank, stored};
-use super::sizing::{self, Wide};
+use super::sizing;
 use super::status;
+use crate::bind::{ASSIGNMENT_NAME, AUTHORITY_NAME};
 use crate::failover::arbiter::Partition;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use crate::failover::loss::{CreateError, Provider, Receipt};
+use crate::failover::loss::{CreateError, ListedLayout, Provider, Receipt, SettleError};
 use crate::failover::planned::{REQUEST_LEN, RequestKey};
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    ERA, Host, Layout, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState, delta_blocks,
+    ERA, Host, Layout, LayoutRefusal, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    delta_blocks,
 };
 use crate::failover::report::tests::{unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Gauge, Headroom, HostState, Metadata, ReportKey, SealError, VolumeEntry, Writer,
+    BuildIdentity, Ended, Gauge, Headroom, HostState, Metadata, Phase, ReportKey, SealError,
+    VolumeEntry, Writer,
 };
 use crate::failover::standbys::{Census, Zone};
 use crate::failover::zone_loop::ZoneLoop;
@@ -56,6 +57,7 @@ use crate::failover::zone_loop::directory::{
 use crate::failover::zone_loop::evidence::{
     Instance, InstanceState, ListedVolumeState, StatusCheck, VolumeCondition, VolumeStatus,
 };
+use crate::failover::zone_loop::observe::{HostView, ShardRecords};
 use crate::failover::zone_loop::plan::Survey;
 use crate::failover::zone_loop::sources::{
     AttachReply, Attacher, Delivery, DetachReply, Elapsed, InstanceSource, ListedVolume,
@@ -111,49 +113,74 @@ impl Elapsed for Boot<'_> {
 }
 
 #[derive(Default)]
-struct Called(Vec<&'static str>);
+pub(crate) struct Called(std::cell::RefCell<Vec<&'static str>>);
+
+impl Called {
+    fn note(&self, call: &'static str) {
+        self.0.borrow_mut().push(call);
+    }
+
+    pub(crate) fn calls(self) -> Vec<&'static str> {
+        self.0.into_inner()
+    }
+}
 
 impl Attacher for Called {
     fn attach(&mut self, _: VolumeId, _: InstanceId) -> AttachReply {
-        self.0.push("attach");
+        self.note("attach");
         AttachReply::Unknown
     }
 
     fn detach(&mut self, _: Witness<'_>) -> DetachReply {
-        self.0.push("detach");
+        self.note("detach");
         DetachReply::Unknown
     }
 }
 
 impl ControlPlane for Called {
     fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        self.0.push("attachments");
+        self.note("attachments");
         Err(Unlisted)
     }
 }
 
 impl Provider for Called {
     fn create(&mut self, _: &str, _: Layout) -> Result<VolumeId, CreateError> {
-        self.0.push("create");
+        self.note("create");
         Err(CreateError::Unknown)
+    }
+
+    fn admits(&self, _: &Layout) -> Result<(), LayoutRefusal> {
+        self.note("admits");
+        Ok(())
+    }
+
+    fn settle(&mut self, _: &str, _: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.note("settle");
+        Err(SettleError::Unread)
+    }
+
+    fn read_volume(&mut self, _: VolumeId) -> Result<ListedLayout, Unlisted> {
+        self.note("read_volume");
+        Err(Unlisted)
     }
 }
 
 impl RequestSink for Called {
     fn deliver(&mut self, _: Host, _: &[u8; REQUEST_LEN]) -> Delivery {
-        self.0.push("deliver");
+        self.note("deliver");
         Delivery::Unknown
     }
 }
 
 pub(crate) struct Sources {
-    zone: Zone,
+    pub(crate) zone: Zone,
     instance: InstanceId,
     volumes: Vec<ListedVolume>,
     reports: Reports,
     writer: Writer,
     host: HostState,
-    entries: Vec<VolumeEntry>,
+    entry: VolumeEntry,
     latest: Option<Vec<u8>>,
     epoch_us: u64,
     now_us: u64,
@@ -161,18 +188,26 @@ pub(crate) struct Sources {
 }
 
 pub(crate) fn sealed_entry(status: &Status) -> Option<VolumeEntry> {
-    status.entry.map(|entry| VolumeEntry {
+    crate::host::agent::tests::own_entry(status).map(|entry| VolumeEntry {
         phase: Some(status.phase),
         ended: status.ended,
         ..entry
     })
 }
 
+pub(crate) fn lost_disk(entry: &VolumeEntry) -> bool {
+    (entry.phase, entry.ended) == (Some(Phase::Parked), Some(Ended::Refused))
+        && matches!(
+            entry.metadata,
+            Some(Metadata::BlankDevice | Metadata::OtherDevice)
+        )
+}
+
 impl Sources {
     pub(crate) fn new(
         (host, instance, key): (Host, InstanceId, &[u8; 32]),
-        (status, reports): (&Status, Reports),
-        attached: &[VolumeId],
+        (entry, reports): (VolumeEntry, Reports),
+        attached: &[(VolumeId, u64)],
         epoch_us: u64,
     ) -> Result<Self, String> {
         let period = NonZeroU64::new(TICK_US).expect("a tick above zero");
@@ -189,14 +224,14 @@ impl Sources {
             },
             ..unavailable_headroom()
         };
-        let row = |&volume: &VolumeId| ListedVolume {
+        let row = |&(volume, units): &(VolumeId, u64)| ListedVolume {
             volume,
             condition: VolumeCondition {
                 state: ListedVolumeState::InUse,
                 status: VolumeStatus::Ok,
             },
             attachments: vec![instance.as_str().to_owned()],
-            units: 0,
+            units,
             layout: None,
         };
         Ok(Self {
@@ -209,7 +244,7 @@ impl Sources {
                 instance: Some(instance),
                 ..unobserved(build, headroom)
             },
-            entries: sealed_entry(status).into_iter().collect(),
+            entry,
             latest: None,
             epoch_us,
             now_us: 0,
@@ -222,7 +257,7 @@ impl ReportSource for Sources {
     fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {
         if self.reports == Reports::Period || self.latest.is_none() {
             let wall_us = self.epoch_us.saturating_add(self.now_us);
-            let sealed = (self.writer).seal(&self.host, &self.entries, wall_us, self.now_us);
+            let sealed = (self.writer).seal(&self.host, &[self.entry], wall_us, self.now_us);
             match sealed {
                 Ok(report) => {
                     self.sealed += 1;
@@ -255,6 +290,17 @@ impl VolumeSource for Sources {
         (zone == self.zone)
             .then(|| self.volumes.clone())
             .ok_or(Unlisted)
+    }
+}
+
+pub(crate) fn attached(
+    reach: Reach,
+    lost: (VolumeId, u64),
+    second: (VolumeId, u64),
+) -> Vec<(VolumeId, u64)> {
+    match reach {
+        Reach::Attached => vec![lost, second],
+        Reach::Instance | Reach::Shared => Vec::new(),
     }
 }
 
@@ -309,6 +355,8 @@ pub(crate) fn directory(
     Directory::new(listing, keys).map_err(|refused| format!("the zone's directory: {refused:?}"))
 }
 
+const RECEIPT: usize = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stood {
     pub(crate) record: ShardRecord,
@@ -355,46 +403,63 @@ pub(crate) fn stood<S: Store, L: WatermarkLog>(
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Ran {
     pub(crate) surveys: u64,
     pub(crate) whole: u64,
     pub(crate) discarded: u64,
     pub(crate) boot_us: (u64, u64),
+    pub(crate) parked_us: Option<u64>,
+    pub(crate) began_us: Option<u64>,
+    pub(crate) moved_us: Option<u64>,
+    pub(crate) read: Option<ShardRecord>,
     pub(crate) called: Vec<&'static str>,
 }
 
-fn whole(survey: &Survey) -> bool {
-    let observation = survey.observation();
-    let complete = &observation.complete;
-    let listed = complete.reports && complete.instances && complete.volumes && complete.store;
-    let zone = observation.zone.as_ref();
-    let read = zone.is_ok_and(|zone| {
-        !zone.late_instances
-            && !zone.late_volumes
-            && (zone.shards.iter()).any(|shard| matches!(shard.records, Ok(Some(_))))
-    });
-    listed && read && observation.unobserved().is_none()
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Watched {
+    pub(crate) before: ShardRecord,
+    pub(crate) second: VolumeId,
+    pub(crate) entry: VolumeEntry,
 }
 
-fn moved(survey: &Survey, lost: VolumeId) -> bool {
-    let zone = survey.observation().zone.as_ref();
-    zone.is_ok_and(|zone| {
-        let records = |shard: &crate::failover::zone_loop::observe::ShardView| {
-            let read = shard.records.as_ref().ok()?.as_ref()?;
-            Some(read.record.active)
+impl Watched {
+    fn whole(&self, survey: &Survey) -> bool {
+        let observation = survey.observation();
+        let complete = &observation.complete;
+        let listed = complete.reports && complete.instances && complete.volumes && complete.store;
+        let held = |host: &HostView| {
+            let report = host.report.as_ref();
+            report.is_some_and(|report| report.entries == [self.entry])
         };
-        (zone.shards.iter())
-            .filter_map(records)
-            .any(|active| active != lost)
-    })
+        let zone = observation.zone.as_ref();
+        let read = zone.is_ok_and(|zone| {
+            !zone.late_instances && !zone.late_volumes && zone.hosts.iter().all(held)
+        });
+        let counted = observation.dropped == 0 && observation.unobserved().is_none();
+        listed && read && counted && records(survey).is_some()
+    }
+
+    fn succeeded(&self, record: &ShardRecord) -> bool {
+        record.active == self.second
+            && Some(record.generation.get()) == self.before.generation.get().checked_add(1)
+            && (record.owner, record.attempts) == (self.before.owner, 0)
+    }
+}
+
+fn records(survey: &Survey) -> Option<&ShardRecords> {
+    let zone = survey.observation().zone.as_ref().ok()?;
+    let [shard] = &zone.shards[..] else {
+        return None;
+    };
+    shard.records.as_ref().ok()?.as_ref()
 }
 
 pub(crate) fn run<S: Store, L: WatermarkLog>(
     client: Client<S, L>,
     (bounds, directory): (ZoneBounds, &Directory<ReconcilerProjection>),
     sources: &mut Sources,
-    lost: VolumeId,
+    watched: &Watched,
     (clock, wait): (Clock<'_>, &dyn Fn(u64)),
 ) -> Result<Ran, String> {
     let (tick_us, dwell_us) = (bounds.config().tick_us, bounds.config().stopped_dwell_us);
@@ -404,29 +469,41 @@ pub(crate) fn run<S: Store, L: WatermarkLog>(
     let mut called = Called::default();
     let read = || clock().ok_or_else(|| "the boot clock".to_owned());
     let first_us = read()?;
-    let mut now_us = first_us;
-    let (mut surveys, mut seen, mut discarded, mut settled) = (0, 0, 0, false);
+    let (mut now_us, mut acted_us) = (first_us, first_us);
+    let mut ran = Ran::default();
+    let mut settled = false;
     loop {
         sources.now_us = now_us;
         let tick = zone_loop.tick(Ok(directory.clone()), sources, now_us);
-        surveys += 1;
-        seen += u64::from(whole(&tick.survey));
-        if settled || surveys == limit {
+        ran.surveys += 1;
+        let whole = watched.whole(&tick.survey);
+        ran.whole += u64::from(whole);
+        let shown = records(&tick.survey);
+        let left = shown.is_some_and(|read| read.record.active != watched.before.active);
+        if whole && !left && lost_disk(&watched.entry) {
+            ran.parked_us.get_or_insert(now_us);
+        }
+        if left || shown.is_some_and(|read| read.receipt.is_some()) {
+            ran.began_us.get_or_insert(acted_us);
+        }
+        let successor = shown.map(|read| read.record).filter(|_| whole);
+        if let Some(read) = successor.filter(|read| watched.succeeded(read)) {
+            ran.moved_us.get_or_insert(now_us);
+            ran.read.get_or_insert(read);
+        }
+        if settled || ran.surveys == limit {
             break;
         }
-        settled = moved(&tick.survey, lost);
+        settled = left;
         let acted = zone_loop.actuate(&gate, &tick.survey, Boot(clock), &mut called);
-        discarded += u64::from(acted.is_err());
+        ran.discarded += u64::from(acted.is_err());
+        acted_us = now_us;
         wait(tick_us.saturating_sub(read()?.saturating_sub(now_us)));
         now_us = read()?;
     }
-    Ok(Ran {
-        surveys,
-        whole: seen,
-        discarded,
-        boot_us: (first_us, now_us),
-        called: called.0,
-    })
+    ran.boot_us = (first_us, now_us);
+    ran.called = called.calls();
+    Ok(ran)
 }
 
 pub(crate) const LOOP: &str = "loop";
@@ -434,21 +511,30 @@ pub(crate) const SIBLING: &str = "SIBLING";
 pub(crate) const OTHER: &str = "OTHER_VOLUME";
 const RESERVE: usize = 8;
 
-const STAND_INS: [&str; 7] = [
+const STAND_INS: [&str; 10] = [
     "the instance listing",
     "the volume listing",
     "the host part of each report",
+    "the entry's age: each report carries the ended owner's last entry, which its agent would drop behind three status periods unless the owner parked",
+    "the directory",
+    "the gate of the loop's writes, which the test build alone makes",
     "the attacher",
     "the control plane",
     "the provider",
     "the request sink",
 ];
 
-const UNSHOWN: [&str; 4] = [
+const NAMED: &str = "whose label the parked disk carries: the caller states the volume under other, and the owner's entry reads OtherDevice alone";
+const ONE_REPORT: &str = "a host that read live and then fell silent: the loop takes a first report as its baseline, so under one report the host never reads live";
+const LABEL: &str =
+    "the refusal of an st1 volume's label, since no other volume stands under its name";
+const UNSHOWN: [&str; 6] = [
     "the loop beside a live owner, since the store takes one client at a time",
     "the end of the loop's own host",
     "a volume that reads error",
-    "the refusal of an st1 volume's label, since no other volume stands under its name",
+    NAMED,
+    ONE_REPORT,
+    LABEL,
 ];
 
 pub(crate) struct Disks<'d> {
@@ -472,19 +558,18 @@ struct Stated {
     reports: Reports,
     sibling: String,
     other: Option<String>,
-    log: u64,
 }
 
-fn log_of(exercise: &Exercise) -> Result<u64, String> {
+fn log_of(exercise: &Exercise, dir: &Path, last: u64) -> Result<u64, String> {
+    let armed = Armed::read(dir, &exercise.base, last)?;
+    let crash = armed.map_or_else(Given::default, |armed| Given {
+        instant: Some(armed.instant),
+        rounds: armed.rounds.unwrap_or_default(),
+        ..Given::default()
+    });
     let (_, sha256) = worded(exercise)?;
-    let (pattern, width) = carried(exercise, &sha256, &Given::default(), None)?;
-    let (_, shape) = exercise.shaped(&admitted_workload(exercise)?, None)?;
-    let shape = sizing::kinded(shape)?;
-    let wide = Wide {
-        shape: &shape,
-        width,
-    };
-    sizing::tenure_log(&wide, pattern, &BOUNDS)
+    let (pattern, _) = carried(exercise, &sha256, &crash, None)?;
+    sizing::tenure_log(pattern, &BOUNDS)
 }
 
 fn stated(var: Var<'_>, caller: (u32, (u32, &CellHost)), reach: Reach) -> Result<Stated, String> {
@@ -504,7 +589,6 @@ fn stated(var: Var<'_>, caller: (u32, (u32, &CellHost)), reach: Reach) -> Result
         return Err(format!("{}: {rule}", Reader::name(OTHER)));
     }
     Ok(Stated {
-        log: log_of(&exercise)?,
         exercise,
         local,
         signed: zoned(var, reach)?,
@@ -514,10 +598,21 @@ fn stated(var: Var<'_>, caller: (u32, (u32, &CellHost)), reach: Reach) -> Result
     })
 }
 
-pub(crate) fn holds(ran: &Ran, replacing: bool, (moved, kept): (bool, bool), dwell: u64) -> bool {
+pub(crate) fn waited(ran: &Ran, dwell_us: u64) -> bool {
+    let span =
+        (ran.parked_us.zip(ran.began_us)).and_then(|(parked, began)| began.checked_sub(parked));
+    span.is_some_and(|span| span >= dwell_us)
+}
+
+pub(crate) fn holds(
+    ran: &Ran,
+    replacing: bool,
+    (moved, kept): (bool, bool),
+    (tick_us, dwell_us): (u64, u64),
+) -> bool {
     let shown = match replacing {
-        true => moved && ran.whole > 0,
-        false => kept && ran.whole > dwell,
+        true => moved && ran.moved_us.is_some() && waited(ran, dwell_us),
+        false => kept && ran.discarded == 0 && ran.whole > dwell_us.div_ceil(tick_us),
     };
     ran.called.is_empty() && shown
 }
@@ -549,7 +644,6 @@ fn laid(
 ) -> Result<(), String> {
     let (dir, base) = (behind.dir, behind.base);
     relaid(lock, &stated.local, (&stated.signed, key)).map_err(|unlaid| reason(&unlaid))?;
-    let began = started(dir, behind.last, base)?;
     let ordinal = (behind.last.checked_add(1)).ok_or("the cycle's starts are past u64")?;
     let change = Change {
         former: side(&behind.former, &before.record),
@@ -557,7 +651,7 @@ fn laid(
         report: Report::Open {
             ordinal: behind.last,
             code: behind.open.reason_code.clone(),
-            elapsed_us: clock_us().and_then(|now| now.checked_sub(began.monotonic_us)),
+            elapsed_us: None,
             other: behind.other.clone(),
         },
     };
@@ -577,6 +671,174 @@ fn tenure(record: &ShardRecord) -> Value {
     })
 }
 
+struct Admitted<S: Store, L: WatermarkLog> {
+    client: Client<S, L>,
+    bounds: ZoneBounds,
+    zone: Directory<ReconcilerProjection>,
+    sources: Sources,
+    watched: Watched,
+    before: Stood,
+    shard: Shard,
+    last: u64,
+    open: Opening,
+    ended: bool,
+    slotted: String,
+    former: String,
+    found: Resolved,
+    key: [u8; 32],
+    root: Option<Value>,
+    log: u64,
+}
+
+fn admitted(
+    lock: &crate::bind::OwnerLock,
+    base: &Base,
+    stated: &Stated,
+    disks: &Disks<'_>,
+    seams: &Seams<'_>,
+) -> Result<Admitted<impl Store + use<>, impl WatermarkLog + use<>>, String> {
+    let anchored = lock.directory().anchored();
+    let dir = anchored.as_path();
+    let (instance, boot) = (seams.identity.as_ref())
+        .ok_or_else(|| "the host's instance and boot ids are unreadable".to_owned())?;
+    let replacing = stated.exercise.event == Event::Replace;
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    none_above(dir, last)?;
+    started(dir, last, base)?;
+    let name = record_name(LOOP, last);
+    let generation = record_name(GENERATION, last.saturating_add(1));
+    let written = [
+        &name,
+        IDENTITY,
+        &generation,
+        ASSIGNMENT_NAME,
+        AUTHORITY_NAME,
+    ];
+    unchanged(dir).and_then(|()| unstaged(dir, &written))?;
+    let row = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    if row.is_some() {
+        return Err(format!("{name} stands: the loop runs once behind a start"));
+    }
+    let open = opening(dir, last, base)?
+        .map(|(open, _)| open)
+        .ok_or_else(|| format!("start {last} left no open record"))?;
+    let words = (stated.exercise.seed, stated.exercise.keys);
+    let open = composed(dir, last, open, base, words)?;
+    let (published, ended) = status::last(dir, base, last)?;
+    if !ended && ending(dir, last, base)?.is_some() {
+        return Err(format!(
+            "start {last} left an end record, and its last status was not written"
+        ));
+    }
+    let entry = sealed_entry(&published).ok_or_else(|| {
+        let name = record_name(status::STATUS, last);
+        format!("{name} holds a status with no entry of the owner that its host's agent admits")
+    })?;
+    let labelled = lost_disk(&entry) && entry.metadata == Some(Metadata::OtherDevice);
+    if stated.other.is_some() != labelled {
+        let rule = "set where the parked entry reads OtherDevice, and there alone";
+        return Err(format!("{}: {rule}", Reader::name(OTHER)));
+    }
+    let slotted = identity_serial(dir, base)?;
+    let intent = pending(base)?;
+    if replacing && disks.reach == Reach::Instance && intent.is_none() {
+        return Err("no intent record names the disk that the parked one stands for".to_owned());
+    }
+    let former = (intent.as_ref()).map_or(&slotted, |intent| &intent.former.serial);
+    if *former == disks.serial {
+        return Err(
+            "the stated disk is the former one: the loop takes the host's second".to_owned(),
+        );
+    }
+    let former = former.clone();
+    let root = super::root::kept(dir, base)?;
+    if (root.as_ref()).is_some_and(|(serial, _)| *serial != former) {
+        return Err("the root record is of another disk than the former".to_owned());
+    }
+    if replacing && disks.reach == Reach::Attached && root.is_none() {
+        return Err("no root record of the former volume stands".to_owned());
+    }
+    let binding = stated.local.binding();
+    let second = VolumeId::new(&binding.volume).filter(|_| binding.instance == *instance);
+    let second = second.ok_or_else(|| {
+        let name = Reader::name(super::authority::INSTANCE);
+        format!("{name}: this host is {instance}")
+    })?;
+    let found = (disks.located)(&binding.volume, &disks.serial)?;
+    let node = base.device.file_name().and_then(|node| node.to_str());
+    if node != Some(found.namespace()) || !fits(base.bytes, found.capacity()) {
+        let rule = "the second disk's block node, of KESTRIKE_CELL_BYTES and one block or more";
+        return Err(format!("{}: {rule}", Reader::name("DEVICE")));
+    }
+    blank((seams.root)(&base.device, &disks.serial, base.limit_s))?;
+    if replacing {
+        at_rest(lock, boot)?;
+    }
+    stored(dir)?;
+    let key = standing_key(lock).map_err(|unlaid| reason(&unlaid))?;
+    let log = log_of(&stated.exercise, dir, last)?;
+    let bounds = bounds(stated.signed.zone(), dir)?;
+    let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
+    let before = stood(&mut client, shard, (None, second))?;
+    let lost = before.record.active;
+    if before.record.reach != disks.reach || lost == second {
+        let why = "the store's shard record states another reach, or names the second disk active";
+        return Err(why.to_owned());
+    }
+    if before.versions[RECEIPT].is_some() {
+        return Err(
+            "a replacement receipt stands: an earlier loop began this change, and the cycle is cut"
+                .to_owned(),
+        );
+    }
+    let tenure = (&before.record, lost.as_str());
+    if (intent.as_ref()).is_some_and(|intent| !intent.precedes(tenure, &slotted)) {
+        return Err("the intent record is of another tenure than the store's".to_owned());
+    }
+    let instance = InstanceId::new(instance).ok_or_else(|| "the instance ID".to_owned())?;
+    let listed = (host, instance, &key);
+    let units = found.capacity() / IO_UNIT as u64;
+    let disk = DiskEntry {
+        host,
+        volume: second,
+        reach: disks.reach,
+        units,
+    };
+    let zone = directory((shard, before.layout), listed, disk)?;
+    let clocks = (seams.wall)().zip((seams.clock)());
+    let epoch_us = clocks.and_then(|(wall, boot)| wall.checked_sub(boot));
+    let epoch_us = epoch_us.ok_or_else(|| "the clocks".to_owned())?;
+    let attached = attached(
+        disks.reach,
+        (lost, base.bytes / IO_UNIT as u64),
+        (second, units),
+    );
+    let sources = Sources::new(listed, (entry, stated.reports), &attached, epoch_us)?;
+    let watched = Watched {
+        before: before.record,
+        second,
+        entry,
+    };
+    Ok(Admitted {
+        client,
+        bounds,
+        zone,
+        sources,
+        watched,
+        before,
+        shard,
+        last,
+        open,
+        ended,
+        slotted,
+        former,
+        found,
+        key,
+        root: root.map(|(_, row)| row),
+        log,
+    })
+}
+
 fn looped(
     lock: &mut crate::bind::OwnerLock,
     base: &Base,
@@ -584,100 +846,48 @@ fn looped(
     disks: &Disks<'_>,
     seams: &Seams<'_>,
 ) -> Result<Value, (i32, String)> {
-    let refused = |why: String| (2, why);
+    let Admitted {
+        client,
+        bounds,
+        zone,
+        mut sources,
+        watched,
+        before,
+        shard,
+        last,
+        open,
+        ended,
+        slotted,
+        former,
+        found,
+        key,
+        root,
+        log,
+    } = admitted(lock, base, stated, disks, seams).map_err(|why| (2, why))?;
     let failed = |why: String| (1, why);
     let anchored = lock.directory().anchored();
     let dir = anchored.as_path();
-    let (instance, boot) = (seams.identity.as_ref())
-        .ok_or_else(|| refused("the host's instance and boot ids are unreadable".to_owned()))?;
     let replacing = stated.exercise.event == Event::Replace;
-    let last = last_start(dir)
-        .map_err(|error| refused(format!("the start history: {:?}", error.kind())))?;
-    none_above(dir, last).map_err(refused)?;
-    let name = record_name(LOOP, last);
-    let generation = record_name(GENERATION, last.saturating_add(1));
-    unchanged(dir)
-        .and_then(|()| unstaged(dir, &[&name, IDENTITY, &generation]))
-        .map_err(refused)?;
-    let row =
-        state::read(dir, &name).map_err(|error| refused(format!("{name}: {:?}", error.kind())))?;
-    if row.is_some() {
-        let once = format!("{name} stands: the loop runs once behind a start");
-        return Err(refused(once));
-    }
-    let (open, _) = opening(dir, last, base)
-        .and_then(|open| open.ok_or_else(|| format!("start {last} left no open record")))
-        .map_err(refused)?;
-    let published = status::last(dir, base, last).map_err(refused)?;
-    let metadata = sealed_entry(&published).and_then(|entry| entry.metadata);
-    if stated.other.is_some() != (metadata == Some(Metadata::OtherDevice)) {
-        let rule = "set where the parked entry reads OtherDevice, and there alone";
-        return Err(refused(format!("{}: {rule}", Reader::name(OTHER))));
-    }
-    let slotted = identity_serial(dir, base).map_err(refused)?;
-    let intent = pending(base).map_err(refused)?;
-    let former = intent.map_or_else(|| slotted.clone(), |intent| intent.former.serial);
-    let binding = stated.local.binding();
-    let second = VolumeId::new(&binding.volume).filter(|_| binding.instance == *instance);
-    let second = second.ok_or_else(|| {
-        let name = Reader::name(super::authority::INSTANCE);
-        refused(format!("{name}: this host is {instance}"))
-    })?;
-    let found = (disks.located)(&binding.volume, &disks.serial).map_err(refused)?;
-    let node = base.device.file_name().and_then(|node| node.to_str());
-    if node != Some(found.namespace()) || !fits(base.bytes, found.capacity()) {
-        let rule = "the second disk's block node, of KESTRIKE_CELL_BYTES and one block or more";
-        return Err(refused(format!("{}: {rule}", Reader::name("DEVICE"))));
-    }
-    blank((seams.root)(&base.device, base.limit_s)).map_err(refused)?;
-    if replacing {
-        at_rest(lock, boot).map_err(refused)?;
-    }
-    stored(dir).map_err(refused)?;
-    let key = standing_key(lock).map_err(|unlaid| refused(reason(&unlaid)))?;
-    let bounds = bounds(stated.signed.zone(), dir).map_err(refused)?;
-    let dwell = bounds.config().stopped_dwell_us / bounds.config().tick_us;
-    let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
-    let before = stood(&mut client, shard, (None, second)).map_err(refused)?;
-    let lost = before.record.active;
-    if before.record.reach != disks.reach || lost == second {
-        let why = "the store's shard record states another reach, or names the second disk active";
-        return Err(refused(why.to_owned()));
-    }
-    let instance =
-        InstanceId::new(instance).ok_or_else(|| refused("the instance ID".to_owned()))?;
-    let listed = (host, instance, &key);
-    let disk = DiskEntry {
-        host,
-        volume: second,
-        reach: disks.reach,
-        units: found.capacity() / IO_UNIT as u64,
-    };
-    let zone = directory((shard, before.layout), listed, disk).map_err(refused)?;
-    let attached: &[VolumeId] = match disks.reach {
-        Reach::Attached => &[lost, second],
-        Reach::Instance | Reach::Shared => &[],
-    };
-    let clocks = (seams.wall)().zip((seams.clock)());
-    let epoch_us = clocks.and_then(|(wall, boot)| wall.checked_sub(boot));
-    let epoch_us = epoch_us.ok_or_else(|| refused("the clocks".to_owned()))?;
-    let mut sources =
-        Sources::new(listed, (&published, stated.reports), attached, epoch_us).map_err(refused)?;
+    let (lost, second, entry) = (before.record.active, watched.second, watched.entry);
+    let pace = (bounds.config().tick_us, bounds.config().stopped_dwell_us);
     let timed = (seams.clock, seams.wait);
-    let ran = run(client, (bounds, &zone), &mut sources, lost, timed).map_err(failed)?;
-    let (mut client, _) = crate::soak::gated_client(lock).map_err(failed)?;
-    let after = stood(&mut client, shard, (Some(lost), second)).map_err(failed)?;
+    let cut = |why: String| failed(format!("{why}; {CUT}"));
+    let ran = run(client, (bounds, &zone), &mut sources, &watched, timed).map_err(cut)?;
+    let (mut client, _) = crate::soak::gated_client(lock).map_err(cut)?;
+    let after = stood(&mut client, shard, (Some(lost), second)).map_err(cut)?;
     drop(client);
-    let next = before.record.generation.get().checked_add(1);
-    let moved = after.record.active == second
-        && Some(after.record.generation.get()) == next
-        && (after.record.owner, after.record.attempts) == (before.record.owner, 0)
-        && after.state == VolumeState::Retired;
-    let ok = holds(&ran, replacing, (moved, after == before), dwell);
+    let moved = watched.succeeded(&after.record) && after.state == VolumeState::Retired;
+    let ok = holds(&ran, replacing, (moved, after == before), pace);
     let slot = |volume: &str, serial: &str| {
         let found = (disks.located)(volume, serial).ok();
         found.map(|found| found.bdf().to_owned())
     };
+    let shown = UNSHOWN.iter().filter(|line| match **line {
+        ONE_REPORT => stated.reports == Reports::One,
+        LABEL => disks.reach == Reach::Attached,
+        NAMED => stated.other.is_some(),
+        _ => true,
+    });
     let value = json!({
         "form": FORM,
         "run": base.run,
@@ -685,17 +895,18 @@ fn looped(
         "ordinal": last,
         "caller": "zone-loop",
         "event": if replacing { "replace" } else { "none" },
-        "evidence": match (moved, metadata) {
-            (true, Some(read)) => format!("the owner's parked entry: {read:?}"),
+        "evidence": match entry.metadata {
+            Some(read) if moved && waited(&ran, pace.1) => format!("the owner's parked entry: {read:?}"),
             _ => "none".to_owned(),
         },
         "other": stated.other,
-        "entry": sealed_entry(&published).map(|entry| json!({
+        "entry": {
             "phase": entry.phase.map(|phase| format!("{phase:?}")),
             "ended": entry.ended.map(|ended| format!("{ended:?}")),
             "metadata": entry.metadata.map(|read| format!("{read:?}")),
             "tenure": entry.tenure.map(|(generation, epoch)| (generation.get(), epoch.get())),
-        })),
+        },
+        "last_status": ended,
         "disk": {"serial": slotted, "slot": slot(lost.as_str(), &slotted)},
         "former": former,
         "second": {"serial": disks.serial, "slot": found.bdf(), "volume": second.as_str()},
@@ -704,15 +915,29 @@ fn looped(
         "reports": {"mode": stated.reports.word(), "sealed": sources.sealed},
         "surveys": {"made": ran.surveys, "whole": ran.whole, "discarded": ran.discarded},
         "boottime_us": [ran.boot_us.0, ran.boot_us.1],
-        "log": {"bound": stated.log, "length": delta_blocks(&before.layout)},
+        "dwell": {
+            "limit_us": pace.1,
+            "parked_us": ran.parked_us,
+            "began_us": ran.began_us,
+            "moved_us": ran.moved_us,
+        },
+        "survey_read": ran.read.as_ref().map(tenure),
+        "log": {"bound": log, "length": delta_blocks(&before.layout)},
         "called": ran.called,
-        "root": super::root::kept(dir, base).map_err(failed)?,
+        "root": root,
         "stand_ins": STAND_INS,
-        "unshown": UNSHOWN[..if disks.reach == Reach::Attached { 4 } else { 3 }],
+        "unshown": shown.collect::<Vec<_>>(),
         "sibling": stated.sibling,
         "moved": moved,
         "ok": ok,
     });
+    let name = record_name(LOOP, last);
+    let ended = |why: String| match after == before {
+        true => failed(why),
+        false => cut(why),
+    };
+    state::lodged_first(dir, &name, format!("{value}\n").as_bytes())
+        .map_err(|error| ended(format!("{name}: {:?}", error.kind())))?;
     if ok && moved {
         let behind = Behind {
             dir,
@@ -724,10 +949,8 @@ fn looped(
         };
         let disk = (disks.serial.as_str(), found.namespace());
         laid(lock, &behind, (stated, &key), (&before, &after), disk)
-            .map_err(|why| failed(format!("{why}; {CUT}")))?;
+            .map_err(|why| cut(format!("{why}; {name} stands")))?;
     }
-    state::lodged_first(dir, &name, format!("{value}\n").as_bytes())
-        .map_err(|error| failed(format!("{name}: {:?}", error.kind())))?;
     Ok(value)
 }
 
