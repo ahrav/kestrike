@@ -1348,12 +1348,15 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     }
 }
 
-fn store_read_blocks(readme: &str) -> Vec<&str> {
+fn store_read_section(readme: &str) -> &str {
     let mut sections = readme.split("\n### Reading a store record\n");
     let section = sections.nth(1).unwrap();
     assert!(sections.next().is_none());
-    let section = section.split("\n### ").next().unwrap();
-    let blocks = section.split("```bash\n").skip(1);
+    section.split("\n### ").next().unwrap()
+}
+
+fn store_read_blocks(readme: &str) -> Vec<&str> {
+    let blocks = store_read_section(readme).split("```bash\n").skip(1);
     blocks
         .map(|block| block.split("\n```\n").next().unwrap())
         .collect()
@@ -1388,6 +1391,172 @@ fn the_store_read_s_blocks_are_those_of_the_operator_s_section_alone() {
         store_read_blocks(&document(&[example, changed])),
         [example, changed]
     );
+}
+
+fn runbooks_readme() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    fs::read_to_string(path).unwrap()
+}
+
+fn fenced<'a>(section: &'a str, info: &str) -> Vec<&'a str> {
+    let open = format!("\n```{info}\n");
+    let blocks = section.split(open.as_str()).skip(1);
+    blocks
+        .map(|block| block.split("\n```\n").next().unwrap())
+        .collect()
+}
+
+/// `first_decode` returns the key and the repository-relative path from the store-record section's one `sh`
+/// block that starts the decoder, and the content of the section's one `text` block with a final line feed.
+///
+/// # Panics
+///
+/// `first_decode` panics unless the section holds exactly one such `sh` block and exactly one `text` block.
+fn first_decode(readme: &str) -> (&str, &str, String) {
+    let section = store_read_section(readme);
+    let commands: Vec<&str> = (fenced(section, "sh").into_iter())
+        .filter(|block| block.starts_with("kestrike-record "))
+        .collect();
+    let [command] = commands[..] else {
+        panic!("{commands:?}");
+    };
+    let (key, path) = (command.strip_prefix("kestrike-record '"))
+        .and_then(|rest| rest.split_once("' < "))
+        .unwrap_or_else(|| panic!("{command}"));
+    let printed = fenced(section, "text");
+    let [printed] = printed[..] else {
+        panic!("{printed:?}");
+    };
+    (key, path, format!("{printed}\n"))
+}
+
+#[test]
+fn readme_s_first_decode_prints_the_section_s_lines_for_a_pinned_volume_fixture() {
+    let readme = runbooks_readme();
+    let (key, path, printed) = first_decode(&readme);
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let pinned = fs::read_to_string(crate_dir.join("format-fixtures.sha256")).unwrap();
+    let fixture = path.strip_prefix("crates/kestrike/").unwrap();
+    assert!(
+        pinned.lines().any(|row| row
+            .split_once("  ")
+            .is_some_and(|(_, name)| name == fixture)),
+        "{path} is no row of format-fixtures.sha256"
+    );
+    let stored = fs::read(crate_dir.join(fixture)).unwrap();
+    assert_prints(key, &stored, &printed);
+    assert!(
+        printed.starts_with(&format!("key: {key}\nformat: ")),
+        "{printed}"
+    );
+}
+
+#[test]
+fn the_first_decode_is_the_section_s_one_decoder_command_and_its_one_block_of_lines() {
+    let document = "# Runbooks\n\n### Reading a store record\n\nBuild:\n\n```sh\n(\n  cargo build\n)\n```\n\nThen:\n\n\
+                    ```sh\nkestrike-record 'volume#vol-0b' < crates/kestrike/a.rec\n```\n\n```text\nkey: \
+                    volume#vol-0b\nformat: 2\n```\n\n```bash\n(\n  read -r pk\n)\n```\n\n### Reading the clock \
+                    probe\n\n```text\nkey: other\n```\n";
+    assert_eq!(
+        first_decode(document),
+        (
+            "volume#vol-0b",
+            "crates/kestrike/a.rec",
+            "key: volume#vol-0b\nformat: 2\n".to_owned()
+        )
+    );
+    assert_eq!(store_read_blocks(document), ["(\n  read -r pk\n)"]);
+}
+
+#[test]
+fn readme_s_build_reads_the_revision_by_the_lines_of_the_binder_s_help() {
+    let readme = runbooks_readme();
+    let builds: Vec<&str> = (fenced(store_read_section(&readme), "sh").into_iter())
+        .filter(|block| block.contains("cargo build"))
+        .collect();
+    let [build] = builds[..] else {
+        panic!("{builds:?}");
+    };
+    let build: Vec<&str> = build.lines().map(str::trim_start).collect();
+    let help = include_str!("../help/kestrike-bind.md");
+    let stated: Vec<&str> = (fenced(help, "sh").into_iter())
+        .filter(|block| block.contains("KESTRIKE_SOURCE_REVISION="))
+        .collect();
+    let [stated] = stated[..] else {
+        panic!("{stated:?}");
+    };
+    let mut stated: Vec<&str> = stated.lines().map(str::trim_start).collect();
+    let given = "KESTRIKE_SOURCE_REVISION=\"$revision\" cargo build ";
+    assert_eq!(
+        stated.pop(),
+        Some(format!("{given}--locked --release -p kestrike --bin kestrike-bind").as_str())
+    );
+    let command = format!("{given}--release -p kestrike --bin kestrike-record --target-dir target");
+    let mut wanted = vec!["("];
+    wanted.extend(stated);
+    wanted.extend([
+        "rm -f -- target/release/kestrike-record &&",
+        command.as_str(),
+        ")",
+    ]);
+    assert_eq!(build, wanted);
+    let sentence = command
+        .strip_prefix("KESTRIKE_SOURCE_REVISION=\"$revision\" ")
+        .unwrap();
+    assert!(readme.contains(&format!("then run\n`{sentence}`,")));
+}
+
+/// `needed` returns the `DT_NEEDED` names of an ELF64 little-endian `image` in file order. It reads each name
+/// from the `PT_LOAD` segment that maps the `DT_STRTAB` address.
+#[cfg(target_arch = "aarch64")]
+fn needed(image: &[u8]) -> Vec<String> {
+    let word = |at: usize| u64::from_le_bytes(image[at..at + 8].try_into().unwrap()) as usize;
+    let half = |at: usize| usize::from(u16::from_le_bytes(image[at..at + 2].try_into().unwrap()));
+    assert_eq!(&image[..6], b"\x7fELF\x02\x01");
+    let (table, size, count) = (word(0x20), half(0x36), half(0x38));
+    let segments: Vec<(u32, usize, usize, usize)> = (0..count)
+        .map(|index| {
+            let at = table + index * size;
+            let kind = u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+            (kind, word(at + 8), word(at + 16), word(at + 32))
+        })
+        .collect();
+    let (_, dynamic, _, length) = *segments.iter().find(|segment| segment.0 == 2).unwrap();
+    let entries: Vec<(usize, usize)> = (0..length / 16)
+        .map(|index| (word(dynamic + 16 * index), word(dynamic + 16 * index + 8)))
+        .collect();
+    let address = entries.iter().find(|entry| entry.0 == 5).unwrap().1;
+    let (_, offset, start, _) = *(segments.iter())
+        .find(|&&(kind, _, start, length)| kind == 1 && (start..start + length).contains(&address))
+        .unwrap();
+    let strings = &image[offset + address - start..];
+    (entries.iter().filter(|entry| entry.0 == 1))
+        .map(|&(_, name)| {
+            let end = strings[name..].iter().position(|&byte| byte == 0).unwrap();
+            text(&strings[name..name + end])
+        })
+        .collect()
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn readme_names_the_shared_libraries_an_aarch64_decoder_asks_its_loader_for() {
+    let readme = runbooks_readme();
+    let section = store_read_section(&readme).replace('\n', " ");
+    let (_, rest) = section
+        .split_once("a build on aarch64 names seven, ")
+        .unwrap();
+    let (list, _) = rest.split_once(", and the loader takes each").unwrap();
+    let mut named: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+    let image = fs::read(env!("CARGO_BIN_EXE_kestrike-record")).unwrap();
+    let asked = needed(&image);
+    let mut asked: Vec<&str> = (asked.iter().map(String::as_str))
+        .filter(|name| !name.starts_with("ld-linux-"))
+        .collect();
+    named.sort_unstable();
+    asked.sort_unstable();
+    assert_eq!(named.len(), 7, "{list}");
+    assert_eq!(named, asked);
 }
 
 const LISTINGS: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
