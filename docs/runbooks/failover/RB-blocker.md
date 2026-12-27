@@ -2469,7 +2469,7 @@ While the remedy is open, the operator does not:
   bring-up raised no request; escalate to `{escalation_owner}` with the entry and both builds' `build.digest`.
   Where the unit is unread, an `unsupported` entry does not tell that root from a damaged field: record that and
   escalate with both readings. An entry that reads `unsupported` on an area admitted as atomic, or `unloadable` with
-  `stale-write` on a volume last served by a build that writes this build's root version on the volume's area: the cause is
+  `stale-write` on a volume last served by a build that writes this build's root version on the volume's area, a reading that the Action's three reads establish: the cause is
   damage to this build's own format, on an `nvme` or `hdd` device a block-write verdict that changed between
   attaches (the sealed items of the section), or for `unsupported` an intact root of another version beside a valid
   root of this one (the `Unsupported` item above), which the report does not tell from a damaged version field;
