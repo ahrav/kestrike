@@ -501,6 +501,68 @@ fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_
     }
 }
 
+/// REFUSED-BY-BOOT across the admission's two reads: the listing stands ahead of the look at the mark's name,
+/// so an entry of the running boot that a removal returns to the mark's name behind the listing is read
+/// there. Two entries stand at aside names, a stale one and one of the running boot, and behind the
+/// admission's first pin of an entry another process's return renames the running boot's entry onto the
+/// mark's name, which linked nothing at the listing. The case reads the order in which the directory lists
+/// the two names and runs both arrangements. Where the stale entry lists first, the returned entry links
+/// nothing at its aside name when the admission comes to it, and the look at the mark's name reads it and
+/// refuses as `Current`. Where the running boot's entry lists first, it is the pinned one, and the admission
+/// refuses in its aside name from the file it holds. In both the return ran, the returned file stands at the
+/// mark's name by its inode, and the stale entry stands as it stood. An admission that looks at the mark's
+/// name ahead of the aside entries admits in the first arrangement and fails it, whether it judges the
+/// entries behind that look or keeps the look's answer for its end. The case shows nothing of an entry that a
+/// removal sets aside behind the listing, which is read at neither name.
+#[test]
+fn an_entry_returned_to_the_mark_s_name_behind_the_listing_is_read_there() {
+    use super::held_directory::PINNED;
+    for stale_first in [true, false] {
+        let state = State::new();
+        for name in asides() {
+            fs::write(state.dir.join(name), EARLIER).unwrap();
+        }
+        let listed = (state.lock.directory())
+            .names_where(|name| name != b"bind.lock")
+            .unwrap();
+        let [first, second] = &listed[..] else {
+            panic!("the directory lists its two entries: {listed:?}")
+        };
+        let (stale, running) = match stale_first {
+            true => (first, second),
+            false => (second, first),
+        };
+        let returned = state.dir.join(running);
+        fs::write(&returned, BOOT).unwrap();
+        let stands = [
+            (
+                MARK.to_owned(),
+                inode(&returned),
+                Some(BOOT.as_bytes().to_vec()),
+            ),
+            (
+                stale.clone().into_string().unwrap(),
+                inode(&state.dir.join(stale)),
+                Some(EARLIER.as_bytes().to_vec()),
+            ),
+        ];
+        let mark = state.mark();
+        PINNED.set(Some(Box::new(move || {
+            fs::rename(&returned, &mark).unwrap()
+        })));
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        let unrun = PINNED.take().is_some();
+        assert!(!unrun, "stale first: {stale_first}: the return ran");
+        let refusal = match stale_first {
+            true => "Current".to_owned(),
+            false => format!("Aside({running:?}, Current)"),
+        };
+        assert_eq!(told(answer), refusal, "stale first: {stale_first}");
+        assert_eq!(steps(&reached), [], "stale first: {stale_first}");
+        assert_eq!(state.entries(), stands, "stale first: {stale_first}");
+    }
+}
+
 /// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
 /// period, a process's id as a process writes it and `.aside`. The running boot's id under the mark's staging
 /// name, under a name with no id, with the id 0, which no process has, with an id of a leading zero, of a
