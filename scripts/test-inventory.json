@@ -438,6 +438,7 @@
           "tests": [
             "failover::report::form_tests::a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them",
             "failover::report::form_tests::a_schema_9_entry_refuses_what_schema_10_adds",
+            "failover::report::form_tests::a_schema_9_entry_with_the_check_window_reads_whole_and_names_the_label",
             "failover::report::form_tests::an_ended_exit_decodes_in_one_form_alone",
             "failover::report::form_tests::a_held_restart_s_entry_keeps_its_kind_beside_an_ended_exit",
             "failover::report::form_tests::a_schema_10_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknown",
@@ -498,6 +499,7 @@
             "host::link::tests::the_link_s_label_tables_and_status_length_change_only_with_its_version",
             "failover::report::tests::the_label_tables_and_the_wire_table_change_only_with_the_schema",
             "failover::report::status::tests::the_status_s_label_tables_and_wire_table_change_only_with_its_schema",
+            "failover::report::tests::each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this_build_reads",
             "failover::rollout::tests::sweep::the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard",
             "failover::zone_loop::tests::deploy::a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_ended_exit_of_its_tenure",
             "failover::add_spare_tests::an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_with_no_shard_write",
