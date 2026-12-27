@@ -93,7 +93,11 @@ from the record's host in one of those six. From there
 core, and `crates/spdk-sys/native/install.sh record PREFIX` then records the
 install's lineage in it. `regenerate.sh` needs the programs its head comment
 names, at the versions it names, and its check of clang passes the version
-line of Amazon Linux 2023's package alone.
+line of Amazon Linux 2023's package alone. One host has no such way on. Where
+`uname -p` prints `unknown` on AArch64, SPDK builds its DPDK for the generic
+platform, a core of no record, and behind the two commands the build stops
+at `crates/spdk-sys/native/cpu.c`, which compiles for `neoverse-n1`,
+`neoverse-v1` and `neoverse-v2` alone.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
