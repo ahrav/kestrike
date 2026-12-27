@@ -192,7 +192,6 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
-use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
     ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
@@ -381,7 +380,7 @@ pub enum Check {
     /// bump or flip request.
     Reach(Reach),
     /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    /// (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
@@ -653,7 +652,7 @@ impl Restart<'_> {
     /// # Errors
     ///
     /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
-    pub fn run<S: Store, L: WatermarkLog, D: Device>(
+    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,
@@ -882,7 +881,7 @@ impl Restart<'_> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        if foreign(volume.value(), self.shard) {
+        if volume.value().shard != Some(self.shard) {
             let named = Check::Volume(Trigger::VolumeState);
             return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
         }
@@ -951,6 +950,7 @@ impl Restart<'_> {
         ) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => return Err(Check::Deposed),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
         // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.
@@ -1206,6 +1206,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
 /// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    shard.within_limit().map_err(Check::PastLimit)?;
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());

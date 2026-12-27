@@ -231,10 +231,6 @@
 //!   `detach_settle_us` after the return (REQUEST-RETURNED) of this loop's last detach request for that volume and
 //!   instance, whatever the reply, and `attach` sends no request for an entry recorded meanwhile, as by a write
 //!   whose outcome was unknown, so an attach request follows the return of that detach by the settle time.
-//!   The time is kept by volume and instance, apart from the volume record, whose entry of the detached
-//!   instance another host's attach entry can remove. A loop that holds no such time waits
-//!   `tick_us + detach_settle_us` from its first survey when the volume record is compacted or retains a gone entry
-//!   bound to the instance: such a record cannot exclude a detach request that an earlier run of the process sent.
 //! - ATTACH-SETTLE: the loop spaces requests for one entry by at least `attach_settle_us` between the `now_us`
 //!   values of the calls that made them, doubles the wait after each refusal up to `attach_stuck_us`, and requests
 //!   only while the volume's listing omits the instance.
@@ -245,8 +241,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request, settles_by_read};
 use crate::failover::reconcile::{
-    Binding, Readiness, ReconcileError, StandbyGate, belongs, bindings_hold, contradicted_rows,
-    foreign, misstated, nameable, reservable,
+    Binding, Readiness, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold,
+    contradicted_rows, foreign, misstated, nameable, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -264,13 +260,13 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, attacher, closed_by_takeover, complete_loss, created, displaced, drained,
-    listed_layout, next_generation, peers, pending, refuses, stated, unissuable,
+    listed_layout, next_generation, outgrown, peers, pending, refuses, stated, unissuable,
 };
-use crate::failover::zone_loop::reclaim::{Fresh, NO_ENTRY, relisted_steps, seen, serves};
+use crate::failover::zone_loop::reclaim::{Fresh, Marks, NO_ENTRY, relisted_steps, seen, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::silent::UNHEALTHY_REPORTS;
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Elapsed, LoopClock, RequestSink,
+    AttachRefusal, AttachReply, Attacher, Elapsed, RequestSink,
 };
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -780,7 +776,11 @@ fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> 
 
 /// `None` means the attachment status is unknown; `Some(Err(Mismatch::Missing))` means the listing row omits the
 /// expected instance.
-fn row_check(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<Result<(), Mismatch>> {
+pub(super) fn row_check(
+    view: &ZoneView,
+    held: &ShardRecords,
+    made: VolumeId,
+) -> Option<Result<(), Mismatch>> {
     let host = created(held, made)?.events.first()?.host;
     let entry = view.directory.host(host)?;
     if misstated(&stated(&view.hosts), host, entry.instance) {
@@ -956,8 +956,8 @@ impl Budget<'_> {
         self.writes > 0
     }
 
-    pub(super) fn calls_left(&self) -> bool {
-        self.calls > 0
+    pub(super) fn calls_left(&self) -> usize {
+        self.calls as usize
     }
 }
 
@@ -978,6 +978,7 @@ pub(super) struct Tick<'a> {
     pub(super) named: BTreeSet<Shard>,
     pub(super) settling: BTreeSet<Shard>,
     pub(super) fenced: BTreeSet<Shard>,
+    pub(super) marks: Marks,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
     pub(super) failed: &'a BTreeSet<(Shard, Host)>,
@@ -992,7 +993,8 @@ impl Tick<'_> {
     fn lost(&self, record: &ShardRecord, volume: &VolumeRecord, host: Host) -> bool {
         let shard = record.shard;
         let held = records(self.view, shard);
-        let yields = held.is_some_and(|held| drained(self.view, held, host));
+        let yields = held
+            .is_some_and(|held| drained(self.view, held, host) || outgrown(self.view, held, host));
         let named = record.standby == Some(host);
         let surveyed = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && surveyed && self.silent.contains(&shard);
@@ -1064,7 +1066,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         mut clock: impl Elapsed,
-        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let admitted = self.admits(survey, now_us);
@@ -1075,7 +1077,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.actuated = survey.status().tick;
         self.page_zero.clear();
         let surveyed = (self.actuated, surveyed_us);
-        self.settle_marks(gate);
+        let marks = self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
@@ -1097,6 +1099,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             named: BTreeSet::new(),
             settling: BTreeSet::new(),
             fenced: BTreeSet::new(),
+            marks,
             silent: survey.silent(),
             failed: survey.failed(),
         };
@@ -1301,9 +1304,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // attachments.
         budget.kept = 0;
         self.leftovers(gate, &mut tick, &mut budget, effects);
-        let reads = tick.fresh.iter();
-        let rows = reads.flat_map(|(&volume, read)| read.iter().map(move |ids| (volume, &ids[..])));
-        self.forget_relisted(view, rows);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {
@@ -1720,6 +1720,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         observation: &Observation,
         now_us: u64,
     ) -> BTreeSet<(VolumeId, u32)> {
+        let last_us = self
+            .survey
+            .times()
+            .map_or(now_us, |(_, _, last_us)| last_us);
+        let gap_us = now_us.saturating_sub(last_us);
+        let later = |at: &mut u64| *at = at.saturating_add(gap_us).min(now_us);
+        for entry in self.survey.slots.withheld_attaches() {
+            if let Some(requested) = self.requests.get_mut(&entry) {
+                later(&mut requested.last_us);
+            }
+            if let Some((_, at, _)) = self.sighted.get_mut(&entry) {
+                later(at);
+            }
+            if let Some((_, at)) = self.displacing.get_mut(&entry) {
+                later(at);
+            }
+            if let Some((_, at)) = self.attached.get_mut(&entry) {
+                later(at);
+            }
+        }
         if let Ok(view) = &observation.zone {
             let mut read = BTreeMap::new();
             let mut waiting = BTreeMap::new();
@@ -2124,7 +2144,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 target,
             } => {
                 let planned = (shard, host, target);
-                let verdict = self.designate(gate, view, planned, &mut budget.writes);
+                let verdict = self.designate(gate, tick, planned, &mut budget.writes);
                 (verdict, None, None)
             }
             Step::Release {
@@ -2185,10 +2205,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         slot.ok_or(Verdict::Wait(Reason::Moved))
     }
 
-    /// The span from a loop's first survey within which RECORD-SETTLED withholds a new attach entry that an earlier
-    /// run's detach request could reach: `tick_us`, by which a call of that run that began before the survey has
-    /// returned, and the settle time.
-    fn settled_us(&self) -> u64 {
+    pub(super) fn settled_us(&self) -> u64 {
         let config = self.bounds.config();
         config.tick_us.saturating_add(config.detach_settle_us)
     }
@@ -2257,13 +2274,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Binding), false);
         }
         let held = &records.active;
-        let unknown = !held.uncompacted()
-            || (held.events.iter())
-                .any(|e| e.kind == EventKind::Gone && e.instance == Some(entry.instance));
-        let started = tick.started_us.saturating_add(self.settled_us());
-        if self.detached.contains_key(&(volume, entry.instance))
-            || (unknown && tick.surveyed_us < started)
-        {
+        if self.detach_reaches(tick, shard, entry.instance, None) {
             return (Verdict::Wait(Reason::Settling), false);
         }
         if let Err(verdict) = self.slot(shard, host, target) {
@@ -2295,8 +2306,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
+        let latest = held.latest_entry(host).map(|(seq, _)| seq);
+        let surveyed = (SurveyedReceipt(records.receipt_version), latest);
+        let entry = (shard, volume, host, era);
         let recorded =
-            (self.reconciler).record_standby(gate, shard, volume, host, era, bounds, &binding);
+            (self.reconciler).record_standby_over(gate, entry, bounds, &binding, Some(surveyed));
         match recorded {
             Ok(recorded) => (Verdict::Advance, recorded.removed() > 0),
             Err(ReconcileError::Conflict) => {
@@ -2446,10 +2460,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn designate(
         &mut self,
         gate: &StandbyGate,
-        view: &ZoneView,
+        tick: &Tick<'_>,
         (shard, host, target): (Shard, Host, Target),
         writes: &mut u32,
     ) -> Verdict {
+        let view = tick.view;
         let (Some(records), Some(entry)) = (records(view, shard), view.directory.host(host)) else {
             return Verdict::Wait(Reason::Unreported);
         };
@@ -2462,12 +2477,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return self.failed(error.into()),
         };
-        let bound = (read.live(host)).and_then(|seq| read.event(seq)?.instance);
+        let live = read.live(host);
+        let bound = live.and_then(|seq| read.event(seq)?.instance);
         if bound.is_some_and(|bound| bound != entry.instance) {
             return Verdict::Alarm(Reason::Binding);
         }
+        if live.is_some_and(|seq| self.detach_reaches(tick, shard, entry.instance, Some(seq))) {
+            return Verdict::Wait(Reason::Settling);
+        }
         *writes -= 1;
-        match (self.reconciler).designate(gate, &slot, volume) {
+        let surveyed = SurveyedReceipt(records.receipt_version);
+        match (self.reconciler).designate_over(gate, &slot, volume, Some(surveyed)) {
             Ok(_) => Verdict::Advance,
             Err(error) => self.failed(error),
         }
@@ -2482,13 +2502,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 /// record that changed behind the survey.
 fn disowned(held: &ShardRecords) -> bool {
     let shard = held.record.shard;
+    if nameable(&held.active, shard).is_err() {
+        return true;
+    }
     let Some(Phase::Created(made)) = pending(held).map(|receipt| receipt.phase) else {
         return false;
     };
     let named = held.record.spare.is_some_and(|(spare, _)| spare == made);
     let spare = (held.spare.as_ref()).filter(|spare| spare.volume == made);
-    let unowned = spare.is_some_and(|spare| belongs(spare, shard).is_err());
-    named && (unowned || nameable(&held.active, shard).is_err())
+    named && spare.is_some_and(|spare| belongs(spare, shard).is_err())
 }
 
 fn contradicted(view: &ZoneView, held: &ShardRecords) -> bool {

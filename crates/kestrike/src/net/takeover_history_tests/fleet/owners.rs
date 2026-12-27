@@ -32,6 +32,7 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::incarnation::Begun;
 use crate::host::link::Run;
+use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -49,6 +50,7 @@ use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
 use super::super::super::owner_tests::{Mux, PRINCIPALS, composed_owner, entries};
 use super::super::{Grounds, Pools, ROUND_US, Serving};
+use super::plane::TakeoverPlane;
 use super::supervised::{HAND_OVER_TRIES, Supervised, Wire};
 use super::topology::Member;
 use super::{Cell, Fleet, Live, Stopped, fleet_instance};
@@ -388,7 +390,7 @@ where
     };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
-            (&gate, &standby),
+            (&gate, &standby, &Source::INITIAL),
             &announce,
             (&inputs, &fleet_instance, execution, vet),
             sources,
@@ -549,7 +551,7 @@ pub(super) fn stand_by<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
     ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
     grounds: &'w Grounds,
-    (client, local): (&mut Client<S, L>, &Stored),
+    (client, plane, local): (&mut Client<S, L>, &mut TakeoverPlane, &Stored),
     (witness, early, acked): (
         Option<(crate::failover::detect::host::Revalidated, u64)>,
         bool,
@@ -654,10 +656,10 @@ where
         let _planted = host::incarnation::Early::set(early);
         keeping(cell, || {
             host::incarnation::standby(
-                (&gate, &standby),
+                (&gate, &standby, &Source::INITIAL),
                 (&link, run),
                 (&inputs, &fleet_instance),
-                (client, local),
+                (client, plane, local),
                 device,
                 Box::new(clock),
                 &mut recovery,
@@ -1626,6 +1628,18 @@ fn sees(cell: &Cell, host: Host) -> bool {
 }
 
 impl Fleet<'_> {
+    pub(super) fn takeover_plane(&self, at: usize, member: usize) -> TakeoverPlane {
+        let zoned = self
+            .zones
+            .iter()
+            .any(|double| double.zone == self.zone_of(at));
+        TakeoverPlane {
+            listings: self.listings.clone(),
+            holder: self.config.scenario.hosted().then_some(member as u32),
+            fenced: (!zoned).then(|| self.store.clone()),
+        }
+    }
+
     pub(super) fn retry_at_mark(
         &self,
         at: usize,
@@ -1754,12 +1768,13 @@ impl Fleet<'_> {
                 let stage = enrolled.map(|pair| cell.marked(of.host).barrier(pair));
                 cell.started(of.host) && matches!(stage, Some(Barrier::Unread | Barrier::Owed(_)))
             };
+            let mut plane = self.takeover_plane(at, member);
             let exit = WAITS.with(|grounds| {
                 let stood = stand_by(
                     (cell, of, pair),
                     ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
-                    (&mut client, &local),
+                    (&mut client, &mut plane, &local),
                     (None, early, None),
                     refused,
                 );
@@ -1950,12 +1965,13 @@ impl Fleet<'_> {
             let mut client = self.enroll_client(member, &failed);
             let mut persisted = None;
             let persist = |key| Ok(persisted.insert(self.local_record(at, member, key)).clone());
+            let mut plane = self.takeover_plane(at, member);
             let exit = WAITS.with(|grounds| {
                 let stood = stand_by(
                     (&self.cells[at], of, pair),
                     ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
-                    (&mut client, &local),
+                    (&mut client, &mut plane, &local),
                     (None, early, None),
                     persist,
                 );

@@ -117,7 +117,8 @@ fn run(witness: bool, plant: bool) -> Seen {
             serving.read_all(world);
             let account = owner_entry(world, serving).retention;
             let account = account.expect("premise: the owner reports its load's account");
-            (account.installed, account.omitted)
+            let counted = account.installed.zip(account.omitted);
+            counted.expect("premise: the account counts its entries")
         },
     );
     let mut hits: Vec<(u8, Vec<u8>)> = (world.events.iter())

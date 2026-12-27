@@ -7,7 +7,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoint, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
 use crate::failover::restart::tests::fences;
-use crate::storage::gate_fixture::{bounds_of, limits};
+use crate::storage::gate_fixture::{bounds_with, limits};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, shard};
 
@@ -54,6 +54,13 @@ pub(crate) fn single(record: ShardRecord, reach: Reach) -> ShardRecord {
         reach,
         spare: None,
         standby: None,
+        ..record
+    }
+}
+
+pub(crate) fn first_generation(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
         ..record
     }
 }
@@ -120,7 +127,7 @@ impl Device for Script {
         self.built
     }
 
-    fn admit(&mut self, _: Reach) -> Result<(), Start> {
+    fn admit(&mut self, _: Pair, _: Reach) -> Result<(), Start> {
         self.fire("admit");
         self.admission
             .clone()
@@ -320,6 +327,7 @@ pub(crate) fn restart_for(holder: Holder, reach: Reach) -> Restart<'static> {
         reach,
         execution: execution_bytes(),
         peers: &[],
+        bounds: bounds_with(limits(), WINDOW_MAX_US, 0),
         intervals: 4,
     }
 }
@@ -330,7 +338,7 @@ pub(crate) fn fresh_for(reach: Reach) -> Fresh {
         holder: fresh_fixture::holder(),
         reach,
         execution: execution_bytes(),
-        bounds: bounds_of(limits()),
+        bounds: bounds_with(limits(), WINDOW_MAX_US, 0),
         intervals: 4,
     }
 }
@@ -506,6 +514,55 @@ fn a_single_reach_fresh_activation_carries_a_volume_records_layout_that_differs_
         stored,
         "the capability carries the stored layout"
     );
+}
+
+#[test]
+fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start_activates() {
+    use crate::failover::reconcile::{ReconcileError, Reconciler};
+    use crate::failover::records::{ERA, VolumeId};
+    use crate::storage::store::sim::{AsProvisioner, MemLog};
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        let record = ShardRecord {
+            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+            ..single(fresh_fixture::shard_record(0), reach)
+        };
+        let cut = ShardRecord {
+            active: VolumeId::new("vol-0dead").unwrap(),
+            ..record
+        };
+        let act = |record| {
+            let principal = AsProvisioner(store.clone());
+            let client = Client::open(principal, MemLog::default()).unwrap();
+            let layout = fresh_fixture::volume_record().layout;
+            Reconciler::new(client).create_first(record, layout, ERA)
+        };
+        let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+            store.schedule(arm);
+        }
+        let stopped = act(cut).map(drop);
+        let left = stored();
+        let rerun = act(cut).map(drop);
+        let renamed = act(record).map(|read| *read.value());
+        let (mut local, mut script) = (Locals::default(), fresh_script().mapping(reach));
+        let started = fresh_for(reach).run(&mut client(&store), &mut local, &mut script);
+
+        let unavailable = ReconcileError::Store(StoreError::Unavailable);
+        assert_eq!(stopped, Err(unavailable), "{reach:?}: the cut");
+        assert_eq!(
+            (rerun, renamed),
+            (Err(ReconcileError::VolumeRecorded(cut.active)), Ok(record)),
+            "{reach:?}: the rerun, then the act under the new name"
+        );
+        assert!(started.is_ok(), "{reach:?}: {:?}", started.err());
+        assert_eq!(shard_now(&store).attempts, 1, "{reach:?}");
+        assert!(
+            left.is_some(),
+            "{reach:?}: the cut left the volume's record"
+        );
+        assert_eq!(stored(), left, "{reach:?}: the left record keeps its bytes");
+    }
 }
 
 pub(crate) fn reaches() -> [Reach; 3] {
@@ -1789,8 +1846,8 @@ impl Device for Unmapped<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
-        self.0.admit(reach)
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
+        self.0.admit(own, reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
@@ -2411,7 +2468,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         "the refusal precedes the attach's admission"
     );
     script
-        .admit(instance())
+        .admit(own, instance())
         .expect("the double's admission passes");
     assert!(
         admitted.get(),
@@ -2530,8 +2587,8 @@ impl Device for Moved<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
-        self.0.admit(reach)
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
+        self.0.admit(own, reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
@@ -3443,11 +3500,12 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
         C::Hold(_) => 28,
         C::Release(_) => 29,
         C::PastLimit(_) => 30,
+        C::Window(_) => 31,
     }
 }
 
 /// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
-pub(crate) const VARIANTS: usize = 31;
+pub(crate) const VARIANTS: usize = 32;
 
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
@@ -3463,6 +3521,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
             SingleReachCheck::PastLimit(restart_fixture::past_limit(3)),
             "parks",
         ),
+        (SingleReachCheck::Window(WINDOW_MAX_US + 1), "parks"),
         (SingleReachCheck::Fresh, "records"),
         (SingleReachCheck::Restart, "records"),
         (SingleReachCheck::Volume(Trigger::VolumeState), "parks"),
@@ -4192,6 +4251,62 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
 }
 
 #[test]
+fn a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_corrected() {
+    let bounds = |window| bounds_with(limits(), window, 0);
+    let refusal = (SingleReachCheck::Window(10_000_001), None);
+    for generation in [1, 3] {
+        let at = |record: ShardRecord| ShardRecord {
+            generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
+            ..single(record, instance())
+        };
+
+        let record = at(fresh_fixture::shard_record(0));
+        let store = fresh_store(record);
+        let received = restart_fixture::writes(&store);
+        let (mut local, mut script) = (Locals::default(), fresh_script());
+        let over = Fresh {
+            bounds: bounds(10_000_001),
+            ..fresh_for(instance())
+        };
+        let refused = over.run(&mut client(&store), &mut local, &mut script);
+        let refused = refused.map(drop).unwrap_err();
+        assert_eq!((refused.check, refused.recovery), refusal, "{generation}");
+        assert_eq!(restart_fixture::writes(&store), received, "no store write");
+        assert_eq!(local.persists, 0, "no host-local record");
+        assert!(script.calls().is_empty(), "no device call");
+        let corrected = Fresh {
+            bounds: bounds(10_000_000),
+            ..over
+        };
+        let started = corrected.run(&mut client(&store), &mut local, &mut script);
+        assert!(
+            started.is_ok(),
+            "{generation}: a fresh start at the ceiling"
+        );
+
+        let record = at(restart_fixture::shard_record(3));
+        let store = restart_store(record);
+        let received = restart_fixture::writes(&store);
+        let (local, mut script) = (restart_fixture::sample(), restart_script());
+        let over = Restart {
+            bounds: bounds(10_000_001),
+            ..restart_for(restart_holder(), instance())
+        };
+        let refused = over.run(&mut client(&store), &local, &mut script);
+        let refused = refused.map(drop).unwrap_err();
+        assert_eq!((refused.check, refused.recovery), refusal, "{generation}");
+        assert_eq!(restart_fixture::writes(&store), received, "no store write");
+        assert!(script.calls().is_empty(), "no device call");
+        let corrected = Restart {
+            bounds: bounds(10_000_000),
+            ..over
+        };
+        let started = corrected.run(&mut client(&store), &local, &mut script);
+        assert!(started.is_ok(), "{generation}: a restart at the ceiling");
+    }
+}
+
+#[test]
 fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_any_write_or_device_call()
  {
     use crate::failover::records::LabelState;
@@ -4487,16 +4602,11 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
     assert!(reruns(&refused, crate::host::Role::Fresh));
 }
 
-/// HOLD-UNDER-NAMED-SHARD at step 1 of the single-reach sequences, over one shard record of `Instance` reach and one
-/// volume. A volume record that names another shard refuses `Volume(Trigger::VolumeState)`: the restart at `E > 0`
-/// before any device command and any write, and the fresh acquisition at `E = 0` before the local record, any
-/// device call, the bump and the enrollment write. The same record with no shard named, as a shard's first volume
-/// has it, and with its own shard named reaches the fencing boundary in both sequences.
 #[test]
 fn a_single_reach_sequence_refuses_a_volume_whose_record_names_another_shard_at_step_one() {
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
     let foreign = SingleReachCheck::Volume(Trigger::VolumeState);
-    for (named, passes) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, passes) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let restarting = single(restart_fixture::shard_record(3), instance());
         let held = VolumeRecord {
             shard: named,
@@ -4526,9 +4636,13 @@ fn a_single_reach_sequence_refuses_a_volume_whose_record_names_another_shard_at_
             );
             continue;
         }
-        assert_eq!(refused_before_device(restarting, held), foreign);
+        assert_eq!(
+            refused_before_device(restarting, held),
+            foreign,
+            "naming {named:?}"
+        );
         let (check, local) = fresh_refused_with_no_write(first, unactivated, Locals::default());
-        assert_eq!(check, foreign);
+        assert_eq!(check, foreign, "naming {named:?}");
         assert_eq!(local.persists, 0, "no local record");
     }
 }

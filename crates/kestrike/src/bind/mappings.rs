@@ -853,7 +853,7 @@ fn other_version(text: &str) -> MappingsError {
     }
 }
 
-pub(crate) const FORMAT_VERSION: u32 = {
+pub const FORMAT_VERSION: u32 = {
     let digits = FORMAT.as_bytes();
     let mut version = 0;
     let mut at = 0;
@@ -1015,19 +1015,32 @@ impl Mappings {
 
     fn staged_whole(_: &[u8], file: &File) -> io::Result<bool> {
         let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
-        let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
-            return Ok(false);
-        };
-        let version = bytes[..end]
-            .strip_prefix(b"format=")
-            .and_then(canonical_number::<u32>);
-        Ok(match version {
+        Ok(match Self::stated_format(&bytes) {
             Some(FORMAT_VERSION) => {
                 std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
             }
             Some(version) => (1..FORMAT_VERSION).contains(&version),
             None => false,
         })
+    }
+
+    /// `stated_format` returns `n` when the first line of `bytes` is `format=<n>` and ends with a line feed.
+    /// It accepts `n` as `0` or as ASCII digits without a leading zero that fit `u32`.
+    pub(crate) fn stated_format(bytes: &[u8]) -> Option<u32> {
+        let end = bytes.iter().position(|&byte| byte == b'\n')?;
+        (bytes[..end].strip_prefix(b"format=")).and_then(canonical_number::<u32>)
+    }
+
+    /// `other_format` returns `Some(format)` when the record at `path` states a positive format version
+    /// distinct from `FORMAT_VERSION`. The function limits the read to `MAPPINGS_BYTES` and returns `None`
+    /// when the open or the read fails.
+    pub fn other_format(path: &Path) -> Option<u32> {
+        let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()?;
+        Self::other_stated(&bytes)
+    }
+
+    fn other_stated(bytes: &[u8]) -> Option<u32> {
+        Self::stated_format(bytes).filter(|stated| *stated != 0 && *stated != FORMAT_VERSION)
     }
 
     /// The first recorded device's address: the controller's, else the ENI's.
@@ -1416,6 +1429,36 @@ impl Mappings {
         };
         let synced = Self::synced(opened).map_err(|failed| unsynced(failed, ran));
         Self::confirmed(installed, synced)
+    }
+
+    /// The write of [`write_kept`](Self::write_kept) for a caller that needs the written file behind an error
+    /// that follows the rename: the steps of [`kept`](Self::kept) in `kept`'s order, with the written file
+    /// returned beside the answer of [`confirmed`](Self::confirmed). `kept` is the one composition of these steps
+    /// for a path that a shipped build holds. This second one stands because `kept` drops the file where
+    /// `confirmed` refuses, and the measurement cell's seal hands that file to its removal of a record that its
+    /// failed publication installed: the removal takes an entry only while the record's name holds that file.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is an error of `write_kept` ahead of a completed rename: this call obtained no
+    /// successful rename, and it returns no file. The inner result is the answer of `confirmed` behind the
+    /// rename. A look at the record's name that read another file than the returned one gives the error that
+    /// carries [`Unconfirmed::Installed`], whether or not the directory's open or sync failed as well.
+    /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], and
+    /// [`Unlooked`] where the look failed too. Where the look failed and the sync passed, the inner result is
+    /// the look's own error, `NotFound` for an absent name included, which carries neither cause. The look says
+    /// what it read at the record's name at that moment, and not what the name holds when the call returns.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn write_kept_answered(
+        path: &Path,
+        bytes: &[u8],
+    ) -> io::Result<(File, io::Result<()>)> {
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        let file = Self::installed_in(&directory, name, bytes, false, None)?;
+        let installed = directory.links(name, &file);
+        Ok((file, Self::settled(directory, installed)))
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
