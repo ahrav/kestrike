@@ -4263,3 +4263,46 @@ fn a_restart_that_completes_while_its_shard_s_fence_is_capped_is_verified_and_ha
     assert_ne!(cleared.state, State::Halted, "{:?}", cleared.reason);
     assert_eq!(gate.halt(), None);
 }
+
+/// UNSENT across a handover: a restart that its gate admitted with no copy attempted halts at the progress bound.
+/// On the live gate an accepted `Resume` starts the row's bound anew. A gate that takes the row with its
+/// predecessor's record admitted no row of its own, so its `Resume` leaves the bound and the next tick halts
+/// again. A record that keeps the mark gives the successor's `Resume` a second bound for a copy it cannot
+/// account for.
+#[test]
+fn a_resume_renews_the_bound_of_an_unsent_restart_on_its_own_gate_and_not_on_a_successor_s() {
+    for handed in [false, true] {
+        let mut world = solo();
+        let mut gate = gate();
+        let first = gate.tick(&world.observation(), vec![start(A, release(1, NEW))]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)]);
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        let mut read = (first.state, first.reason);
+        for _ in 0..6 {
+            if read == halted {
+                break;
+            }
+            world.later(10_000);
+            let outcome = gate.tick(&world.observation(), Vec::new());
+            read = (outcome.state, outcome.reason);
+        }
+        assert_eq!(read, halted, "handed {handed}");
+        if handed {
+            let mut heir = Gate::new(bounds());
+            let record = gate.handover();
+            heir.rebuild(gate.logged(), [], record, world.now_us)
+                .unwrap();
+            gate = heir;
+        }
+        world.later(1);
+        let resumed = gate.tick(&world.observation(), vec![resumption()]);
+        assert_eq!(resumed.decisions, [Decision::Accepted], "handed {handed}");
+        world.later(1);
+        gate.tick(&world.observation(), vec![renewal(A, release(1, NEW), 1)]);
+        world.later(20);
+        let next = gate.tick(&world.observation(), Vec::new());
+        let read = (next.state, next.reason);
+        let again = gate.halt() == Some(Reason::ProgressUnverified);
+        assert_eq!(again, handed, "handed {handed}: {read:?}");
+    }
+}
