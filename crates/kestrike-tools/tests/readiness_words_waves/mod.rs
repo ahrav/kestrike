@@ -63,10 +63,11 @@ const BLOCKED: &str =
     "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks";
 const PARAMETERS: &str =
     "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other";
+const STEPS: &str = "a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 29] = [
+const READ: [(&str, &str, &str, &[&str]); 32] = [
     (
         "RB-activation",
         RETIRE,
@@ -195,6 +196,9 @@ const READ: [(&str, &str, &str, &[&str]); 29] = [
         &["document", "region", "holding", "keys"],
     ),
     ("RB-wave", ROLL, "anchor", &["document", "anchor"]),
+    ("RB-wave", STEPS, "RB-wave", &["document", "words"]),
+    ("RB-wave", STEPS, "RB-rollback", &["document", "words"]),
+    ("RB-wave", STEPS, "RB-emergency-stop", &["document", "words"]),
     ("runbooks", EFFECTS, "effects", &["index", "counts"]),
     (
         "runbooks",
@@ -1569,6 +1573,28 @@ fn a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_
 fn a_committed_wave_runbook_names_the_owner_whose_roll_refusal_does_not_clear_by_itself() {
     roll_fields(&words("RB-wave", ROLL, "roll fields"));
     anchored(&words("RB-wave", ROLL, "anchor"));
+}
+
+#[test]
+fn a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words() {
+    for label in ["RB-wave", "RB-rollback", "RB-emergency-stop"] {
+        let row = words("RB-wave", STEPS, label);
+        let path = string(at(&row, "document"));
+        let text = read(path);
+        let steps = walk(&text, "### Step ");
+        assert!(!steps.is_empty(), "{path}: the walk finds no step");
+        let count: usize = steps
+            .iter()
+            .map(|(_, step)| step.split_whitespace().count())
+            .sum();
+        let bound = number(at(&row, "words"));
+        assert!(
+            count <= bound,
+            "{path}: the steps hold {count} words, above the bound of {bound}: a rule for the deploy \
+             controller stands in docs/agents/deploy-controller.md, and a statement of what the code \
+             does stands under the runbook's heading \"The code at step\""
+        );
+    }
 }
 
 /// Each `in` mark of the hand row `written` must occur as a substring of the serialized document;
