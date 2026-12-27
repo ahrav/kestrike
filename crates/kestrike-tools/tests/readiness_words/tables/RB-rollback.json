@@ -1114,7 +1114,7 @@
   {"case": "a_committed_rollback_goes_only_to_an_artifact_that_reads_each_receipt_mark_a_build_wrote",
    "document": "crates/kestrike/src/failover/rollout/formats.rs",
    "region": [{"after": "pub fn current() -> Self {"}, {"before": "\n    }\n"}],
-   "count": {"version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),": 1}},
+   "count": {"version(loss::write_max([\n                        loss::RECEIPT_WRITE_MAX,\n                        loss::RECEIPT_JUDGED_WRITE_MAX,\n                        loss::RECEIPT_CAUSE_WRITE_MAX,\n                    ])),": 1}},
   {"case": "a_committed_document_of_the_rollback_rows_holds_no_html_comment",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [],
