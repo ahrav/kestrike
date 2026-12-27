@@ -1558,12 +1558,14 @@ where
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
-            let outdated = match sized_as_owner {
-                false => {
+            let outdated = match (read, sized_as_owner) {
+                // `vet` requires owner sizing only for `Fresh` and `Restart` reads.
+                (Role::Standby { .. } | Role::Unnamed, _) => None,
+                (_, false) => {
                     let why = "the role read ahead of the sizing named no owner".to_owned();
                     Some(Ending::named("role")(why))
                 }
-                true => sized_still(client, (volume, record), &sized_on).err(),
+                (_, true) => sized_still(client, (volume, record), &sized_on).err(),
             };
             match outdated {
                 Some(barring) => {

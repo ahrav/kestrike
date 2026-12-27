@@ -1044,4 +1044,4 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
 
 #[cfg(test)]
 #[path = "plan_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -163,7 +163,7 @@ const UNVETTED: &str = "the case's vetting step refuses";
 
 fn vetting<S, L>(
     refuses: bool,
-) -> impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String> {
+) -> impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String> {
     move |_, _, _, _| match refuses {
         true => Err(UNVETTED.to_owned()),
         false => Ok(()),
@@ -1478,7 +1478,7 @@ fn standby_alone<C: Connect<SimDisk>>(
     let stood = standby(
         (&HostGate::qualified(), &StandbyGate::qualified()),
         (&link, run(2)),
-        (&fixed, &unbound),
+        (&fixed, &unbound, &mut |_, _, _, _| Ok(())),
         (&mut client, &local),
         device,
         Box::new(ZeroClock),

@@ -280,6 +280,8 @@ pub enum Check {
     /// compare-and-swap with no recovery tenure and the record unchanged. The final shard read: its record names
     /// such a checkpoint, and the takeover refuses ahead of step 9 with the own tenure (LAST-READ-JUDGED).
     Named,
+    /// `Unvetted` carries the reason `vet` returned for rejecting the step-1 record pair.
+    Unvetted(String),
 }
 
 /// A refused takeover. `recovery` names this host's tenure `(g, self, E + 1)` after an unknown, `Log` or `Regression`
@@ -372,16 +374,32 @@ impl<'a> Takeover<'a> {
         Next::Restart(self.restart)
     }
 
-    /// Runs the sequence through `client`, the local record of `local` and `device`.
-    ///
     /// # Errors
     ///
-    /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
+    /// `run` propagates failures from the built-in checks in [`Takeover::run_vetted`].
     pub fn run<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut D,
+    ) -> Result<Restarted, Refused> {
+        self.run_vetted(client, local, device, |_, _, _| Ok(()))
+    }
+
+    /// Runs the sequence through `client`, the local record of `local` and `device`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
+    /// After step 2, `run_vetted` calls `vet` with the step-1 volume record and shard record. If `vet` returns
+    /// `Err(reason)`, `run_vetted` returns a `Refused` carrying `Check::Unvetted(reason)` before attempting the
+    /// compare-and-swap.
+    pub fn run_vetted<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+        vet: impl FnOnce(&mut Client<S, L>, &VolumeRecord, &ShardRecord) -> Result<(), String>,
     ) -> Result<Restarted, Refused> {
         let before = |check| Refused {
             check,
@@ -409,6 +427,9 @@ impl<'a> Takeover<'a> {
             own,
             volume.value().pinned_attach(self.restart.holder.host, own),
         );
+        // `vet` judges the shard read the compare-and-swap conditions on.
+        vet(client, volume.value(), shard.value())
+            .map_err(|reason| before(Check::Unvetted(reason)))?;
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {

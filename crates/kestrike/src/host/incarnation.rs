@@ -137,8 +137,8 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    Ended, Reached, Recovery, Role, Selected, Signals, Sources, Tenure, Vet, discarded,
+    fresh_rerun_status, hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -440,8 +440,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// the lookup of the peers, the vetting step and the fencer, which are a restart's and a fresh
 /// acquisition's: the branch builds the standby's fencer, unconnected (STANDBY-UNCONNECTED), and waits through
 /// `waiting`, with the link and the run of `announce` and with `recovery`. The first reading of `now_us` dates
-/// no attempt for that role: each takeover's attempt is dated on `waiting.now`. The vetting step is not called
-/// for that role: the records of this role read select the wait alone, and a takeover reads its own. `begin`
+/// no attempt for that role: each takeover's attempt is dated on `waiting.now`. `begin`
 /// drops the uncalled step, and the closures of `waiting`, as it returns: outside every unwind boundary, and
 /// behind the tenure or the released driver where a takeover reached the device. A caller of this phase passes
 /// a step and closures whose drops do not unwind, or lends ones that own nothing, as [`incarnate`] does. The
@@ -461,11 +460,11 @@ pub struct Unbegun<'a, D: Disk> {
 pub fn begin<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
     announce: &Announce<'_>,
-    (inputs, instance, execution, vet): (
+    (inputs, instance, execution, mut vet): (
         &Inputs,
         &dyn Fn(Host) -> Option<InstanceId>,
         Execution,
-        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
     ),
     sources: Sources<'_, S, L, R, K>,
     device: Device<'a, P, C>,
@@ -616,7 +615,7 @@ where
         };
         let records = (&mut *sources.client, &*sources.local);
         let published = (announce.link, announce.run);
-        let selected = (inputs, instance);
+        let selected = (inputs, instance, &mut vet as Vet<'_, S, L>);
         let gates = (gate, enrolling);
         return match standby(
             gates, published, selected, records, device, clock, recovery, waiting,
@@ -646,7 +645,8 @@ where
     // reads through the client the sequence holds from here on, so a refusal is ahead of every write and of
     // the connect, and an unwind of it ends as an unwind of the lookup does.
     if matches!(role, Role::Restart | Role::Fresh) {
-        match contain(|| vet(&mut *sources.client, role, &volume, &record)) {
+        let (client, read) = (&mut *sources.client, (&volume, &record));
+        match contain(move || vet(client, role, read.0, read.1)) {
             Ok(Ok(())) => {}
             Ok(Err(reason)) => {
                 let exit = Exit::Fault(format!("{UNVETTED}: {reason}"));
@@ -806,7 +806,7 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
     (link, run): (&Link, Run),
-    (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
+    (inputs, instance, vet): Selected<'_, S, L>,
     (client, local): (&mut Client<S, L>, &R),
     device: Device<'a, P, C>,
     clock: Box<dyn ServingClock>,
@@ -857,7 +857,7 @@ where
     };
     stand_by(
         (gate, enrolling),
-        (inputs, instance),
+        (inputs, instance, vet),
         client,
         local,
         (persist, attached),
@@ -1646,7 +1646,7 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
     mut now_us: impl FnMut() -> u64,
     (vet, lane, opened): (
-        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
         impl FnOnce(&Opening),
     ),
@@ -1746,16 +1746,19 @@ where
             plane,
             refusals,
         };
-        // `begin` drops a vetting step it does not call as it returns, outside every unwind boundary, so it is
-        // given this closure in the step's place, which owns nothing. `begin` calls its step at most once; a
-        // call that found the step taken would refuse the records.
-        let vetting = |client: &mut Client<S, L>,
-                       role: Role,
-                       volume: &VolumeRecord,
-                       record: &ShardRecord| match vet.take() {
-            Some(vet) => vet(client, role, volume, record),
-            None => Err("the vetting step was taken".to_owned()),
-        };
+        // `vetting` borrows `vet`, so dropping the closure when `begin` returns leaves any uncalled step in `vet`.
+        let vetting =
+            |client: &mut Client<S, L>, role: Role, volume: &VolumeRecord, record: &ShardRecord| {
+                let step = match role {
+                    Role::Standby { .. } | Role::Unnamed => {
+                        vet.as_mut().map(|vet| vet(client, role, volume, record))
+                    }
+                    Role::Restart | Role::Fresh | Role::Retired => {
+                        vet.take().map(|mut vet| vet(client, role, volume, record))
+                    }
+                };
+                step.unwrap_or_else(|| Err("the vetting step was taken".to_owned()))
+            };
         let selecting = (inputs, instance, execution, vetting);
         let dated = (&mut *recovery, &mut now_us);
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
@@ -1791,7 +1794,7 @@ where
         let burst = unvetted(&mut vet);
         let (tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
-            // A standby's takeover acquired this tenure with its step uncalled. Where the step's drop unwound,
+            // Where the step's drop unwound,
             // the tenure is not brought up: the incarnation ends on that unwind's exit as a refused open, and
             // the tenure's driver goes to the caller's stop.
             (Begun::Tenure { tenure, role }, Some(exit)) => {

@@ -656,7 +656,7 @@ where
             host::incarnation::standby(
                 (&gate, &standby),
                 (&link, run),
-                (&inputs, &fleet_instance),
+                (&inputs, &fleet_instance, &mut |_, _, _, _| Ok(())),
                 (client, local),
                 device,
                 Box::new(clock),

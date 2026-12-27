@@ -317,7 +317,7 @@ fn succeed_beside(
             let fencer = fencer_of(disk, c_pair(), arena, fencing_clock);
             let recovery = stand_by(
                 (&HostGate::qualified(), &StandbyGate::qualified()),
-                (&inputs_of(c_host()), &instance),
+                (&inputs_of(c_host()), &instance, &mut |_, _, _, _| Ok(())),
                 &mut client(store),
                 &stored_c(),
                 (
