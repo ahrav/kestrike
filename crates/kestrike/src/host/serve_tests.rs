@@ -82,7 +82,19 @@ pub(crate) fn warm_volume_holding(
     } else {
         suffix_block
     };
-    warm_volume_encoded(region(), (certified, end), records, &[encode])
+    warm_volume_encoded(4, region(), (certified, end), records, &[encode])
+}
+
+/// [`warm_volume`] whose named checkpoint covers objects `1..=48`.
+pub(crate) fn warm_volume_wide() -> (Shared, Media) {
+    let (store, media, _) = warm_volume_encoded(
+        48,
+        region(),
+        (1, 1),
+        |replace, _| vec![replace],
+        &[suffix_block],
+    );
+    (store, media)
 }
 
 /// Encodes a suffix block from its session, its LSN and the records it stores.
@@ -96,6 +108,7 @@ pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Sha
     );
     assert!(certified <= end, "the certified end lies within the suffix");
     warm_volume_encoded(
+        4,
         region(),
         (certified, end),
         |replace, _| vec![replace],
@@ -134,10 +147,11 @@ pub(crate) fn warm_volume_at(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
 ) -> (Shared, Media, u32) {
-    warm_volume_encoded(start, (certified, end), records, &[suffix_block])
+    warm_volume_encoded(4, start, (certified, end), records, &[suffix_block])
 }
 
 fn warm_volume_encoded(
+    count: u8,
     start: u64,
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
@@ -145,8 +159,12 @@ fn warm_volume_encoded(
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
-    let (a, replace) =
-        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
+    let (a, replace) = tenure_replacing(
+        capturing,
+        count,
+        |n| content(n, n),
+        Some((2, content(2, 0xee))),
+    );
     let replace = replace.expect("the replacement's record");
     let new_unit = replacement_unit(&replace);
     let recorded = [Suffix {
@@ -1422,6 +1440,128 @@ fn retirement_over(foreign: MetadataOutcome) {
         Exit::Retire(other),
         "a withdrawal's flip request parks ahead of the single-reach fault"
     );
+}
+
+#[test]
+fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_that_outcome() {
+    use crate::failover::report::tests::authority;
+    use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, VolumeEntry};
+    use crate::failover::serving::{Cause, State};
+    use crate::host::Refusal;
+    use crate::host::link::tests::run;
+    use crate::host::recover::device_status;
+    use crate::storage::{AuthorityReport, Basis, GateRefusal, LoadRefusal, Slot};
+    let fixed = crate::host::recover_tests::inputs();
+    let key = (fixed.holder(), fixed.shard(), run(2));
+    let tenure = Target::of(&fresh_tests::shard_record(3));
+    let (slot, version) = (Slot::B, 0x8003);
+    let outcomes = [
+        (MetadataOutcome::OtherDevice, Some(Metadata::OtherDevice)),
+        (MetadataOutcome::BlankDevice, Some(Metadata::BlankDevice)),
+        (MetadataOutcome::Bootstrapping, None),
+        (MetadataOutcome::Unformatted, None),
+        (MetadataOutcome::Open, None),
+        (MetadataOutcome::SlotUnreadable { slot }, None),
+        (MetadataOutcome::Unsupported { slot, version }, None),
+        (MetadataOutcome::ForeignFormat { slot, version }, None),
+        (MetadataOutcome::FormatMismatch, None),
+        (MetadataOutcome::TiedRoots, None),
+        (MetadataOutcome::StaleSession, None),
+        (MetadataOutcome::Unfenced(GateRefusal::NotHolder), None),
+        (MetadataOutcome::EntropyUnavailable, None),
+        (MetadataOutcome::MetadataFailed, None),
+        (MetadataOutcome::Collided, None),
+        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), None),
+    ];
+    let _every: fn(MetadataOutcome) = |outcome| match outcome {
+        MetadataOutcome::OtherDevice
+        | MetadataOutcome::BlankDevice
+        | MetadataOutcome::Bootstrapping
+        | MetadataOutcome::Unformatted
+        | MetadataOutcome::Open
+        | MetadataOutcome::SlotUnreadable { .. }
+        | MetadataOutcome::Unsupported { .. }
+        | MetadataOutcome::ForeignFormat { .. }
+        | MetadataOutcome::FormatMismatch
+        | MetadataOutcome::TiedRoots
+        | MetadataOutcome::StaleSession
+        | MetadataOutcome::Unfenced(_)
+        | MetadataOutcome::EntropyUnavailable
+        | MetadataOutcome::MetadataFailed
+        | MetadataOutcome::Collided
+        | MetadataOutcome::Unloadable(_) => {}
+    };
+    let flip = Target {
+        attempts: 4,
+        ..tenure
+    };
+    let report = |state, flip| AuthorityReport {
+        basis: Some(Basis::Record),
+        flip,
+        ..authority(state, 6, None)
+    };
+    for (outcome, read) in outcomes {
+        for state in [
+            State::PreBoundary,
+            State::Recovering,
+            State::Withdrawn,
+            State::Closed,
+        ] {
+            let stands = matches!(state, State::PreBoundary | State::Recovering);
+            let exit = short_of_live(&report(state, None), outcome, tenure);
+            let row = format!("{outcome:?} under {state:?}");
+            let Some(metadata) = read.filter(|_| stands) else {
+                let foreign = matches!(outcome, MetadataOutcome::ForeignFormat { .. });
+                let ends = match stands && foreign {
+                    true => Exit::Fault(super::SINGLE_REACH_FOREIGN.to_owned()),
+                    false => Exit::Held { recovery: tenure },
+                };
+                assert_eq!(exit, ends, "{row}");
+                assert_eq!(device_status(key, &exit), None, "{row}");
+                continue;
+            };
+            assert_eq!(
+                exit,
+                Exit::Refused(Refusal::Device { outcome, tenure }),
+                "{row}"
+            );
+            assert!(exit.parks(), "{row}");
+            let status = device_status(key, &exit).expect("a parked status");
+            let epoch = crate::net::ownership::ActivatedEpoch::new(6);
+            let entry = VolumeEntry {
+                role: Some(RecordedRole::Owner),
+                tenure: epoch.map(|epoch| (tenure.generation, epoch)),
+                metadata: Some(metadata),
+                phase: Some(Phase::Parked),
+                ended: Some(Ended::Refused),
+                ..VolumeEntry::unobserved(fixed.holder().volume, fixed.shard())
+            };
+            assert_eq!(status.entry, Some(entry), "{row}");
+            assert_eq!(
+                (status.phase, status.ended, status.tenure, status.target),
+                (Phase::Parked, Some(Ended::Refused), None, Some(tenure)),
+                "{row}"
+            );
+        }
+        let withdrawn = AuthorityReport {
+            withdrawal: Some(Cause::ForceDetach),
+            ..report(State::Withdrawn, Some(flip))
+        };
+        assert_eq!(
+            short_of_live(&withdrawn, outcome, tenure),
+            Exit::Retire(flip),
+            "{outcome:?}: a withdrawal's flip request ranks ahead"
+        );
+    }
+    let unbumped = Target {
+        attempts: 0,
+        ..tenure
+    };
+    let ahead = Exit::Refused(Refusal::Device {
+        outcome: MetadataOutcome::OtherDevice,
+        tenure: unbumped,
+    });
+    assert_eq!(device_status(key, &ahead), None, "E = 0 names no tenure");
 }
 
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves

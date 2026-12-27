@@ -4,7 +4,7 @@
 //! Invariants owned by this module:
 //!
 //! - ALLOCATION-READY: fills and builders require `Live` or an unattached volume. Under the pool gate, the check precedes every slot, free-set, extent or ledger write: `Detached` after an attach set the authority field, `Loading`, `Loaded` and `Replaying` return `Bootstrapping`; `Withheld` and `Closed` permanently close admission and return `Closed`. Fills and builders admitted earlier keep the reservations, escrowed charge and placed extents they hold until they end, and claim nothing more under a hold whose read of the word refuses: each placement of a builder reads the word under the pool gate, and the shard hold of a placement completed in an earlier call reads it under the shard gate, so a closed or withheld attempt refuses both. A one-extent fill reads the word under the pool gate at its reservation, and its shard hold leaves the word unread. [`Storage::withdraw`](super::Storage::withdraw) passes the pool gate after its write, which orders the pool-gate reads alone: each pool-gate hold that read `Live` ended before `withdraw` returns, and each later one refuses. A shard hold that read `Live` before that write, and a one-extent fill past its pool-gate read, can complete, its place claim included, after the return.
-//! - Every write of the word is one compare-and-swap from the value the writer read, made by the attached volume's owner turn or by [`Storage::withdraw`](super::Storage::withdraw); [`next`] decides each transition from a closed table with no default branch, so a writer that lost a race to `Withheld` changes nothing.
+//! - The attached volume's owner turn or [`Storage::withdraw`](super::Storage::withdraw) updates readiness, authority, and lineage with one compare-and-swap against the value it read. [`next`] selects transitions from an exhaustive table. If `Withheld` wins the race, the losing writer leaves the word unchanged. [`Word::replace`] updates only bit 3 with one atomic OR or AND.
 //! - A storage attaches once, so the word describes that one attach for the storage's life.
 
 #[cfg(all(test, loom))]
@@ -25,7 +25,6 @@ pub enum State {
     Loaded,
     /// Replay began and the caller has not reported the tip; new fills refuse.
     Replaying,
-    /// Replay's prerequisites hold; new fills proceed.
     Live,
     /// Fill admission withdrew for the rest of the attach; lookups and granted read rights keep working, except that a slot carrying the recovered-origin marker grants only while the word reads `Live`.
     Withheld,
@@ -187,6 +186,22 @@ impl Word {
         self.0.load(Ordering::Relaxed) & 7 == state as u64
     }
 
+    #[inline(always)]
+    pub(crate) fn grants_recovered(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & (7 | REPLACING) == State::Live as u64
+    }
+
+    pub(crate) fn replacing(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & REPLACING != 0
+    }
+
+    pub(crate) fn replace(&self, replacing: bool) {
+        match replacing {
+            true => self.0.fetch_or(REPLACING, Ordering::SeqCst),
+            false => self.0.fetch_and(!REPLACING, Ordering::SeqCst),
+        };
+    }
+
     pub(crate) fn lineage(&self) -> u32 {
         (self.0.load(Ordering::Acquire) >> 32) as u32
     }
@@ -203,7 +218,7 @@ impl Word {
             } << 8);
         let mut current = self.0.load(Ordering::SeqCst);
         loop {
-            let moved = (current & 7) | bits;
+            let moved = (current & (7 | REPLACING)) | bits;
             if current == moved {
                 return;
             }
@@ -235,17 +250,16 @@ impl Word {
 
     /// The refusal a new fill or builder takes, judged from one load of the word; `None` admits it. The first matching rule decides:
     ///
-    /// 1. `None` at `Live` under `SERVING`.
+    /// 1. `None` when the word's readiness, replacing and authority fields read `Live`, clear and `SERVING`.
     /// 2. `Closed` while readiness reads `Withheld` or `Closed`, under any authority.
     /// 3. `Withdrawn` under `WITHDRAWN`.
     /// 4. `Bootstrapping` under `RECOVERING`, or while an attached volume's gate runs.
     /// 5. Under `INACTIVE`, which `set_authority` writes for `PreBoundary` and `Closed`: `Bootstrapping` while the load or replay is unfinished, else `Closed`.
-    /// 6. Under `UNPUBLISHED` or `SERVING`: `Bootstrapping` while the load or replay is unfinished, else `None`.
+    /// 6. Under `UNPUBLISHED` or `SERVING`, `Loading`, `Loaded`, and `Replaying` yield `Bootstrapping`.
     // Forced inline so the serving reader's one compare stays in the caller's registers; the other rules run out of line.
     #[inline(always)]
     pub(crate) fn fill_refusal(&self) -> Option<ReserveError> {
         let word = self.0.load(Ordering::Acquire);
-        // This compare and the rules of `refusal_of` both return `None` for `Live` under `Serving`.
         if word & FIELDS == (SERVING << 8) | State::Live as u64 {
             return None;
         }
@@ -273,7 +287,10 @@ impl Word {
                 ReserveError::Closed
             });
         }
-        decode(word).fill_refusal()
+        match decode(word).fill_refusal() {
+            None if word & REPLACING != 0 => Some(ReserveError::Bootstrapping),
+            refusal => refusal,
+        }
     }
 
     /// Stores `state` as the whole word, bypassing the table and clearing every other field the word packs: a negative
@@ -317,7 +334,6 @@ impl Word {
     }
 }
 
-/// The authority code before the attach's first `set_authority`. A `Live` word admits fills under this code or `SERVING`.
 const UNPUBLISHED: u64 = 0;
 
 /// The authority code `set_authority` writes for `PreBoundary` and `Closed`.
@@ -332,8 +348,9 @@ const SERVING: u64 = 3;
 /// The authority code `set_authority` writes for `Recovering`.
 const RECOVERING: u64 = 4;
 
-/// The mask of the readiness bits 0..3 and the authority bits 8..12.
-const FIELDS: u64 = 0xF07;
+const FIELDS: u64 = 0xF0F;
+
+const REPLACING: u64 = 1 << 3;
 
 /// Whether `word` reads `Detached` with a nonzero authority field, which only an attach sets.
 const fn awaiting_gate(word: u64) -> bool {
