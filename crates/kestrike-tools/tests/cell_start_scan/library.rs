@@ -205,7 +205,7 @@ const LEFT: &[Row] = &[
     ),
     ("storage_unit.rs", "include!(\"mod.rs\")", 1, INCLUDED),
     ("worker.rs", ".output()", 11, WORKER),
-    ("worker.rs", ".spawn()", 1, WORKER),
+    ("worker.rs", ".spawn()", 2, WORKER),
     ("worker.rs", "include!(\"mod.rs\")", 1, INCLUDED),
     ("worker.rs", "include!(\"worker_contract.rs\")", 1, INCLUDED),
 ];

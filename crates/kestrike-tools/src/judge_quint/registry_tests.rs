@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 39] = [
+const CITED: [(&str, &str, &str); 46] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -655,6 +655,41 @@ const CITED: [(&str, &str, &str); 39] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-mutant-resume-ignores-page-fence",
+        "violation NoPredecessorEffectAfterFB",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRereadRefusesBehindFence-skips-reread",
+        "violation EndedGrantsNothing",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments",
+        "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing",
+        "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation",
+        "violation admitEnd",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRerunRegisterIssuesNothing-registers",
+        "violation registerEnd",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAcquireRefusesBehindHolder-acquires",
+        "violation acquireEnd",
     ),
     (
         "binding-end-model",

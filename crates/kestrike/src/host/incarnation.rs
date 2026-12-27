@@ -1722,7 +1722,7 @@ where
         // A vetting step `begin` did not call is dropped here, inside an unwind boundary, whatever `begin`
         // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
         let burst = unvetted(&mut vet);
-        let (tenure, role) = match (begun, burst) {
+        let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
             // A standby's takeover acquired this tenure with its step uncalled. Where the step's drop unwound,
             // the tenure is not brought up: the incarnation ends on that unwind's exit as a refused open, and
@@ -1786,6 +1786,7 @@ where
         };
         read = Some(role);
         let accepted = Opening::accepted(&tenure, role);
+        tenure.capturing(serving.capture.is_some());
         // The checkpoint the tenure's load is given, for the fallback of a bring-up that ends short: the warm
         // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
         // tenure's read, which the fallback's drop conditions on.
