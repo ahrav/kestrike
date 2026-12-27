@@ -222,6 +222,28 @@ impl Crc32c {
         !fold_lanes::<N, AT, 6>(!0, words, mask)
     }
 
+    /// The register `register` becomes after a strip of three runs of `run_words` words each, from the registers `runs` that the runs fold to from a zero register, in strip order.
+    /// The register is linear in its bytes, so it is `register` carried past the strip, xor the first run's register carried past the two runs behind it, xor the second's carried past the third, xor the third's: three products with [`WORD_SHIFT`] entries, whose sum reduces once.
+    /// A caller that passes each run through its own chain of the CRC instruction from zero keeps the three chains independent, so they overlap, and the strip takes the CRC instruction's pipe and three multiplies while the vector pipes do the caller's other work.
+    ///
+    /// # Panics
+    ///
+    /// If `3 * run_words` is no index of [`WORD_SHIFT`].
+    ///
+    /// # Safety
+    ///
+    /// The running CPU implements the CRC and AES extensions.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[target_feature(enable = "crc,aes")]
+    pub(crate) fn join_runs(register: u32, runs: [u32; 3], run_words: usize) -> u32 {
+        let [first, second, third] = runs;
+        let sum = clmul_low(register, WORD_SHIFT[3 * run_words])
+            ^ clmul_low(first, WORD_SHIFT[2 * run_words])
+            ^ clmul_low(second, WORD_SHIFT[run_words]);
+        reduce(sum) ^ third
+    }
+
     pub fn start(self) -> RunningCrc {
         RunningCrc {
             crc: self,
@@ -286,6 +308,13 @@ impl RunningCrc {
     #[cfg(test)]
     pub(super) fn register(&self) -> u32 {
         self.register
+    }
+
+    /// The register, for a caller that folds bytes into it with the CRC instruction and [`Crc32c::join_runs`] and leaves it the register of every byte so far, as [`update`](Self::update) does: `Some` when this checksum's mechanism is the aarch64 one that folds lanes, which shows that the running CPU implements the CRC and AES extensions such a caller uses.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    pub(crate) fn lanes_register(&mut self) -> Option<&mut u32> {
+        self.crc.folds_lanes().then_some(&mut self.register)
     }
 
     pub fn update(&mut self, bytes: &[u8]) {

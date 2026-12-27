@@ -4,12 +4,14 @@
 //!
 //! - [`DataHash::digest`] reads a body's two slices as one stream zero-padded to whole 16-byte blocks and returns the stream's POLYVAL under the hash's key, the same value on every CPU, and allocates nothing.
 //! - On x86_64 with `avx512f`, `avx512bw`, `avx512vbmi2` and `vpclmulqdq`, a hash keeps its key's powers H^1 to H^32 under POLYVAL's product and absorbs the stream in one pass, 32 blocks per step, reading each 64-byte register of the stream from the slice that holds it and assembling a register that straddles the slices from both: the accumulator joins the step's first block, each block takes the carry-less product with the power equal to its distance from the step's end, the products sum unreduced in the four 128-bit lanes of AVX-512 registers, and one reduction per step, a multiplication by x^-128 modulo x^128 + x^127 + x^126 + x^121 + 1, runs on all four lanes' sums before they add to the next accumulator. Each block's product is Karatsuba's three 64-bit carry-less products, of the low halves, the high halves and the halves' sums; registers go two at a time with both registers' halves' sums packed into one register, so a pair of registers takes six multiplications, and an odd last register of the last step takes its three alone. The stream's last step of n blocks, n from 1 to 32 with the last block partial when its bytes end inside one, takes the powers H^n to H^1, and its masked loads read no byte past either slice or the powers. On aarch64 with `neon`, `aes` and `sha3`, whose carry-less multiply is `pmull` and whose `eor3` adds three registers, a hash keeps the powers H^1 to H^64 two to a table entry, as the three vectors a pair of blocks multiplies by: the two powers' low halves, their high halves and each power's halves summed. It absorbs each run of the stream in steps of at most 64 blocks in 128-bit registers: each block's product is Karatsuba's three 64-bit carry-less products, so a pair of blocks takes six and a block that goes alone takes three, the products sum unreduced, and one reduction per step, two carry-less multiplies by x^63 + x^62 + x^57, yields the next accumulator. A step of n blocks, n from 1 to 64, takes the powers H^n to H^1. A run of fewer than 64 blocks, the last one zero-padded when partial, is one step; a longer run is a first step of the blocks it holds beyond a multiple of 64, when it holds any, and then steps of 64 that end with the run. A partial last block comes from the run's last 16 bytes moved down by a table lookup, or from loads inside its own bytes when the run is shorter than a block or the second slice completes it, so no load reads past either slice. The steps of 64 go through an assembly loop written out over a step's 32 pairs: it reads the last step's last two blocks through a pointer of their own, at a copy with the partial block zero-padded when the run ends inside one, adds each kind's two products to their sum in a single `eor3` and reduces each step's sums among the first pairs of the next step. On every other CPU the `polyval` crate computes the same function.
+//! - [`DataHash::digest_with_crc`] returns the digest [`DataHash::digest`] returns for the body as one slice and leaves the caller's running crc32c as `RunningCrc::update` of the body leaves it. On aarch64, where the hash keeps its powers for `pmull` and the crc32c mechanism folds lanes, it does both in one pass that loads each byte of the body once: the products on the vector pipes, the crc through three chains of the CRC instruction.
 //! - A hash's key, powers and accumulator stay in the hash and the computation; the type has no `Debug`, so diagnostics carry none of them.
 
 use polyval::Polyval;
 use polyval::universal_hash::UniversalHash;
 
 use super::frame::DATA_DIGEST_LEN;
+use crate::storage::RunningCrc;
 
 /// Bytes of a POLYVAL block and key.
 const BLOCK: usize = 16;
@@ -78,6 +80,29 @@ impl DataHash {
         }
     }
 
+    /// The digest [`digest`](Self::digest) returns for `[body, &[]]`, with `body` folded into `running` as [`RunningCrc::update`] folds it.
+    ///
+    /// On aarch64, where the hash keeps its powers for `pmull` and `running`'s mechanism folds lanes, one pass computes both and loads each byte of `body` once: the products run on the vector pipes while three chains of the CRC instruction fold the same lines. Every other CPU and build makes the two passes one after the other.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the tests call it: the serve path digests a fragment after the volume's tick has folded its chunks"
+        )
+    )]
+    pub(super) fn digest_with_crc(
+        &self,
+        body: &[u8],
+        running: &mut RunningCrc,
+    ) -> [u8; DATA_DIGEST_LEN] {
+        #[cfg(target_arch = "aarch64")]
+        if let Engine::Pmull(powers) = &self.engine {
+            return powers.digest_with_crc(body, running);
+        }
+        running.update(body);
+        self.digest([body, &[]])
+    }
+
     /// Whether the hash runs on the vector engine.
     #[cfg(test)]
     pub(super) fn is_wide(&self) -> bool {
@@ -116,7 +141,7 @@ mod pmull {
         vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
     };
 
-    use super::{BLOCK, DATA_DIGEST_LEN};
+    use super::{BLOCK, DATA_DIGEST_LEN, RunningCrc};
 
     /// Blocks per step, and powers a hash keeps.
     const STEP: usize = 64;
@@ -161,6 +186,24 @@ mod pmull {
         pub(super) fn digest(&self, body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
             // SAFETY: only `new` builds a `Powers`, after runtime detection reported every CPU feature `digest` enables.
             unsafe { digest(self, body) }
+        }
+
+        /// The POLYVAL of `body`, zero-padded to whole blocks, with `body` folded into `running` as [`RunningCrc::update`] folds it.
+        /// Where `running`'s mechanism folds lanes, the body's whole strips go through [`strips_with_crc`], one pass for both, and the bytes behind them through the mechanism's own fold and [`absorb`]; under any other mechanism the body takes the two passes.
+        pub(super) fn digest_with_crc(
+            &self,
+            body: &[u8],
+            running: &mut RunningCrc,
+        ) -> [u8; DATA_DIGEST_LEN] {
+            let Some(register) = running.lanes_register() else {
+                running.update(body);
+                return self.digest([body, &[]]);
+            };
+            // SAFETY: only `new` builds a `Powers`, after runtime detection reported `neon`, `aes` and `sha3`, and `lanes_register` returned a register, so the running CPU also implements the CRC extension: every CPU feature `strips_with_crc` enables.
+            let (sum, rest) = unsafe { strips_with_crc(self, body, register) };
+            running.update(rest);
+            // SAFETY: as above, for the features `absorb` enables.
+            unsafe { absorb(self, sum, rest, &[]) }
         }
     }
 
@@ -633,6 +676,81 @@ mod pmull {
         bytes
     }
 
+    /// Pairs of blocks in one strip of [`strips_with_crc`].
+    const STRIP_PAIRS: usize = 15;
+
+    /// Words in each of a strip's three runs, a third of the strip apiece.
+    const RUN_WORDS: usize = 20;
+
+    /// Bytes of one strip: 30 blocks, which are three runs of 20 words.
+    const STRIP_LEN: usize = STRIP_PAIRS * PAIR_LEN;
+
+    const _: () = assert!(STRIP_LEN < STEP_LEN && STRIP_LEN == 3 * RUN_WORDS * 8);
+
+    /// The accumulator after the whole strips of `run` from a zero accumulator, with those strips folded into the crc32c register `register`, and the bytes of `run` behind them, fewer than a strip: one pass that loads every byte of the strips from memory once.
+    ///
+    /// A strip's blocks take the powers a step of that many blocks takes, pair by pair into two sets of sums in turn, so one pair's sums do not wait on the pair before it; the pair the accumulator joins goes last, so the reduction of the strip before overlaps this strip's other pairs, and the two sets reduce as one. The strip's words pass through three chains of the CRC instruction from zero, one per third of the strip, which [`Crc32c::join_runs`] joins to the register.
+    /// The strip is written out group by group, four words of each chain and then three pairs of blocks, so the instructions of both kinds stand side by side in the reorder window: the CRC instruction has a pipe of its own, and the chains run on it while the vector pipes multiply.
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    fn strips_with_crc<'r>(powers: &Powers, run: &'r [u8], register: &mut u32) -> (u128, &'r [u8]) {
+        use std::arch::aarch64::__crc32cd;
+
+        use crate::storage::Crc32c;
+
+        let table = &powers.entries[PAIRS - STRIP_PAIRS..];
+        let mut sum = vdupq_n_u8(0);
+        let (strips, rest) = run.as_chunks::<STRIP_LEN>();
+        for strip in strips {
+            let words = strip.as_chunks::<8>().0;
+            let blocks = strip.as_chunks::<BLOCK>().0;
+            let word = |run: usize, at: usize| u64::from_le_bytes(words[RUN_WORDS * run + at]);
+            let (mut first, mut second, mut third) = (0u32, 0u32, 0u32);
+            let (mut even, mut odd) = (Sums::zero(), Sums::zero());
+            // One word of each run at each of the offsets `$at`.
+            macro_rules! words {
+                ($($at:literal),*) => {$(
+                    first = __crc32cd(first, word(0, $at));
+                    second = __crc32cd(second, word(1, $at));
+                    third = __crc32cd(third, word(2, $at));
+                )*};
+            }
+            // Each pair `$pair` of the strip's blocks into the set of sums `$sums`.
+            macro_rules! pairs {
+                ($($sums:ident $pair:literal),*) => {$(
+                    $sums.add3(
+                        block(&blocks[2 * $pair]),
+                        block(&blocks[2 * $pair + 1]),
+                        keys(&table[$pair]),
+                    );
+                )*};
+            }
+            words!(0, 1, 2, 3);
+            pairs!(odd 1, even 2);
+            words!(4, 5, 6, 7);
+            pairs!(odd 3, even 4, odd 5);
+            words!(8, 9, 10, 11);
+            pairs!(even 6, odd 7, even 8);
+            words!(12, 13, 14, 15);
+            pairs!(odd 9, even 10, odd 11);
+            words!(16, 17, 18, 19);
+            pairs!(even 12, odd 13, even 14);
+            even.add3(
+                veorq_u8(block(&blocks[0]), sum),
+                block(&blocks[1]),
+                keys(&table[0]),
+            );
+            even.low = veorq_u8(even.low, odd.low);
+            even.high = veorq_u8(even.high, odd.high);
+            even.middle = veorq_u8(even.middle, odd.middle);
+            sum = even.reduce();
+            *register = Crc32c::join_runs(*register, [first, second, third], RUN_WORDS);
+        }
+        let mut bytes = [0; BLOCK];
+        // SAFETY: the store writes the 16 bytes of `bytes`.
+        unsafe { vst1q_u8(bytes.as_mut_ptr(), sum) };
+        (u128::from_le_bytes(bytes), rest)
+    }
+
     /// `bytes`, shorter than a block, followed by zeros, as a little-endian integer; of a longer slice, its first `len % 16` bytes. Two loads that may overlap cover a length of 8 to 15 and one of 4 to 7, and three bytes cover a shorter one, so nothing is copied through memory and no load waits on a store.
     #[inline]
     fn short(bytes: &[u8]) -> u128 {
@@ -800,6 +918,44 @@ mod pmull {
             self.low = veorq_u8(self.low, pair.low);
             self.high = veorq_u8(self.high, pair.high);
             self.middle = veorq_u8(self.middle, pair.middle);
+        }
+
+        /// [`add`](Self::add) as one assembly block of twelve vector instructions: the pair's six products, and one `eor3` per kind that adds its two to the sums.
+        #[inline]
+        #[target_feature(enable = "neon,aes,sha3")]
+        fn add3(&mut self, x: uint8x16_t, y: uint8x16_t, [low, high, both]: [uint8x16_t; 3]) {
+            // SAFETY: the instructions read and write only the named registers.
+            unsafe {
+                std::arch::asm!(
+                    "uzp1 {lows:v}.2d, {x:v}.2d, {y:v}.2d",
+                    "uzp2 {highs:v}.2d, {x:v}.2d, {y:v}.2d",
+                    "eor {sums:v}.16b, {lows:v}.16b, {highs:v}.16b",
+                    "pmull {l1:v}.1q, {lows:v}.1d, {low:v}.1d",
+                    "pmull2 {lows:v}.1q, {lows:v}.2d, {low:v}.2d",
+                    "pmull {h1:v}.1q, {highs:v}.1d, {high:v}.1d",
+                    "pmull2 {highs:v}.1q, {highs:v}.2d, {high:v}.2d",
+                    "pmull {m1:v}.1q, {sums:v}.1d, {both:v}.1d",
+                    "pmull2 {sums:v}.1q, {sums:v}.2d, {both:v}.2d",
+                    "eor3 {l:v}.16b, {l:v}.16b, {l1:v}.16b, {lows:v}.16b",
+                    "eor3 {h:v}.16b, {h:v}.16b, {h1:v}.16b, {highs:v}.16b",
+                    "eor3 {m:v}.16b, {m:v}.16b, {m1:v}.16b, {sums:v}.16b",
+                    x = in(vreg) x,
+                    y = in(vreg) y,
+                    low = in(vreg) low,
+                    high = in(vreg) high,
+                    both = in(vreg) both,
+                    l = inout(vreg) self.low,
+                    h = inout(vreg) self.high,
+                    m = inout(vreg) self.middle,
+                    lows = out(vreg) _,
+                    highs = out(vreg) _,
+                    sums = out(vreg) _,
+                    l1 = out(vreg) _,
+                    h1 = out(vreg) _,
+                    m1 = out(vreg) _,
+                    options(pure, nomem, nostack, preserves_flags),
+                );
+            }
         }
 
         /// POLYVAL's reduction of the sums, the next accumulator: with S the 256-bit sum of products and its 128-bit halves S0 and S1, S·x^-128 = S1 + (S0·x^-64)·x^-64, which is below x^128.

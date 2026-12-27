@@ -139,3 +139,53 @@ fn the_pmull_engine_runs_and_matches_the_reference() {
         both_engines_match_the_reference_polyval_at_every_length_and_split,
     );
 }
+
+/// The crc32c of `bytes` bit by bit: the reflected Castagnoli polynomial, initial value and final xor all ones.
+fn crc_reference(bytes: &[u8]) -> u32 {
+    let mut register = !0u32;
+    for &byte in bytes {
+        register ^= u32::from(byte);
+        for _ in 0..8 {
+            register = (register >> 1) ^ (0x82F6_3B78 & (register & 1).wrapping_neg());
+        }
+    }
+    !register
+}
+
+/// One pass yields the reference POLYVAL of the body and leaves the running crc32c at the reference crc32c of everything folded so far: at every length through three strips of 480 bytes and at longer ones, at buffer offsets that move the body across word and line boundaries, from a register that already holds a prefix, on the vector engine and on the portable one.
+/// It rejects a join that carries a run's register by another run's distance, a strip whose first block misses the accumulator, a strip that takes another step's powers and a tail folded from the register before the strips.
+#[test]
+fn one_pass_yields_the_reference_digest_and_crc_at_every_length() {
+    use crate::storage::Crc32c;
+    let mut rng = SplitMix64::new(0x00DA_7AC3);
+    let key: [u8; 16] = bytes(&mut rng);
+    let buffer: [u8; 4096] = bytes(&mut rng);
+    let crc = Crc32c::detect();
+    assert_eq!(crc_reference(b"123456789"), 0xE306_9283);
+    // On a host that reports every feature of the one-pass kernel, the hash and the checksum select it.
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon")
+        && std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("sha3")
+        && std::arch::is_aarch64_feature_detected!("crc")
+    {
+        assert!(DataHash::new(key).is_wide());
+        assert!(crc.start().lanes_register().is_some());
+    }
+    for hash in [DataHash::new(key), DataHash::portable(key)] {
+        for len in (0..=1500).chain([1920, 1921, 2400, 3839]) {
+            for at in [0, 1, 7, 61] {
+                let body = &buffer[at..at + len];
+                let mut running = crc.start();
+                running.update(&buffer[..at]);
+                let digest = hash.digest_with_crc(body, &mut running);
+                assert_eq!(digest, reference(key, body), "len {len} at {at}");
+                assert_eq!(
+                    running.finish(),
+                    crc_reference(&buffer[..at + len]),
+                    "len {len} at {at}"
+                );
+            }
+        }
+    }
+}
