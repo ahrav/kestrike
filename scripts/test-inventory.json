@@ -5768,6 +5768,7 @@
             "net::takeover_history_tests::fleet::driven::a_withdrawn_exit_of_a_tenure_whose_attach_ended_is_no_exit_of_the_fence",
             "net::takeover_history_tests::fleet::driven::a_withdrawal_on_a_conflict_behind_the_fence_s_mark_is_an_exit_of_the_fence",
             "net::takeover_history_tests::fleet::driven::a_withdrawal_of_a_lapse_verified_behind_the_fence_s_end_is_an_exit_of_the_fence",
+            "net::takeover_history_tests::fleet::driven::a_regression_behind_a_lapse_is_no_exit_of_the_fence",
             "net::takeover_history_tests::fleet::driven::an_acknowledgement_loop_entered_after_an_exit_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::an_acknowledgement_turn_that_names_an_exit_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_reads_rule",

@@ -1113,9 +1113,20 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
 }
 
 fn exit_judged(
+    named: (crate::host::Exit, Option<crate::failover::serving::Cause>),
+    ended_first: bool,
+    moved: bool,
+) -> Option<&'static str> {
+    exit_judged_at(named, ended_first, moved, None)
+}
+
+/// [`exit_judged`] with the fence's mark behind the owner's ended entry: `Some(true)` writes it ahead of the
+/// exit's turn, and `Some(false)` behind it.
+fn exit_judged_at(
     (exit, cause): (crate::host::Exit, Option<crate::failover::serving::Cause>),
     ended_first: bool,
     moved: bool,
+    mark: Option<bool>,
 ) -> Option<&'static str> {
     driven(
         &six(),
@@ -1126,6 +1137,9 @@ fn exit_judged(
             if ended_first {
                 fleet.fleet.end_owner_entry(2);
             }
+            if mark == Some(true) {
+                mark_ended_entry(&fleet.fleet, 2);
+            }
             if let Some(cause) = cause {
                 let now = serving.turn * ROUND_US;
                 let event = crate::failover::serving::Event::Withdraw(cause);
@@ -1134,6 +1148,9 @@ fn exit_judged(
             assert_eq!(serving.owner.authority_report().withdrawal, cause);
             serving.duty_exit = Some(exit);
             serving.exit_seen = Some(serving.records_seen());
+            if mark == Some(false) {
+                mark_ended_entry(&fleet.fleet, 2);
+            }
             if !ended_first {
                 fleet.fleet.end_owner_entry(2);
             }
@@ -1214,10 +1231,72 @@ fn a_withdrawn_exit_of_a_tenure_whose_attach_ended_is_no_exit_of_the_fence() {
         );
         assert_eq!(
             exit_judged((withdrawn(), Some(cause)), true, false),
-            None,
-            "{cause:?}: a withdrawal the fence brings about, behind the end of the attach"
+            Some(hosts::DUTY_EXIT),
+            "{cause:?}: an end the fence has not marked, and a lapse no turn read verified"
         );
     }
+    let marked = |cause: Cause, ahead: bool| {
+        exit_judged_at((withdrawn(), Some(cause)), true, false, Some(ahead))
+    };
+    assert_eq!(
+        marked(conflict, true),
+        None,
+        "a conflict behind the fence's mark"
+    );
+    assert_eq!(
+        marked(conflict, false),
+        Some(hosts::DUTY_EXIT),
+        "a conflict ahead of the fence's mark"
+    );
+    assert_eq!(
+        marked(Cause::Unverified, true),
+        Some(hosts::DUTY_EXIT),
+        "a lapse no turn read verified, behind the fence's mark"
+    );
+}
+
+/// A store regression behind a lapse withdraws nothing anew: the authority keeps the lapse's cause, and the duties
+/// name the exit for the store's error. No turn read that lapse verified, so the exit is none of the fence's,
+/// whatever the volume record holds of the owner's attach.
+#[test]
+fn a_regression_behind_a_lapse_is_no_exit_of_the_fence() {
+    use crate::failover::serving::{Cause, Event};
+    use crate::host::{Exit, Rerun};
+    let judged = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            fleet.fleet.end_owner_entry(2);
+            mark_ended_entry(&fleet.fleet, 2);
+            let now = serving.turn * ROUND_US;
+            for cause in [Cause::Unverified, Cause::Regression] {
+                serving.owner.authority_event(Event::Withdraw(cause), now);
+            }
+            let withdrawal = serving.owner.authority_report().withdrawal;
+            assert_eq!(withdrawal, Some(Cause::Unverified), "the first cause stays");
+            assert!(!serving.owner.lapse_verified());
+            serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
+            serving.exit_seen = Some(serving.records_seen());
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+        },
+    );
+    assert_eq!(judged, Some(hosts::DUTY_EXIT));
+}
+
+/// Writes the takeover fence's mark behind the ended entry of the owner of the shard at `at`, and returns the
+/// volume record's store version.
+fn mark_ended_entry(fleet: &Fleet<'_>, at: usize) -> u64 {
+    use crate::failover::records::EventKind;
+    rewrite_volume(fleet, at, |held, owner| {
+        let (_, entry) = held.latest(owner).expect("the owner's ended entry");
+        let era = entry.era;
+        let mark = held.push(EventKind::Detach, owner, era);
+        mark.expect("a number for the mark");
+    })
 }
 
 fn rewrite_volume(
@@ -1259,7 +1338,6 @@ fn restarted(fleet: &mut Driven<'_, '_>, at: usize) {
 
 #[test]
 fn a_withdrawal_on_a_conflict_behind_the_fence_s_mark_is_an_exit_of_the_fence() {
-    use crate::failover::records::EventKind;
     use crate::failover::serving::{Cause, Deposing};
     use crate::host::{Exit, Rerun};
     driven(
@@ -1274,12 +1352,7 @@ fn a_withdrawal_on_a_conflict_behind_the_fence_s_mark_is_an_exit_of_the_fence() 
                 "the duties' open"
             );
             fleet.fleet.end_owner_entry(2);
-            let marked = rewrite_volume(&fleet.fleet, 2, |held, owner| {
-                let (_, entry) = held.latest(owner).expect("the owner's ended entry");
-                let era = entry.era;
-                let mark = held.push(EventKind::Detach, owner, era);
-                mark.expect("a number for the mark");
-            });
+            let marked = mark_ended_entry(&fleet.fleet, 2);
             assert!(serving.detached(), "the device reads the fence's mark");
             let n = fleet.fleet.config.shape.objects + 1;
             let world = &mut fleet.fleet.cells[2].world;
@@ -1383,10 +1456,22 @@ fn a_withdrawal_of_a_lapse_verified_behind_the_fence_s_end_is_an_exit_of_the_fen
             assert_eq!(withdrawal, Some(Cause::Unverified));
             let fenced = serving.exit_seen.and_then(|(_, _, _, fenced, ..)| fenced);
             assert_eq!(fenced, Some(ended));
+            // A turn whose duties named an exit of their own, as for a store error, is not read as the lapse's.
+            serving.duties_named = true;
+            let (.., lapse) = serving.records_seen();
+            assert!(
+                !lapse,
+                "an exit the duties named in the turn that verified the lapse"
+            );
+            serving.duties_named = false;
             let _ = fleet.fleet.tear_down(2, serving);
             let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
             let (.., records) = report.duties.exits.last().expect("the exit's row");
             assert_eq!(records.withdrawal, Some(Cause::Unverified));
+            assert!(
+                records.lapse_verified,
+                "the exit's turn read the lapse verified"
+            );
             assert_eq!(hosts::unscripted_exit(&report), None);
         },
     );

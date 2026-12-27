@@ -383,6 +383,25 @@ fn unbacked(report: &super::Report, row: &super::ShardReport) -> Option<&'static
     (!(accounted && listed)).then_some(UNACCOUNTED)
 }
 
+/// Whether `holds` accepts the volume record at store version `look` for the owner that a version of `versions`
+/// naming `tenure` records.
+fn held_at(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    tenure: Tenure,
+    look: u64,
+    holds: impl Fn(&VolumeRecord, Host) -> bool,
+) -> bool {
+    use crate::failover::retire::Target;
+    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
+    versions.iter().filter(names).any(|version| {
+        let mut volumes = evidence.volume_histories.iter();
+        let held = volumes.find(|(volume, _)| *volume == version.active);
+        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
+        held.is_some_and(|(_, record)| holds(record, version.owner))
+    })
+}
+
 pub(crate) fn ended_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
@@ -390,14 +409,22 @@ pub(crate) fn ended_at(
     look: u64,
 ) -> bool {
     use crate::failover::records::EventKind;
-    use crate::failover::retire::Target;
-    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
-    versions.iter().filter(names).any(|version| {
-        let mut volumes = evidence.volume_histories.iter();
-        let held = volumes.find(|(volume, _)| *volume == version.active);
-        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
-        let entry = held.and_then(|(_, record)| record.latest_entry(version.owner));
+    held_at(evidence, versions, tenure, look, |record, owner| {
+        let entry = record.latest_entry(owner);
         entry.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+    })
+}
+
+/// Whether the volume record at store version `look` holds the takeover fence's mark behind the ended entry of
+/// `tenure`'s owner (`VolumeRecord::marked`): the entry a successor may preempt.
+pub(crate) fn marked_at(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    tenure: Tenure,
+    look: u64,
+) -> bool {
+    held_at(evidence, versions, tenure, look, |record, owner| {
+        record.marked(owner).is_some()
     })
 }
 

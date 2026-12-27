@@ -4780,6 +4780,7 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
                 roll_due: false,
                 fenced: None,
                 withdrawal: None,
+                lapse_verified: false,
             },
         ));
     });
@@ -4951,6 +4952,7 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         roll_due: false,
         fenced: None,
         withdrawal: None,
+        lapse_verified: false,
     };
     let exited = |report: &Report, at: u32| {
         let mut report = report.clone();
@@ -5048,6 +5050,12 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     let look = look.expect("the fence's end of the owner's attach").0;
     let attached = history.iter().find(|version| !ended(version));
     let attached = attached.expect("the owner's live attach").0;
+    let marks = |(_, record): &&(u64, VolumeRecord)| record.marked(named.owner).is_some();
+    let marked = history.iter().find(marks);
+    let marked = marked.expect("the fence's mark behind the ended entry").0;
+    assert!(!marks(
+        &&history.iter().find(ended).expect("the end").clone()
+    ));
     assert!(!history.iter().any(|(version, _)| *version == u64::MAX));
     let left = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
     use crate::failover::serving::{Cause, Deposing};
@@ -5055,63 +5063,89 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     let fenced = |exit: &crate::host::Exit,
                   (version, look): (u64, Option<u64>),
                   named: (u64, u64),
-                  cause: Option<Cause>| {
+                  (cause, lapse): (Option<Cause>, bool)| {
         let mut report = host_loss.clone();
         let records = super::ExitRecords {
             version: Some(version),
             fenced: look,
             withdrawal: cause,
+            lapse_verified: lapse,
             ..seen(named, false, own(boot))
         };
         report.duties.exits.push((1, boot, exit.clone(), records));
         report.credit()
     };
     assert_eq!(
-        fenced(&holder, (met, Some(look)), own(boot), None),
+        fenced(&holder, (met, Some(look)), own(boot), (None, false)),
         Verdict::Pass,
         "a fenced tenure's recorded-holder exit"
     );
-    for cause in [Cause::Unverified, conflict] {
-        assert_eq!(
-            fenced(&left, (met, Some(look)), own(boot), Some(cause)),
-            Verdict::Pass,
-            "a fenced tenure's withdrawal for {cause:?}"
-        );
-    }
-    for (exit, read, named, cause) in [
-        (&left, (met, Some(look)), own(boot), None),
-        (&left, (met, Some(look)), own(boot), Some(Cause::Regression)),
-        (&left, (met, Some(look)), own(boot), Some(Cause::Unheld)),
-        (
+    assert_eq!(
+        fenced(
             &left,
             (met, Some(look)),
             own(boot),
-            Some(Cause::RecordedHolder),
+            (Some(Cause::Unverified), true)
         ),
-        (&left, (met, Some(look)), own(boot), Some(Cause::Planned)),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal on a lapse its exit's turn read verified"
+    );
+    assert_eq!(
+        fenced(
+            &left,
+            (met, Some(marked)),
+            own(boot),
+            (Some(conflict), false)
+        ),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal on a conflict behind the fence's mark"
+    );
+    let no = |cause: Cause| (Some(cause), false);
+    for (exit, read, named, cause) in [
+        // A regression behind a lapse keeps the lapse's cause, and no turn read that lapse verified.
+        (&left, (met, Some(look)), own(boot), no(Cause::Unverified)),
+        (&left, (met, Some(marked)), own(boot), no(Cause::Unverified)),
+        // A conflict ahead of the mark: the turn read the entry ended and unmarked.
+        (&left, (met, Some(look)), own(boot), no(conflict)),
+        (&left, (met, Some(look)), own(boot), (Some(conflict), true)),
+        (&left, (met, Some(look)), own(boot), (None, false)),
+        (&left, (met, Some(look)), own(boot), no(Cause::Regression)),
+        (&left, (met, Some(look)), own(boot), no(Cause::Unheld)),
         (
             &left,
             (met, Some(look)),
             own(boot),
-            Some(Cause::Status(Deposing::PreemptAborted)),
+            no(Cause::RecordedHolder),
+        ),
+        (&left, (met, Some(look)), own(boot), no(Cause::Planned)),
+        (
+            &left,
+            (met, Some(look)),
+            own(boot),
+            no(Cause::Status(Deposing::PreemptAborted)),
         ),
         (
             &left,
             (met, Some(attached)),
             own(boot),
-            Some(Cause::Unverified),
+            (Some(Cause::Unverified), true),
         ),
-        (&left, (met, None), own(boot), Some(conflict)),
-        (&left, (met, Some(look)), later, Some(Cause::Unverified)),
-        (&left, (moved, Some(look)), own(boot), Some(conflict)),
-        (&unwound, (met, Some(look)), own(boot), None),
-        (&unwound, (met, Some(look)), own(boot), Some(conflict)),
-        (&holder, (met, Some(attached)), own(boot), None),
-        (&holder, (met, None), own(boot), None),
-        (&holder, (met, Some(look)), later, None),
-        (&holder, (met, Some(u64::MAX)), own(boot), None),
-        (&holder, (u64::MAX, Some(look)), own(boot), None),
-        (&holder, (moved, Some(look)), own(boot), None),
+        (&left, (met, None), own(boot), no(conflict)),
+        (
+            &left,
+            (met, Some(look)),
+            later,
+            (Some(Cause::Unverified), true),
+        ),
+        (&left, (moved, Some(marked)), own(boot), no(conflict)),
+        (&unwound, (met, Some(look)), own(boot), (None, false)),
+        (&unwound, (met, Some(marked)), own(boot), no(conflict)),
+        (&holder, (met, Some(attached)), own(boot), (None, false)),
+        (&holder, (met, None), own(boot), (None, false)),
+        (&holder, (met, Some(look)), later, (None, false)),
+        (&holder, (met, Some(u64::MAX)), own(boot), (None, false)),
+        (&holder, (u64::MAX, Some(look)), own(boot), (None, false)),
+        (&holder, (moved, Some(look)), own(boot), (None, false)),
     ] {
         assert_eq!(
             fenced(exit, read, named, cause).rule(),
@@ -5137,6 +5171,7 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         roll_due: false,
         fenced: None,
         withdrawal: None,
+        lapse_verified: false,
     };
     unnamed.duties.exits.push((1, earlier, deposed, records));
     assert_eq!(
@@ -5335,6 +5370,7 @@ fn control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule() {
             roll_due: false,
             fenced: None,
             withdrawal: None,
+            lapse_verified: false,
         };
         let holder = Exit::Rerun(Rerun::RecordedHolder);
         let mut report = host_loss.clone();
@@ -7679,6 +7715,7 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         roll_due: true,
         fenced: None,
         withdrawal: Some(crate::failover::serving::Cause::Planned),
+        lapse_verified: false,
     };
     let planned = Exit::Rerun(Rerun::Planned);
     assert_eq!(

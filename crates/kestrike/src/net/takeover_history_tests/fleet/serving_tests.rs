@@ -444,6 +444,7 @@ fn each_owner_rule_fails_on_its_altered_report() {
             roll_due: false,
             fenced: None,
             withdrawal: None,
+            lapse_verified: false,
         };
         r.duties.exits.push((1, tenure, withdrawn.clone(), records));
     };

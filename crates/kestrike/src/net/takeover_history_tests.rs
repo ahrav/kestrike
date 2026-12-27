@@ -2701,6 +2701,7 @@ type ExitSeen = (
     u64,
     Option<u64>,
     Option<crate::failover::serving::Cause>,
+    bool,
 );
 
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
@@ -2718,6 +2719,9 @@ struct Serving<'w> {
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
     exit_seen: Option<ExitSeen>,
+    /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
+    /// store error that withdraws the client.
+    duties_named: bool,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -2807,7 +2811,8 @@ impl<'w> Serving<'w> {
             .any(|entry| entry.holder && entry.pair != self.own);
         let fenced = fenced_at(&self.records, self.tenure, &record);
         let withdrawal = self.owner.authority_withdrawal();
-        (named, other, item.version.get(), fenced, withdrawal)
+        let lapse = self.owner.lapse_verified() && !self.duties_named;
+        (named, other, item.version.get(), fenced, withdrawal, lapse)
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.
@@ -2979,6 +2984,7 @@ impl<'w> Serving<'w> {
         let (records, shard, landed) = (&self.records, self.shard, &*self.landed);
         let (reservation, own) = (&*self.reservation, self.own);
         let withdrawn = &mut self.withdrawn;
+        let by_duties = &mut self.duties_named;
         let duties = self.duties.as_mut().expect("the tenure's serving duties");
         let mut duty = |owner: &mut Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>, at| {
             if let Some(deposed) = rounded {
@@ -2987,6 +2993,7 @@ impl<'w> Serving<'w> {
             }
             owe_when_due(duties, at);
             let named = duties.turn(owner, at);
+            *by_duties = named.is_some();
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
             if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
@@ -3926,6 +3933,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            duties_named: false,
             records: world.records.clone(),
             client,
             net,

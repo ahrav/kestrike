@@ -1588,7 +1588,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held";
+    b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1803,6 +1803,9 @@ pub(crate) struct ExitRecords {
     pub(crate) roll_due: bool,
     pub(crate) fenced: Option<u64>,
     pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
+    /// Whether the exit's turn read the tenure's lapse verified (`Owner::lapse_verified`) while the duties named
+    /// no exit of their own in it: the exit is then the one the owner's state names for the verified lapse.
+    pub(crate) lapse_verified: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -3519,8 +3522,9 @@ impl Cell {
                 version: serving.exit_seen.map(|(_, _, version, ..)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
-                fenced: serving.exit_seen.and_then(|(_, _, _, fenced, _)| fenced),
-                withdrawal: serving.exit_seen.and_then(|(.., withdrawal)| withdrawal),
+                fenced: serving.exit_seen.and_then(|(_, _, _, fenced, ..)| fenced),
+                withdrawal: (serving.exit_seen).and_then(|(_, _, _, _, withdrawal, _)| withdrawal),
+                lapse_verified: serving.exit_seen.is_some_and(|(.., lapse)| lapse),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));

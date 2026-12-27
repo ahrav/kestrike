@@ -2355,11 +2355,13 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
                 let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
-                let brought = matches!(
-                    records.withdrawal,
-                    Some(Cause::Unverified | Cause::Status(Deposing::Conflict))
-                );
-                let fenced = (*exit == holder || (*exit == withdrawn && brought))
+                // A withdrawal is the fence's by two roads. A lapsed deferral: the exit's turn read the lapse
+                // verified and its duties named no exit, so no store error of that turn ended it. A Reservation
+                // Conflict: the turn read the fence's mark behind the ended entry, the entry a preempt may take.
+                let lapse = records.withdrawal == Some(Cause::Unverified) && records.lapse_verified;
+                let conflict = records.withdrawal == Some(Cause::Status(Deposing::Conflict));
+                let left = *exit == withdrawn;
+                let fenced = (*exit == holder || (left && (lapse || conflict)))
                     && records.named == Some((tenure.g, tenure.a))
                     && (records.version.zip(records.fenced)).is_some_and(|(met, look)| {
                         let (versions, stored) = paired(report, *at).unwrap_or_default();
@@ -2367,7 +2369,11 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                         let read = read.and_then(|read| versions.get(read));
                         read.is_some_and(|read| {
                             let read = std::slice::from_ref(read);
-                            super::oracles::ended_at(&report.evidence, read, *tenure, look)
+                            if left && conflict {
+                                super::oracles::marked_at(&report.evidence, read, *tenure, look)
+                            } else {
+                                super::oracles::ended_at(&report.evidence, read, *tenure, look)
+                            }
                         })
                     });
                 let scripted = regression || foreign || planned || handed || rolled || fenced;
