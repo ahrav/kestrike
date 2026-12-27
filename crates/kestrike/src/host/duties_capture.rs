@@ -659,11 +659,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let (from_us, from_head) = *capture.paced.get_or_insert((now, head));
         let let_in = match capture.measured {
             Some((unit_us, beside_us)) => {
-                let units = 1 + (storage.members() as u64).div_ceil(UNIT_ENTRIES);
-                let pass_us = u128::from(beside_us) + u128::from(units) * u128::from(unit_us);
+                let units = (storage.members() as u64)
+                    .div_ceil(UNIT_ENTRIES)
+                    .saturating_add(1);
+                let written_us = u128::from(units).saturating_mul(u128::from(unit_us));
+                let pass_us = u128::from(beside_us).saturating_add(written_us);
                 let blocks = u128::from(head.saturating_sub(from_head));
                 let spent_us = u128::from(now.saturating_sub(from_us)).max(1);
-                u64::try_from((pass_us * blocks).div_ceil(spent_us)).unwrap_or(u64::MAX)
+                u64::try_from(pass_us.saturating_mul(blocks).div_ceil(spent_us)).unwrap_or(u64::MAX)
             }
             None if short > 0 => short,
             None => u64::MAX,
