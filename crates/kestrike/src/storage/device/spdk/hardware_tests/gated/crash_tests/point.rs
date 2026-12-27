@@ -4,6 +4,7 @@ use super::super::super::cell::ops::key_bytes;
 use super::super::commands::recorded;
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
+use super::super::ops::{Link, PLANT, Plant};
 use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
 use super::super::owner_tests::{Made, shard_record, widened};
 use super::super::sizing;
@@ -1100,4 +1101,43 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
         a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal_over::<Alone>();
     }
+}
+
+/// A tenure reaches its point where the state directory's volume holds the owner's thread. Three syncs of the
+/// writes record behind the first fill's start each last longer than the Report's deadline of one second
+/// ([`hold::SYNCING`]). The first two stand at the line of the fill's first payload write and at the sync
+/// behind it, with no Report outstanding. The owner's Report is due behind them, and the turn that submits it
+/// syncs the line of the next write: the third stall holds that turn past the Report's deadline with the
+/// Report outstanding. The fill is acknowledged all the same, so the second fill's first payload write is the
+/// held one: the fill ends 0 behind the relayed hold, and the owner parks once.
+#[test]
+fn a_tenure_reaches_its_point_where_three_syncs_of_the_writes_record_outlast_the_report_s_deadline()
+{
+    const STALL: Duration = Duration::from_millis(1_100);
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (filling, stalls) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let (begun, stalled) = (Rc::clone(&filling), Rc::clone(&stalls));
+    let link: Link = Box::new(move |(flight, _), _| {
+        begun.set(begun.get() || flight.is_some_and(|request| request.op == Op::Fill));
+    });
+    PLANT.set(Plant {
+        link: Some(link),
+        ..Plant::default()
+    });
+    hold::SYNCING.set(Some(Box::new(move || {
+        if filling.get() && stalled.get() < 3 {
+            stalled.set(stalled.get() + 1);
+            std::thread::sleep(STALL);
+        }
+    })));
+    let first = killed::<Doubled>(&cycle, &mut rig, State::SegmentWrite);
+    hold::SYNCING.take();
+    assert_eq!(
+        stalls.get(),
+        3,
+        "premise: three syncs behind the first fill's start stalled"
+    );
+    assert_eq!((first.fill.0, first.parks), (0, 1));
 }
