@@ -3921,7 +3921,7 @@ fn an_nvme_target_export_under_a_configfs_mount_at_an_escaped_directory_is_in_us
 /// by a whole escape leaves the namespace unused, so the escape alone
 /// refuses.
 #[test]
-fn a_configfs_mount_at_a_malformed_escape_leaves_the_listings_unverifiable() {
+fn a_configfs_mount_at_a_malformed_escape_makes_the_table_unverifiable() {
     let checked = |directory: &str| {
         let fixture = Fixture::new(4096);
         fixture.mounts(&format!(
