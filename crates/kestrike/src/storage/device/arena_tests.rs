@@ -778,7 +778,8 @@ struct HugepageHost {
     kernel: String,
     total: usize,
     free: usize,
-    overcommit: usize,
+    /// The pool's overcommit limit as sysfs gave it, or `None` where the attribute did not read as a count.
+    overcommit: Option<usize>,
     free_by_node: Vec<(usize, usize)>,
     /// Whether the kernel supports 1 GiB hugepages at all, and if so the
     /// size of its persistent pool.
@@ -823,14 +824,14 @@ fn hugepage_host() -> (std::sync::MutexGuard<'static, ()>, HugepageHost) {
         kernel,
         total: read_count(&format!("{pool}/nr_hugepages")).unwrap_or(0),
         free: read_count(&format!("{pool}/free_hugepages")).unwrap_or(0),
-        overcommit: read_count(&format!("{pool}/nr_overcommit_hugepages")).unwrap_or(0),
+        overcommit: read_count(&format!("{pool}/nr_overcommit_hugepages")),
         free_by_node,
         one_gib_pool: std::fs::exists(ONE_GIB_POOL)
             .unwrap()
             .then(|| read_count(&format!("{ONE_GIB_POOL}/nr_hugepages")).unwrap()),
     };
     eprintln!(
-        "hugepage host: kernel {}, nr_hugepages {}, free {}, nr_overcommit_hugepages {}, free by node {:?}, 1 GiB pool {:?}",
+        "hugepage host: kernel {}, nr_hugepages {}, free {}, nr_overcommit_hugepages {:?}, free by node {:?}, 1 GiB pool {:?}",
         host.kernel, host.total, host.free, host.overcommit, host.free_by_node, host.one_gib_pool
     );
     (guard, host)
@@ -879,7 +880,11 @@ fn native_config(nodes: NodeMask, pools: &[PoolSpec]) -> BufferConfig<'_> {
 #[ignore = "needs reserved 2 MiB hugepages"]
 fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let node = host.free_by_node.iter().find(|(_, free)| *free >= 2);
     require(
         node.is_some(),
@@ -955,7 +960,11 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
 #[ignore = "reads the host's 2 MiB hugepage pool"]
 fn native_hugepage_request_beyond_the_free_pool_fails_at_map() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let node = host.free_by_node[0].0;
     let pools = native_pools(host.free + 1);
     let validated = native_config(node_mask(&[node]), &pools)
@@ -1018,7 +1027,11 @@ fn native_hugepage_unconfigured_size_fails_at_map() {
 #[ignore = "needs free 2 MiB hugepages on one allowed node and none on another"]
 fn native_hugepage_node_shortage_fails_at_populate() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let empty = host.free_by_node.iter().find(|(_, free)| *free == 0);
     let stocked = host.free_by_node.iter().any(|(_, free)| *free >= 1);
     require(
