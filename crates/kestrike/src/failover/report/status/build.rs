@@ -13,6 +13,7 @@
 //! - SERVED-ADMITS-READS: a shard counts as `Served` only where its owner's entry reads serving and its
 //!   [`VolumeEntry::refusal`] is `None`. A serving entry that carries a refusal reads `Blocked` under the held,
 //!   parked and unloadable rules and `Recovering` otherwise, so its shard takes an exception row.
+//!   The class of a serving entry is the same for both values of [`VolumeEntry::withheld`].
 //! - STALE-SERVING: an entry of a fresh report, one whose last advance lies within the fresh window, that reads
 //!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
@@ -99,14 +100,16 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// A failed shard read leaves the shard's service status unknown, so the caller passes `judged` as false.
+    /// When `judged` is false, the tick preserves the alarm count and any standing alarm.
     pub(crate) fn alarmed(
         &mut self,
         (reason, shard): (Alarmed, Shard),
         (tick, now_us): (u64, u64),
         judged: bool,
     ) {
-        self.events.alarmed(reason);
+        if judged {
+            self.events.alarmed(reason);
+        }
         let standing = &mut self.standing[at(ALARMS, reason)];
         let stood = standing.get(&shard).filter(|stood| stood.stands(tick));
         let due = |stood: &&Stood| judged && now_us.saturating_sub(stood.risen_us) >= STANDING_US;
@@ -254,7 +257,8 @@ fn entry_class(entry: &VolumeEntry) -> Class {
 }
 
 pub(crate) fn serves(entry: &VolumeEntry) -> bool {
-    !entry.withheld && entry_class(entry) == Class::Served
+    let serving = entry.serving == Some(State::Serving);
+    serving && !entry.withheld && entry_class(entry) == Class::Served
 }
 
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or

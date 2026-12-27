@@ -1964,7 +1964,7 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
 }
 
 /// A reservation like [`reserve_big`]'s, cancelled so it retires nothing.
-fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
+pub(super) fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
         .reserve(Some(4), Some(100), &mut generous())
         .map(|owner| owner.cancel().unwrap())
@@ -2773,7 +2773,7 @@ fn a_watermark_at_the_placeable_ceiling_keeps_residents_within_the_remainder() {
 /// A storage whose headroom keeps `low_units` free units, one free slot and
 /// a retired allowance of `retired_units`, full of one-unit residents behind
 /// a two-unit one, and the keys of the one-unit residents.
-fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Vec<u8>) {
+pub(super) fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Vec<u8>) {
     let marks = VolumeWatermarks {
         low_units,
         min_free_slots: 1,
