@@ -2368,6 +2368,16 @@ impl Kernel for SharedClock {
         unreachable!("resolution starts no tool")
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+    ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
+        unreachable!(
+            "Kernel::start_settled_listing: resolution starts no tool, so it reads no listing"
+        )
+    }
+
     fn solicit(&self, _: &str, _: Ipv4Addr) -> std::io::Result<()> {
         unreachable!("resolution solicits no neighbor")
     }

@@ -338,9 +338,9 @@ fn a_listing_run_whose_output_is_no_valid_utf8_fails_and_every_other_run_decodes
     assert_eq!(children(), before, "each tool is reaped");
 }
 
-/// A kernel that forwards its two starts to the real runner, with every
+/// A kernel that forwards its three starts to the real runner, with every
 /// listing form the trait's own: what an implementation holds that wraps
-/// a kernel and overrides the listing primitive alone.
+/// a kernel and hands on the two listing starts alone.
 struct Forwarding;
 
 impl Kernel for Forwarding {
@@ -359,6 +359,14 @@ impl Kernel for Forwarding {
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         SysfsKernel.start_listing(program, args, stdout)
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args)
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {
@@ -480,30 +488,6 @@ fn a_kernel_that_forwards_the_listing_primitive_has_each_listing_form_judged_wit
     assert!(received >= earliest, "{received:?} < {earliest:?}");
     assert_eq!(line, "neigh show\n");
     assert_eq!(children(), before, "each tool is reaped");
-}
-
-/// A kernel that does not say how it reads a listing again reads none as
-/// settled. [`Forwarding`] forwards the plain listing start to the real
-/// runner and keeps the trait's body for the settled one: asked for a
-/// settled listing run, it answers `Unsupported` in a line that names the
-/// method, and starts no tool. A provided body that handed the call to the
-/// plain listing start would start the tool and read its one run as whole.
-#[test]
-fn a_kernel_that_keeps_the_provided_settled_listing_start_is_refused_by_the_method_s_name() {
-    let before = children();
-    let told = |error: io::Error| {
-        let named = error.to_string().contains("Kernel::start_settled_listing");
-        (error.kind(), named)
-    };
-    let answer = (Forwarding.start_settled_listing("cat", &[]))
-        .map(drop)
-        .map_err(told);
-    assert_eq!(
-        (answer, children() == before),
-        (Err((io::ErrorKind::Unsupported, true)), true),
-        "(the answer, as its kind and whether its line names the method; whether the thread's \
-         children are those ahead of the call)"
-    );
 }
 /// each inside the production envelope: 1 MiB of each stream, 30 seconds
 /// from spawn and 5 seconds of reaping after a kill.

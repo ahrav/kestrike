@@ -224,31 +224,23 @@ pub trait Kernel {
     /// it returns no listing.
     ///
     /// An implementation says in a body of its own how it reads the listing
-    /// again. One that starts a process runs the program again, as
+    /// again: the method has no provided body, so a kernel that leaves it
+    /// out does not build, and none makes a read that needs the second run
+    /// with one. One that starts a process runs the program again, as
     /// [`SysfsKernel`] does. One that answers a listing itself from one
     /// scripted table, which nothing changes between two answers, names its
     /// own [`start_listing`](Self::start_listing): one answer is whole
     /// there. One that starts its programs through another kernel hands the
-    /// call to that kernel's `start_settled_listing`. The provided body is
-    /// what an implementation that says nothing gets: it starts no program
-    /// and refuses the call, so no read that needs the second run is made
-    /// with one.
+    /// call to that kernel's `start_settled_listing`.
     ///
     /// # Errors
     ///
-    /// The spawn error; from the provided body `Unsupported`, in a line
-    /// that names this method.
+    /// The spawn error.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        let _ = (program, args);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Kernel::start_settled_listing: this implementation does not say how it reads a listing again",
-        ))
-    }
+    ) -> io::Result<Box<dyn Started + 'k>>;
 
     /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
     /// started through [`start_listing`](Self::start_listing), fed and
