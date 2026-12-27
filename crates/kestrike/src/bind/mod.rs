@@ -77,7 +77,8 @@
 //!   left alone where the ENI's own listing already holds it and appended
 //!   behind the other route where it does not; every other recorded route
 //!   is replaced. Release tells the ENI's routes in the host's listing by
-//!   the name its link line gives in the same read, and writes over no
+//!   the name the link listing of the same read gives the device at its
+//!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
 //!   the kernel's listing left out while the route table changed, and the
 //!   route of a device that took the ENI's vacated name inside the read are
@@ -120,7 +121,7 @@
 //!   A bind and a release that name an ENI run under an `ip` of iproute2
 //!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write, and
-//!   a release reads its first link listing in the closed form of the
+//!   a release reads each of its two link listings in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
@@ -524,7 +525,7 @@ pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,

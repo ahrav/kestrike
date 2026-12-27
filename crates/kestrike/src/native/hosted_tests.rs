@@ -3481,6 +3481,14 @@ fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// [`kept_files`] with each file's bytes as its text, so a failed comparison names the file that went or changed.
+fn kept_texts(dir: &Path) -> Vec<(String, String)> {
+    let files = kept_files(dir).into_iter();
+    files
+        .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+        .collect()
+}
+
 fn names(dir: &Path) -> Vec<String> {
     files(dir).into_iter().map(|(name, _)| name).collect()
 }
@@ -4590,7 +4598,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
 
 /// A pipe of the case's own, apart from the test's output: its read end
 /// and its write end.
-fn pipe() -> (File, File) {
+pub(super) fn pipe() -> (File, File) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
     (File::from(reader), File::from(writer))
@@ -4613,7 +4621,7 @@ fn full(pipe: &File) -> bool {
 }
 
 /// Fills `pipe` until it has room for no byte.
-fn fill(pipe: &File) {
+pub(super) fn fill(pipe: &File) {
     let mut filler = unwaiting(pipe);
     for piece in [&[b'.'; 4096][..], b"."] {
         while filler.write(piece).is_ok() {}
@@ -5969,6 +5977,116 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
         stood.map(|inode| (Some(true), Some(inode))),
         "each displaced name's file: its bytes and its inode"
     );
+}
+
+/// RECORDS: a start refuses a state directory whose whole end record names a held release, under its locks and ahead of its sweep and its removal. The refusal is one line that names the record's run and the stage, and the `end` record, the `ready` record and the staged files `end.tmp` and `ready.tmp`, which an admitted start's sweep removes, stand byte for byte. A `start-fail` publishes no ready record, so the end record of one whose release held, at another stage, stands alone: the start is refused by that record's run and stage, and the record stands. The first directory with the end record of a release that ran to its end admits the start, which sweeps the staged files and removes both records. So does a `ready` record with no end record, which every kill of a served client leaves, and so does a held end record cut behind its `held` pair, which holds no verdict and reads as none.
+///
+/// The case rejects a start that removes the records without reading the end record, a refusal that stands behind the sweep or behind the removal, a refusal whose line names no stage, one that asks a `ready` record of the end record's run, one for the port's stop alone, a start that refuses a `ready` record alone, and one that takes the `held` pair of a record its reader refuses.
+#[test]
+fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
+    let [(_, ready), (_, end)] = published_records();
+    let freed = String::from_utf8(end).unwrap();
+    assert!(
+        freed.contains("\nheld=none\n") && freed.ends_with("\nok=true\n"),
+        "the premise, a release that ran to its end: {freed}"
+    );
+    let held = freed
+        .replacen("\nheld=none\n", "\nheld=PortStop\n", 1)
+        .replacen("\nok=true\n", "\nok=false\n", 1);
+    // The held record cut behind its `held` pair: it names the stage and holds no verdict.
+    let pair = "\nheld=PortStop\n";
+    let cut = &held[..held.find(pair).unwrap() + pair.len()];
+    // A `start-fail`'s own end record, with its release held at another stage than the port's stop.
+    let failed = scratch("held-start-fail");
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_start("start-fail", &failed, UNROUTED, (None, None), &counts, true);
+    assert!(shown.ok && !shown.reported, "{:?}", shown.said);
+    let unready = std::fs::read_to_string(failed.join("end")).unwrap();
+    let _ = std::fs::remove_dir_all(&failed);
+    assert!(
+        unready.contains("\nword=start-fail\n")
+            && unready.contains("\nheld=none\n")
+            && unready.ends_with("\nok=true\n"),
+        "the premise, a failed start whose release ran to its end: {unready}"
+    );
+    let held_pool = unready
+        .replacen("\nheld=none\n", "\nheld=HeaderPool\n", 1)
+        .replacen("\nok=true\n", "\nok=false\n", 1);
+    let named = |stage: &str| {
+        format!(
+            "the state directory: its end record names run={RUN}, whose release held at {stage}: that stop is \
+             unresolved, and a start begins here only once that record is gone"
+        )
+    };
+    // Each row: what it holds, whether a ready record stands, its end record, where one stands, whether a staged file of each record stands beside them, and the start's answer.
+    let rows = [
+        (
+            "a held release",
+            true,
+            Some(&held[..]),
+            true,
+            Err(named("PortStop")),
+        ),
+        (
+            "a held release that a start-fail left",
+            false,
+            Some(&held_pool[..]),
+            false,
+            Err(named("HeaderPool")),
+        ),
+        (
+            "a release that ran to its end",
+            true,
+            Some(&freed[..]),
+            true,
+            Ok(()),
+        ),
+        ("a ready record alone", true, None, false, Ok(())),
+        (
+            "a held record cut behind its held pair",
+            true,
+            Some(cut),
+            false,
+            Ok(()),
+        ),
+    ];
+    for (what, served, end, staged, answer) in rows {
+        let client = Client::new("serve", false);
+        mappings(false)
+            .write(&client.bound.join("mappings"))
+            .unwrap();
+        // A `Client` plants an earlier start's records, which these replace, each at a mode a reader takes under any umask.
+        for planted in ["end", "ready"] {
+            std::fs::remove_file(client.state.join(planted)).unwrap();
+        }
+        let records = [
+            ("ready", served.then_some(&ready[..])),
+            ("end", end.map(str::as_bytes)),
+        ];
+        for (name, bytes) in records {
+            let Some(bytes) = bytes else { continue };
+            let record = client.state.join(name);
+            std::fs::write(&record, bytes).unwrap();
+            std::fs::set_permissions(&record, Permissions::from_mode(0o600)).unwrap();
+        }
+        if staged {
+            // A whole staged end record and an empty staged ready record: an admitted start's sweep removes both.
+            let whole = end.expect("a row with staged files holds an end record");
+            staged_record(&client.state.join("end.tmp"), whole.as_bytes());
+            staged_record(&client.state.join("ready.tmp"), b"");
+        }
+        let stood = kept_texts(&client.state);
+        let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+        let left = kept_texts(&client.state);
+        assert_eq!(admitted, answer, "{what}");
+        match answer {
+            Err(_) => assert_eq!(
+                left, stood,
+                "{what}: the records and their staged files stand"
+            ),
+            Ok(()) => assert_eq!(left, Vec::new(), "{what}: the admitted start's removal"),
+        }
+    }
 }
 
 #[test]
