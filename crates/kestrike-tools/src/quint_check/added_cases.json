@@ -159,6 +159,8 @@
 {"family": "tenure", "name": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "after": "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments"},
 {"family": "tenure", "name": "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing"},
 {"family": "tenure", "name": "tenure-run-resumeRerunRegisterIssuesNothing-registers", "after": "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation"},
-{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder-acquires", "after": "tenure-run-resumeRerunRegisterIssuesNothing-registers"}
+{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder-acquires", "after": "tenure-run-resumeRerunRegisterIssuesNothing-registers"},
+{"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence"},
+{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"}
 ]
 }

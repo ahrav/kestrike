@@ -14089,6 +14089,10 @@
         {
           "test": "join-coverage-preserve-mutant-fallback-before-page-fence",
           "violation": "violation DropCovered"
+        },
+        {
+          "test": "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
+          "violation": "violation InvalidationNotReinstated"
         }
       ],
       "reference": "quint/joins.qnt module coveragePreserve, instances of quint/coverage.qnt at TENURES 2 with FENCED_FIRST and quint/preserve.qnt, with the prefix crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; preservation key k is coverage key k + 1 at version 1 on page k, only key 0 is invalidated, a second takeover, attempt landings, barriers, eviction, expiry, rollback, damage, size rejection and the saturated rewrite are outside the joint scheduler and stay with each model's own cases; an entry leaves preservation's live set at its acknowledgment while coverage evicts it at submission; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention"
@@ -19902,7 +19906,12 @@
         "preserve-run-fencedCrash-no-end",
         "preserve-reach-witnessChain"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "preserve-mutant-total-eviction-behind-a-fenced-crash",
+          "violation": "violation LossIsFaultLocal"
+        }
+      ],
       "reference": "quint/preserve.qnt at the BOUND crates/kestrike-tools/src/quint_check/preserve.rs states, with each run's BOUND its recipe length; END, NEW-EXCLUSION, DURABLE and EXPIRY-CLOCK are premises the model assumes and does not establish; C reads A's registrant from tenure arithmetic, and the durable lineage registrant set is a premise of the takeover record; every run adopts the predecessor's volume at recovery, as the tenure model's takeover CAS does, which tenure-takeover-InterruptedTakeoverRetainsVolume checks at the record level, with tenure-run-interruptedTakeoverFreshHostRecovers the witness of an interrupted takeover, whose recovery is the fresh host's takeover preempting the earlier owner; runtime refinement gap: the preservation model fence ends every lineage registration, while the Rust takeover preempts only the Report holder key and retains other recorded registrants, the stopped middle successor's included; END and this all-registrant refinement remain explicit premises, and attachment-key reuse is an availability residual of U4: the deposed owner's next restart preempts the stale holder through its lineage arm while the record still names it owner (restart-lineage-arm-preempts-after-its-own-bump), and the fresh-host attach recovers the volume when that host is lost or a step of the arm fails, and a tenure-unique key lifecycle removes it"
     },
     {
