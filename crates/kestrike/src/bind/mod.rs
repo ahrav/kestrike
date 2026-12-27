@@ -580,7 +580,7 @@ pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
-pub(crate) use tool::{Word, raw};
+pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
     WcModule,

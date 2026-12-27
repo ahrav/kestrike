@@ -144,6 +144,25 @@ pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
 }
 
+/// Copying `/bin/sh` gives the runner an executable it owns for [`Tools::pinned`]'s ownership check.
+pub(super) fn shell_in(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = dir.join("sh");
+    std::fs::copy("/bin/sh", &shell).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+/// # Panics
+///
+/// `shell_pinned` panics if [`Tools::pinned`] refuses the copy.
+pub(super) fn shell_pinned() -> Result<Tools, String> {
+    let dir = Dir::new();
+    let pinned = Tools::pinned(&shell_in(dir.path()));
+    Ok(pinned
+        .unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}")))
+}
+
 /// The stand-in at `inputs.top` appends one line of arguments per run to `words`, the supplied targets file to `seen`, and the supplied samples digest to `judged`. Each run appends the digest at the capture samples path to `stood`, or `absent` if the path is missing. If the supplied digest matches the capture samples digest at setup or at judgment, the stand-in prints `capture` and exits with `status`. Otherwise, the stand-in prints the `none` arm's lines.
 pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     let state = &inputs.state;
@@ -260,7 +279,7 @@ impl Run {
             capture,
             sealing,
             copies: (stored, std::cell::OnceCell::new()),
-            tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
+            tools: shell_pinned(),
             spanned,
         }
     }
@@ -3685,7 +3704,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     assert!(custody.is_some(), "premise: the lock is taken again");
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     assert!(publishing.is_none(), "no lock to publish under");
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -3798,7 +3817,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     );
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     let locked = publishing.is_some();
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -5069,7 +5088,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing, held, u64::MAX);
     assert_eq!(binder.asked.get(), 0, "no release is asked");
-    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let tools = shell_pinned();
     let end = End {
         inputs: &inputs,
         kind: "made",

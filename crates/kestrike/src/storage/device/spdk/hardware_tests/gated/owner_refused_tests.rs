@@ -102,6 +102,7 @@ fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
             Rerun::Withdrawn => "Exit::Rerun Withdrawn",
             Rerun::Planned => "Exit::Rerun Planned",
             Rerun::TimeNamespace => "Exit::Rerun TimeNamespace",
+            Rerun::Cleared => "Exit::Rerun Cleared",
         };
         let exit = Exit::Rerun(kind);
         let cause = Cause::Exit(exit.clone());

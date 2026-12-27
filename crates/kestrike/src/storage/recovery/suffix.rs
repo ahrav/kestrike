@@ -478,11 +478,12 @@ impl SuffixLog {
         self.capacity
     }
 
-    /// Whether the tenure should hand off: the head lies within `margin` blocks of the tenure's bound of `J`
-    /// blocks from its start, which only a new tenure clears.
     pub fn handoff_due(&self, margin: u64) -> bool {
-        self.open
-            .is_some_and(|(_, j)| self.head.saturating_add(margin) >= self.exhausted(j))
+        self.open.is_some_and(|(_, j)| {
+            let bound = self.exhausted(j);
+            self.head.saturating_add(margin) >= bound
+                || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
+        })
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.

@@ -704,9 +704,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// The first failure stands, with two exceptions. A recorded `Receipt` with no withdrawal cause takes the
-    /// cause of a later `Withdrawn`. During close, a non-rerun failure takes precedence over a recorded rerun
-    /// failure.
+    /// During close, `fail` gives an incoming non-rerun failure precedence over a recorded rerun failure.
     fn fail(&mut self, failure: SoakFailure) {
         let withdrawal = self
             .volume
@@ -731,6 +729,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure.reruns() || (!served && failure.follows_from_not_serving())
         };
         let reruns = rerun(&failure);
+        let withdraws = matches!(failure, SoakFailure::Withdrawn { .. });
         match (&mut self.failure, failure) {
             (
                 Some(SoakFailure::Receipt {
@@ -739,7 +738,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }),
                 SoakFailure::Withdrawn { cause },
             ) => *withdrawn = Some(cause),
-            (Some(recorded), failure) if closing && rerun(recorded) && !reruns => {
+            (Some(recorded), failure)
+                if closing
+                    && ((rerun(recorded) && !reruns)
+                        || (withdraws && recorded.yields_to_withdrawal())) =>
+            {
                 self.replaced = Some(std::mem::replace(recorded, failure));
             }
             (recorded, failure) => {
@@ -1405,8 +1408,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// Close polls preserve `witnesses.served`, so a run that first reaches `Serving` inside its close ends
-    /// `NeverServing`.
     fn witness_serving(&mut self) {
         if !self.closing {
             self.witnesses.served |=
@@ -1878,9 +1879,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if self.volume.holds_terminals() || (quiesced && !self.reads.is_empty()) {
             self.poll();
         }
-        if self.witnesses.served
-            && let Some(cause) = self.volume.authority_withdrawal()
-        {
+        if let Some(cause) = self.volume.authority_withdrawal() {
             self.fail(SoakFailure::Withdrawn { cause });
         }
         if !self.witnesses.served
