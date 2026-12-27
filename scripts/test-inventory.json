@@ -1193,6 +1193,7 @@
             "failover::report::alarm_tests::rises::the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones",
             "failover::report::alarm_tests::rises::a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read",
             "failover::report::alarm_tests::rises::a_partial_record_leaves_the_last_count_unless_its_own_count_proves_a_rise",
+            "failover::report::alarm_tests::rises::a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one",
             "failover::report::alarm_tests::rises::again_0_is_refused_on_a_window_of_two_reports_and_on_each_run_condition_but_positive",
             "failover::report::alarm_tests::the_counters_follow_each_contract_resets_table",
             "failover::report::alarm_tests::the_lsn_budget_row_holds_its_siblings_form",
@@ -1784,6 +1785,7 @@
             "failover::route_tests::reordering_duplication_conflict_and_dark_preserve_the_high_water",
             "failover::route_tests::retired_volume_not_routed",
             "failover::serving::tests::a_deposing_status_is_refused_and_every_other_status_takes_the_admission_gate",
+            "failover::serving::tests::a_peer_read_given_once_withholds_until_it_is_ten_seconds_old_and_no_longer",
             "failover::serving::tests::a_planned_withdrawal_requests_no_flip_whatever_trigger_follows",
             "failover::serving::tests::a_successor_observation_at_any_step_ends_flip_requests",
             "failover::serving::tests::an_absent_own_clock_withholds_nothing",
@@ -1796,6 +1798,7 @@
             "failover::serving::tests::negative_control_comparing_peer_reads_with_the_last_success_withholds",
             "failover::serving::tests::nothing_admitted_before_boundary",
             "failover::serving::tests::one_sided_partition_withholds",
+            "failover::serving::tests::peer_reads_that_stay_current_withhold_every_get_to_the_end_of_ten_minutes",
             "failover::serving::tests::report_timeout_admits_nothing",
             "failover::serving::tests::stale_token_sends_and_writes_nothing",
             "failover::serving::tests::store_timeout_moves_no_state",
@@ -3340,6 +3343,9 @@
             "failover::zone_loop::tests::rising_counts::an_alarm_that_begins_on_the_tick_another_ends_on_pages_nobody_through_the_count",
             "failover::zone_loop::tests::rising_counts::a_monitor_that_starts_while_two_alarms_stand_pages_once_for_both",
             "failover::zone_loop::tests::rising_counts::a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand",
+            "failover::zone_loop::tests::rising_counts::an_alarm_behind_the_end_of_another_pages_beside_a_record_that_stays_unread",
+            "failover::zone_loop::tests::rising_counts::a_claim_seen_once_counts_zero_through_ticks_whose_directory_is_refused",
+            "failover::zone_loop::tests::rising_counts::one_standing_alarm_pages_once_through_ticks_that_cannot_read_its_own_record",
             "failover::zone_loop::tests::unserved_page::a_count_equal_to_the_bound_pages_nobody_and_the_tick_behind_it_pages",
             "failover::zone_loop::tests::unserved_page::an_owner_s_report_unread_on_every_other_survey_keeps_the_page_to_the_first_read_past_the_bound",
             "failover::zone_loop::tests::unserved_page::a_shard_served_on_every_other_survey_pages_at_twice_the_bound",
@@ -3872,8 +3878,11 @@
             "host::duties::step_tests::a_cycle_expecting_a_published_fill_dropped_fails_its_check",
             "host::duties::step_tests::a_cycle_expecting_other_bytes_of_a_published_fill_fails_its_check",
             "host::duties::step_tests::a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check",
+            "host::duties::step_tests::a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass",
             "host::duties::step_tests::a_reopening_confirm_over_a_committed_lost_publish_clears_the_due_publication",
             "host::duties::step_tests::a_reopening_confirm_over_the_base_checkpoint_keeps_the_publication_due",
+            "host::duties::step_tests::a_start_behind_a_pass_that_began_inside_a_wait_waits_for_a_view_of_its_own",
+            "host::duties::step_tests::a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view",
             "host::duties::step_tests::a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch",
             "host::duties::step_tests::a_step_refused_for_its_bounds_stops_the_steps_and_the_passes",
             "host::duties::step_tests::a_step_that_sampled_no_signal_adopts_its_read_and_reads_its_signal_unavailable",
@@ -4784,6 +4793,8 @@
             "failover::rollout::tests::landed::a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders",
             "host::agent::tests::an_armed_agent_mutant_fires_only_on_a_decision_it_changes",
             "host::agent::tests::the_host_is_unhealthy_only_for_a_held_or_silent_process_whose_shard_has_a_standby_elsewhere",
+            "host::agent_hosts_tests::an_owner_cut_off_alone_beside_one_peer_at_the_shipped_view_period_withholds_to_the_end",
+            "host::agent_hosts_tests::an_owner_cut_off_six_seconds_ahead_of_its_peer_serves_again_ten_seconds_behind_its_read",
             "failover::zone_loop::tests::silent::an_unhealthy_owner_keeps_the_run_only_where_its_report_shows_the_shard_served_at_the_record_s_tenure",
             "failover::reconcile_tests::standby_ready_reads_page_0_only_behind_admitting_records_and_names_the_target_of_an_unfenced_generation",
             "failover::report::status::build::tests::a_record_at_e_0_counts_unfenced_only_under_an_owner_the_tick_reads_lost",
@@ -5288,6 +5299,7 @@
             "net::owner_tests::a_withheld_get_answers_missing_and_an_admitted_read_completes",
             "net::owner_tests::a_withholding_owner_answers_no_get_that_waits_on_its_read",
             "net::owner_tests::a_wrong_key_at_a_later_extent_answers_integrity_error_after_the_first_extent",
+            "net::owner_tests::an_owner_given_one_peer_read_answers_missing_until_it_is_ten_seconds_old_and_then_serves",
             "net::owner_tests::an_owner_whose_turn_unwound_answers_no_get_that_waits_on_its_read",
             "net::owner_tests::every_startup_refusal_leaves_the_budget_unchanged",
             "net::owner_tests::incoherent_bundles_and_spans_are_refused_with_the_bundle_returned",
@@ -9125,6 +9137,7 @@
             "init",
             "long_ticks",
             "runs",
+            "unread_shards",
             "verdicts"
           ],
           "tests": [
@@ -9137,7 +9150,8 @@
             "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5",
             "long_ticks::ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing",
             "long_ticks::a_tick_of_3_001_reads_of_7_ms_continues_the_error_run",
-            "long_ticks::a_tick_that_stood_still_between_two_reads_restarts_the_error_run"
+            "long_ticks::a_tick_that_stood_still_between_two_reads_restarts_the_error_run",
+            "unread_shards::each_lost_volume_pages_once_while_ticks_leave_a_shard_unread"
           ]
         }
       }

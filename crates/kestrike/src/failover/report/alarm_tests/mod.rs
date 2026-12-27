@@ -4347,13 +4347,15 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
     let families = record_fed();
     assert!(families.len() >= 10, "{families:?}");
     let unread = ["zones.classes.silent", "zones.blockers.store-unavailable"];
+    let carried = ["zones.volumes.lost", "zones.stale_serving"];
+    let unguarded = [unread, carried].concat();
     let catalog = catalog();
     let mut covered = Vec::new();
     for row in catalog["rows"].as_array().unwrap() {
         let signal = row["signal"].as_str().unwrap();
         let fed = (families.iter())
             .any(|family| signal == family || signal.starts_with(&format!("{family}.")));
-        if row["source"] != "status" || !fed || unread.contains(&signal) {
+        if row["source"] != "status" || !fed || unguarded.contains(&signal) {
             continue;
         }
         let complete = |steps: &mut Vec<controls::Step>| {
@@ -4418,8 +4420,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 22, "{covered:?}");
-    for signal in unread {
+    assert_eq!(covered.len(), 20, "{covered:?}");
+    for signal in unguarded {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
         let guards = filters(&row["guard"]).iter();
