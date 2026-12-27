@@ -1724,11 +1724,20 @@ fn a_capacity_below_the_tenure_bound_raises_the_publication_signal() {
         "head 9 within one block of capacity 10"
     );
     assert!(!log.handoff_due(1), "start + J is 13");
+    assert!(
+        log.publication_due(2) && !log.handoff_due(2),
+        "capacity 10 lies three blocks below the bound 13"
+    );
+    assert!(
+        log.publication_due(3) && log.handoff_due(3),
+        "capacity 10 lies within three blocks of the bound 13"
+    );
     log.covered(5);
     assert!(
         !log.publication_due(1),
         "a settled floor at the start raises the capacity to the bound"
     );
+    assert!(!log.handoff_due(3), "head 9, bound 13");
 }
 
 /// A record spanning more blocks than the uncertified bound can never be admitted, so it refuses

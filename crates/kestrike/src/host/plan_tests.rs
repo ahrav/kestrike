@@ -1721,7 +1721,11 @@ fn put_for<'m>(
         }
         Some((id, prepared, supplied)) => {
             if let Some(outcome) = client.put_outcome(id) {
-                assert!(client.retire(id), "an ended upload retires");
+                let abandoned = outcome == UploadOutcome::Unknown && client.abandon(id);
+                assert!(
+                    client.retire(id),
+                    "an ended upload retires; abandoned {abandoned}"
+                );
                 *upload = None;
                 return (Some(outcome), false);
             } else if !prepared {
@@ -2301,6 +2305,9 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         .collect();
     assert_eq!((record.cut, starts), (16_387, vec![16_387]));
 }
+
+#[path = "plan_roll_tests.rs"]
+mod roll;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
@@ -4524,7 +4531,11 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     let (mut published, mut rolls, mut passes) = (0_u64, Vec::new(), Vec::new());
     while published < RESIDENTS {
         reset();
-        let slow = published + CHANGES >= RESIDENTS;
+        let most = match rolls.is_empty() {
+            true => CHANGES,
+            false => CHANGES - SUFFIX.margin,
+        };
+        let slow = published + most >= RESIDENTS;
         let (mut upload, mut open, mut taken) = (None, false, 0_u64);
         let mut resumed = None;
         let script = &mut |round: &mut Round<'_, '_>| {
@@ -4533,7 +4544,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
                 round.pace.set(SLOW);
             }
             open = open || matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true));
-            if !open || taken == CHANGES {
+            if !open || taken == most {
                 return;
             }
             let named = (key(published % RESIDENTS), published / RESIDENTS);

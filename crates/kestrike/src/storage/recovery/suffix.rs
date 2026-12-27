@@ -483,9 +483,11 @@ impl SuffixLog {
 
     pub fn handoff_due(&self, margin: u64) -> bool {
         self.open.is_some_and(|(_, j)| {
+            let bound = self.exhausted(j);
             let ahead = margin.saturating_mul(room() as u64);
-            self.head.saturating_add(margin) >= self.exhausted(j)
+            self.head.saturating_add(margin) >= bound
                 || self.paid.saturating_add(ahead) >= payload_cap()
+                || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
         })
     }
 
