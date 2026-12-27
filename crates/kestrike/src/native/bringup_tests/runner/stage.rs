@@ -34,6 +34,9 @@ const DISABLED: [Call; 6] = [
 /// What the stage's check panics with, where a row makes it unwind.
 const CHECK_UNWOUND: &str = "the stage's check fails";
 
+/// What the stage's attach panics with, where a row makes it unwind.
+const ATTACH_UNWOUND: &str = "the stage's attach fails";
+
 /// What the stage's stop panics with, where a row makes it unwind.
 const STOP_UNWOUND: &str = "the stage's stop fails";
 
@@ -46,6 +49,8 @@ enum Attach {
     Refused,
     /// The attach refuses with its controller left attached and its lease counted, as an attach whose rollback's detach was refused leaves it. No driver stands.
     Kept,
+    /// The attach unwinds with its controller attached and its lease counted: the driver drops undetached ahead of the panic, so the stage's place stays empty. No driver stands, and the unwind returns no release.
+    Unwound,
 }
 
 /// How a row's stage answers its stop.
@@ -105,6 +110,11 @@ impl CallerStage<TestPlatform> for Bearing {
             // The driver drops undetached: its controller stays attached and its lease counted, with no driver to stop it.
             drop(disk);
             return Err("the attach refused and kept its controller".to_owned());
+        }
+        if let Attach::Unwound = self.row.attach {
+            // The driver drops undetached, as under `Kept`, and the attach then unwinds: the stage's place holds no driver where the runner asks its stop.
+            drop(disk);
+            panic!("{ATTACH_UNWOUND}");
         }
         self.disk = Some(disk);
         Ok(())
@@ -274,9 +284,9 @@ const ENDS: &str = concat!(
 ///
 /// Four rows leave by a panic, with the network function's register at 0x0402 behind one clear of the runner's and no hold's line on standard error. A body that unwinds with the driver lent to it, as the owner's body holds it, and a stage's check that unwinds each leave by their own panic behind one ask of the stage's stop, which disabled the controller ([`DISABLED`]). A start refused at the port's attach leaves by the runner's panic behind the release's ask, with the controller disabled and detached and no second ask. A start refused at the stage's attach with nothing attached leaves with no ask and no call of a controller.
 ///
-/// Six rows park, told by the hold's hook and by the hold's lines on standard error, with no leave told. Four park behind the notice of a stage's device, with the network function still cleared once and no call of the controller's disable: a served start whose stage refuses its stop, whose release holds at the caller's stop; a body that unwinds over a stage that refuses its stop; a stage's attach that refuses and keeps its controller, whose release holds at the undo with the lease counted; and a body that unwinds over a stage whose stop unwinds. The fifth parks behind the network function's notice, over a register that reads all zeroes, with the controller disabled first. The sixth has neither stop shown, a stage that refuses its stop over that register: it parks once, behind both sentences, the device's and then the function's, each on a line of its own.
+/// Seven rows park, told by the hold's hook and by the hold's lines on standard error, with no leave told. Four park behind the notice of a stage's device, with the network function still cleared once and no call of the controller's disable: a served start whose stage refuses its stop, whose release holds at the caller's stop; a body that unwinds over a stage that refuses its stop; a stage's attach that refuses and keeps its controller, whose release holds at the undo with the lease counted; and a body that unwinds over a stage whose stop unwinds. The fifth parks behind the network function's notice, over a register that reads all zeroes, with the controller disabled first. The sixth has neither stop shown, a stage that refuses its stop over that register: it parks once, behind both sentences, the device's and then the function's, each on a line of its own. The seventh parks behind the device's notice as the first four do: a stage's attach that attaches its controller, drops the driver undetached and unwinds. The unwind returns no release, and the runner's one ask finds the stage's place empty, where the stage's stop refuses.
 ///
-/// The case rejects a runner that reads the port alone, under which the first row leaves with no disconnect of its controller; one that asks the stage's stop behind an unwind and drops its refusal; one that reads a returned start by a refused stop alone and misses the kept lease; one that lets an unwinding stop out of its call; one that parks for one function with the other never asked; one whose park names one function where two are in reach, behind which an operator who reads the line takes the other for stopped; a stage's stop that takes its proof with no disable; and a lending that keeps the driver where the body unwinds.
+/// The case rejects a runner that reads the port alone, under which the first row leaves with no disconnect of its controller; one that asks the stage's stop behind an unwind and drops its refusal; one that reads a returned start by a refused stop alone and misses the kept lease; one that lets an unwinding stop out of its call; one that parks for one function with the other never asked; one whose park names one function where two are in reach, behind which an operator who reads the line takes the other for stopped; a stage's stop that takes its proof with no disable; a stage's stop that answers that it holds no device where its place is empty, under which the start whose attach unwound leaves by the attach's panic with its controller attached; and a lending that keeps the driver where the body unwinds.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -293,7 +303,7 @@ fn the_runner_s_start_ends_behind_its_stage_s_proven_stop_or_parks() {
             stop: Stop::Refused,
             ..SERVED_ROW
         };
-        let rows: [Ruled<'_>; 10] = [
+        let rows: [Ruled<'_>; 11] = [
             (
                 "a body that unwinds with the driver lent to it",
                 unwinds,
@@ -388,6 +398,16 @@ fn the_runner_s_start_ends_behind_its_stage_s_proven_stop_or_parks() {
                 Ends::Parks(&[HELD_UNSTOPPED, HELD_IN_REACH]),
                 (1, &[]),
                 Some(0),
+            ),
+            (
+                "a stage's attach that attaches its controller, drops the driver undetached and unwinds",
+                Row {
+                    attach: Attach::Unwound,
+                    ..SERVED_ROW
+                },
+                Ends::Parks(&[HELD_UNSTOPPED]),
+                (1, &[]),
+                Some(QUIET),
             ),
         ];
         // Every row is read before any is judged, so a tree that breaks the rule shows each row it breaks.
