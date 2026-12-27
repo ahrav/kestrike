@@ -2382,6 +2382,11 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
             [kept.disputed_units, kept.disputed_blocks] =
                 disputed.map(|count| (count != u16::MAX).then_some(count));
             kept.expired = (expired != u32::MAX).then_some(expired);
+            let [units, blocks] = [kept.disputed_units, kept.disputed_blocks];
+            field(
+                units.is_none_or(|count| u32::from(count) <= kept.unread_units)
+                    & blocks.is_none_or(|count| u64::from(count) <= kept.suffix_unread),
+            )?;
         }
         None => flag(disputed == [0, 0] && expired == 0)?,
     }

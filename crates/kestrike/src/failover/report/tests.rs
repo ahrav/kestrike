@@ -2478,6 +2478,12 @@ mod field_by_field {
             Some(kept) => {
                 let [disputed_units, disputed_blocks] =
                     disputed.map(|count| (count != u16::MAX).then_some(count));
+                let above = disputed_units
+                    .is_some_and(|count| u32::from(count) > kept.unread_units)
+                    || disputed_blocks.is_some_and(|count| u64::from(count) > kept.suffix_unread);
+                if above {
+                    return Err(ReportError::Field);
+                }
                 Some(Retention {
                     disputed_units,
                     disputed_blocks,
@@ -6410,6 +6416,50 @@ fn an_account_s_disputed_and_expired_counts_stand_in_the_entry_s_last_eight_byte
     }
 }
 
+#[test]
+fn a_disputed_count_above_the_unread_count_that_holds_it_refuses() {
+    let (state, _) = owner_serving();
+    let entry = |unread_units: u32, suffix_unread: u64, units, blocks| VolumeEntry {
+        retention: Some(Retention {
+            first_damage: (unread_units != 0).then_some(Damage::Unread),
+            unread_units,
+            suffix_unread,
+            disputed_units: units,
+            disputed_blocks: blocks,
+            ..undamaged(0)
+        }),
+        ..bare("vol-0a", RecordedRole::Owner)
+    };
+    let held = [
+        entry(0, 0, Some(0), Some(0)),
+        entry(3, 0, Some(3), Some(0)),
+        entry(0, 3, Some(0), Some(3)),
+        entry(65_534, 65_534, Some(65_534), Some(65_534)),
+        entry(0, 0, None, None),
+    ];
+    for entry in held {
+        let bytes = entry.encode().expect("the entry encodes");
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry));
+    }
+    let above = [
+        entry(0, 0, Some(1), Some(0)),
+        entry(0, 0, Some(0), Some(1)),
+        entry(3, 9, Some(4), Some(0)),
+        entry(9, 3, Some(0), Some(4)),
+        entry(65_533, 70_000, Some(65_534), Some(0)),
+        entry(70_000, 65_533, Some(0), Some(65_534)),
+    ];
+    for invalid in above {
+        assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&invalid)),
+            Err(ReportError::Field)
+        );
+        let refused = writer(1).seal(&state, &[invalid], 0, 0);
+        assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+    }
+}
+
 fn answer_bases() -> Vec<VolumeEntry> {
     let serving = owner_serving().1[0];
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
@@ -6481,7 +6531,7 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     10,
     11,
-    "b212c1174bfc0d1c4d9ac7e80e809901706b0139cabcd8a059b8037c0f34c00a",
+    "bce27e27dadcc6e987ac5d18d74dd3c37ef9b058a6809d5a12ae5365cf968f65",
 );
 
 #[test]
