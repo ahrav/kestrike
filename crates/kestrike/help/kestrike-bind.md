@@ -6,6 +6,7 @@ kernel drivers.
 kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
+kestrike-bind --move-kept --state-dir <dir>
 kestrike-bind --help
 kestrike-bind --version
 
@@ -522,13 +523,19 @@ long. A bind that cannot take that lock, or that has waited for it for
 names `the route-step lock in <directory>` ahead of the error and
 prints the ENI's driver as the tool read it then. The bind has made no
 driver write for the ENI. It returns a controller that it had moved to
-`nvme` and removes the record. Where the controller's return fails,
+`nvme`, and a bind without `--earlier-boot` then removes the record.
+Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
 removal fails, a bind of an ENI alone prints that failure at its
 `mappings` step in the lock's place, and a bind that had moved a
 controller still prints the lock's line. The record stays where its
-unlink failed, and the next bind in the directory then refuses with
-`AlreadyBound`; it is gone where the removal failed behind the unlink.
+unlink failed, and the next bind in the directory without
+`--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
+removal failed behind the unlink.
+A bind with `--earlier-boot` removes no record there: it writes a
+record of the earlier boot in the place of its own, and where that
+write fails it prints `mappings failed`, whether or not it had moved a
+controller, as stated below for a bind behind a reboot.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -775,10 +782,43 @@ from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
 and `--serial` each need `--volume`. Where no `--help` or `-h`
 takes effect first, a missing, conflicting, unknown or
 malformed argument, a non-UTF-8 textual one, a single-valued option
-given twice, or a bind without `--wc-manifest`, exits 2 with the
+given twice, a bind without `--wc-manifest`, or a `--move-kept` with no
+`--state-dir` or with an option of a bind or a release, exits 2 with the
 usage line before the privilege check, the PID-namespace check or any
-file, kernel or metadata effect. Every other refusal and failure exits 1;
-a failed driver step, or a recorded address that changed, also prints the
+file, kernel or metadata effect. The exit status tells the kinds of end
+apart:
+
+| Status | Kind | Ends |
+| --- | --- | --- |
+| 0 | go | A bind or a release that completes, a release whose state directory holds no mappings record, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
+| 2 | usage | A request the parser refuses, with the usage line. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+
+A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
+behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
+once the lock's holder has ended.
+
+Each line that names the state directory, an entry on the way to it, its
+mappings record or an `--other-state-dir` prints the name's bytes with
+each byte outside printable ASCII escaped, as `\xc2\xa0` for a
+non-breaking space, and with a backslash ahead of a quote, an apostrophe
+and a backslash. The lines `owner lock: kept the staging entry` and
+`owner lock: removed the staging entry` print their directory so as
+well. A remedy line writes a release command
+with a directory's name where that name is printable ASCII, and names
+the command's own arguments for every other name.
+
+The tool writes its last lines through a helper thread and gives each
+stream two seconds. Where that thread cannot start, as at a limit of
+tasks, the tool writes the lines itself through a write that returns
+where the stream has no room: sends that do not wait on a socket, an
+open of its own that does not wait on a pipe or a terminal, and the
+stream's own descriptor on a regular file. A stream of another kind then
+takes no line, and a line that finds no room within the two seconds is
+cut there.
+
+A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
 0 whether or not standard output takes its `bound` or `released` line, or
@@ -807,7 +847,9 @@ an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list, that a call
 could not examine, whose error the cause repeats, whose path does not
-resolve, or that is no directory; a manifest
+resolve, or that is no directory; a release whose state directory does
+not stand and a bind whose state directory has no directory above it; a
+manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
 directory or named with a trailing separator, opened with a device, an inode
@@ -888,6 +930,15 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation.
+- `the state directory "<directory>" does not stand, and a release makes none`:
+  a release reads the state directory it is given and creates neither it
+  nor a directory above it. The line prints the directory's bytes with
+  each byte outside printable ASCII escaped, as `\xc2\xa0` for a
+  non-breaking space, and with a backslash ahead of a quote, an apostrophe
+  and a backslash, between quotes that show a blank at its end.
+- `the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
+  a bind makes the state directory with mode 0700 where it is absent and
+  the directory above it stands, and makes no directory above it.
 - `<path>: <error>`: a call could not examine the state directory or an
   entry on the way to it, and the line holds that call's error: the lookup
   of a level, the open of an entry, the read of its file system type or of
@@ -907,13 +958,19 @@ lines:
   the manifest lists is absent or unreadable, has another owner than
   root, or grants its group or other users write permission.
 - `instance metadata: <error>`: a bind of an ENI could not open its
-  session with the instance metadata service.
+  session with the instance metadata service; exit 75 where the
+  connection for the token request timed out, was refused, found the
+  host or the network unreachable or found the network down, and exit 1
+  for every other error.
 
 Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
 entry the lock kept, as
 `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
-and once for a failure of its sweep, as
+once for each staging entry the lock removed, as
+`removed the staging entry "<name>" in <state-dir>: a file of user <uid> with one name, empty`,
+or with `<n> bytes that its record's proof accepts` in the place of
+`empty`, and once for a failure of its sweep, as
 `the staging sweep listed no entry: <error>`. The lines stand ahead of a
 refusal's line and also beside a `bound` or `released` line or the line
 of a release that cleared the record of an earlier boot, and the exit
@@ -921,14 +978,177 @@ status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
 step unless its cause is that the mount of the entry or of its directory
 could not be read: that line ends at its cause. The line of a failed
-sweep names no entry and no step.
+sweep names no entry and no step. The line of a removed entry reports a
+removal that is made and names no step.
+
+`--move-kept --state-dir <dir>` moves each entry at a staging name of the
+state directory, and of its `soak-store`, to a name that ends in `.legacy`
+in the same directory. It binds and releases nothing, reads no device and
+no driver file, writes no record and keeps every entry in its directory.
+It runs as root or as the directory's owner, in any PID namespace, and
+takes `--state-dir` alone. A staging name is the name of a record with
+`.tmp` behind it, or another spelling of that name: another ASCII case,
+periods behind it, or bytes outside ASCII in or behind `.tmp`; an entry
+that its directory resolves a staging name to by a further rule of
+equal names, and lists under a spelling outside these, stays outside the
+run's listing as it stays outside every staging sweep's. The records
+are `mappings`, `authority`, `authority-refused-<digest>`,
+`authority-unconfirmed-<digest>`, `ready`, `end`, `host.key` and
+`assignment` in the state directory, and `shard-<n>`, `replacement-<n>`,
+`standbys-<n>`, `volume-<id>`, `page-<n>-<n>` and `watermark` in
+`soak-store`. The run takes every entry at such a name, an entry that the
+lock's sweep removes among them, so a record that an earlier build
+published under such a name stays, under its new name. One entry stays
+for a sweep: a staged `watermark` of the store's user with one name whose
+bytes the store's own sweep proves whole. That sweep removes it at the
+store's next open, once it has written the log beside it back and synced
+that log, and a rename does neither. For it the run prints
+`left the staging entry "watermark.tmp" in "<directory>" for the store's next open, whose sweep writes the log beside it back and removes the entry`
+on standard output, opens that log for reading alone, and counts no move.
+
+The run holds the state directory's path to the rule a bind holds it to,
+with the directory's owner in the place of root, and takes the directory's
+lock on the `bind.lock` that stands. It makes no lock file: a directory
+with no `bind.lock` is one whose lock no process has taken, and the run
+refuses it. Where a bind, a release, a client, a soak or an owner holds
+the lock, the run refuses with `Lock(Kind(WouldBlock))`, as a second bind
+does, and moves nothing. Where `soak-store` is a directory, the run holds
+it to the state directory's mount and owner and to a mode that gives its
+group and other users nothing, and takes that directory's lock as well,
+which refuses with the same code while a store holds it. Behind the lock
+it holds the path to the rule once more, and to the directory the lock
+holds. It holds its locks until its last sync has
+returned, so no process that takes the lock runs between the run's first
+read of the directory and that sync. The lock excludes a process that
+takes it on the same `bind.lock`: nothing may remove or replace
+`bind.lock` or the state directory while the run lasts.
+
+Under the lock the run lists both directories and pins each entry at a
+staging name without following a link. Through the pin it reads the
+entry's type, user, count of names, size, device and inode and, for a
+regular file of at most 16 MiB, its SHA-256. Once every entry is pinned,
+it renames each inside its directory, by a rename that replaces no entry,
+to `<name>.legacy` or to the first of `<name>.2.legacy` through
+`<name>.99.legacy` that links nothing, and reads that the new name links
+the pinned file and the staging name links nothing. Behind each rename it
+prints one line on standard output:
+
+```text
+moved the staging entry "<name>" to "<new name>" in "<directory>": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>
+```
+
+Both names and the directory print as a kept line prints a name: inside
+quotation marks, with a byte outside UTF-8 as `\x` and two hexadecimal
+digits and a control character as its escape. `<type>` is `regular file`,
+also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
+`block device` or `character device`. The line holds no `sha256` for an
+entry that is no regular file, and `sha256 unread (<why>)` for a regular
+file that is longer or that the run could not read. Behind the last rename
+the run syncs each directory, also where it moved nothing, so that a
+rename which an earlier run made and did not sync stands across a power
+cut. The run ends in one of three ways:
+
+- Exit 0, with the last line `move-kept: <count> moved; "<dir>" synced`
+  on standard output: every entry at a staging name is moved aside, a
+  whole staged `watermark` apart, and each directory is synced. `<count>`
+  is 0 where the run renamed none.
+- Exit 1, with the last line `move-kept: refused, nothing moved` on
+  standard error: the run renamed nothing. The lines ahead of it name
+  each cause: the line of the path rule, the lock's code with a line that
+  says who acts, a failed listing, a store directory that fails its
+  checks, or
+  `left the staging entry "<name>" in "<directory>": <cause>; <act>` for
+  each entry the run did not take. `<cause>` is `its open failed`, as
+  where the entry stands on another mount than its directory,
+  `its read failed`, `its rename to "<new name>" failed`, each with the
+  error, `its name links another file than the one pinned`, as for an
+  entry that a process outside the lock replaced,
+  `each name from "<first>" to "<last>" links an entry`, for a staged
+  `watermark` `its judgment failed`, with the error,
+  `it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark`
+  or `a staged watermark of user <uid>, which the store's sweep judges as that user`,
+  or
+  `a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well`:
+  each name of `soak-store`, and each name of the state directory that
+  opens with `authority-refused-` or `authority-unconfirmed-`, in any
+  ASCII case and past bytes outside ASCII. A line
+  `the symbolic link "<link>" in "<directory>" leads to the staging entry "<name>" in "<directory>", and a move of that entry leaves the link with no target`
+  stands for a symbolic link of the state directory or of its
+  `soak-store` that resolves at the run's read and reaches, on its way,
+  an entry the run would move; a line
+  `the read of the entry "<name>" in "<directory>" ahead of the first rename failed`
+  stands for a link whose way the run could not read.
+- Exit 3, with the last line
+  `move-kept: stopped after <count> renames with its directory syncs incomplete`
+  on standard error: the run renamed that many entries and did not reach
+  the end of its syncs. The line ahead names the step: a `left` line for
+  a later entry, `renamed the staging entry "<name>" to "<new name>" in
+  "<directory>", and the read behind the rename did not confirm it`, or
+  `the sync of "<directory>" failed`. Each of them goes to escalation: a
+  later run that ends at exit 0 moves what still stands at a staging name
+  and shows nothing of the renames this run made.
+
+A run that a signal or a power cut ended is run again: an entry it had
+renamed stands under its `.legacy` name, or behind a power cut under its
+staging name again, and the second run syncs the directories in the first
+case and moves the entry in the second.
+
+The lines that send an operator to `--move-kept` each name the entry's
+directory. A bind and a release print the kept line behind `owner lock:`.
+`kestrike-soak` prints it behind `kestrike-soak: owner lock:` for an entry
+of the state directory, and behind `kestrike-soak: soak store:` and
+`kestrike-soak: soak watermark:` for an entry of the state directory's
+`soak-store`; it ends at exit 2 behind the watermark's line, and behind
+`kestrike-soak: soak store: Unknown` where the entry holds the staging
+name of a record the run creates. `kestrike-client` prints it behind
+`kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of
+its `--state` directory and ends at exit 1, and behind
+`kestrike-client: the mappings' directory:` for an entry of the directory
+of its `--mappings` file. A lab build's `init` names the
+host key's or the assignment's staging name in a line that holds
+`the staging name of`. For each of them `--state-dir` is the absolute
+path of the state directory of the command that printed the line, taken
+from that command's own arguments and working directory and never from
+the printed line, which shows a control character and a byte outside
+UTF-8 as escapes: the `--state-dir` of a bind or a release,
+`/run/kestrike` where it gave none; the directory of the mappings file
+that a soak's `KESTRIKE_MAPPINGS` names; the `--state` of a client, or
+the directory of its `--mappings` file for a line behind
+`kestrike-client: the mappings' directory:`; and
+the `state` of a lab configuration.
+
+A regular file of the binary's user with one name is what a record write
+leaves where a power cut ended it under an earlier build. An entry of
+another type, of another user or of more names is one that no write of
+these programs leaves. A name that ends in `.legacy` is no staging name:
+no staging sweep removes an entry under one, and no record write refuses
+over one. The move frees the staging name and shows nothing of a later
+run: a `kestrike-soak` run's receipt check and a lab build's `reset` read
+an entry under a `.legacy` name by their own rules. The receipt check
+refuses a `KESTRIKE_SOAK_RECEIPT` whose last name is a `.legacy` name
+that the move gives a staging entry of these directories, or that is
+another name of the file under such a name, as it refuses a staging
+name and ahead of the write that empties a receipt. Its line,
+`KESTRIKE_SOAK_RECEIPT names the <name> record: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at "<path>" another path`,
+names the receipt's path and the act. A run refuses over a symbolic link
+of these two directories that leads to an entry it would move, as the
+lines of exit 1 state, since the receipt check refuses over a link it
+follows to no target; a link elsewhere than in the two directories is
+outside that read and dangles behind the move. `reset` removes each
+regular file of `soak-store`, and each regular file of the state
+directory whose name opens with `authority-refused-` or
+`authority-unconfirmed-`, a `.legacy` file among them, and removes
+nothing where such an entry is no regular file. It lists `soak-store` by
+each name's bytes, so it takes a `.legacy` name that keeps a byte outside
+UTF-8.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it, and its cause names the state directory's lock file,
+  that holds it, with exit 75 at a bind and exit 1 at a release, and its
+  cause names the state directory's lock file,
   `bind.lock`, with the commands that keep that lock until their process
   exits: a bind or a release of the directory, a `kestrike-client` started
   with its mappings file and a `kestrike-soak` run. Its remedy leaves
@@ -1079,6 +1299,20 @@ clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
 record then names a bind of an earlier boot, and a bind without
 `--earlier-boot` in that directory refuses with `AlreadyBound`.
+
+A release of a state directory that holds no mappings record restores
+nothing. The release takes the state directory's lock and reads the
+record under it. Where that read finds no entry at `<state-dir>/mappings`,
+and the lookup of that name under the same lock finds none, the tool
+prints
+`nothing to release: the state directory "<directory>" holds no mappings record`
+on standard output and exits 0, with the directory's bytes outside
+printable ASCII escaped between the quotes. The line shows that the
+directory recorded no binding at that read. It shows no device's driver:
+a device that a bind of another state directory moved stays where that
+bind left it. A link or any other entry at the record's name is refused
+with its `Mappings` line and exit 1, and a state directory that does not
+stand is refused by name with exit 1.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,

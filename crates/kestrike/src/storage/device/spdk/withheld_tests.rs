@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::attach_tests::{CONFIG, Live, recorded_attach, stop};
 use super::connect::{ConnectError, Unready};
-use super::connect_tests::{bound, reservation_calls};
-use super::device_request_tests::{ONE_CONTROLLER, attach_under_one_controller};
+use super::connect_tests::{bound, isolated, reservation_calls};
+use super::device_request_tests::attach_under_one_controller;
 use super::disk::{
     BoundClaim, HostIdFailure, PICKS_PER_REMOVAL_READ, SpdkAttachError, SpdkDisk, attached,
 };
@@ -535,10 +535,14 @@ fn a_restart_s_install_sets_and_confirms_the_record_s_identifier_on_the_one_atta
 
 /// The one-controller reservation lasts from the withheld attach to the detach behind the driver's stop.
 #[test]
-fn a_device_request_ends_an_installed_driver_and_its_stop_ends_the_one_controller_reservation() {
-    let _serial = ONE_CONTROLLER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn a_device_request_ends_an_installed_driver_and_its_detach_ends_the_one_controller_reservation() {
+    isolated(
+        "storage::device::spdk::withheld_tests::a_device_request_ends_an_installed_driver_and_its_detach_ends_the_one_controller_reservation",
+        requested_then_detached,
+    );
+}
+
+fn requested_then_detached() {
     let picks = PICKS_PER_REMOVAL_READ as usize;
     let (bdf, second) = ("0000:bb:01.0", "0000:bb:01.1");
     let (other_env, other_arena) = (Environment::detached(), registration_tests::new_arena());
@@ -588,12 +592,28 @@ fn a_device_request_ends_an_installed_driver_and_its_stop_ends_the_one_controlle
         "pick {picks} reads the flag of the device the attach read"
     );
     assert_eq!(
-        (disk.lost(), disk.controller_event()),
-        (true, Some(ControllerEvent::DeviceRequest))
+        (disk.lost(), disk.medium_withheld(), disk.controller_event()),
+        (true, true, Some(ControllerEvent::DeviceRequest)),
+        "the read runs with the medium withheld"
     );
     refused("the driver is gone", &mut other_registration);
 
-    released(Handed::Driver(disk), registration);
+    let mut stopped = Handed::Driver(disk)
+        .stop(PATIENCE)
+        .unwrap_or_else(|unproven| panic!("the stop stayed unproven: {}", unproven.cause));
+    refused(
+        "the controller is stopped and attached",
+        &mut other_registration,
+    );
+    let proof = stopped.proof().expect("a proven stop holds its proof once");
+    registration.device_stopped(proof).unwrap();
+    let undone = registration_tests::undone(registration);
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::EBUSY));
+    let Err(stopped) = stopped.detach(&undone) else {
+        panic!("premise: the scripted detach is refused");
+    };
+    refused("the detach was refused", &mut other_registration);
+    assert!(stopped.detach(&undone).is_ok(), "the controller detaches");
     assert!(!attached().contains(bdf));
     let live = recorded_attach(0, Live::Recorded, second);
     let disk = attach_under_one_controller(&live, &mut other_registration)
@@ -1302,7 +1322,7 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     let serial = SpdkAttachError::Identity(IdentityPart::Serial {
         read: Some(format!("X{}", &SERIAL[1..])),
     });
-    let rows: [(&str, Change, bool, SpdkAttachError); 6] = [
+    let rows: [(&str, Change, bool, SpdkAttachError); 8] = [
         ("0000:b7:13.0", shrink, false, SpdkAttachError::Geometry),
         ("0000:b7:14.0", shrink, true, SpdkAttachError::Geometry),
         (
@@ -1328,6 +1348,20 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
             |script| script.facts.as_mut().unwrap().max_queue_size = 128,
             false,
             namespace(),
+        ),
+        (
+            "0000:b8:0b.0",
+            |script| script.pci = None,
+            false,
+            SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
+        ),
+        (
+            "0000:b8:1e.0",
+            |script| script.pci = Some((0x1d0f, 0x0065)),
+            false,
+            SpdkAttachError::Identity(IdentityPart::Pci {
+                read: Some((0x1d0f, 0x0065)),
+            }),
         ),
     ];
     for (bdf, change, noticed, expected) in rows {

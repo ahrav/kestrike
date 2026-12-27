@@ -175,6 +175,8 @@ pub enum Released {
     },
 }
 
+type ReleaseRead = Result<(Released, String), io::Error>;
+
 /// `EarlierBoot` identifies the condition that prevented the release from
 /// clearing a record from an earlier boot of this instance. [`BindError`]
 /// prints it as `Mappings(Boot)`.
@@ -348,18 +350,24 @@ impl fmt::Display for BindError {
             Self::Identity(error) => write!(f, "identity: {error}"),
             Self::Lock(error) => write!(f, "Lock({error:?})"),
             Self::OtherOwner { bdf, state_dir } => {
-                write!(f, "OtherOwner {{ bdf: {bdf:?}, state_dir: {state_dir:?} }}")
+                let state_dir = escaped_path(state_dir);
+                write!(
+                    f,
+                    "OtherOwner {{ bdf: {bdf:?}, state_dir: \"{state_dir}\" }}"
+                )
             }
             Self::RecordChanged { state_dir } => {
-                write!(f, "RecordChanged {{ state_dir: {state_dir:?} }}")
+                let state_dir = escaped_path(state_dir);
+                write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
             } => {
+                let state_dir = escaped_path(state_dir);
                 write!(
                     f,
-                    "AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind"
+                    "AlreadyBound: a mappings record exists in \"{state_dir}\"; the requested bind"
                 )?;
                 if let Some(volume) = requested_volume {
                     write!(f, " of volume {volume:?}")?;
@@ -440,6 +448,11 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MAPPINGS_NAME)
 }
 
+pub fn escaped_path(path: &Path) -> impl fmt::Display + '_ {
+    use std::os::unix::ffi::OsStrExt as _;
+    path.as_os_str().as_bytes().escape_ascii()
+}
+
 pub fn shell_word(path: &Path) -> Option<String> {
     let plain = |text: &str| {
         !text.is_empty()
@@ -447,7 +460,7 @@ pub fn shell_word(path: &Path) -> Option<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
     };
     let text = path.to_str()?;
-    if text.chars().any(char::is_control) {
+    if !text.is_ascii() || text.chars().any(char::is_control) {
         return None;
     }
     Some(match plain(text) {
@@ -467,6 +480,16 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
 /// reads as that ID even when the ID equals root or `owner`.
+///
+/// Each of those entries must also stand on a file system of a type that
+/// [`PathFault::FileSystem`] lists, read through the entry's own descriptor.
+/// A link is judged by the file system of the directory that holds it.
+///
+/// # Errors
+///
+/// Returns the path of the entry that fails the check, and `state_dir`
+/// itself where its resolution cannot be completed or the overflow user ID
+/// cannot be read.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -673,7 +696,7 @@ impl fmt::Display for StateDirRefusal {
             StateDirFault::Untrusted(_) => write!(
                 f,
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
-                self.path.display()
+                escaped_path(&self.path)
             ),
             StateDirFault::Unexamined(_, error) => write!(f, "{}: {error}", self.path.display()),
             StateDirFault::Create(error) => write!(f, "{error}"),
@@ -965,13 +988,7 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
-    let shared = |refused: Untrusted| {
-        let fault = match refused.cause {
-            Some(error) => StateDirFault::Unexamined(refused.fault, error),
-            None => StateDirFault::Untrusted(refused.fault),
-        };
-        io::Error::from(StateDirRefusal::new(refused.path, fault))
-    };
+    let shared = level_refused;
     let unmade = |path: &Path, error: io::Error| {
         io::Error::from(StateDirRefusal::new(
             path.to_owned(),
@@ -1025,6 +1042,62 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         }
     }
     private(state_dir)
+}
+
+pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+    private_to(Trusted::read(owner)?, state_dir)?;
+    match fs::metadata(state_dir) {
+        Ok(found) if found.is_dir() => Ok(()),
+        Ok(_) => {
+            let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+        Err(error) => {
+            let fault = StateDirFault::Unexamined(PathFault::Unread, error);
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+    }
+}
+
+pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let trusted = Trusted::read(owner)?;
+    let above = match state_dir.parent() {
+        Some(above) if above.as_os_str().is_empty() => Path::new("."),
+        Some(above) => above,
+        None => state_dir,
+    };
+    private_to(trusted, above)?;
+    if let Err(error) = examined(fs::symlink_metadata(state_dir))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(level_refused(Untrusted::unexamined(
+            state_dir,
+            PathFault::Unread,
+            error,
+        )));
+    }
+    match fs::DirBuilder::new().mode(0o700).create(state_dir) {
+        Ok(()) => {}
+        Err(_) if state_dir.is_dir() => {}
+        Err(error) => {
+            let fault = StateDirFault::Create(error);
+            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
+        }
+    }
+    private_to(trusted, state_dir)
+}
+
+fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {
+    trusted.canonical(path).map(drop).map_err(level_refused)
+}
+
+fn level_refused(refused: Untrusted) -> io::Error {
+    let fault = match refused.cause {
+        Some(error) => StateDirFault::Unexamined(refused.fault, error),
+        None => StateDirFault::Untrusted(refused.fault),
+    };
+    io::Error::from(StateDirRefusal::new(refused.path, fault))
 }
 
 impl<K: Kernel> Binder<K> {
@@ -2558,10 +2631,45 @@ impl<K: Kernel> Binder<K> {
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
+        let (ended, kept) = self.release_read(others, expected);
+        let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
+        (ended.and_then(|found| found.map_err(absent)), kept)
+    }
+
+    /// `release_found` returns `Ok(None)` when the read of the mappings record and `link_metadata` on
+    /// `MAPPINGS_NAME` both return `NotFound` under the owner lock.
+    pub fn release_found(
+        &self,
+        others: &[PathBuf],
+    ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
+        let (ended, kept) = self.release_read(others, None);
+        let found = ended.map(|found| found.ok().map(|(released, _)| released));
+        (found, kept)
+    }
+
+    fn release_read(
+        &self,
+        others: &[PathBuf],
+        expected: Option<&str>,
+    ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.released(others, expected, lock), kept)
+                let read = checkpoint::step("readRecord", "", || lock.mappings_digested());
+                let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
+                let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+                let ended = match read {
+                    Ok((mappings, digest)) => self
+                        .released(others, expected, lock, mappings, digest)
+                        .map(Ok),
+                    Err(MappingsError::Io(absent))
+                        if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
+                    {
+                        Ok(Err(absent))
+                    }
+                    Err(error) => Err(BindError::Mappings(error)),
+                };
+                (ended, kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
@@ -2572,10 +2680,9 @@ impl<K: Kernel> Binder<K> {
         others: &[PathBuf],
         expected: Option<&str>,
         lock: OwnerLock,
+        mappings: Mappings,
+        record_sha256: String,
     ) -> Result<(Released, String), BindError> {
-        let (mappings, record_sha256) =
-            checkpoint::step("readRecord", "", || lock.mappings_digested())
-                .map_err(BindError::Mappings)?;
         if expected.is_some_and(|expected| expected != record_sha256) {
             return Err(BindError::RecordChanged {
                 state_dir: self.state_dir.clone(),

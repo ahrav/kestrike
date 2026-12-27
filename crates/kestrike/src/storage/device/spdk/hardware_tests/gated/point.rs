@@ -75,7 +75,8 @@ pub(super) fn held(
 ///
 /// `met` returns the errors of [`reading::record`] and [`reading::tripped`]. It returns an error where the
 /// writes record states a start other than `interrupted` or an instant other than `point`, where no trip
-/// record stands, and where [`reading::Replay::published`] is `None`.
+/// record stands, where [`reading::Replay::published`] is `None`, and where the trip record's `old` and
+/// `new` images are equal.
 pub(super) fn met(
     dir: &Path,
     (base, judged): (&Base, u64),
@@ -86,7 +87,7 @@ pub(super) fn met(
         cycle: base.cycle,
         ordinal: judged,
     };
-    let replay = reading::record(dir, &by, u64::MAX)?;
+    let replay = reading::record(dir, &by, base.bytes)?;
     let (writer, stated) = (replay.header.ordinal, replay.header.instant);
     if (writer, stated) != (interrupted, point) {
         return Err(format!(
@@ -189,9 +190,15 @@ pub(super) fn ruled(
                 opening.reason_code
             ));
         }
-        let Some((read, exact, _)) = hits else {
+        let Some((read, exact, missed)) = hits else {
             return Some("no reuse record stands: no hit was read ahead of a refill".to_owned());
         };
+        if exact.checked_add(missed as u64) != Some(read) {
+            return Some(format!(
+                "the reuse record counts {read} keys read, {exact} exact hits and {missed} misses: a \
+                 read gave neither a hit nor a miss"
+            ));
+        }
         if refills != exact {
             return Some(format!(
                 "the ledger holds {refills} rows of the judged start's session and the reuse record \

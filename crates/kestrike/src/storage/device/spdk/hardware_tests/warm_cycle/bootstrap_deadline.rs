@@ -1064,7 +1064,7 @@ fn admitted<T>(
     marked(held, boot)?;
     let given = Given::read(var, nvme)?;
     let shape = shape(nvme.kind, (BYTES, given.keys), None);
-    dry_checked(&shape, Arena::Cell)?;
+    dry_checked(&shape, owner::ENGINE_BUDGET, Arena::Cell)?;
     Ok((given, start(shape)))
 }
 
@@ -1209,6 +1209,7 @@ fn cell<'a, 'l>(
         cycle: 1,
         bytes: BYTES,
         depth: QUEUE,
+        budget: owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1246,16 +1247,16 @@ fn the_bootstrap_commands_are_timed() {
         let began = Instant::now();
         let stand = (&env, &arena, &nvme);
         let mut sessions = Sessions::new(&mut lock);
-        let lock = &*sessions.lock;
-        let mut rig = cell(stand, lock, VecDeque::new(), (began, load.clone()));
+        let (lock, undrawn) = sessions.lent();
+        let mut rig = cell(stand, lock, undrawn, (began, load.clone()));
         let laid = prepared(&mut rig, &held, &shape);
         let mut idle = rig.rig.idle();
         drop(rig);
         let ran = match laid.and_then(|()| sessions.draw(3)) {
             Err(cut) => (Vec::new(), Err(cut.what)),
             Ok(()) => {
-                let drawn = std::mem::take(&mut sessions.drawn);
-                let mut rig = cell(stand, &*sessions.lock, drawn, (began, load));
+                let (lock, drawn) = sessions.lent();
+                let mut rig = cell(stand, lock, drawn, (began, load));
                 let ran = run(&mut rig, nvme.kind, (&held, &shape));
                 idle = rig.rig.idle();
                 ran

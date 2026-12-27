@@ -1505,7 +1505,7 @@ fn a_generation_record_that_left_its_listing_is_refused_and_a_return_s_ruling_as
 fn the_owner_s_tenure_hands_its_open_record_to_the_refusal_s_reading_ahead_of_its_row() {
     let source: String = include_str!("commands.rs").split_whitespace().collect();
     let hook = concat!(
-        "let(record,tenure)=open(&mutrig,dir,shape,&storages,&mut||Ok(()));",
+        "let(record,tenure)=open(&mutrig,dir,shape,&storages,&mutwindowed);",
         "#[cfg(test)]letrecord={",
         "letheld=||super::binding::shard_held(&lock.0);",
         "super::returned::refused(exercise,(serial,binder.stated_volume()),held,record)};",

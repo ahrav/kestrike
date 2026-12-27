@@ -161,6 +161,7 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
             Replaced::Recorded => "record",
             Replaced::Requested(_) => "attach",
             Replaced::Named => "name",
+            Replaced::Sealed => "seal",
             Replaced::Fenced(_) => "fence",
             Replaced::Flipped => "flip",
             Replaced::Settled(_) | Replaced::Latched | Replaced::Abandoned | Replaced::Rejected => {
@@ -1202,6 +1203,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     reconciler_client(cell.store())
@@ -1665,7 +1667,7 @@ fn a_loop_rebuilt_after_each_empty_read_keeps_the_receipt_issued_and_counts_it_i
 #[test]
 fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_keeps_it_silent() {
     use crate::failover::report::alarm_tests::controls::{self, Twin};
-    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    use crate::failover::report::alarm_tests::{fired_on_boots, fired_on_parts, window_of};
     let window = window_of("replacement-issued");
     let history = |rebuilt: bool| {
         let (mut cell, lost) = lost_zone();
@@ -1674,20 +1676,43 @@ fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_k
         cell.fixture.world.provider.volume_units = Some(held.units + 1);
         let config = cell.bounds.config();
         let settle_ticks = usize::try_from(config.create_settle_us / config.tick_us).unwrap();
-        let mut parts = Vec::new();
+        let mut boots = vec![Vec::new()];
         for tick in 0..window + 2 * settle_ticks {
             if rebuilt && tick > 0 && tick % (settle_ticks / 2) == 0 {
                 cell.restart();
+                boots.push(Vec::new());
             }
             cell.tick();
-            parts.push(part_of(&mut cell));
+            boots.last_mut().unwrap().push(part_of(&mut cell));
         }
-        (parts, receipt(&cell, 1), issued, settling_reads(&cell))
+        (boots, receipt(&cell, 1), issued, settling_reads(&cell))
     };
-    let (rebuilt, kept, issued, reads) = history(true);
+    let first = |boots: &[Vec<crate::failover::report::status::ZonePart>], statuses: usize| {
+        let mut left = statuses;
+        let mut kept = Vec::new();
+        for boot in boots {
+            let taken = left.min(boot.len());
+            kept.push(boot[..taken].to_vec());
+            left -= taken;
+        }
+        kept
+    };
+    let (boots, kept, issued, reads) = history(true);
+    assert!(boots.len() > 8, "{}", boots.len());
+    assert_eq!(
+        fired_on_boots("replacement-issued", &first(&boots, window - 1)),
+        0
+    );
+    assert_eq!(
+        fired_on_boots("replacement-issued", &first(&boots, window)),
+        1
+    );
+    assert_eq!(fired_on_boots("replacement-issued", &boots), 1);
+    let rebuilt = boots.concat();
     assert_eq!(kept, Some(issued));
     assert!(reads >= 4, "{reads}");
     let (once, kept, issued, reads) = history(false);
+    let once = once.concat();
     let reopened = Receipt {
         attempt: 2,
         phase: Phase::Open,
@@ -3314,6 +3339,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     let mut client = reconciler_client(cell.store());
@@ -3358,6 +3384,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     let mut client = reconciler_client(cell.store());
@@ -7021,7 +7048,15 @@ fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() 
     for row in rows.filter(|row| row.volume == replacement) {
         row.attachments.push(foreign.as_str().to_owned());
     }
-    let (_, outcomes) = cell.tick();
+    let attacher = record_of(&cell, replacement).events[0].host;
+    let (survey, outcomes) = cell.tick();
+    let view = survey.observation().zone.as_ref().unwrap();
+    let read = view.hosts.iter().find(|view| view.entry.host == attacher);
+    let read = read.map(|view| view.verdict);
+    assert_eq!(
+        read,
+        Some(crate::failover::zone_loop::evidence::HostEvidence::Lost)
+    );
     assert_eq!(
         replace_verdict(&outcomes),
         Some(Verdict::Alarm(Reason::Foreign)),

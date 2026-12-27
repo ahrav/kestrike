@@ -2239,15 +2239,11 @@ fn clock_and_limit_volume(clock_first: bool) -> (Shared, Media) {
 }
 
 #[test]
-fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drops_and_loses_no_invalidation()
- {
-    use crate::storage::warm_sim::{acknowledged_invalidation, object_key};
+fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_in_either_order() {
     let gate = HostGate::qualified();
-    let mut ends = Vec::new();
     for clock_first in [true, false] {
         let (store, media) = clock_and_limit_volume(clock_first);
         let registry = own_holds();
-        acknowledged_invalidation(&store, object_key(1));
         let before = shard_now(&store);
         let (reason, fallen) = incarnation((&store, &registry, &media), |brought, _, _, given| {
             let Err(unbrought) = brought else {
@@ -2262,59 +2258,24 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drop
                 }),
             )
         });
-        let after = shard_now(&store);
-        let dropped = match (reason.as_str(), &fallen) {
-            (
-                "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=BackwardStep",
-                Fallback::Held(Held::Cause),
-            ) => {
-                let bumped = ShardRecord {
-                    attempts: before.attempts + 1,
-                    ..before
-                };
-                assert_eq!(
-                    after, bumped,
-                    "the clock's end holds with the record unchanged"
-                );
-                false
-            }
-            ("LoadRefusal::Unrestorable cause=Limit", Fallback::Dropped(_)) => {
-                assert_eq!(after.checkpoint, None);
-                true
-            }
-            other => {
-                panic!("clock first {clock_first}: an end outside the two permitted: {other:?}")
-            }
+        assert_eq!(
+            reason, "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=BackwardStep",
+            "clock first {clock_first}: the entry the clock refuses decides the load's cause"
+        );
+        assert!(
+            matches!(fallen, Fallback::Held(Held::Cause)),
+            "clock first {clock_first}: the fallback holds on the cause: {fallen:?}"
+        );
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
         };
-        ends.push((clock_first, dropped));
-        if !dropped {
-            continue;
-        }
-        let ahead = page_commits(&store);
-        incarnation((&store, &registry, &media), |brought, _, cold, _| {
-            let Ok(owner) = brought else {
-                panic!("the cold incarnation ended short of Live");
-            };
-            assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
-            let session = owner.tenure().get();
-            let fencing = owner.coverage_mut().expect("the installed fencing");
-            let fenced = each_page_holds_the_tenures_own_acknowledged_fence(
-                fencing,
-                session,
-                (&store, &ahead),
-            );
-            assert_eq!(fenced, Ok(()));
-            assert!(
-                !fencing.admits(&object_key(1), CacheVersion(0)),
-                "the invalidation acknowledged before the drop blocks a later fill"
-            );
-        });
+        assert_eq!(
+            shard_now(&store),
+            bumped,
+            "clock first {clock_first}: the hold leaves the record unchanged but for its bump"
+        );
     }
-    assert_eq!(
-        ends,
-        [(true, false), (false, true)],
-        "the first refused entry decides: the clock's holds and the limit's drops"
-    );
 }
 
 #[test]
