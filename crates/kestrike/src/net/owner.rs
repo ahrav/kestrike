@@ -4915,7 +4915,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Ok(None);
         }
-        // COMMITTED-REPEAT: For an unmatched wire INVALIDATE, `acknowledged_blocks(entry)` confirms that an acknowledged coverage write already satisfies the request. After removal, the owner queues INVALIDATED in the same call or retains the reply in `kept` if the asker's reply ring is full. If another session holds the entry, the owner holds both requests until it applies the acknowledged success of a page write carrying the entry.
+        // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
         let pending = self.invalidations.iter().any(|held| held.0 == entry);
         let repeat = asker.filter(|_| !pending).filter(|_| {
             let blocked =
