@@ -16,7 +16,7 @@ pub const FRAGMENT_LEN: u32 = 8192;
 // own local header; the two-buffer bound holds within each extent.
 const _: () = assert!(crate::storage::EXTENT_PAYLOAD.is_multiple_of(FRAGMENT_LEN as u64));
 
-/// Fragments of the largest payload one extent holds, metadata and body together. A client's cumulative grant stands at most its session's window above its receipt base, and the owner first sends a fragment under that grant alone, so a session whose window holds this many fragments grants every fragment of an object of one extent at the object's GET, and none of them waits for the receipt of an earlier one.
+/// Fragments of the largest payload one extent holds, metadata and body together. A client's cumulative grant stands above its receipt base by at most the lesser of its fetch window and its session's window, and the owner first sends a fragment under that grant alone, so where both windows hold this many fragments the client grants every fragment of an object of one extent at the object's GET, and none of them waits for the receipt of an earlier one.
 pub const EXTENT_FRAGMENTS: u32 = (crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32;
 
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.

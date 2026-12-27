@@ -498,11 +498,13 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 /// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
 /// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
 ///
-/// The session's window is [`EXTENT_FRAGMENTS`], the fragments of the largest payload the plan's storage
-/// holds, since the plan builds no sequence arena. A client that advertises as many is granted every fragment
-/// of a hit at its GET, so the hit's DATA waits for no receipt: over a link of any delay it ends two round
-/// trips behind its GET, as a hit of one fragment does, where a window of `W` fragments holds a hit of `n` to
-/// `ceil(n / W) + 1`. A client that advertises fewer keeps its own window, the lesser of the two.
+/// The owner advertises a window of [`EXTENT_FRAGMENTS`], the fragments of the largest payload the plan's
+/// storage holds, since the plan builds no sequence arena. A session takes the lesser of its two ends' windows,
+/// and a client's GET reserves the lesser of that and its own fetch window in receive boxes. Toward a client
+/// whose two windows hold as many, every fragment of a hit stands under the grant of its GET, so none waits
+/// for the receipt of an earlier one, and the least round trips a hit of `n` fragments takes under a window of
+/// `W`, `ceil(n / W) + 1`, are 2 for every object the storage holds. A client that advertises fewer keeps its
+/// own window.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,

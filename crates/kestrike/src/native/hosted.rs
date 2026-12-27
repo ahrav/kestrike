@@ -673,7 +673,9 @@ impl Start {
     /// words' slots times this. It is the boxes that the receive pool's
     /// buffers beyond the reserve give each slot, held between
     /// [`LEAST_WINDOW`] and [`WINDOW`], so words whose pool held a start's
-    /// boxes at the least window hold them at this one.
+    /// boxes at the least window hold them at this one. The fetch core
+    /// charges the start's budget one entry for each box, so the driver's
+    /// stage asks more of `--engine-bytes` at a wider window.
     fn window(&self) -> u32 {
         let data = self.config().receive.saturating_sub(self.reserve);
         let each = data.checked_div(self.slots).unwrap_or(0);

@@ -33,7 +33,7 @@ use crate::storage::{
 };
 
 /// The fragments of one whole extent's payload.
-const FRAGMENTS: u32 = (EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32;
+const FRAGMENTS: u32 = crate::net::EXTENT_FRAGMENTS;
 const _: () = assert!(FRAGMENTS == 31 && EXTENT_PAYLOAD == 31 * FRAGMENT_LEN as u64);
 
 const UNITS: usize = 6 * (EXTENT_PAYLOAD as usize).div_ceil(crate::storage::IO_UNIT);

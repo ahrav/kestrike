@@ -1846,8 +1846,7 @@ fn hit_rounds(delay: u64) -> (u64, u64) {
 /// DATA costs the rounds the owner's polls take to send it and no round trip of the link: the hit ends as many
 /// rounds behind a hit of one fragment over a link that holds each datagram five rounds as over one that holds
 /// it two. Under a session window below the fragments, each further window waits for the receipt of the one
-/// before it, a round trip the delay lengthens, so the two differences part: a window of four gives 35 rounds
-/// at a delay of two and 77 at a delay of five.
+/// before it, a round trip the delay lengthens, so the difference grows with the delay.
 #[test]
 fn a_hit_of_the_largest_object_waits_for_no_receipt_under_the_plans_window() {
     let (near, far) = (hit_rounds(2), hit_rounds(5));
