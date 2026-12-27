@@ -87,9 +87,8 @@
 //! no fit raises it to the claim's units and returns `PayloadFull`, a
 //! builder's placement that finds no free run before moving any units raises
 //! it to the units of the extent it waits for, and a warm load's fold raises
-//! it to the units of the longest one-extent object it installed. While
-//! KEPT-RUN reads short, each successful Headroom eviction returns one
-//! policy-selected victim. Returned units satisfy KEPT-RUN when they form a
+//! it to the units of the longest one-extent object it installed.
+//! Returned units satisfy KEPT-RUN when they form a
 //! contiguous free run at least as long as the target. After a claim,
 //! KEPT-RUN reads short only if the longest remaining free run is shorter
 //! than the target. Warm loading sets the target before the first claim.
@@ -148,7 +147,7 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{AllowanceRound, Commit, EvictError, SELECT_MIN};
+use super::evict::{Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -158,6 +157,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::release::{ServiceError, certify_minimum};
 use super::volume::VolumeWatermarks;
+use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
@@ -230,6 +230,8 @@ pub(super) struct MaintainCursor {
     pub(super) expired: AtomicU64,
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
+    pub(super) placed: AtomicU64,
+    window: std::sync::Mutex<Window>,
 }
 
 impl MaintainCursor {
@@ -246,7 +248,15 @@ impl MaintainCursor {
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
+            placed: AtomicU64::new(0),
+            window: std::sync::Mutex::new(Window::idle()),
         }
+    }
+
+    pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {
+        self.window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -259,6 +269,8 @@ pub struct MaintainTotals {
     /// the stage then committed.
     pub short_stages: u64,
     pub evicted_units: u64,
+    /// `placed` counts window steps that commit `Evicted`.
+    pub placed: u64,
 }
 
 /// What one stage's unit did in this call.
@@ -359,6 +371,16 @@ impl DomainReport {
 
     pub(super) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
+    }
+
+    fn admit(&self) -> Admit {
+        let low = self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units
+            < self.low_units;
+        match (self.short(), low || self.slots_short()) {
+            (false, _) => Admit::Rest,
+            (true, true) => Admit::Policy,
+            (true, false) => Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX)),
+        }
     }
 }
 
@@ -725,6 +747,7 @@ impl<P: Platform> Storage<P> {
             expired: self.maintain.expired.load(Ordering::Relaxed),
             short_stages: self.maintain.short_stages.load(Ordering::Relaxed),
             evicted_units: self.maintain.evicted_units.load(Ordering::Relaxed),
+            placed: self.maintain.placed.load(Ordering::Relaxed),
         }
     }
 
@@ -1028,10 +1051,14 @@ impl<P: Platform> Storage<P> {
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
                 short = read.short();
+                if read.kept_run != 0 && read.longest_run >= read.kept_run {
+                    self.maintain.window().end();
+                }
+                let admit = read.admit();
                 report.domain = Some(read);
-                short
+                admit
             };
-            let evicted = match self.evict_step(budget, admit) {
+            let evicted = match self.removal_step(budget, admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may
@@ -1048,6 +1075,21 @@ impl<P: Platform> Storage<P> {
             };
             if short && first {
                 saturating_add(&self.maintain.short_stages, 1);
+            }
+            if let Some(stepped) = evicted.window {
+                self.window_step(stepped, &evicted, report, removed);
+                let recorded = matches!(
+                    evicted.commit,
+                    Some(Commit::Evicted {
+                        retirement: RetireOutcome::Recorded,
+                        ..
+                    })
+                );
+                if !recorded || !self.may_repeat(minimum, budget, report) {
+                    return;
+                }
+                first = false;
+                continue;
             }
             let recorded = matches!(
                 evicted.commit,
@@ -1131,33 +1173,74 @@ impl<P: Platform> Storage<P> {
             report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
             // The domain was short when read; a later step or call decides again.
             report.more_work = true;
-            if !recorded {
-                return;
-            }
-            if self.closed().load(Ordering::Relaxed) {
-                report.headroom.done = false;
-                return;
-            }
-            match self.queue_admits_repeat() {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(GateError::Poisoned) => report.contended += 1,
-                Err(GateError::Contended) => {
-                    report.contended += 1;
-                    report.headroom.done = false;
-                    return;
-                }
-            }
-            if budget.remaining() < minimum {
-                // When `budget.remaining() < minimum`, `report.headroom.done`
-                // stays false because the last domain read preceded the eviction.
-                report.headroom.done = false;
-                report.budget_exhausted = true;
-                report.stopped_by = Some(BudgetDimension::Cpu);
+            if !recorded || !self.may_repeat(minimum, budget, report) {
                 return;
             }
             first = false;
         }
+    }
+
+    fn may_repeat(&self, minimum: usize, budget: &WorkBudget, report: &mut MaintainReport) -> bool {
+        if self.closed().load(Ordering::Relaxed) {
+            report.headroom.done = false;
+            return false;
+        }
+        match self.queue_admits_repeat() {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(GateError::Poisoned) => report.contended += 1,
+            Err(GateError::Contended) => {
+                report.contended += 1;
+                report.headroom.done = false;
+                return false;
+            }
+        }
+        if budget.remaining() < minimum {
+            // When `budget.remaining() < minimum`, `report.headroom.done`
+            // stays false because the last domain read preceded the eviction.
+            report.headroom.done = false;
+            report.budget_exhausted = true;
+            report.stopped_by = Some(BudgetDimension::Cpu);
+            return false;
+        }
+        true
+    }
+
+    fn window_step(
+        &self,
+        stepped: Stepped,
+        evicted: &EvictReport,
+        report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
+    ) {
+        self.maintain.refused_commits.store(0, Ordering::Relaxed);
+        report.headroom.visited += evicted.scanned;
+        let kept = Retention {
+            held: 0,
+            unpublished: 0,
+            detached_seen: 0,
+            stale_marks: evicted.stale_marks,
+        };
+        report.tally(kept, evicted.commit, true, removed);
+        match evicted.commit {
+            Some(Commit::Evicted { .. }) => {
+                saturating_add(&self.maintain.evicted_units, evicted.units);
+                saturating_add(&self.maintain.placed, 1);
+            }
+            Some(Commit::Poisoned | Commit::Corrupt) => {
+                let slots = self.pool.records().len();
+                self.maintain.window().refuse(slots);
+            }
+            _ => {}
+        }
+        report.headroom.done = match stepped {
+            Stepped::Passing => false,
+            Stepped::Named => evicted.commit != Some(Commit::Contended),
+            Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
+        };
+        report.more_work |= matches!(stepped, Stepped::Passing | Stepped::Named);
+        report.beyond_allowance |= stepped == Stepped::Allowance;
+        report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
     }
 
     /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
