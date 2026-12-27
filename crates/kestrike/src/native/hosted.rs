@@ -1,5 +1,6 @@
-//! The hosted client: the library a service links to reach one owner
-//! endpoint, and the steps of the program `kestrike-client` over it.
+//! The hosted client: the library a service links to reach the endpoints
+//! of one slot, an owner and its standbys, and the steps of the program
+//! `kestrike-client` over it.
 //!
 //! The library is this module's public surface. [`start`] takes a
 //! [`Config`] and gives a [`Runtime`], the one owner of the polling thread

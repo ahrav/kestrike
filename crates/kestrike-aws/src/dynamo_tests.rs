@@ -11,8 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Exhid;
 use kestrike::failover::records::{
-    CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace, Reach, Record,
-    RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
+    CodecError, CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace,
+    Reach, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
 };
 use kestrike::failover::standbys::Zone;
 use kestrike::net::EntropyError;
@@ -1061,6 +1061,55 @@ fn items_within_the_size_limit_commit_and_larger_ones_are_rejected() {
     );
     assert!(fake.commits().is_empty());
     assert_eq!(fake.item(page_key), None);
+}
+
+#[test]
+fn a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request() {
+    let capped = |pages: u16, cap: u32| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..record()
+    };
+    let rows = [
+        ("the budget of `page#7#1`", capped(2, 409_554), None),
+        ("a byte above it", capped(2, 409_555), Some(409_554)),
+        (
+            "the simulated class's limit",
+            capped(2, 409_600),
+            Some(409_554),
+        ),
+        (
+            "the budget of `page#7#1` beside the key `page#7#10`",
+            capped(11, 409_554),
+            Some(409_553),
+        ),
+        ("the budget of `page#7#10`", capped(11, 409_553), None),
+    ];
+    for (what, record, limit) in rows {
+        let cap = record.page_cap.get();
+        let last = Key::Page(shard(), record.pages.get() - 1);
+        let fake = FakeTable::new();
+        let full = Write::Create(vec![0; usize::try_from(cap).unwrap()]);
+        let held = Dynamo(opened(&fake)).write(&last, &full);
+        assert_eq!(
+            held == Outcome::Committed(Version::FIRST),
+            limit.is_none(),
+            "{what}: the table's answer to a value of {cap} bytes is {held:?}"
+        );
+        let fake = FakeTable::new();
+        let created = over(&fake).create_shard(record);
+        let created = created.map(|read| *read.value());
+        let Some(limit) = limit else {
+            assert_eq!(created, Ok(record), "{what}");
+            continue;
+        };
+        let refusal = CodecError::PageCap {
+            cap: u64::from(cap),
+            limit,
+        };
+        assert_eq!(created, Err(StoreError::Codec(refusal)), "{what}");
+        assert_eq!(fake.requests().len(), 1, "{what}: the open's alone");
+    }
 }
 
 fn put(fake: &FakeTable, body: &Value) -> (u16, Value) {

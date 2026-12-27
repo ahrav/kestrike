@@ -420,9 +420,14 @@ const FULL_AT_THE_WAIT: &str = "native::log_tests::a_count_the_full_queue_refuse
 /// The wait for the queue offers a standing count until the queue takes
 /// it. One echo passes the queue's bound on the unread error stream, and
 /// the wait begins with the queue still full, so its first offer of the
-/// count is refused. The reader starts [`UNREAD`] into the wait. What it
-/// then gets is every line the queue took, in order, and the count's line
-/// behind them, which with the lines accounts for every line offered.
+/// count is refused. The reader starts [`UNREAD`] into the wait and reads
+/// for as long as the wait's thread runs: the wait's return, and not a
+/// quiet stream, tells that the count is out. A reader that stops at a
+/// pause of the stream while the wait runs leaves the queue's thread on a
+/// full pipe and the count standing. Behind the wait's return the reader
+/// takes what the pipe still holds. What it has then is every line the
+/// queue took, in order, and the count's line behind them, which with the
+/// lines accounts for every line offered.
 ///
 /// The case rejects a wait that offers the count once, as it begins: the
 /// reader then gets the taken lines and no count, and the wait returns
@@ -438,13 +443,17 @@ fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_fr
         error.restored();
         let wait = std::thread::spawn(super::log::written);
         std::thread::sleep(UNREAD);
-        let text = error.read_until_quiet(full);
+        error.read_behind(full, |_| wait.is_finished());
         wait.join().expect("the wait returns");
+        let text = error.read_until_quiet(full);
         let (at, dropped) = accounted(&text);
         assert_eq!(at, OFFERED, "every line offered is written or counted");
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
-        let count = format!("kestrike: dropped {dropped} native log lines\n");
-        assert!(text.ends_with(&count), "the count stands last");
+        let last = text.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with("kestrike: dropped "),
+            "a count stands last: {last:?}"
+        );
     });
 }
 

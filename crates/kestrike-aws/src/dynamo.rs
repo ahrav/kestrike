@@ -316,6 +316,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         self.namespace
     }
 
+    fn limit(&self, key: &str) -> usize {
+        budget(key).unwrap_or(0)
+    }
+
     fn pause(&mut self, us: u64) -> Option<u64> {
         std::thread::sleep(Duration::from_micros(us));
         Some(u64::try_from(self.opened.elapsed().as_micros()).unwrap_or(u64::MAX))
