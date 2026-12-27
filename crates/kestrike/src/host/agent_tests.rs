@@ -4270,12 +4270,12 @@ fn asked_by(out: &Outputs) -> Vec<u64> {
 }
 
 fn nominated_by(agent: &mut Agent, answering: [u64; 2], until: u64) -> Option<u64> {
-    nominated_beside(agent, answering, &[], until)
+    nominated_beside(agent, &answering.map(|prober| (prober, SILENT)), &[], until)
 }
 
 fn nominated_beside(
     agent: &mut Agent,
-    answering: [u64; 2],
+    answering: &[(u64, Reading)],
     beating: &[u64],
     until: u64,
 ) -> Option<u64> {
@@ -4297,9 +4297,11 @@ fn nominated_beside(
             return Some(now);
         }
         let asked = asked_by(&out);
-        let answering = answering.into_iter();
-        replies = (answering.filter(|prober| asked.contains(prober)))
-            .map(|prober| answer(sent_request(&out, prober), prober, host(OWN), SILENT))
+        let answering = answering.iter();
+        replies = (answering.filter(|(prober, _)| asked.contains(prober)))
+            .map(|&(prober, reading)| {
+                answer(sent_request(&out, prober), prober, host(OWN), reading)
+            })
             .collect();
     }
     None
@@ -4323,14 +4325,14 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
         let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
         let probers = [40 + a, 60 + b];
         assert_eq!(
-            nominated_beside(&mut agent, probers, &probers, 40),
+            nominated_beside(&mut agent, &probers.map(|p| (p, SILENT)), &probers, 40),
             Some(40),
             "places {a} and {b}: the two probers' heartbeats of each window rank them ahead of the 30 silent \
              hosts, so the request of 30 asks both"
         );
     }
     let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
-    assert_eq!(nominated_beside(&mut agent, [0, 0], &[50, 70], 20), None);
+    assert_eq!(nominated_beside(&mut agent, &[], &[50, 70], 20), None);
     let beats = [50, 70].map(|sender| sealed(&header(sender, 7, 30), &[], OWN));
     let first = agent.turn(
         30,
@@ -4368,6 +4370,24 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
 }
 
 #[test]
+fn an_owner_that_one_prober_hears_is_nominated_by_no_cycle_that_passes_that_prober() {
+    let answers = [(42, SILENT), (62, SILENT), (41, Reading::Alive)];
+    let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
+    assert_eq!(
+        nominated_beside(&mut agent, &answers, &[], 400),
+        None,
+        "host 41 answers ALIVE to the request of 30 and leads each later request, so each cycle is vetoed, \
+         though hosts 42 and 62 answer DEAD and the rotation's own places pass host 41 from the second request on"
+    );
+    let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
+    assert_eq!(
+        nominated_beside(&mut agent, &answers[..2], &[], 400),
+        Some(40),
+        "the control: with host 41 silent the two DEAD votes nominate"
+    );
+}
+
+#[test]
 fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind() {
     use Reading::{Alive, Unknown};
     type Row = (
@@ -4377,10 +4397,21 @@ fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_ho
         [u64; 8],
     );
     let rotation = [42, 43, 44, 45, 62, 63, 64, 65];
-    let rows: [Row; 8] = [
+    let rows: [Row; 9] = [
         ("no answer", 2, &[&[]], rotation),
         ("an UNKNOWN answer", 2, &[&[(41, Unknown)]], rotation),
-        ("an ALIVE answer", 2, &[&[(41, Alive)]], rotation),
+        (
+            "an ALIVE answer",
+            2,
+            &[&[(41, Alive)]],
+            [41, 42, 43, 44, 45, 62, 63, 64],
+        ),
+        (
+            "an ALIVE answer and then none",
+            2,
+            &[&[(41, Alive)], &[]],
+            [43, 44, 45, 46, 63, 64, 65, 66],
+        ),
         (
             "a DEAD answer",
             2,

@@ -4006,6 +4006,7 @@
             "host::agent::tests::requests_beside_two_kept_probers_still_ask_every_other_host",
             "host::agent::tests::a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_each_of_two_partitions",
             "host::agent::tests::a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind",
+            "host::agent::tests::an_owner_that_one_prober_hears_is_nominated_by_no_cycle_that_passes_that_prober",
             "host::agent::tests::the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case",
             "host::agent::tests::the_control_that_credits_an_early_end_s_entry_reads_its_owned_role_produced",
             "host::agent::tests::the_control_that_skips_revalidation_fails_the_self_suspicion_scenario",

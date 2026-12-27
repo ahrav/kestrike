@@ -162,7 +162,8 @@
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
   The host directory that the agents take lists, for the new host, the heartbeat key and the probe key that the
   new machine's agent seals under. The proof, by a digest of each key and never the key: `TBD - BLOCKS EXECUTION`
-  (no command prints those digests). An accepted report shows the report key alone. An agent refuses a directory
+  (no command prints those digests). That proof covers the new host's two keys alone: the directory handed to
+  every agent also lists each other host's keys, and no step here reads those back against the version in force. An accepted report shows the report key alone. An agent refuses a directory
   that lists other keys for its own host than the ones it seals under (`WatchRefusal::Miskeyed`, returned in
   `Outputs::refused` of `host/agent.rs`), so the new host's own agent shows a mismatch once it runs and that output
   is read, which reads `TBD - BLOCKS EXECUTION` on this tree.
@@ -236,10 +237,13 @@
   outage there, and its reading reads `TBD - BLOCKS EXECUTION`: no shipped binary runs the agent or prints that
   output. A lagging agent takes the next published version at its next sync: hand it the directory file's current
   version, never a lower one and never other content under a version it holds. An agent past its host bound takes
-  none of them until a directory's placement fits its bound or the agent is built again with a larger one.
+  none of them until a directory's placement fits its bound or the agent is built again with a larger one. A
+  refusal by its sender is no sign of an earlier version by itself: an agent of the current version returns it for
+  each heartbeat of a listed host that no shard record names.
 - **Retry or reconcile:** the second edit may follow a repeated read of the agents. The first edit does not repeat.
 - **Rollback or roll-forward:** none for the number: it stays used, and retirement does not restore the earlier
-  directory. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
+  directory. A person who stops between the two edits makes no further edit of this step: the new host stays
+  listed `draining`, where it takes no role, and one edit of step 4 sets it `retired`. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
   hand off what it owns (step 2) and retire it by step 4, with its stop and its second read. There is no shorter
   way: the host is `active` from this step's second edit, so enrollment can give it a role at any tick, and a
   read that shows no role now does not hold until the directory edit. Between the two edits the host is

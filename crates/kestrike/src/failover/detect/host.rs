@@ -16,7 +16,7 @@
 //!   only its `seen` and `roster` scratch.
 //! - NAMED-TARGET: a nomination names a shard the last sync listed with this observer as standby, the `(g, owner, E)`
 //!   of that record and the owner's observation generation. A sync that adds or changes a target of an owner, or
-//!   moves a tracked peer to another partition, opens a newer generation for that peer, which clears its suspicion
+//!   moves a tracked peer to another partition, opens a newer generation for that peer, which clears its suspicion.
 //! - INDIRECT-QUORUM: every suspected peer is probed. A suspect is nominated only on DEAD votes of its current probe
 //!   cycle, each dated by the window its request was issued in and counted for `rounds` windows plus the jitter,
 //!   from at least `k >= 2` distinct partitions other than the
