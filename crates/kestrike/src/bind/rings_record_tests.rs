@@ -199,14 +199,16 @@ fn scanned<'p>(pieces: impl IntoIterator<Item = &'p [u8]>) -> (Table, Vec<String
 /// of the read costs the reading none of the table. The slot's last
 /// component is judged whole, kept where it matches and passed where it
 /// does not; a slot behind such a slot is judged as any other; and the
-/// read stays under the ceiling. No answer comes from a part of a line or
-/// of a name: a record cut inside the long parent reads as unread, and a
-/// slot whose last component passes the carry and ends in the device's
-/// name is passed over with no name kept, since the scan matches no name
-/// by its tail. Nor does the place of a piece's end change what the scan
-/// hands over: a record cut into two pieces at each of its bytes, one of
-/// them inside the long parent at every place, hands over both slots'
-/// names each time.
+/// read stays under the ceiling. The kernel's mark comes off a last
+/// component behind such a parent as behind any other, where the slot's
+/// text begins with a `/` and where the long component begins it. No
+/// answer comes from a part of a line or of a name: a record cut inside
+/// the long parent reads as unread, and a slot whose last component
+/// passes the carry and ends in the device's name is passed over with no
+/// name kept, since the scan matches no name by its tail. Nor does the
+/// place of a piece's end change what the scan hands over: a record cut
+/// into two pieces at each of its bytes, one of them inside the long
+/// parent at every place, hands over both slots' names each time.
 #[test]
 fn a_parent_above_the_carry_that_spans_pieces_costs_no_slot_its_name() {
     let parent = "p".repeat(2 * CHUNK);
@@ -215,6 +217,11 @@ fn a_parent_above_the_carry_that_spans_pieces_costs_no_slot_its_name() {
     for (record, names) in [
         (under_parent("other"), Vec::new()),
         (under_parent("nvme1n1"), kept.clone()),
+        (under_parent("nvme1n1\\040(deleted)"), kept.clone()),
+        (
+            format!("UserFiles:\t1\n    0: {parent}/nvme1n1\\040(deleted)\n"),
+            kept.clone(),
+        ),
         (
             format!("UserFiles:\t2\n    0: /{parent}/other\n    1: /dev/nvme1n1\n"),
             kept,
