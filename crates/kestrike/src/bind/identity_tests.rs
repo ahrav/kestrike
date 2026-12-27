@@ -9595,6 +9595,9 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
 /// either. The first judgment counts such a place under the canonical name alone: a `tmpfs` over the directory
 /// `fs` below the canonical name covers the boot ID where the link stands in that directory, and where the link
 /// stands in the directory `fs` below the table's spelling that `tmpfs` is on no lookup and the boot ID reads.
+/// A task's place link on the base's way refuses in the second judgment as in the first: with the base a link
+/// to `cwd` in a process's directory under the table's spelling, the boot ID counts as covered with no mount
+/// on the way, and the same text under a name that is no task's link reads.
 #[test]
 fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_mount_at() {
     for (spelling, place) in [
@@ -9638,6 +9641,38 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
                  the link {place}"
             );
         }
+    }
+    let fixture = respelled();
+    let host = &fixture.host;
+    let held = fixture.root.join("host/PROC");
+    let task = fixture.root.join("host/proc/4242");
+    fs::create_dir_all(&task).unwrap();
+    fs::write(held.join(super::identity::PLANTED_BASE), "22\n").unwrap();
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    fixture.table(&format!("{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}"));
+    let text = host.mount_table().unwrap();
+    let checked = super::identity::Mounts::of(&text, host).is_ok();
+    assert!(
+        checked,
+        "premise: the table's check passes with no mount on the base's way"
+    );
+    for (name, read) in [("cwd", None), ("kept", Some(BOOT))] {
+        symlink(&held, task.join(name)).unwrap();
+        fs::remove_file(&host.proc).unwrap();
+        symlink(task.join(name), &host.proc).unwrap();
+        let judged = host.kernel(&boot).map(drop).map_err(|error| error.kind());
+        assert_eq!(
+            judged.err(),
+            read.is_none().then_some(io::ErrorKind::Other),
+            "the judgment of a base that is a link to the link {name} in a process's directory under the table's \
+             spelling"
+        );
+        assert_eq!(
+            host.kernel_text(&boot).as_deref(),
+            read,
+            "the boot ID below a base that is a link to the link {name} in a process's directory under the \
+             table's spelling"
+        );
     }
 }
 
