@@ -2511,7 +2511,7 @@ impl Host {
     ///
     /// An error of a kind other than `NotFound` for `ELOOP` and for every
     /// error outside the table.
-    fn unheld(entry: &Path) -> io::Result<()> {
+    pub(super) fn unheld(entry: &Path) -> io::Result<()> {
         let spelled = CString::new(entry.as_os_str().as_bytes())?;
         let Err(error) = opened(None, &spelled, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS) else {
             return Ok(());
