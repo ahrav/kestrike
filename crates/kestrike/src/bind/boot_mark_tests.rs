@@ -356,7 +356,8 @@ fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing()
 
 /// REFUSED-BY-BOOT at a process's aside name. A removal renames the mark's entry to a name of its process
 /// ahead of its comparison, so a return that failed, or a process that ended between the two renames, leaves
-/// the entry there while the mark's name links nothing. An admission judges such an entry as it judges the
+/// the entry there, while the mark's name links nothing or links the entry that made the return fail. An
+/// admission judges such an entry as it judges the
 /// mark, at this process's name and at another process's alike: the running boot's id, bytes of no id, another
 /// boot's id beside a running boot's id of no form, and any bytes where the boot's id was not read each refuse
 /// the start in the mark's own words, with the entry's name in the place of the mark's, and so do a directory,
@@ -894,7 +895,9 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
 /// synced unlink, and leaves no entry. Where another writer's file holds the name at the lift, with the same
 /// bytes, the lift refuses as `Displaced` and that file stands; where the name links nothing the lift ends
 /// behind a directory sync; and where an entry stands at the process's name the lift refuses at its rename
-/// and both entries stand. A lift that tells its mark by the bytes at the name fails it.
+/// and both entries stand. The boot's next admission judges that entry ahead of the mark and refuses in its
+/// name, for the bytes of no id it holds. A lift that tells its mark by the bytes at the name fails it, and
+/// so does an admission that judges the mark's name first.
 #[test]
 fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
     let state = State::new();
@@ -939,6 +942,12 @@ fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
     assert_eq!(
         told(state.lock.lift_boot_mark(laid)),
         "rename aside: AlreadyExists"
+    );
+    assert_eq!(state.entries(), before);
+    let own = aside(&state).file_name().unwrap().to_owned();
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        format!("Aside({own:?}, Malformed)")
     );
     assert_eq!(state.entries(), before);
 }
@@ -1074,10 +1083,13 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// - Another writer's mark reaches the name behind the removal's look and a third writer's entry takes the
 ///   name ahead of the return. The return replaces nothing and refuses as `return: AlreadyExists`: the third
 ///   writer's entry stands at the mark's name, and the other writer's file at the process's name by its inode.
+///   The boot's next admission judges the entry at the process's name ahead of the third writer's and
+///   refuses in its name, as a mark of the running boot, with both entries as they stood.
 /// - The look at the process's name fails over another writer's mark. The mark is renamed back, the directory
 ///   is synced and the look's error is the refusal.
 /// - The unlink fails. The removal's own file stays at the process's name, and the unlink's error is the
-///   refusal.
+///   refusal. The boot's next admission refuses a lift's file there, which holds the running boot's id, in
+///   that entry's name, and admits beside a stale mark's file, which stays.
 /// - The directory sync behind the unlink fails. The file is gone and the sync's error is the refusal.
 /// - The removal's first look, at the mark's name, fails. The removal ends there with the look's error, and
 ///   the mark stands at its name as it stood.
@@ -1086,10 +1098,13 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///
 /// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
 /// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
-/// return each fail it.
+/// return each fail it. So do an admission that judges the mark's name ahead of an entry at a process's
+/// name, which answers for the third writer's bytes of no id, and one that reads the mark's name alone, which
+/// admits beside the lift's file.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let aside_current = format!("Aside({set_aside:?}, Current)");
     let pass = (RecordStep::Probe, Scripted::Pass);
     for lift in [true, false] {
         let state = State::new();
@@ -1120,6 +1135,9 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
             ),
         ];
         assert_eq!(state.entries(), stands, "lift: {lift}");
+        let next = told(state.lock.admit_boot(Some(BOOT)));
+        assert_eq!(next, aside_current, "lift: {lift}");
+        assert_eq!(state.entries(), stands, "lift: {lift}");
 
         let state = State::new();
         let (_, _, run) = removal(&state, lift);
@@ -1138,6 +1156,16 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(told(answer), "removal: PermissionDenied", "lift: {lift}");
         assert_eq!(steps(&reached), REMOVAL[..4], "lift: {lift}");
         let stands = [(set_aside.clone(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+        let next = match lift {
+            true => aside_current.as_str(),
+            false => "ok",
+        };
+        assert_eq!(
+            told(state.lock.admit_boot(Some(BOOT))),
+            next,
+            "lift: {lift}"
+        );
         assert_eq!(state.entries(), stands, "lift: {lift}");
 
         let state = State::new();
