@@ -237,7 +237,7 @@ fn refilled(fleet: &Fleet<'_>) -> bool {
 fn parked_long(fleet: &Fleet<'_>) -> bool {
     let cell = &fleet.cells[SINGLE];
     let since = cell.lost_at.unwrap_or(fleet.round);
-    cell.recorded.is_some() && fleet.round >= since + PARKED_ROUNDS
+    cell.refilled > 0 && cell.recorded.is_some() && fleet.round >= since + PARKED_ROUNDS
 }
 
 fn served_again(fleet: &Fleet<'_>) -> bool {
