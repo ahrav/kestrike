@@ -2371,7 +2371,8 @@ The record's members, in the order of their names:
 | `successor` | `cell`, the second host's instance ID, and `session`, always null |
 | `refusals` | `provider`, the `code` `VolumeInUse`, `at`, the instant the attach was asked, and `volume`; `product`, `SingleReach` |
 | `probe` | `key` and `version` of the fill the case asked for, and `seq`, the ledger line it appended behind the acknowledgment, the one behind `last_seq`, or null where the fill was not acknowledged |
-| `replies`, `silent` | as `probe` states them |
+| `replies` | each reply as its operation and the outcome the cell's channel reads from it: a reply that the asked operation does not produce reads `error` |
+| `silent` | absent in the record as first created; in the final record, where the case got fewer than its two replies, `ended` where nobody listened at the socket when the case looked behind the missing reply and `unanswered` where an owner still listened |
 | `excluded_by`, `store` | `refused` and `one-host` |
 | `limits` | `store-copied` and `provider-answer-stated`, and `volume-record-laid` where the case laid the volume record: the product answered over a copy of the owner's store, the provider's answer is the caller's statement, and the copy got a volume record the owner's store does not hold |
 
@@ -2387,8 +2388,9 @@ over the store of a gated tenure of shared reach, which it names, where the prod
 cause, as with `Conflict` over the store of the cell's own owner of shared reach, which it names, where
 nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It exits
 1 with the record as first created, with no reply and a null `seq`, where the fill's reply fails otherwise,
-or either reply stands
-under another session than the open's; the ledger then holds the fill's line where the fill was
+either reply stands
+under another session than the open's, or the look behind a missing reply fails; the ledger then holds the
+fill's line where the fill was
 acknowledged first. It exits 1 with the final record standing where the line `BOUNDARY` cannot be written
 to its output. `probe` takes no record of this form.
 

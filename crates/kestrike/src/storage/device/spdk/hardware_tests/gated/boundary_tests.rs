@@ -1557,6 +1557,13 @@ fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
             silent: None,
         },
         Answered {
+            what: "a get answered with an acknowledgment, which no get produces",
+            replies: vec![Ok(Replied::Acked), Ok(Replied::Acked)],
+            listens: &[true],
+            outcomes: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Error)],
+            silent: None,
+        },
+        Answered {
             what: "an owner that stops answering behind its acknowledgment",
             replies: vec![Ok(Replied::Acked), limit],
             listens: &[true, true],
