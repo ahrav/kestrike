@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::failover::arbiter::Partition;
+use crate::failover::attachments::InstanceId;
 use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
@@ -248,6 +249,8 @@ pub(crate) struct World {
     pub(crate) directory: u64,
     /// Hosts whose report states the health bit `Unhealthy`.
     pub(crate) unhealthy: Vec<Host>,
+    /// The instances the tick's instance listing reads terminated.
+    pub(crate) terminated: Vec<InstanceId>,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -368,6 +371,7 @@ impl World {
             unreported: Vec::new(),
             directory: 1,
             unhealthy: Vec::new(),
+            terminated: Vec::new(),
             reports: Vec::new(),
             listed: None,
         };
@@ -500,6 +504,7 @@ impl World {
                 .filter(|report| self.retired.contains(&report.writer.host))
                 .collect(),
             retirees: self.retired.clone(),
+            terminated: &self.terminated,
             inputs: self.inputs,
         }
     }

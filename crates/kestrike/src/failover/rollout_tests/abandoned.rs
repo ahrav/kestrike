@@ -161,7 +161,7 @@ fn a_record_that_names_another_shard_than_the_fact_that_holds_it_ends_no_abandon
 
 #[test]
 fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
-    let short: [(&str, Written); 10] = [
+    let short: [(&str, Written); 11] = [
         ("the owner recovering", owner_recovering_past_the_tenure),
         (
             "the owner's entry behind the record",
@@ -175,6 +175,10 @@ fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
         ("the record unread", record_unread),
         ("the host missing from the view", host_missing_from_the_view),
         ("the abandoned operation draining", operation_draining),
+        (
+            "the instance terminated, the shard listed",
+            instance_terminated,
+        ),
     ];
     for (name, write) in short {
         let (mut gate, mut world, action) = abandoned_handoff();
@@ -470,4 +474,82 @@ fn a_host_move_of_an_abandoned_transfer_s_target_is_refused_busy_until_the_end_i
     world.later(20);
     let freed = tick(&mut gate, &mut world, vec![moved]);
     assert_eq!(freed.decisions, [Decision::Accepted]);
+}
+
+const SPACING: u64 = 500;
+
+fn instance_terminated(world: &mut World, action: &Action) {
+    world.terminated.push(instance_of_host(action.host));
+}
+
+fn another_instance_terminated(world: &mut World, action: &Action) {
+    let other = host(action.host.get() + 1);
+    world.terminated.push(instance_of_host(other));
+}
+
+fn abandoned_rows(gate: &Gate, world: &mut World, outcome: &TickOutcome) -> usize {
+    let pair = (outcome.state, outcome.reason);
+    let reading = gate.reading(pair, outcome.hold_alarm, Some(&world.observation()));
+    reading.abandoned_rows
+}
+
+fn removed_ahead_of_any_end() -> (Gate, World, Action) {
+    let mut world = World::new();
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, SPACING, u64::MAX).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
+    world.later(SPACING);
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    let abandon = Command::Abandon { id: action.id };
+    tick(&mut gate, &mut world, vec![abandon]);
+    world.records.remove(&shard(1));
+    world.entries.remove(&shard(1));
+    world.directory += 1;
+    world.later(20);
+    let removal = Command::Removed {
+        shard: shard(1),
+        directory: world.directory,
+    };
+    let removed = tick(&mut gate, &mut world, vec![removal]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    assert_eq!(removed.abandoned, [action]);
+    (gate, world, action)
+}
+
+#[test]
+fn an_abandoned_action_of_a_removed_shard_leaves_the_flight_by_a_terminated_instance_or_a_resumed_operation()
+ {
+    let ends: [(&str, Written); 3] = [
+        ("the host's instance terminated", instance_terminated),
+        ("the cancel request resumed", cancel_resumed),
+        ("the abandoned operation resumed", operation_resumed),
+    ];
+    for (name, end) in ends {
+        let (mut gate, mut world, action) = removed_ahead_of_any_end();
+        while world.now_us <= action.admitted_us + 2 * SPACING {
+            world.later(100);
+            let held = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(flying(&gate, &mut world), (vec![1], 1), "{name}");
+            assert_eq!(held.abandoned, [action], "{name}");
+            assert_eq!(abandoned_rows(&gate, &mut world, &held), 1, "{name}");
+        }
+        end(&mut world, &action);
+        world.later(20);
+        let freed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(flying(&gate, &mut world), (vec![], 0), "{name}");
+        assert_eq!(freed.abandoned, [], "{name}");
+        assert_eq!(abandoned_rows(&gate, &mut world, &freed), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_terminated_instance_of_another_host_ends_no_abandoned_action_of_a_removed_shard() {
+    let (mut gate, mut world, action) = removed_ahead_of_any_end();
+    another_instance_terminated(&mut world, &action);
+    world.later(SPACING);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(flying(&gate, &mut world), (vec![1], 1));
+    assert_eq!(held.abandoned, [action]);
+    assert_eq!(abandoned_rows(&gate, &mut world, &held), 1);
 }

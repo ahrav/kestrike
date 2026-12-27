@@ -8349,6 +8349,43 @@ fn a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time() {
 }
 
 #[test]
+fn a_removal_ahead_of_a_request_s_end_reads_busy_and_an_omitted_shard_s_action_ends_by_its_owner() {
+    for end in ["the owner's instance terminated", "the owner answered"] {
+        let (mut zone, id) = abandoned_handoff();
+        let shard = zone.record().shard;
+        let directory = zone.fixture.listing.as_ref().unwrap().version;
+        let removal = Command::Removed { shard, directory };
+        zone.fixture.zone.phased(removal).unwrap();
+        zone.step();
+        let listed = zone.fixture.zone.deployed().unwrap().clone();
+        assert_eq!(listed.decisions, [Decision::Refused(Reason::Busy)], "{end}");
+        let sent = cancels_of(&zone, id).len();
+        let listing = zone.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.shards.clear();
+        zone.unlisted = true;
+        for _ in 0..6 {
+            let survey = zone.step();
+            assert_eq!(held_slots(&zone), [(OWNER, id)], "{end}");
+            assert_eq!(cancels_of(&zone, id).len(), sent, "{end}");
+            let reading = survey.status().gate.as_ref().unwrap();
+            let rows = (reading.abandoned.len(), reading.abandoned_rows);
+            assert_eq!(rows, (1, 1), "{end}");
+        }
+        match end {
+            "the owner answered" => zone.resume_in_place(cancel_identity(id)),
+            _ => zone.instance_state(OWNER, InstanceState::Terminated),
+        }
+        zone.step();
+        assert_eq!(held_slots(&zone), [], "{end}");
+        let survey = zone.step();
+        let reading = survey.status().gate.as_ref().unwrap();
+        assert_eq!(reading.abandoned, [], "{end}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{end}");
+    }
+}
+
+#[test]
 fn the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives() {
     let mut zone = Zone::new();
     zone.open(100);

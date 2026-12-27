@@ -755,6 +755,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: view.volumes.as_deref().ok(),
             retired,
             retirees,
+            terminated: &view.terminated,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,

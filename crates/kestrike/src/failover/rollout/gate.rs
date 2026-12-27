@@ -987,6 +987,7 @@ pub struct Observation<'a> {
     pub retired: Vec<&'a HostReport>,
     /// The zone hosts whose directory entry reads retired, with or without a held report.
     pub retirees: Vec<Host>,
+    pub terminated: &'a [InstanceId],
     pub inputs: Inputs,
 }
 
@@ -3680,7 +3681,11 @@ impl Gate {
         if !self.rebuilt || !self.surveyed {
             return Decision::Refused(Reason::Rebuilding);
         }
-        if observation.directory != directory || observation.shard(shard).is_some() {
+        let listed = observation.shard(shard).is_some();
+        if listed && self.in_flight().any(|action| action.shard.0 == shard) {
+            return Decision::Refused(Reason::Busy);
+        }
+        if observation.directory != directory || listed {
             return Decision::Refused(Reason::Unknown);
         }
         if self.unreleased().any(|action| action.shard.0 == shard) {
@@ -5770,6 +5775,11 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
 fn spent(action: &Action, observation: &Observation<'_>) -> bool {
     let (shard, generation, attempts) = action.shard;
     if observation.retirees.contains(&action.host) {
+        return true;
+    }
+    let instance = observation.host(action.host).map(|fact| fact.instance);
+    let ended = instance.is_some_and(|instance| observation.terminated.contains(&instance));
+    if ended && observation.shard(shard).is_none() {
         return true;
     }
     let report = observation.report(action.host);
