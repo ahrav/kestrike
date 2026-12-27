@@ -48,14 +48,13 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
-        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock,
+            lock: &*self.sessions.lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities,
+            authorities: std::mem::take(&mut self.sessions.drawn),
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -65,7 +64,6 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
-            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),

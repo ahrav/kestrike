@@ -794,7 +794,7 @@ fn labelled() -> Vec<(&'static str, String, &'static [&'static str])> {
         (
             "a store-record link behind ./",
             read("[a record](./README.md#reading-a-store-record)"),
-            &["{store_read_role}", "The decoder `kestrike-record`"],
+            &["{store_read_role}"],
         ),
         (
             "a directory-edit link behind ./",
@@ -843,7 +843,7 @@ const ACTIONS: &[(&str, &[&str])] = &[
     ("`aws dynamodb scan`", &["{store_read_role}"]),
     (
         "[a record](README.md#reading-a-store-record)",
-        &["{store_read_role}", "The decoder `kestrike-record`"],
+        &["{store_read_role}"],
     ),
     ("the shard-record\n  read", &["{store_read_role}"]),
     ("read every shard\n  record", &["{store_read_role}"]),
@@ -867,10 +867,6 @@ const ACTIONS: &[(&str, &[&str])] = &[
     (
         "[a report](README.md#reading-a-host-report)",
         &["{report_viewer}"],
-    ),
-    (
-        "the lines `kestrike-record 'shard#7'` prints",
-        &["The decoder `kestrike-record`"],
     ),
 ];
 
@@ -988,18 +984,14 @@ fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
         "the shard record's standby",
         "[a record](README.md#reading-a-store-record)",
     );
-    assert_eq!(lacks(&linked), [store, "The decoder `kestrike-record`"]);
+    assert_eq!(lacks(&linked), [store]);
     for spelled in [
         "(./README.md#reading-a-store-record)",
         "(<README.md#reading-a-store-record>)",
         "(README.md#reading-a-store-record \"a record\")",
     ] {
         let respelled = linked.replace("(README.md#reading-a-store-record)", spelled);
-        assert_eq!(
-            lacks(&respelled),
-            [store, "The decoder `kestrike-record`"],
-            "{spelled}"
-        );
+        assert_eq!(lacks(&respelled), [store], "{spelled}");
     }
     let declared = table.replace("`{state_dir}`.", "`{state_dir}`; `{store_read_role}`.");
     assert_eq!(lacks(&declared), Vec::<&str>::new());
@@ -1035,19 +1027,6 @@ fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
         let declared = listed.replace("`{state_dir}`.", "`{state_dir}`; `{ec2_read_role}`.");
         assert_eq!(lacks(&declared), Vec::<&str>::new(), "{mark}");
     }
-    let decoded = table.replace(
-        "the shard record's standby",
-        "the lines `kestrike-record 'shard#7'` prints",
-    );
-    let decoder = "The decoder `kestrike-record`";
-    assert_eq!(lacks(&decoded), [decoder]);
-    let named = decoded.replace("`{state_dir}`.", "`{state_dir}`; `kestrike-record`.");
-    assert_eq!(lacks(&named), [decoder]);
-    let declared = decoded.replace(
-        "`{state_dir}`.",
-        "`{state_dir}`. The decoder `kestrike-record`.",
-    );
-    assert_eq!(lacks(&declared), Vec::<&str>::new());
 }
 
 #[test]

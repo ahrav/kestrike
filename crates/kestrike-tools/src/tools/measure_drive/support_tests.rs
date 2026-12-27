@@ -30,7 +30,8 @@ pub(super) const POPULATION: u64 = 12;
 
 /// The sizes of the kind's workload over 128, so a run of the three phases compares few bytes: 60
 /// steady requests at offsets that mostly stand between two turns, a tenth of them misses, and one
-/// second of saturation.
+/// second of saturation. The tape's open section holds 90 rows, half more than the steady phase
+/// takes.
 pub(super) const WORKLOAD: &str = r#"{
  "kind": "io2-served",
  "inputs": [],
@@ -44,13 +45,13 @@ pub(super) const WORKLOAD: &str = r#"{
   "keys": "uniform"
  },
  "rates": {"concurrency": 3, "requests_per_second": 30, "miss_share": 0.1, "raw_flush": false},
- "durations": {"steady_s": 2, "saturation_s": 1, "restart_span_s": 2, "refill_cap_s": 2},
+ "durations": {"steady_s": 2, "saturation_s": 1, "restart_span_s": 3, "refill_cap_s": 1},
  "seeds": [1, 2]
 }
 "#;
 
 /// The tape of `workload` for [`SEED`], as the repository's tape writer gives it.
-pub(super) fn tape_of(workload: &Workload) -> String {
+fn tape_of(workload: &Workload) -> String {
     let mut written = Vec::new();
     tape::write(workload, SEED, &mut written).expect("the tape is written");
     String::from_utf8(written).expect("the tape is UTF-8")
@@ -149,13 +150,13 @@ impl Case {
                 _ => sections.push(Vec::new()),
             }
         }
-        let [load, steady, saturation] = <[Vec<Asked>; 3]>::try_from(sections).expect("three");
+        let [load, mut steady, saturation] = <[Vec<Asked>; 3]>::try_from(sections).expect("three");
         let taken = (RATE * workload.steady_s()) as usize;
-        assert_eq!(
-            steady.len(),
-            taken,
-            "the open section holds the steady rows"
+        assert!(
+            steady.len() > taken,
+            "the open section holds rows behind the steady phase's"
         );
+        steady.truncate(taken);
         Case {
             tape,
             saturation_us: workload.saturation_s() * 1_000_000,

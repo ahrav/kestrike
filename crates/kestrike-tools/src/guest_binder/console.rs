@@ -20,9 +20,6 @@ pub const CONSOLE_BYTES: usize = 64 << 20;
 /// A read of one console line takes at most `LINE_CHARS` characters, its line feed counted among them.
 pub const LINE_CHARS: usize = 64 << 10;
 
-/// [`over_lines`] holds for a text of more than `CONSOLE_LINES` lines.
-pub const CONSOLE_LINES: usize = 1 << 20;
-
 pub static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A-?[0-9]{1,3}\z"));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,25 +54,14 @@ pub fn kind(report: &str, ready: bool) -> Kind {
 /// A line ends behind a line feed or after [`LINE_CHARS`] characters, whichever comes first, and is
 /// returned without its line feed; a line feed right behind a cut is an empty line of its own.
 pub fn console_lines(text: &str) -> Vec<&str> {
-    pieces(text).collect()
-}
-
-/// `over_lines` returns true when `text` holds more than [`CONSOLE_LINES`] lines of
-/// [`console_lines`]. The scan stops at the first line beyond the limit.
-pub fn over_lines(text: &str) -> bool {
-    pieces(text).nth(CONSOLE_LINES).is_some()
-}
-
-fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    let mut lines = Vec::new();
     let mut rest = text;
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
+    while !rest.is_empty() {
         let (piece, tail) = rest.split_at(piece_end(rest));
+        lines.push(piece.strip_suffix('\n').unwrap_or(piece));
         rest = tail;
-        Some(piece.strip_suffix('\n').unwrap_or(piece))
-    })
+    }
+    lines
 }
 
 /// The byte length of the first line of `text`, its line feed included.
