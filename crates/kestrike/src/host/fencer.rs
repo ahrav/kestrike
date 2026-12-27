@@ -49,9 +49,10 @@
 //! `report_timeout`, and a Register, an Acquire or a Preempt-and-Abort up to `preempt_timeout`, measured on the
 //! fencer's [`ServingClock`] from a reading taken before the submit. A reading of `None` there, or one below the
 //! fencer's previous reading, refuses the step before its submit. A terminal delivered by a poll decides the step
-//! even after the deadline. After a poll that delivers no terminal, the step ends if the clock returns `None`, or if
-//! the reading falls below the previous reading or exceeds the deadline. A step waits inside one call, so a timeout
-//! requires the clock to advance past the deadline across reads.
+//! even after the deadline. After a poll that delivers no terminal, a `None` reading or a reading below the
+//! previous reading ends the step. The first reading past the deadline triggers one final poll: its terminal
+//! decides the step, and the step ends when it delivers none. A step waits inside one call, so a timeout requires
+//! the clock to advance past the deadline across reads.
 
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -547,6 +548,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
         .ok_or(Failed(None))?;
         let mut out = Vec::with_capacity(usize::from(table.report().depth));
+        let mut late = false;
         loop {
             let State::Ready { table, .. } = &mut self.state else {
                 unreachable!("the state stays ready while a step waits")
@@ -577,17 +579,16 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 };
                 return ended.map(|ended| (token, ended));
             }
-            match self.read_clock() {
-                Some(now) if now - start <= deadline => {}
-                _ => {
-                    let State::Ready { table, .. } = &mut self.state else {
-                        unreachable!("the state stays ready while a step waits")
-                    };
-                    table.timeout_report(token);
-                    table.close();
-                    return Err(Failed(None));
-                }
+            if !late && let Some(now) = self.read_clock() {
+                late = now - start > deadline;
+                continue;
             }
+            let State::Ready { table, .. } = &mut self.state else {
+                unreachable!("the state stays ready while a step waits")
+            };
+            table.timeout_report(token);
+            table.close();
+            return Err(Failed(None));
         }
     }
 

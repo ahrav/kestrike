@@ -84,6 +84,8 @@ pub(crate) struct Driving {
     control: SimControl,
     faults: RefCell<VecDeque<Option<Fault>>>,
     seen: RefCell<Vec<crate::storage::CommandToken>>,
+    /// `(count, us)`: `now_us` adds `us` to the clock once, on the reading at which `seen` holds `count` tokens.
+    stands: Cell<Option<(usize, u64)>>,
 }
 
 impl Driving {
@@ -96,7 +98,13 @@ impl Driving {
             control: control.clone(),
             faults: RefCell::new(faults.into_iter().collect()),
             seen: RefCell::default(),
+            stands: Cell::new(None),
         }
+    }
+
+    fn standing(self, count: usize, us: u64) -> Self {
+        self.stands.set(Some((count, us)));
+        self
     }
 }
 
@@ -112,6 +120,12 @@ impl ServingClock for Driving {
             }
         }
         self.control.tick(64);
+        if let Some((count, us)) = self.stands.get()
+            && count == self.seen.borrow().len()
+        {
+            self.stands.set(None);
+            self.now.set(self.now.get() + us);
+        }
         let now = self.now.get();
         assert!(
             now < crate::storage::gate_fixture::TICKS,
@@ -212,7 +226,9 @@ fn bumped() -> Target {
 }
 
 /// The table's pending and abandoned counts and its admission.
-fn custody(table: &CommandTable<'_, Reserving>) -> (u32, u32, Admission) {
+type Custody = (u32, u32, Admission);
+
+fn custody(table: &CommandTable<'_, Reserving>) -> Custody {
     let report = table.report();
     (report.pending, report.abandoned, report.admission)
 }
@@ -1676,8 +1692,6 @@ fn an_activation_command_for_another_pair_or_unit_refuses_before_its_admission()
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
-/// An activation-unit write and an activation-unit read that never complete each wait through their `report_timeout`, end at the first
-/// clock reading past it, and keep their command pending in a table closed to every later submit.
 #[test]
 fn an_activation_command_that_never_completes_waits_the_report_timeout() {
     use crate::failover::fresh::Device as _;
@@ -1722,6 +1736,173 @@ fn an_activation_command_that_never_completes_waits_the_report_timeout() {
         assert_eq!(custody(&table), (1, 0, Admission::Closed), "write {write}");
         stop(table, &control);
     }
+}
+
+struct Stood<F: Fn()> {
+    readings: Cell<u8>,
+    first: u64,
+    behind: Option<u64>,
+    stood: F,
+}
+
+impl<F: Fn()> ServingClock for Stood<F> {
+    fn now_us(&self) -> Option<u64> {
+        match self.readings.replace(self.readings.get() + 1) {
+            0 => Some(self.first),
+            1 => {
+                (self.stood)();
+                self.behind
+            }
+            _ => panic!("the step read the clock behind its last poll"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wait {
+    Report,
+    Register,
+    Write,
+    Read,
+}
+
+impl Wait {
+    fn deadline(self) -> u64 {
+        match self {
+            Self::Register => distinct_limits().preempt_timeout(),
+            Self::Report | Self::Write | Self::Read => distinct_limits().report_timeout(),
+        }
+    }
+}
+
+/// The second value is the custody of a table that `Fencer::release` returned with a command outstanding, read
+/// ahead of that table's proven stop; `None` means `Release::Driver`.
+fn stood_step(
+    wait: Wait,
+    (first, behind): (u64, Option<u64>),
+    stood: impl Fn(&Control, &SimControl),
+) -> (Result<(), Failed>, Option<Custody>) {
+    use crate::failover::fresh::Device as _;
+    let registry = shared_table(Vec::new());
+    registry.borrow_mut().budget = Some(0);
+    let (disk, control) = host(&registry, own(), 1);
+    let arena = reserving_arena();
+    let clock = Stood {
+        readings: Cell::new(0),
+        first,
+        behind,
+        stood: || stood(&registry, &control),
+    };
+    let mut fencer = Fencer::new(
+        &HostGate::qualified(),
+        connected(disk.with_limits(distinct_limits()), own()),
+        distinct_limits(),
+        &arena,
+        &clock,
+    );
+    crate::failover::fresh::Device::set_host_id(&mut fencer, own().exhid).unwrap();
+    let gate = crate::storage::Fenced::assumed_for(own());
+    let unit = crate::storage::activation::UNIT;
+    let record = [0; crate::storage::activation::RECORD_LEN];
+    let result = match wait {
+        Wait::Report => crate::failover::fresh::Device::report(&mut fencer).map(drop),
+        Wait::Register => fencer.register(own()),
+        Wait::Write => fencer.write(&gate, unit, &record),
+        Wait::Read => fencer.read(&gate, unit).map(drop),
+    };
+    let kept = match fencer.release() {
+        Release::Driver(_) => None,
+        Release::Outstanding(mut table) => {
+            let kept = custody(&table);
+            control.set_quiesce(QuiesceMode::Reset);
+            let ended = table.quiesce(&mut Vec::with_capacity(8));
+            assert!(
+                matches!(ended, QuiesceProgress::Quiesced(_)),
+                "{wait:?}: {ended:?}"
+            );
+            assert!(table.release_idle().is_ok(), "{wait:?}");
+            Some(kept)
+        }
+        Release::Unconnected => panic!("{wait:?}: the step ran on a connected driver"),
+    };
+    (result, kept)
+}
+
+/// `completes` lifts the registry's budget and ticks the simulated device, so the next poll delivers the terminal
+/// of a reservation command or of a medium command.
+fn completes(registry: &Control, control: &SimControl) {
+    registry.borrow_mut().budget = None;
+    control.tick(64);
+}
+
+/// The reading behind the step's first poll is past the deadline and the device has completed the command. The
+/// poll behind that reading delivers the terminal: a Report, a Register, an activation-unit write and an
+/// activation-unit read each return success, and `Fencer::release` returns the driver.
+#[test]
+fn a_command_done_while_the_thread_stood_past_the_deadline_decides_its_step() {
+    for wait in [Wait::Report, Wait::Register, Wait::Write, Wait::Read] {
+        assert_eq!(
+            stood_step(wait, (0, Some(wait.deadline() + 1)), completes),
+            (Ok(()), None),
+            "{wait:?}"
+        );
+    }
+}
+
+/// The reading behind the step's first poll is past the deadline and the command is still outstanding. Each step
+/// returns `Failed(None)` on two clock readings, and the closed table keeps the Report abandoned and the
+/// Register, the write and the read pending.
+#[test]
+fn a_command_still_out_at_the_poll_behind_its_deadline_holds() {
+    for wait in [Wait::Report, Wait::Register, Wait::Write, Wait::Read] {
+        let kept = match wait {
+            Wait::Report => (0, 1, Admission::Closed),
+            Wait::Register | Wait::Write | Wait::Read => (1, 0, Admission::Closed),
+        };
+        assert_eq!(
+            stood_step(wait, (0, Some(wait.deadline() + 1)), |_, _| ()),
+            (Err(Failed(None)), Some(kept)),
+            "{wait:?}"
+        );
+    }
+}
+
+/// A `None` reading and a reading below the previous one each end the step with `Failed(None)` while the
+/// completed Register stays pending in the closed table. Behind a reading past the deadline, the poll that
+/// delivers the successful terminal with a recorded device loss returns `Failed(None)`, and the poll that
+/// delivers a failing status returns that status; `Fencer::release` returns the driver in both.
+#[test]
+fn a_last_poll_follows_a_reading_past_the_deadline_alone_and_judges_its_terminal() {
+    let late = Wait::Register.deadline() + 1;
+    let pending = Some((1, 0, Admission::Closed));
+    assert_eq!(
+        stood_step(Wait::Register, (0, None), completes),
+        (Err(Failed(None)), pending),
+        "unreadable"
+    );
+    assert_eq!(
+        stood_step(Wait::Register, (late, Some(late - 1)), completes),
+        (Err(Failed(None)), pending),
+        "regressing"
+    );
+    let lost = |registry: &Control, control: &SimControl| {
+        completes(registry, control);
+        registry.borrow_mut().gone_at_pick = Some((control.clone(), false));
+    };
+    assert_eq!(
+        stood_step(Wait::Register, (0, Some(late)), lost),
+        (Err(Failed(None)), None),
+        "lost"
+    );
+    let refused = |registry: &Control, control: &SimControl| {
+        completes(registry, control);
+        registry.borrow_mut().mutation_status = Some(conflict());
+    };
+    assert_eq!(
+        stood_step(Wait::Register, (0, Some(late)), refused),
+        (Err(Failed(Some(conflict()))), None),
+        "refused"
+    );
 }
 
 /// A controller connected under the own host ID with another key refuses the restart's self preempt and the
@@ -2247,6 +2428,8 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
         "look slot failed",
         "look place failed",
         "look area refused",
+        "write late",
+        "read late",
     ];
     for row in rows {
         let scripted =
@@ -2334,6 +2517,12 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 _ => Vec::new(),
             },
         );
+        let late = limits().report_timeout();
+        let clock = match row {
+            "write late" => clock.standing(LOOK_READS + 1, late),
+            "read late" => clock.standing(LOOK_READS + 2, late),
+            _ => clock,
+        };
         let observed = fenced.clone();
         let mut fencer = Fencer::new(
             &HostGate::qualified(),
@@ -2381,7 +2570,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             (registry.admissions.clone(), registry.medium)
         };
         match row {
-            "activates" | "read once" => {
+            "activates" | "read once" | "write late" | "read late" => {
                 assert!(by_fencer.is_ok(), "{row}");
                 assert_eq!(commands(&registry), ["register", "acquire", "report"]);
                 let reads = if row == "read once" { 2 } else { 1 };
