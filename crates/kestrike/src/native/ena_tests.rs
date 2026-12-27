@@ -437,15 +437,7 @@ fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
     let mut registration = ready(&env, &arena);
     let dir = Dir::new(0x0406, None);
     let supervisor = Arc::new(Recorder::new());
-    let lease = registration.device_attached();
-    let mut port = EnaPort::detached(
-        Function::file_backed(&dir.0).unwrap(),
-        None,
-        registration.id(),
-        false,
-        supervisor.clone(),
-    )
-    .leased(lease);
+    let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     Port::stop(&mut port).expect("the premise: the port's stop is proven");
     assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
     // An all-zero command register is a read the function refuses.
