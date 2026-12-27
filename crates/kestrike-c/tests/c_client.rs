@@ -380,7 +380,7 @@ native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #defi
 net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
 native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
 native/hosted.rs :: const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US; :: c_words.h :: #define BACKOFF_CEILING_US (4 * (BOOTSTRAP_ATTEMPTS + 1) * BOOTSTRAP_RETRY_US)
-native/hosted.rs :: const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US; :: c_words.h :: #define SILENCE_FLOOR_US UPLOAD_RETRY_US
+native/hosted.rs :: pub(crate) const SILENCE_FLOOR_US: u64 = 150_000; :: c_words.h :: #define SILENCE_FLOOR_US 150000
 net/driver/mod.rs :: pub(crate) const INVALIDATED_INBOX: u32 = 64; :: c_words.h :: #define INVALIDATED_INBOX 64
 host/keys.rs :: pub const EPOCH: u32 = 1; :: c_words.h :: #define EPOCH 1
 host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define FILE_BYTES (64 << 10)
@@ -590,6 +590,9 @@ mod program {
         let up = ended("a hosted service holds the state directory's lock");
         assert_eq!(ran(client(), &words), up);
         scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        // If a child inherits the open file description, `hosted.unlock()` releases the shared lock
+        // even while the child holds its descriptor.
+        hosted.unlock().expect("the lock is given back");
         drop(hosted);
         let all = ["bind.lock", "c_client.lock", "end", "ready", "requests"];
         fs::write(scene.state.join("ready"), "a record\n").expect("a record stands");

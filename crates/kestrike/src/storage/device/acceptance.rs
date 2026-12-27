@@ -512,6 +512,13 @@ const _: () = assert!(
     "only the crate's tests select a single-reach kind that a serving admission accepts"
 );
 
+/// `soaks_kind` governs admission of a single-reach pair to bound soak runs.
+pub(crate) fn soaks_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    kind == DeviceKind::Nvme
+        && crate::bind::identity_reach(kind, pci) == Reach::Instance
+        && attaches_kind(kind, pci)
+}
+
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
 fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
     page[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
@@ -640,7 +647,7 @@ impl DeviceAcceptance {
             let unit_bytes = profile
                 .unit()
                 .saturating_mul(u64::from(profile.sector_size()));
-            below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
+            unit_of!(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
         let shared_namespace = shared_namespace(facts.identify.raw().namespace());
@@ -652,7 +659,7 @@ impl DeviceAcceptance {
             });
             match mechanism {
                 None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
-                Some(Mechanism::SingleReach) if shared_namespace => {
+                Some(Mechanism::SingleReach) if shared!(kind, shared_namespace) => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
                 Some(mechanism) if assumed_supply => SupplyVerdict::Accepted(mechanism),
@@ -1079,6 +1086,79 @@ impl fmt::Display for LossReading {
                     "reading=label-at-open state={state} limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open"
                 )
             }
+        }
+    }
+}
+
+#[cfg(not(test))]
+macro_rules! unit_of {
+    ($kind:expr) => {
+        below_unit($kind)
+    };
+}
+
+#[cfg(test)]
+macro_rules! unit_of {
+    ($kind:expr) => {
+        match plant::broken($kind, plant::Break::UnitSwapped) {
+            true => below_unit($kind).xor(Some(Mechanism::Sealed)),
+            false => below_unit($kind),
+        }
+    };
+}
+
+#[cfg(not(test))]
+macro_rules! shared {
+    ($kind:expr, $shared:expr) => {
+        $shared
+    };
+}
+
+#[cfg(test)]
+macro_rules! shared {
+    ($kind:expr, $shared:expr) => {
+        $shared && !plant::broken($kind, plant::Break::SharingUnread)
+    };
+}
+
+use {shared, unit_of};
+
+#[cfg(test)]
+pub(crate) mod plant {
+    use std::cell::Cell;
+
+    use crate::bind::DeviceKind;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Break {
+        /// S2 takes the sealed mechanism for a unit below `UNIT_BYTES` bytes on `ebs`, and the table's
+        /// mechanism on `nvme` and `hdd`.
+        UnitSwapped,
+        /// S3 of a single-reach row reads its mechanism with NMIC bit 0 set.
+        SharingUnread,
+    }
+
+    thread_local! {
+        static BROKEN: Cell<Option<(DeviceKind, Break)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn broken(kind: DeviceKind, fault: Break) -> bool {
+        BROKEN.get() == Some((kind, fault))
+    }
+
+    /// Dropping `Planted` clears the break on the thread that runs `drop`.
+    pub(crate) struct Planted(());
+
+    /// `arm` sets the calling thread's break to `(kind, fault)`.
+    #[must_use]
+    pub(crate) fn arm(kind: DeviceKind, fault: Break) -> Planted {
+        BROKEN.set(Some((kind, fault)));
+        Planted(())
+    }
+
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            BROKEN.set(None);
         }
     }
 }
