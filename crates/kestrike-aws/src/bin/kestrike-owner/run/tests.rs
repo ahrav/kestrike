@@ -304,6 +304,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -526,6 +527,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             metadata: &Unread,
             cpus: &|| sample.clone(),
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -593,6 +595,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 memory: &memory,
+                entered: &|_, _| Ok(()),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -660,7 +663,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             let mut direct = Vec::new();
             let handoffs = || patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
-            let status = on(&host, &line, &mut direct, &handoffs);
+            let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
             (
                 status,
                 String::from_utf8(direct).expect("the lines are text"),
@@ -688,6 +691,18 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         (1, short(2_415_918_080)),
         "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
          count for bytes names 2359295"
+    );
+    let over = format!(
+        "the host reports 2415918080 bytes of memory, fewer than the 2415919104 bytes the budgets of its \
+         owners admit: this start's {} 2415919104 bytes",
+        config.display()
+    );
+    assert_eq!(
+        own(Some(
+            "MemTotal:        2359295 kB\nMemAvailable:    2359296 kB\n"
+        )),
+        (1, said(&over)),
+        "a process's own run that enters no budgets in its host's table goes on"
     );
     removed([files, state]);
 }
@@ -777,7 +792,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = || patient(out.clone(), err.clone());
         let line = words(&line(&config, "1", "none"));
-        let status = on(&host, &line, &mut direct, &handoffs);
+        let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
@@ -2258,6 +2273,7 @@ fn termed() {
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
         memory: &|| Ok(BUDGETS),
+        entered: &|_, _| Ok(()),
         err: &mut direct,
         lines: &handoffs,
     };
