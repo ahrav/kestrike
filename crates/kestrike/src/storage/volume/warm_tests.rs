@@ -3274,7 +3274,10 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
     let mut rounded = alive.clone();
     (rounded[0].deadline_ns, rounded[0].lifetime_ms) = (TEST_EARLIEST + 2_001_000, 1_000);
     let mut crowded = passing.clone();
-    crowded.push(fourth);
+    crowded.push(fourth.clone());
+    let mut paired = passing.clone();
+    paired.push(fourth);
+    (paired[3].deadline_ns, paired[3].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
     let ended_as = |entries: &[CaptureEntry], untrusted: bool, pieces: Pieces| {
         relaunch_in(
             two_units_usable,
@@ -3388,6 +3391,13 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
         waits,
         "with the three entries in one piece in descending slot order, the expired member is the last of the \
          piece's late entries, and its unit is taken off the total as an ascending entry's is"
+    );
+    assert_eq!(
+        ended_as(&paired, false, Pieces::Descending),
+        waits,
+        "four entries in one piece in descending slot order, the first and the last of them expired members: \
+         one stands in the piece's ascending run and one among its late entries, and the four restored units \
+         less the two of both fit the two usable ones, where the units of one of them alone leave three"
     );
     assert_eq!(
         ended(&rounded, false),
