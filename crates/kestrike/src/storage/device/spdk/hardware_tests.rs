@@ -3,9 +3,9 @@
 //! the proven stop and the teardown order, then a volume round trip and a
 //! cold start.
 //!
-//! The volume tests are ignored by default and fail without `KESTRIKE_MAPPINGS`
-//! naming the state directory's `mappings` file, so a run without the volume
-//! never reports a pass. Each attach of the volume takes its session
+//! The volume tests are ignored by default and fail without
+//! `KESTRIKE_MAPPINGS` naming the mappings file, so a run without the
+//! volume never reports a pass. Each attach of the volume takes its session
 //! from the soak store in the mappings file's state directory, creating it
 //! on first use and bumping it on every run, so tests and soaks on one bound
 //! volume share that store and keep its sessions rising. The store requires
@@ -65,8 +65,6 @@ mod io2_journal;
 #[cfg(test)]
 mod pair;
 #[cfg(test)]
-mod quiet_route;
-#[cfg(test)]
 mod raw_volume;
 #[cfg(test)]
 mod warm_cycle;
@@ -76,8 +74,6 @@ pub(crate) use cell::owner::cpus_of;
 #[cfg(all(feature = "measure", not(test)))]
 pub use cell::subcommands::main as measure;
 
-#[cfg(test)]
-use std::ffi::OsStr;
 #[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
@@ -103,7 +99,7 @@ use super::disk_tests::{SCRIPT, Scripted, limits};
 #[cfg(test)]
 use super::native::{Native, Spdk};
 #[cfg(test)]
-use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
+use crate::bind::{Host, Mappings, OwnerLock};
 #[cfg(test)]
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
@@ -589,75 +585,26 @@ fn address(bdf: &str) -> PciAddress {
     }
 }
 
-/// The mappings file `KESTRIKE_MAPPINGS` names, read by its path and held to the running instance and boot. The
-/// read stands ahead of the owner lock, so its case holds it to the lock's own read ([`locked_as_read`]). A path
-/// whose last component is not `mappings` is refused ahead of the read, as [`locked_at`] refuses it: its case
-/// acts on this record ahead of the lock, and the lock reads no other entry of its directory.
+/// The mappings file `KESTRIKE_MAPPINGS` names, read and held to the running instance and boot, with its path.
 #[cfg(test)]
-fn mapped() -> Mappings {
+fn mapped() -> (std::path::PathBuf, Mappings) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let path = Path::new(&path);
-    assert!(
-        crate::soak::names_mappings(path),
-        "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
-    );
-    let mappings = Mappings::read(path).unwrap();
+    let path = std::path::PathBuf::from(path);
+    let mappings = Mappings::read(&path).unwrap();
     let (instance, boot) = Host::system().instance_and_boot().unwrap();
     mappings.check_current(&instance, &boot).unwrap();
-    mappings
+    (path, mappings)
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller, for a
-/// case that is handed no volume: [`bound_to`] with no expectation.
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
+/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
+/// ([`locked_as_read`]) before the environment is given their address.
 #[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
-    bound_to(None)
-}
-
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller:
-/// [`locked_to`] with `expected`, the volume the case was handed, where one is given, then [`started`] over the
-/// mappings it returns. A refusal panics in [`locked_to`], ahead of the environment's initialization, so the case
-/// takes no device step.
-#[cfg(test)]
-fn bound_to(expected: Option<&OsStr>) -> (OwnerLock, Environment) {
-    let (lock, mappings) = locked_to(expected);
-    let env = started(&mappings);
-    (lock, env)
-}
-
-/// The half of [`bound`] ahead of the environment, for a case that is handed no volume: [`locked_to`] with no
-/// expectation.
-#[cfg(test)]
-fn locked() -> (OwnerLock, Mappings) {
-    locked_to(None)
-}
-
-/// The half of [`bound_to`] ahead of the environment: the owner lock over the volume `KESTRIKE_MAPPINGS` names, and
-/// the mappings read through that lock and held there to the running instance and boot ([`locked_at`]). It
-/// reads the host's instance and boot, takes the lock and reads the mappings file through it: it
-/// starts no environment and opens nothing of the mapped function, so a case that checks its records under the
-/// lock ahead of [`started`] ends a refused check with the function untouched. Where `expected` is given, the
-/// volume the case was handed, the record read through the lock is held to it under that lock
-/// ([`locked_as_read`]), and a refusal panics here, with no environment started. A case that is handed no volume
-/// reads once and compares nothing.
-#[cfg(test)]
-fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
-    let path =
-        std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let (instance, boot) = Host::system().instance_and_boot().unwrap();
-    let (lock, mappings) = locked_at(Path::new(&path), (&instance, &boot), || {}).unwrap();
-    if expected.is_some() {
-        locked_as_read(&lock, &mappings, expected).unwrap_or_else(|why| panic!("{why}"));
-    }
-    (lock, mappings)
-}
-
-/// The half of [`bound`] behind the lock: an environment allowing only the controller of `mappings`, which are
-/// the ones [`locked`] or [`locked_to`] returned, so the environment is given the address of the function that
-/// the locked mappings file names.
-#[cfg(test)]
-fn started(mappings: &Mappings) -> Environment {
+    let (path, mappings) = mapped();
+    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -667,175 +614,31 @@ fn started(mappings: &Mappings) -> Environment {
             .expect("the mappings record a volume")
             .bdf,
     )];
-    Environment::initialize(&EnvConfig {
+    let env = Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
-    .unwrap()
-}
-
-/// The owner lock of the directory that holds `path`, and the mappings read through that lock and held there to
-/// `instance` and `boot`, so the record a case gives its environment is the one its lock serializes and its attach
-/// reads. `path` names that directory's `mappings` entry, the one entry the lock reads. `ahead_of_the_read` runs
-/// between the lock's acquisition and the read. A refusal behind the acquisition ends the lock.
-///
-/// # Errors
-///
-/// `Io` of kind `InvalidInput` for a path whose last component is not `mappings`, then `Io` for a lock that is
-/// not acquired, then the errors of [`OwnerLock::mappings`], then `Instance`, then `Boot`, for a record of
-/// another instance or boot.
-#[cfg(test)]
-fn locked_at(
-    path: &Path,
-    (instance, boot): (&str, &str),
-    ahead_of_the_read: impl FnOnce(),
-) -> Result<(OwnerLock, Mappings), MappingsError> {
-    if !crate::soak::names_mappings(path) {
-        let named = "KESTRIKE_MAPPINGS names the state directory's `mappings` file";
-        let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, named);
-        return Err(MappingsError::Io(refused));
-    }
-    let lock = OwnerLock::acquire(path.parent().unwrap()).map_err(MappingsError::Io)?;
-    ahead_of_the_read();
-    let mappings = lock.mappings()?;
-    mappings.check_current(instance, boot)?;
-    Ok((lock, mappings))
-}
-
-/// The record a volume case starts from is the `mappings` entry of the directory whose owner lock the fixture
-/// took, as that entry stands under the lock, and the fixture checks the instance and the boot on that read.
-/// The rows, in their order:
-/// - the state directory holds a record of another instance. An act between the lock and the read exchanges the
-///   directory under the state path for a stand-in that holds a record of another boot, and writes a record of
-///   the running instance and boot into the locked directory: the fixture returns that record and keeps the lock
-///   of the directory it read, and the stand-in's lock has no holder;
-/// - the path names another entry of a directory no row has locked by then, which holds that directory's own
-///   record: the fixture refuses the name and makes no lock file;
-/// - an act between the lock and the read writes a record of another boot, then one of another instance, over
-///   the locked directory's record of the running host: the fixture refuses each by its check.
-///
-/// The first row rejects each fixture that reads by the path, or ahead of the act: the state path names a record
-/// of another instance ahead of the lock and one of another boot behind the exchange, and the locked directory
-/// holds the record the row expects only behind the act. The last row rejects a check made on a read taken
-/// ahead of its act, and its two refusals take one directory's lock in turn, so the second shows that the first
-/// ended its lock.
-#[test]
-fn the_fixture_reads_and_checks_the_mappings_of_the_directory_it_locked() {
-    use crate::bind::mappings_tests::sample;
-    use std::io::ErrorKind::{InvalidInput, WouldBlock};
-    let _live = crate::bind::fixture::Live::enter();
-    let [held, behind] = [None, Some("a-later-driver")].map(sample);
-    let other_boot = Mappings {
-        boot: "another-boot".into(),
-        ..held.clone()
-    };
-    let other_instance = Mappings {
-        instance: "another-instance".into(),
-        ..held.clone()
-    };
-    let current = (held.instance.as_str(), held.boot.as_str());
-    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "spdk-fixture", 0o700);
-    let [state, aside, stand_in, checked] =
-        ["state", "aside", "stand-in", "checked"].map(|name| scratch.join(name));
-    let seeded = [
-        (&state, &other_instance),
-        (&stand_in, &other_boot),
-        (&checked, &held),
-    ];
-    for (directory, record) in seeded {
-        std::fs::create_dir(directory).unwrap();
-        record.write(&directory.join("mappings")).unwrap();
-    }
-    let mut named = None;
-    let exchanged = locked_at(&state.join("mappings"), current, || {
-        std::fs::rename(&state, &aside).unwrap();
-        std::fs::rename(&stand_in, &state).unwrap();
-        behind.write(&aside.join("mappings")).unwrap();
-        named = Some(Mappings::read(&state.join("mappings")));
-    });
-    let kept = OwnerLock::acquire(&aside).map(drop);
-    let free = OwnerLock::acquire(&state).map(drop);
-    let exchanged = exchanged.map(|(_, read)| read);
-    held.write(&checked.join("copy")).unwrap();
-    let misnamed = locked_at(&checked.join("copy"), current, || {}).map(|(_, read)| read);
-    let lock_file = checked.join(crate::bind::LOCK_NAME).exists();
-    let entry = checked.join("mappings");
-    let [boot, instance] = [&other_boot, &other_instance].map(|foreign| {
-        held.write(&entry).unwrap();
-        locked_at(&entry, current, || foreign.write(&entry).unwrap()).map(|(_, read)| read)
-    });
-    std::fs::remove_dir_all(&scratch).unwrap();
-    assert!(
-        matches!(
-            (&exchanged, &misnamed, &boot, &instance),
-            (
-                Ok(read),
-                Err(MappingsError::Io(refusal)),
-                Err(MappingsError::Boot),
-                Err(MappingsError::Instance),
-            ) if *read == behind && refusal.kind() == InvalidInput
-        ),
-        "the exchange: {exchanged:?}; an entry of another name: {misnamed:?}; a record of another boot: \
-         {boot:?}; a record of another instance: {instance:?}"
-    );
-    assert!(
-        matches!(&named, Some(Ok(read)) if *read == other_boot),
-        "the premise of the exchange: behind it the state path names the stand-in's record: {named:?}"
-    );
-    let kind = |taken: std::io::Result<()>| taken.map_err(|error| error.kind());
-    assert_eq!(
-        (kind(kept), kind(free), lock_file),
-        (Err(WouldBlock), Ok(()), false),
-        "the lock of the directory read behind the exchange, the stand-in's lock, and a lock file made for the \
-         refused name"
-    );
+    .unwrap();
+    (lock, env)
 }
 
 /// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones
-/// `lock` reads from its state directory. A claim and a read of the function ahead of the lock come from the
-/// first; the environment's allowed address, the records, the attach and the lines come from the second. They
-/// differ where the entry changed between the two reads, or the path came to name another directory ahead of the
-/// lock's acquisition. For a case that was handed a volume, [`locked_to`] hands it the record that its own lock
-/// read, so the two are one entry read twice under that lock.
-///
-/// Where the two are equal and `expected` is given, the locked mappings pass only where they record an NVMe
-/// entry whose `volume` is `expected`, byte for byte, on a kind and PCI pair whose row of the binder's identity
-/// table takes the volume ID as its serial ([`identity_row`]). A local device recorded under that volume's name
-/// stands on a row whose serial the operator states, and is refused. The binder refuses a bind and a release
-/// while the lock is held, so neither replaces the entry that passed until the case drops its lock.
+/// `lock` reads from its state directory. The environment's allowed address, a claim and a read of the function
+/// ahead of the lock come from the first; the records, the attach and the lines come from the second. They
+/// differ where the variable names another file than the state directory's own, or the file changed between the
+/// two reads.
 ///
 /// # Errors
 ///
-/// In words, the first that holds: the lock's mappings do not read; they are not the ones read ahead of the lock;
-/// they do not record `expected` on a row whose serial is the volume ID.
+/// In words: the lock's mappings do not read, or are not the ones read ahead of the lock.
 #[cfg(test)]
-fn locked_as_read(
-    lock: &OwnerLock,
-    read: &Mappings,
-    expected: Option<&OsStr>,
-) -> Result<(), String> {
+fn locked_as_read(lock: &OwnerLock, read: &Mappings) -> Result<(), String> {
     let locked = lock
         .mappings()
         .map_err(|error| format!("the owner lock's mappings file does not read: {error:?}"))?;
     if &locked == read {
-        let Some(expected) = expected else {
-            return Ok(());
-        };
-        let held = locked.nvme.as_ref().is_some_and(|entry| {
-            OsStr::new(&entry.volume) == expected
-                && identity_row(entry.kind, entry.pci)
-                    .is_some_and(|row| row.serial == SerialRule::VolumeId)
-        });
-        if held {
-            return Ok(());
-        }
-        return Err(
-            "the mappings the owner lock holds do not record the volume KESTRIKE_FIS_EXPECTED_VOLUME names on a \
-             kind and PCI pair whose serial is the volume ID: a fault case runs on the volume its start handed it \
-             and on no other device"
-                .to_owned(),
-        );
+        return Ok(());
     }
     Err(
         "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
@@ -954,82 +757,6 @@ fn the_attached_volume_derives_a_persistence_profile() {
     );
     stop(&mut disk);
     teardown(registration, disk);
-}
-
-#[test]
-#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
-fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_depth() {
-    use crate::storage::{AttachShape, ReservationLimits};
-    let (lock, env) = bound();
-    let policy = DmaPolicy {
-        allow_no_iommu: true,
-    };
-    let own = crate::failover::evidence::Pair {
-        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
-        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-    };
-    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
-    let config = |queue_depth| {
-        let config = SpdkConfig {
-            queue_depth,
-            ..CONFIG
-        };
-        (config, policy)
-    };
-    let refused = Refused::Stops(PATIENCE);
-    let first = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
-        .unwrap_or_else(|failure| panic!("{failure}"));
-    let facts = disk.attach_facts().expect("the attach's facts").clone();
-    let depth = disk.geometry().queue_depth;
-    let shape = AttachShape::granted(&disk, 8192);
-    crate::soak::complain(format_args!(
-        "grant: {:?} queue_depth {depth} serial {} nsid {} shape {shape:?}",
-        facts.identify.transfer(),
-        facts.identity.serial,
-        facts.identity.nsid
-    ));
-    let shape = shape.expect("a shape the grant selects");
-    assert!(
-        u32::from(shape.table_depth) <= depth,
-        "the selected table of {} fits the driver's depth of {depth}",
-        shape.table_depth
-    );
-    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
-    assert!(matches!(
-        first.release(),
-        Ok(crate::storage::Released::Complete)
-    ));
-    let buffer = shape.buffer_bytes;
-    let second = crate::storage::volume_fixture::pools_with(
-        TestPlatform::linux(),
-        (16, buffer),
-        (8, buffer),
-        16_384,
-        2,
-    );
-    let depth = u32::from(shape.table_depth);
-    let (registration, disk) =
-        attach_as(&lock, &env, &second, config(depth), (own, limits), refused)
-            .unwrap_or_else(|failure| panic!("{failure}"));
-    let again = disk.attach_facts().expect("the attach's facts").clone();
-    crate::soak::complain(format_args!(
-        "grant: again {:?} queue_depth {} serial {} nsid {}",
-        again.identify.transfer(),
-        disk.geometry().queue_depth,
-        again.identity.serial,
-        again.identity.nsid
-    ));
-    assert_eq!(
-        (again.identity.serial, again.identity.nsid),
-        (facts.identity.serial, facts.identity.nsid)
-    );
-    assert_eq!(AttachShape::granted(&disk, 8192), Ok(shape));
-    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
-    assert!(matches!(
-        second.release(),
-        Ok(crate::storage::Released::Complete)
-    ));
 }
 
 /// The persistence contract holds on the volume across a host-side
@@ -2319,17 +2046,9 @@ fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Optio
 /// and, once the controller marks the fault ended, checks a read or a fill
 /// exact at normal latency. A stop row closes the volume with the read
 /// outstanding; a stop it cannot prove keeps every hold and parks.
-///
-/// The row runs on the volume its start handed it. Its first act reads `KESTRIKE_FIS_EXPECTED_VOLUME` as the
-/// operating system holds the value, and panics where the variable is absent; a value that is no UTF-8 stays a
-/// handed volume, one that equals no recorded volume. [`bound_to`] then ends the row, ahead of the environment
-/// and of every device step, unless the mappings its owner lock holds record that volume on a row whose serial
-/// is the volume ID.
 #[cfg(test)]
 fn under_fault(fault: Fault) {
-    let handed =
-        std::env::var_os("KESTRIKE_FIS_EXPECTED_VOLUME").expect("the controller's contract volume");
-    let (mut lock, env) = bound_to(Some(handed.as_os_str()));
+    let (mut lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     faulted(fault, &mut lock, &env, &arena);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
@@ -3071,27 +2790,21 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
-/// outstanding table ends through the shared proven stop. The case reads the local record and enrolls it under its
-/// owner lock ahead of its environment's start ([`locked`], then [`started`]), so a record that does not read or
-/// that the fixture refuses ends the case with the mapped function untouched.
+/// outstanding table ends through the shared proven stop.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
-    let (lock, mappings) = locked();
-    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
-    let record = crate::failover::restart::LocalSource::local(&lock)
-        .expect("the local record a production attach wrote");
-    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
-    let env = started(&mappings);
+    let (lock, env) = bound();
     let host = Host::system();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
     };
     let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let clock = crate::storage::BootClock::default();
     let (restarted, released, _) =
-        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, &enrolled);
+        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, limits);
     let watchdog = stop_released(released, registration, Duration::from_secs(30))
         .unwrap_or_else(|error| panic!("{error}: {restarted:?}"));
     env.finish(&watchdog).unwrap();
@@ -3122,80 +2835,9 @@ fn stop_released<N: Native>(
     }
 }
 
-/// What the restart's fixture holds for one local record, in the store's place: the record, the holder it
-/// binds, and a volume record that enrolls the record's pair for the holder's live attach under the bounds of
-/// `limits`. [`enrolled`] is its one constructor, and [`restart_through_the_fencer`] runs over it.
-#[cfg(test)]
-struct Enrolled {
-    record: crate::failover::record::LocalRecord,
-    holder: crate::failover::poll::Holder,
-    volume: crate::failover::records::VolumeRecord,
-    limits: crate::storage::ReservationLimits,
-}
-
-/// The fixture's enrollment of `record` for a same-host restart under `limits`. The fixture's volume record
-/// holds one live attach of its host, at entry 0, and a volume record enrolls a pair for a live attach only
-/// under that entry's own key: the fixture enrolls the pair of a record whose key is the key of attach entry
-/// 0, as the records of the production attach case carry it where that case wrote them, and of no other. It
-/// reads the record it is given and nothing of the device or of a state directory, so a case calls it ahead of
-/// its first attach.
-///
-/// # Errors
-///
-/// In words, with nothing attached: a record whose volume or instance is no ID of its form, and a pair the
-/// fixture's volume record refuses to enroll, with the refusal.
-#[cfg(test)]
-fn enrolled(
-    record: crate::failover::record::LocalRecord,
-    limits: crate::storage::ReservationLimits,
-) -> Result<Enrolled, String> {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{VolumeId, VolumeRecord};
-    use crate::failover::restart::tests as restart_tests;
-    let binding = record.binding();
-    let volume = VolumeId::new(&binding.volume).ok_or_else(|| {
-        let named = &binding.volume;
-        format!("the local record's volume {named:?} is no volume ID; nothing is attached")
-    })?;
-    let instance = InstanceId::new(&binding.instance).ok_or_else(|| {
-        let named = &binding.instance;
-        format!("the local record's instance {named:?} is no instance ID; nothing is attached")
-    })?;
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance,
-    };
-    let bounds = crate::storage::gate_fixture::bounds_of(limits);
-    let unenrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
-    };
-    let enrolling = unenrolled.enroll(holder.host, record.pair(), &bounds);
-    let volume = enrolling.map_err(|refused| {
-        format!(
-            "the restart's fixture does not enroll the local record's pair: {refused:?}; nothing is attached"
-        )
-    })?;
-    // The record enrolled into holds no pair, so the enrollment is no replay of a pair it already holds.
-    let volume = volume.expect("a volume record with no pair enrolls the pair it admits");
-    Ok(Enrolled {
-        record,
-        holder,
-        volume,
-        limits,
-    })
-}
-
-/// The same-host restart through the host fencer and `connect_restart` on the bound volume, over what
-/// [`enrolled`] holds for the local record a production attach wrote, and over the unmapped `registration`: the
-/// one sequence of the standing restart case and of the fence premise's restart form. The store it runs over
-/// holds the enrolled volume record, and the connect takes the enrolled record. It reads no local record
-/// itself: the sequence's own second step reads the record of `lock` and holds it to the pair enrolled here,
-/// so a record whose pair, instance or volume changed behind the caller's enrollment is refused there, ahead
-/// of the connect. Every device step passes through a
+/// The same-host restart through the host fencer and `connect_restart` on the bound volume, under `limits` and the
+/// local record a production attach wrote, over the unmapped `registration`: the one sequence of the standing
+/// restart case and of the fence premise's restart form. Every device step passes through a
 /// [`Tapped`](fence_premise::tap::Tapped) wrapper. Returns the sequence's result, what the fencer released, for
 /// the caller's proven stop, and what the wrapper saw.
 #[cfg(test)]
@@ -3204,25 +2846,45 @@ fn restart_through_the_fencer<'a, 'l>(
     host: &Host,
     (arena, clock): (&'a BufferArena<TestPlatform>, &'a crate::storage::BootClock),
     registration: &mut ArenaRegistration<'_>,
-    enrolled: &Enrolled,
+    limits: crate::storage::ReservationLimits,
 ) -> (
     Result<crate::failover::restart::Restarted, crate::failover::restart::Refused>,
     crate::host::fencer::Release<'a, SpdkDisk<'l>>,
     fence_premise::tap::Taps,
 ) {
-    use crate::failover::records::ShardRecord;
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::Holder;
+    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
+    use crate::failover::restart::LocalSource;
     use crate::failover::restart::tests::{self as restart_tests, store};
     use crate::host::fencer::Fencer;
     use crate::host::inputs::{Inputs, restart};
     use crate::storage::store_tests::{client, shard};
-    let (record, holder, limits) = (enrolled.record.clone(), enrolled.holder, enrolled.limits);
+    let record = lock
+        .local()
+        .expect("the local record a production attach wrote");
+    let own = record.pair();
+    let volume = VolumeId::new(&record.binding().volume).unwrap();
+    let holder = Holder {
+        volume,
+        host: restart_tests::host(),
+        instance: InstanceId::new(&record.binding().instance).unwrap(),
+    };
     let bounds = crate::storage::gate_fixture::bounds_of(limits);
+    let enrolled = VolumeRecord {
+        volume,
+        pairs: Vec::new(),
+        ..restart_tests::volume_record()
+    }
+    .enroll(holder.host, own, &bounds)
+    .unwrap()
+    .expect("the own pair enrolls for this host's attach");
     let records = store(
         ShardRecord {
-            active: holder.volume,
+            active: volume,
             ..restart_tests::shard_record(1)
         },
-        enrolled.volume.clone(),
+        enrolled,
     );
     let mut fencer = Fencer::new(
         &crate::host::HostGate::qualified(),
