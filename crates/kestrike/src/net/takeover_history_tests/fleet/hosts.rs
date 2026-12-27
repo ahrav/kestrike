@@ -2469,7 +2469,7 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
         };
         let scripted = |wait: &super::owners::WaitExit| match wait.exit {
             Exit::Rerun(Rerun::Records) => false,
-            Exit::Rerun(Rerun::RoleChanged) => {
+            Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled) => {
                 handed.iter().any(|&(shard, from, to, at, committed)| {
                     shard == of
                         && to == wait.host
@@ -4018,7 +4018,11 @@ pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
                     crate::failover::restart::Check::Local(crate::failover::restart::Local::Ended),
                 ))
             && park.left.as_ref().is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                use crate::host::{Exit, Rerun};
+                matches!(
+                    exit,
+                    Some(Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled))
+                )
             })
     });
     let designated: Vec<u64> = (report.recon.designations.iter())
@@ -5609,6 +5613,20 @@ impl<'c> Fleet<'c> {
             .all(|loss| !loss.lost.is_empty() && loss.lost.iter().zip(&loss.held).all(active))
     }
 
+    /// In `Scenario::Replace`, the host loop gives a serving tenure time to publish a checkpoint for the
+    /// replacement volume.
+    fn replacement_unpublished(&self, live: &Live<'_>) -> bool {
+        if !matches!(self.config.scenario, Scenario::Replace(_)) {
+            return false;
+        }
+        (0..self.cells.len()).any(|at| {
+            let capturing = live[at].as_ref().is_some_and(|serving| {
+                (serving.duties.as_ref()).is_some_and(|duties| duties.captures().refused.is_some())
+            });
+            self.record_now(at).checkpoint.is_none() && capturing && self.stepping(at)
+        })
+    }
+
     pub(super) fn run_hosts<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -5747,6 +5765,7 @@ impl<'c> Fleet<'c> {
                 && !self.stall_open()
                 && !self.ring_open()
                 && !self.ended_open()
+                && !self.replacement_unpublished(live)
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
@@ -6442,14 +6461,16 @@ impl<'c> Fleet<'c> {
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
         let tried = self.cells[at].marked(of.host).recovery(0).attempts;
         let mut plane = self.takeover_plane(at, member);
+        let (round, run, mut settling) = self.period(member, at);
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
-            ((self.round, self.run_or_start(member, at)), &self.store),
+            ((round, run, &mut settling), &self.store),
             ground.0,
             (&mut period_client, &mut plane, &local),
             (Some((witness, read_at)), early, Some(&acked)),
             persist,
         );
+        self.keep_settling(member, at, run, settling);
         drop(period_client);
         self.fence_commits += fenced.get();
         // The period's own account of its nomination, its read and its write, for its row. The send's round is the

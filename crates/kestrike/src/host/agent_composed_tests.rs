@@ -323,7 +323,7 @@ fn succeed_beside(
                     &StandbyGate::qualified(),
                     &Source::INITIAL,
                 ),
-                (&inputs_of(c_host()), &instance),
+                (&inputs_of(c_host()), &instance, &mut |_, _, _, _| Ok(())),
                 (&mut client(store), &mut plane),
                 &stored_c(),
                 (
@@ -333,6 +333,7 @@ fn succeed_beside(
                 fencer,
                 serving,
                 Signals {
+                    settling: &mut crate::host::Settling::new(false),
                     stop: &stop,
                     period: |_| {
                         periods.set(periods.get() + 1);
@@ -1789,13 +1790,12 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
             // newest status A's agent turned over counted an ended command of a pass.
             let mut pass = None;
             let mut counted = false;
-            let mut changed = 0;
             let (mut beating, mut watching) = (false, false);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |a: &mut TestOwner<'_>, now| {
+                    super::duties::capture_tests::owe_each_slot(&mut duties);
                     let exit = duties.turn(a, now);
-                    super::duties::capture_tests::change_behind(&duties, a, &mut changed);
                     let report = a.volume_report();
                     let payload = report.reads_done
                         + report.reads_failed

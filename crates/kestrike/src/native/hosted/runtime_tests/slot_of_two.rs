@@ -76,7 +76,7 @@ fn over_links(
                 shell.lock.close();
             }
         };
-        let loan = OnLoan::plain(&mut end);
+        let loan = OnLoan::new(&mut end);
         let served = serve(
             &charged,
             &shell,
@@ -360,7 +360,7 @@ fn each_client_s_source_slots_debit_the_start_s_one_budget() {
         let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
         let limit = polling + 2 * share - 1;
         let mut short = EngineBudget::new(limit);
-        let loan = OnLoan::plain(&mut end);
+        let loan = OnLoan::new(&mut end);
         let refused = serve(
             &charged,
             &shell,
@@ -383,7 +383,7 @@ fn each_client_s_source_slots_debit_the_start_s_one_budget() {
             "the first client's buffers went back to the pool"
         );
         let mut exact = EngineBudget::new(polling + 2 * share);
-        let loan = OnLoan::plain(&mut end);
+        let loan = OnLoan::new(&mut end);
         let refused = serve(
             &charged,
             &shell,

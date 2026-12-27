@@ -3786,6 +3786,7 @@ fn loss_attempt(store: &Shared, change: impl FnOnce(&mut crate::failover::loss::
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     change(&mut receipt);
