@@ -1,6 +1,8 @@
 //! [`Execution`] carries a prepared role from its registry check through its build and its cases to
 //! its end: the `end` event, `receipt.json` in the run directory, the verdict line and one line for
-//! each group the lane holds.
+//! each group the lane holds. The verdict line goes out through [`say`], which escapes each code
+//! point of U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does and writes
+//! each surrogate as `\udXXX`, so it is one line whatever its names and its failure's text hold.
 //!
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
 //! lane from then on. A case starts only while no failure stands.
@@ -19,7 +21,7 @@ use crate::hardware_lane as hl;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{self, Integer, Object, Value};
 use crate::process::Interrupt;
-use crate::python::repr;
+use crate::python::{repr, say};
 use crate::test_run::{self, Stop, build};
 use crate::text::{Text, text};
 
@@ -393,7 +395,7 @@ impl<'a> Execution<'a> {
     pub(super) fn finish(
         mut self,
         ended: Result<u8, Ending>,
-        out: &mut dyn Write,
+        mut out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<u8> {
         let mut code = match ended {
@@ -447,7 +449,8 @@ impl<'a> Execution<'a> {
                     }
                 };
                 let line = text!(&self.args.profile, "/", &self.args.role, ": ", verdict);
-                write_line(out, &line)?;
+                say(&mut out, &line)?;
+                out.flush()?;
                 if let Some(dir) = self.prepared.run.dir() {
                     let mut line = b"receipt: ".to_vec();
                     line.extend_from_slice(dir.join("receipt.json").as_os_str().as_bytes());
