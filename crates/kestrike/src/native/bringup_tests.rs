@@ -1624,21 +1624,23 @@ fn planted(stage: Stage) -> StartError<Refused> {
 /// A start whose `stage` the script fails, under `plant`: [`refused_start`]
 /// with the error the script plants at that stage.
 fn failed_start(stage: Stage, plant: Option<Plant>) {
-    refused_start(stage, Some(stage), plant, planted(stage));
+    let process = Process::new();
+    refused_start(process, stage, Some(stage), plant, planted(stage));
 }
 
-/// A start that ends at `stage` with `refused`, where the script fails
+/// The one start of `process`, which made none before, that ends at `stage`
+/// with `refused`, where the script fails
 /// `fail` under `plant`: the error names the stage, which is the last
 /// one called; the release then runs to its end over exactly what the start
 /// acquired, in order, so the arena is released, with its one unmap, and
 /// the environment finished; and nothing asks for containment.
 fn refused_start(
+    mut process: Process,
     stage: Stage,
     fail: Option<Stage>,
     plant: Option<Plant>,
     refused: StartError<Refused>,
 ) {
-    let mut process = Process::new();
     let (ended, log) = process.served(fail, plant);
     let error = ended.body.expect_err("the start failed");
     assert_eq!(error, refused);
@@ -1718,7 +1720,7 @@ fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_ar
 fn a_start_whose_recovery_worker_cannot_start_is_refused_at_its_burst_stage_ahead_of_its_body() {
     let unwatched = StartError::Burst(BurstError::Watch);
     let plant = Some(Plant::NoRecoveryWorker);
-    refused_start(Stage::Burst, None, plant, unwatched);
+    refused_start(Process::new(), Stage::Burst, None, plant, unwatched);
 }
 
 /// The bring-up cases' configuration under a policy that admits a host with
@@ -2501,26 +2503,15 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
 )]
 #[test]
 fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_rule() {
-    let mut process = Process::new();
+    let process = Process::new();
     // A guest IOMMU and VFIO out of no-IOMMU mode, which admit VA, under an environment that chose PA.
     process
         .stages
         .fake
         .observe(IovaMode::Pa, Some(true), Some(false));
-    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
-        (Returned::Transport(dataplane.transport), ())
-    });
+    // The script fails no stage: the refusal is the registration's own.
     let mode = StartError::Registration(refused(RegistrationStep::Mode));
-    assert_eq!(ended.body, Err(mode));
-    assert_eq!(ups(&log), UP[..3], "the registration is the last stage");
-    let release = [
-        ReleaseStage::PortStop,
-        ReleaseStage::EnvironmentFinish,
-        ReleaseStage::ArenaRelease,
-    ];
-    assert_eq!(released(ended.release), release);
-    assert_eq!(downs(&log), release);
-    assert_eq!(process.unmaps(), 1, "the arena unmaps once");
+    refused_start(process, Stage::Registration, None, None, mode);
 }
 
 /// The start reads the host's posture behind its earlier checks alone. On
