@@ -2882,7 +2882,7 @@ fn a_start_that_drops_every_held_fragment_opens_no_gap() {
     client.check_timers();
 }
 
-/// Requests admitted one microsecond apart have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count.
+/// Requests admitted one microsecond apart, each with its first GET handed over at its admission, have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count. A START is taken only behind its request's first GET, and the START arm holds that each of its STARTs was taken: behind them the least timer stands one retry interval past the STARTs' time, where a request whose START was not taken would keep its earlier retry.
 #[test]
 fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
     const SLOTS: u32 = 4096;
@@ -2921,6 +2921,11 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
                 let get = header(Kind::Get, client.wire(id).unwrap(), key(at));
                 client.start(session, &start_for(&get, 8192), 10_000);
             }
+            assert_eq!(
+                client.deadline(),
+                Some(10_000 + FETCH.retry_us),
+                "each START was taken: the least timer is a retry from the STARTs' time"
+            );
         }),
     ];
     for (change, apply) in changes {
@@ -2928,9 +2933,11 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
         let mut client = client(&releases, SLOTS, 1, SLOTS);
         let ids: Vec<RequestId> = (0..SLOTS as usize)
             .map(|at| {
-                client
+                let id = client
                     .fetch(session, key(at), 0, 1 << 20, at as u64, 1_000_000)
-                    .unwrap()
+                    .unwrap();
+                assert_eq!(client.poll(at as u64, 1, |_| true), 1);
+                id
             })
             .collect();
         take_timer_scans();

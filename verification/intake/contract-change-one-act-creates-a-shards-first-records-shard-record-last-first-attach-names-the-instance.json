@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-one-act-creates-a-shards-first-records-shard-record-last-first-attach-names-the-instance",
+  "kind": "contract-change",
+  "changed": "The invariant of one-act-creates-a-shards-first-records-shard-record-last changes in three clauses. Reconciler::create_first and Reconciler::provision_first (crates/kestrike/src/failover/reconcile.rs) take the instance of the first owner's host and write it on event 0 of the volume's record: a record of Instance or Attached reach needs one, and its absence is refused Conflict ahead of any request, while a record of Shared reach can leave it out. Before the change event 0 bound no instance at any reach. And the first acquisition of a Shared record (crates/kestrike/src/failover/fresh.rs) refuses Local(Binding), with no flip and ahead of its local record, of every write and of every device command, where that event binds another instance than the starting host's, as the restart, the takeover and the single-reach sequence refuse it (INSTANCE-BOUND). Reason: at attempt 0 the loss evidence of a single-reach shard reads the instance from the volume's one attach event, so a shard whose first host ended ahead of its owner's first start gave no evidence and stood for good. The record's other clauses are unchanged. Cases: failover::create_first_tests::a_single_reach_creation_that_names_no_instance_is_refused_conflict_before_any_request, failover::create_first_tests::the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_each_reach, failover::fresh::tests::a_first_attach_bound_to_another_instance_refuses_the_start_ahead_of_every_write_and_command and failover::zone_loop::tests::succession::an_instance_that_ends_ahead_of_its_shard_s_first_start_moves_the_shard_once.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "one-act-creates-a-shards-first-records-shard-record-last",
+    "reason": "That record states the records that the act of creation writes and the starts that take them, and now states the instance that the first of them names."
+  }
+}

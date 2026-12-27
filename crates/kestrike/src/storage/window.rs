@@ -1,0 +1,353 @@
+//! Headroom forms the kept run by evicting residents from one window.
+
+use std::sync::atomic::Ordering;
+
+use super::evict::{Victim, room_beside};
+use super::held::{DIRECT_UNITS, Held};
+use super::owner::Pool;
+use super::tables::{SlotState, Tables};
+use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
+
+const SPAN: usize = 2 * DIRECT_UNITS as usize;
+
+pub(super) const PASS: usize = 4096;
+
+pub(super) const ROUND: u32 = 4;
+
+pub(super) const REST_PASSES: u64 = 12;
+
+const UNNAMED: u8 = u8::MAX;
+
+const FIXED: u8 = u8::MAX - 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stepped {
+    Passing,
+    Named,
+    Waiting,
+    Allowance,
+    Resting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Pass,
+    Commit,
+    Wait,
+    Rest,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Holder {
+    slot: u32,
+    incarnation: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Evictable,
+    InFlight,
+    Held,
+    Gone,
+}
+
+fn standing(current: u64, incarnation: u32) -> Standing {
+    if word::incarnation(current) != incarnation {
+        return Standing::Gone;
+    }
+    let resident = current & STATE == SlotState::Resident.bits();
+    if current & STATE == SlotState::Retired.bits() || (resident && current & ABANDONED != 0) {
+        Standing::InFlight
+    } else if resident && current & (RESERVED | WRITE_MARKS) == 0 && word::refs(current) == 1 {
+        Standing::Evictable
+    } else if resident || current & STATE == SlotState::Filling.bits() {
+        Standing::Held
+    } else {
+        Standing::Gone
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Window {
+    phase: Phase,
+    units: u32,
+    start: u64,
+    len: u32,
+    cursor: usize,
+    class: [u8; SPAN],
+    holders: [Holder; SPAN],
+    count: usize,
+    payload: u64,
+    victims: u128,
+    chosen: u128,
+    tried: u32,
+    rotor: u64,
+    rest: u64,
+}
+
+impl Window {
+    pub(super) const fn idle() -> Self {
+        Self {
+            phase: Phase::Idle,
+            units: 0,
+            start: 0,
+            len: 0,
+            cursor: 0,
+            class: [UNNAMED; SPAN],
+            holders: [Holder {
+                slot: 0,
+                incarnation: 0,
+            }; SPAN],
+            count: 0,
+            payload: 0,
+            victims: 0,
+            chosen: 0,
+            tried: 0,
+            rotor: 0,
+            rest: 0,
+        }
+    }
+
+    pub(super) fn end(&mut self) {
+        self.phase = Phase::Idle;
+        self.tried = 0;
+    }
+
+    pub(super) fn refuse(&mut self, slots: usize) {
+        self.victims = 0;
+        self.chosen = 0;
+        self.pass_over(slots);
+    }
+}
+
+impl Window {
+    fn span(&mut self, start: u64, len: u32) {
+        (self.start, self.len) = (start, len);
+        self.class = [UNNAMED; SPAN];
+        (self.count, self.cursor) = (0, 0);
+        self.phase = Phase::Pass;
+    }
+
+    fn rest(&mut self, slots: usize) {
+        self.phase = Phase::Rest;
+        self.tried = 0;
+        self.rest = REST_PASSES.saturating_mul(slots as u64);
+    }
+
+    fn open(&mut self, tables: &mut Tables<'_>, slots: usize, units: u32) {
+        let extents = tables.extents();
+        let payload = extents.payload_units();
+        let wide = u64::from(units);
+        (self.units, self.payload, self.tried) = (units, payload, 0);
+        if units == 0 || units > DIRECT_UNITS || wide > payload || slots == 0 {
+            self.rest(slots);
+            return;
+        }
+        let (at, run) = extents.longest_run_at().unwrap_or((0, 0));
+        let run = run.min(wide);
+        let start = (at + run).saturating_sub(wide);
+        let last = at.min(payload - wide);
+        self.span(start, (last + wide - start) as u32);
+    }
+
+    fn pass_over(&mut self, slots: usize) {
+        self.tried += 1;
+        if self.tried >= ROUND {
+            self.rest(slots);
+            return;
+        }
+        let wide = u64::from(self.units);
+        if self.rotor.saturating_add(wide) > self.payload {
+            self.rotor = 0;
+        }
+        let start = self.rotor;
+        self.rotor = start + wide;
+        self.span(start, self.units);
+    }
+
+    fn pass(&mut self, live: &Pool, run: usize) {
+        let records = live.records();
+        let end = self.start + u64::from(self.len);
+        let stretch = records.iter().enumerate().skip(self.cursor).take(run);
+        for (slot, record) in stretch {
+            let current = record.ident.load(Ordering::Relaxed);
+            let state = current & STATE;
+            if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
+                continue;
+            }
+            let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
+                continue;
+            };
+            let first = extent.start_unit();
+            let low = first.max(self.start);
+            let high = (first + u64::from(extent.len_units())).min(end);
+            if low >= high {
+                continue;
+            }
+            let incarnation = word::incarnation(current);
+            let named = matches!(
+                standing(current, incarnation),
+                Standing::Evictable | Standing::InFlight
+            );
+            let class = if named && self.count < SPAN {
+                self.holders[self.count] = Holder {
+                    slot: slot as u32,
+                    incarnation,
+                };
+                self.count += 1;
+                (self.count - 1) as u8
+            } else {
+                FIXED
+            };
+            for unit in low..high {
+                self.class[(unit - self.start) as usize] = class;
+            }
+        }
+        self.cursor += run;
+    }
+}
+
+impl Window {
+    fn decide(&mut self, tables: &mut Tables<'_>, live: &Pool) {
+        let records = live.records();
+        let free = tables.extents().free_in(self.start, self.len);
+        let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
+        for (index, holder) in self.holders[..self.count].iter().enumerate() {
+            let current = records[holder.slot as usize].ident.load(Ordering::Relaxed);
+            match standing(current, holder.incarnation) {
+                Standing::Evictable => evictable |= 1 << index,
+                Standing::InFlight => in_flight |= 1 << index,
+                Standing::Held | Standing::Gone => {}
+            }
+            if current & VISITED != 0 {
+                read |= 1 << index;
+            }
+        }
+        let wide = self.units as usize;
+        let mut best: Option<((u32, u32, usize), u128)> = None;
+        for position in 0..=self.len as usize - wide {
+            let mut holders = 0u128;
+            let fixed = (position..position + wide).any(|unit| {
+                if free >> unit & 1 == 1 {
+                    return false;
+                }
+                let class = usize::from(self.class[unit]);
+                if class >= SPAN || (evictable | in_flight) >> class & 1 == 0 {
+                    return true;
+                }
+                holders |= 1 << class;
+                false
+            });
+            if fixed {
+                continue;
+            }
+            let victims = holders & evictable;
+            let cost = (
+                victims.count_ones(),
+                (victims & read).count_ones(),
+                position,
+            );
+            if best.is_none_or(|(least, _)| cost < least) {
+                best = Some((cost, holders));
+            }
+        }
+        let Some((_, holders)) = best else {
+            self.pass_over(records.len());
+            return;
+        };
+        (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
+        self.phase = if self.victims == 0 {
+            Phase::Wait
+        } else {
+            Phase::Commit
+        };
+    }
+
+    fn name(
+        &mut self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+    ) -> Option<(Stepped, Option<(Victim, u32)>)> {
+        let records = live.records();
+        while self.victims != 0 {
+            let index = self.victims.trailing_zeros();
+            let holder = self.holders[index as usize];
+            let slot = holder.slot as usize;
+            let current = records[slot].ident.load(Ordering::Relaxed);
+            match standing(current, holder.incarnation) {
+                Standing::Evictable => {
+                    let units = tables.held_units(slot);
+                    let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+                    if room.is_none_or(|room| u64::from(units) > room) {
+                        return Some((Stepped::Allowance, None));
+                    }
+                    let victim = Victim::read(live, slot, holder.incarnation);
+                    return Some((Stepped::Named, Some((victim, units))));
+                }
+                Standing::InFlight | Standing::Gone => self.victims &= !(1 << index),
+                Standing::Held => self.victims = 0,
+            }
+        }
+        self.phase = Phase::Wait;
+        None
+    }
+
+    fn in_flight(&self, live: &Pool) -> bool {
+        let records = live.records();
+        self.holders[..self.count]
+            .iter()
+            .enumerate()
+            .any(|(index, holder)| {
+                let current = records[holder.slot as usize].ident.load(Ordering::Relaxed);
+                self.chosen >> index & 1 == 1
+                    && standing(current, holder.incarnation) == Standing::InFlight
+            })
+    }
+
+    pub(super) fn step(
+        &mut self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+        units: u32,
+        steps: usize,
+    ) -> (Stepped, usize, Option<(Victim, u32)>) {
+        let slots = live.records().len();
+        if self.units != units {
+            self.end();
+        }
+        let mut scanned = 0;
+        loop {
+            match self.phase {
+                Phase::Idle => self.open(tables, slots, units),
+                Phase::Pass => {
+                    let run = (steps - scanned).min(slots - self.cursor);
+                    self.pass(live, run);
+                    scanned += run;
+                    if self.cursor < slots {
+                        return (Stepped::Passing, scanned, None);
+                    }
+                    self.decide(tables, live);
+                }
+                Phase::Commit => {
+                    if let Some((stepped, named)) = self.name(tables, live) {
+                        return (stepped, scanned, named);
+                    }
+                }
+                Phase::Wait => {
+                    if self.in_flight(live) || scanned == steps {
+                        return (Stepped::Waiting, scanned, None);
+                    }
+                    self.end();
+                }
+                Phase::Rest => {
+                    self.rest = self.rest.saturating_sub((steps - scanned).max(1) as u64);
+                    if self.rest == 0 {
+                        self.end();
+                    }
+                    return (Stepped::Resting, scanned, None);
+                }
+            }
+        }
+    }
+}
