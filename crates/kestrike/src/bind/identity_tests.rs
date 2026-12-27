@@ -7731,9 +7731,9 @@ fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
 
 /// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
 /// so no controller holds the serial. Under a mount the same absence is the mount's, and resolution answers
-/// `Unverifiable("controllers")`. With no `sysfs` in the table a listing that holds the serial is refused: no
-/// record stands at or below the base, with no mount ID planted there and with the root file system's, a mount
-/// of another kind.
+/// `Unverifiable("controllers")`. With no `sysfs` in the table the listing's entry is refused ahead of its open,
+/// whether the listing is absent, holds no match or holds the serial: no record stands at or below the base, with
+/// no mount ID planted there and with the root file system's, a mount of another kind.
 #[test]
 fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifiable_under_one() {
     let fixture = Fixture::new(4096);
@@ -7749,7 +7749,8 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
         assert_eq!(
             fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
             Err(IdentityError::Unverifiable("controllers")),
-            "an absent listing under a mount at {cover}"
+            "a mount at {cover} and no sysfs at the base, where the listing's entry is refused with the mount \
+             and without it"
         );
         fixture.mounts(&format!(
             "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
@@ -7779,10 +7780,14 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
     assert_eq!(
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Unverifiable("controllers")),
-        "an absent listing with no sysfs at the base"
+        "no sysfs at the base and an absent listing, whose entry is refused ahead of its open"
     );
 
     let listed = Fixture::new(4096);
+    assert!(
+        listed.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "control: the listing holds the serial under the fixture's whole sysfs"
+    );
     let unmatched = DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb");
     assert_eq!(
         listed.host.resolve(&unmatched),
@@ -7793,7 +7798,7 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
     assert_eq!(
         listed.host.resolve(&unmatched),
         Err(IdentityError::Unverifiable("controllers")),
-        "a clean end with no match and no sysfs at the base"
+        "no sysfs at the base and a request no controller matches, refused ahead of the listing's open"
     );
     assert_eq!(
         listed.host.resolve(&DeviceRequest::ebs(VOLUME)),
