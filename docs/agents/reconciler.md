@@ -1052,27 +1052,42 @@ Two readings wait on a tick that leaves a shard unread:
   (`Zone::assess` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
   Until then the lost volume's shard reads `LossUnconfirmed`.
 - The sealed status counts a lost volume under `zones.volumes.lost` for a
-  shard the tick read. A lost volume of an unread shard is counted on the
-  first tick that reads the shard, and `volume-lost` fires on that status.
-  A lost volume of a shard the tick read is counted while other shards are
-  unread, and `volume-lost` fires on that status too: the row's guard on
-  `zones.flags.store` holds only a status that counts no lost volume. A
+  shard the tick read, and for a shard the tick could not read where an
+  earlier tick judged the volume lost. A volume that turns lost while its
+  shard is unread is counted on the first tick that reads the shard, and
+  `volume-lost` fires on that status. A lost volume of a shard the tick
+  read is counted while other shards are unread, and `volume-lost` fires
+  on that status too. The row states no guard on `zones.flags.store`: a
+  status that counts no lost volume ends its firing whatever that flag
+  reads, so a volume that is lost behind the end of another pages while a
+  shard stays unread. A
   volume whose last judgement read lost stays counted through a tick whose
   volume listing failed, and through each complete listing that shows the
   volume in state `error` while it reads impaired or has no health: the
   listing behind a failed one, a listing outside the listing gap and a
   late listing each start the volume's error run anew
-  ([A tick that runs over](#a-tick-that-runs-over)). So `volume-lost`
+  ([A tick that runs over](#a-tick-that-runs-over)). A tick that cannot
+  read the volume's shard counts it under the same two conditions, and the
+  first complete listing that omits the volume or shows it in another
+  state takes it out of the count while the shard is still unread. A
+  volume that the shard's record no longer names active stays counted
+  through unread ticks while the listing shows it in state `error`, until
+  a tick reads the shard. One second loss still pages nobody: where that
+  record's new active volume is judged lost on the first tick that reads
+  the shard, that tick counts the new volume in the place of the kept
+  one, every status counts the same number, and the firing that stands is
+  the first volume's. So `volume-lost`
   keeps one firing for a volume that stays in state `error`, across
   failed listings, across a loop that stood still between two ticks or
   inside one, and across a tick that read neither the volume's shard nor
   the volume listing. A tick whose directory file the loop refuses reads
-  no shard and no listing: its status counts none lost beside
-  `zones.flags.store` false, which the row's guard skips, and each
+  no shard and no listing: its status counts the kept volume lost beside
+  `zones.flags.store` false, and each
   complete listing behind the refusal counts the kept volume lost while
   it shows state `error`. The count alone is carried. The loop's
   judgement and its plan read the listings as before: on a tick that
-  carries the count the shard reads `VolumeImpaired`, and no replacement
+  carries the count the shard reads `VolumeImpaired`, or `Unobserved`
+  where the tick could not read it, and no replacement
   starts on a carried count. A loss that begins while every tick starts
   the error run anew, as under a standstill behind each tick, is judged
   lost by no tick and raises no page: the shard reads `VolumeImpaired`
@@ -1097,8 +1112,8 @@ Two readings wait on a tick that leaves a shard unread:
   `error` observations from its own first complete listing, so a run
   counts none lost until its `loss_ticks`-th complete listing in a row.
   The firing ends, and the volume pages again, where the evaluator
-  accepts one of those statuses that counts none lost beside
-  `zones.flags.store` true. So one volume that stays lost can page once
+  accepts one of those statuses that counts none lost. So one volume that
+  stays lost can page once
   for each start, and a count of 0 early in a run is the run's own and no
   sign that the volume came
   back ([the device guide](../runbooks/failover/RB-route-device.md) holds
@@ -2865,7 +2880,7 @@ columns read this way:
 | `.part.owners_lost_unfenced` | > 0 | 6; again after 36 clear | - | `.part.flags.store` false; `.part.flags.instances` false | - | `owner-lost-unfenced` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart | none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard | decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation |
 | `.part.receipts.held` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-held` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | near: `.shards[] \| select(.state == "ReplacementHeld")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt | RB-correlated-hold step 1: list the zone's impaired and lost volumes |
 | `.part.receipts.issued` | > 0 | 90 | - | `.part.flags.store` false | - | `replacement-issued` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store | decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart |
-| `.part.stale_serving` | > 0 | 1 | - | `.part.flags.store` false | - | `stale-serving` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and `.part.stale_oldest_us`, and no host or shard | decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record) |
+| `.part.stale_serving` | > 0 | 1 | - | - | - | `stale-serving` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and `.part.stale_oldest_us`, and no host or shard | decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record) |
 | `.part.standby.past` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `no-standby-past-target` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.part.rows[] \| select(.standby == "past") \| .shard` (at most 32 rows; `.part.omitted` counts the rest) | decision table of RB-route-standby-capacity: read the shard row's exposure_us, overdue, state and blocker, then step G1 |
 | `.part.store.alarm` | is one of ["regression","checkpoint","log"] | 1 | - | - | - | `store-regression-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names a key only as `Regression(Value(...))` and a shard only as `Regression(Checkpoint(...))`, and `Log` and `Withdrawn` name none | decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm |
 | `.part.store.alarm` | is one of ["namespace"] | 1 | - | - | - | `store-instance-change-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm` | decision table of RB-route-store: read the stopped run's last ClientWithdrawn line, then client and store_alarm, then RB-store-degraded step R1 |
@@ -2873,7 +2888,7 @@ columns read this way:
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-absent` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 60 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service |
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
-| `.part.volumes.lost` | > 0 | 1 | - | `.part.flags.store` false | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
+| `.part.volumes.lost` | > 0 | 1 | - | - | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
 
 ## Failed reads
 
