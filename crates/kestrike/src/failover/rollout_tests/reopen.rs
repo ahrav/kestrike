@@ -3863,6 +3863,69 @@ fn a_restart_that_resumed_in_place_and_that_a_rebuild_ended_is_read_once_for_its
 }
 
 #[test]
+fn a_takeover_by_the_target_of_a_handoff_that_resumed_in_place_halts_once_behind_a_rebuild_and_a_refused_tick()
+ {
+    use super::complete::{crowd, run};
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let extra = crowd(&mut world);
+    let mut replaced = rebuilt(pair());
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(1, 1)],
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted and sent"
+    );
+    world.later(1);
+    world.entry(1).exit = exit(moved[0].id, resumed());
+    let held = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, replaced.halt()),
+        (State::Held, None),
+        "tick 2: host 1 reports the exit of the handoff resumed in place"
+    );
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    let taken = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        read(&taken),
+        TAKEOVER,
+        "tick 3, a fitting tick: the record names host 3, the handoff's target, owner one attempt higher"
+    );
+    let mut gate = Gate::succeeding(pair(), &replaced);
+    assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        (gate.unreleased().count(), gate.halt()),
+        (0, Some(Reason::Takeover)),
+        "the rebuild ends the handoff and keeps the halt"
+    );
+    world.later(1);
+    world.omitted.clone_from(&extra);
+    let record = world.records[&shard(1)];
+    world.entries.insert(shard(1), serving_entry(&record));
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&over),
+        TAKEOVER,
+        "tick 4, refused at the bound: host 3 reports that it serves at that attempt"
+    );
+    world.omitted.clear();
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "tick 5: one resume ends the halt of the one takeover"
+    );
+    let (reads, _) = run(&mut gate, &mut world, Vec::new(), 2);
+    assert!(!reads.contains(&TAKEOVER), "{reads:?}");
+}
+
+#[test]
 fn a_gate_built_anew_counts_an_omitted_shard_under_the_host_its_predecessor_read_by_a_takeover() {
     let mut world = World::new();
     world.records.remove(&shard(3));

@@ -2803,10 +2803,11 @@ impl Gate {
         for admitted in &mut self.actions {
             let pending = omitted.contains(&admitted.action.id.bytes());
             let taken = Grade::Unhealthy(Reason::Takeover);
-            if pending
-                && admitted.unlatched()
-                && grade(&admitted.action, observation, bounds) == taken
-            {
+            let open = match target(&admitted.action) {
+                Some(_) => admitted.clean(),
+                None => admitted.unlatched(),
+            };
+            if pending && open && grade(&admitted.action, observation, bounds) == taken {
                 admitted.latched = Latched::Taken;
                 self.ended_taken = true;
             }
