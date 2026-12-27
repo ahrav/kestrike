@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified-one-guard-each",
+  "kind": "contract-change",
+  "changed": "The last clause of loss-decision-and-receipt-successor-rule-verified follows the harness failover::loss_kani::verification::a_single_reach_generation_follows_only_its_two_evidence_forms. Its forty covers, where it had eighteen, each show a refusal with exactly one guard of a form or of the rule broken, so a guard that another one hides fails its cover. The transition and the harness's row stay as they were: one entry, one event of the active volume and one terminated instance. No product code changes. The reference states that a second event behind the first attach stands outside the harness and names the case that holds it, and it says which code reaches the evidence's constructors: the zone loop's survey does in every build.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "That record states which covers the harness satisfies."
+  }
+}

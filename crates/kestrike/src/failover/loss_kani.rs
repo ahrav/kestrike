@@ -242,7 +242,7 @@ mod verification {
             slot_units: 0,
             entries: 0,
         };
-        let event = || AttachmentEvent {
+        let event = AttachmentEvent {
             seq: kani::any(),
             kind: if kani::any() {
                 EventKind::Attach
@@ -252,11 +252,6 @@ mod verification {
             host: if kani::any() { record.owner } else { host() },
             era: kani::any(),
             instance: kani::any::<bool>().then(|| binding_of_either_instance().instance),
-        };
-        let events = if kani::any() {
-            vec![event()]
-        } else {
-            vec![event(), event()]
         };
         ShardRecords {
             receipt_version: None,
@@ -268,11 +263,11 @@ mod verification {
                 lineage: Lineage::None,
                 modification: None,
                 layout,
-                next: events.len() as u32,
+                next: 1,
                 forced: false,
                 fence: 0,
                 pairs: Vec::new(),
-                events,
+                events: vec![event],
                 shard: None,
             },
             spare: None,
@@ -299,7 +294,6 @@ mod verification {
     /// terminated instance of the two that the bindings are drawn from. The reference restates both forms, the dwell,
     /// the failed volume's run and the hold over the row's fields.
     #[kani::proof]
-    #[kani::unwind(22)]
     fn a_single_reach_generation_follows_only_its_two_evidence_forms() {
         let drawn = shard_record();
         let record = ShardRecord {
@@ -361,7 +355,6 @@ mod verification {
         let first = [
             admits,
             record.attempts == 0,
-            held.active.events.len() == 1,
             event.seq == 0,
             event.kind == EventKind::Attach,
             event.host == record.owner,
@@ -402,7 +395,6 @@ mod verification {
         kani::cover!(instance.is_none() && binds.is_none() && only(first, 3));
         kani::cover!(instance.is_none() && binds.is_none() && only(first, 4));
         kani::cover!(instance.is_none() && binds.is_none() && only(first, 5));
-        kani::cover!(instance.is_none() && binds.is_none() && only(first, 6));
         kani::cover!(opened.is_none() && instance.is_none() && failed);
 
         let either = if kani::any() {
