@@ -23,6 +23,7 @@ use super::clock::{
     ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
 };
 use super::clock_writer::{ClockWriter, FileId, LinuxFacts, Writer, file_id, open_input};
+use super::contract::ClockContract;
 use super::expiry::NANOS_PER_SECOND;
 
 /// The segment's default path.
@@ -35,6 +36,7 @@ pub const DEFAULT_MARKER: &str = "/dev/vmclock0";
 /// The AArch64 reader uses this record to identify the running clock daemon for writer admission.
 pub const DEFAULT_WRITER_RECORD: &str = "/run/kestrike-clock-writer";
 pub const START_WAIT: Duration = Duration::from_secs(30);
+pub const READ_ATTEMPTS_MAX: u32 = 16;
 const START_PAUSE: Duration = Duration::from_millis(10);
 /// [`opened_waiting`] ends when either idle timer reaches `START_IDLE_NS`. A new snapshot generation resets one timer; observing `ClockWriter::Target` or `ClockWriter::Admitted` resets the other.
 const START_IDLE_NS: u64 = NANOS_PER_SECOND;
@@ -194,6 +196,7 @@ pub enum SegmentV2Error {
     /// Returned on a 64-bit Linux architecture other than x86-64 and AArch64.
     UnsupportedTarget,
     ZeroReadAttempts,
+    ReadAttemptsAboveMax,
     ZeroBracketLimit,
 }
 
@@ -515,6 +518,9 @@ fn admitted_settings(attempts: u32, bracket_limit_ns: u64) -> Result<(), Segment
     if attempts == 0 {
         return Err(SegmentV2Error::ZeroReadAttempts);
     }
+    if attempts > READ_ATTEMPTS_MAX {
+        return Err(SegmentV2Error::ReadAttemptsAboveMax);
+    }
     if bracket_limit_ns == 0 {
         return Err(SegmentV2Error::ZeroBracketLimit);
     }
@@ -607,8 +613,8 @@ pub(crate) struct Awaited<H> {
 }
 
 impl<H: Host> Awaited<H> {
-    pub(crate) fn new(mut reader: Reader<H>, bound: Duration, width_ns: u64) -> Self {
-        let wait = Wait::begin(&mut reader, bound, width_ns);
+    pub(crate) fn new(mut reader: Reader<H>, bound: Duration, contract: &ClockContract) -> Self {
+        let wait = Wait::begin(&mut reader, bound, contract.max_uncertainty_ns);
         Self {
             reader,
             read_at: wait.began,
@@ -961,18 +967,18 @@ impl StartClock {
     pub fn new(
         segment: &Path,
         marker: &Path,
-        scale: ClockScale,
+        contract: &ClockContract,
         read_attempts: u32,
         bracket_limit_ns: u64,
         bound: Duration,
-        width_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
         admitted_settings(read_attempts, bracket_limit_ns)?;
         let (segment, marker) = (segment.to_path_buf(), marker.to_path_buf());
+        let (scale, contract) = (contract.scale, *contract);
         let open: Opens = Box::new(move || {
             let reader =
                 SegmentV2::open(&segment, &marker, scale, read_attempts, bracket_limit_ns).ok()?;
-            Some(Awaited::new(reader.0, bound, width_ns))
+            Some(Awaited::new(reader.0, bound, &contract))
         });
         Ok(Self {
             scale,
