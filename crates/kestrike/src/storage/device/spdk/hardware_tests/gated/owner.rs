@@ -49,7 +49,10 @@ use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
 use super::super::cell::device::{Spdk, no_iommu_allowed, noted, requested};
-use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
+use super::super::cell::exercise::{
+    CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals,
+};
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
@@ -938,6 +941,26 @@ impl Scope<'_> {
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
+
+    /// `seeded_earlier` returns true if an earlier start record for the same run and cycle lists `volume` as
+    /// seeded. A start record that fails to read counts as listing none.
+    fn seeded_earlier(&self, volume: VolumeId) -> bool {
+        let base = Base {
+            run: self.run.clone(),
+            cycle: self.cycle,
+            ..super::authority::based(PathBuf::new())
+        };
+        let name = format!("volume-{}", volume.as_str());
+        let earlier = ordinals(&self.dir, WORDS.0).unwrap_or_default();
+        (earlier.into_iter())
+            .filter(|ordinal| *ordinal < self.ordinal)
+            .filter_map(|ordinal| held(&self.dir, WORDS.0, ordinal, &base).ok().flatten())
+            .any(|start| {
+                let seeded = start["seeded"].as_array();
+                seeded.is_some_and(|seeded| seeded.iter().any(|seeded| *seeded == name))
+            })
+    }
+
     fn noted(&self, record: &ShardRecord) {
         let generation = record.generation.get();
         let session = (u32::try_from(generation).ok())
@@ -1054,6 +1077,17 @@ fn bind<S: Store, L: WatermarkLog>(
         attach.instance = Some(holder.instance);
     }
     client.replace(&read, record).map(drop).map_err(refused)
+}
+
+/// `unbound` recognizes the records of a seeding start that ended between its seed and its bind.
+fn unbound(role: &Role, (record, volume): (&ShardRecord, &VolumeRecord), holder: &Holder) -> bool {
+    let seeded = matches!(role, Role::Fresh) && record.generation.get() == 1;
+    let first = volume.events.first();
+    seeded
+        && first.is_some_and(|attach| {
+            let own = attach.kind == EventKind::Attach && attach.host == holder.host;
+            own && attach.instance.is_none()
+        })
 }
 
 pub(crate) fn tenure<'a, R, W>(rig: &mut R, inside: &mut W, gated: Gated<'_>) -> Tenured
@@ -1429,6 +1463,12 @@ fn prepared(
         }
         (None, false) => carried(&sized.layout),
     };
+    if gated.successor.is_none()
+        && unbound(&role, (&record, &recorded), &holder)
+        && scope.seeded_earlier(holder.volume)
+    {
+        bind(&mut client, &holder)?;
+    }
     Ok(Prepared {
         client,
         holder,

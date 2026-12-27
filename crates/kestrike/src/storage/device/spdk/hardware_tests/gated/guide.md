@@ -130,6 +130,11 @@ the cache's own owner.
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
   refused.
+  The seeding start binds its instance on the volume record's first attach entry by one write of its own,
+  behind the seed. A start that ends between its seed and that write leaves the entry with no instance. The
+  next start that reads the fresh owner's role finds the earlier start's record, `cell-gated.<ordinal>`,
+  which lists the volume among its seeded names, and makes the write ahead of its sequence. A store that no
+  start record of the cycle lists as seeded keeps its entry as it stands.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
