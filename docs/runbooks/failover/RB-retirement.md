@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1034,8 +1034,14 @@ meets `other-device` or `blank-device` parks with that code
   instance is the attachment's. Behind step F1, the shard record still names the owner, the standby and the active
   volume that step F1 read, and the active volume's record lists no attach, ended or gone entry whose instance is
   the attachment's, nor a host whose newest entry binds no instance and for which the directory lists that
-  instance; and that record shows the fence by itself: the owner's latest entry reads ended with no mark, or, behind
-  the owner's standing mark, the latest entry of another displaced host reads live, or ended with no mark. A fence
+  instance; no report states the attachment's instance for a host whose latest entry on that record is a live
+  attach or for which that record holds a pair; and that record shows the fence by itself: the owner's latest entry
+  reads ended with no mark, or, behind
+  the owner's standing mark, the latest entry of another displaced host reads live, or ended with no mark. For the
+  reports, read the `instance` of the last report of each such host under `{report_viewer}`, whatever the report's
+  age: the loop's own detach of an instance holds while the last report of a live or paired host of the record
+  states it (`lookup_holds` in `failover/reconcile.rs`). Where one states the attachment's instance, the attachment
+  is that host's by its own report: detach nothing and escalate to `{escalation_owner}` with the report. A fence
   that the standby's report alone shows, over a live entry of the owner, is a candidate, as step F1 states: detach
   nothing and escalate to `{escalation_owner}`. In both, the attachment listing
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`) shows the
@@ -1449,7 +1455,11 @@ one page together: step F1 reads every shard of the zone.
   spare, since the loop writes no mark of the owner over such a receipt and the forced detach would then serve no
   takeover; the owner's latest entry on the active volume's record reads ended with its pair and no
   mark behind it, and names the instance; no other attach or ended entry of the record names that instance, and the
-  directory lists it for no other host whose newest attach, ended or gone entry names none; the named standby's latest
+  directory lists it for no other host whose newest attach, ended or gone entry names none; no report states that
+  instance for another host whose latest entry on the record is a live attach or for which the record holds a pair:
+  read the `instance` of the last report of each such host under `{report_viewer}`, whatever the report's age, since
+  the loop's own detach of the owner's instance holds while such a host's last report states it (`lookup_holds` in
+  `failover/reconcile.rs`), and the forced detach would then take that host's attachment; the named standby's latest
   entry is a live attach with its recorded pair, and the volume's row lists its instance `attached`; and that row
   lists the owner's instance `detaching` or `busy`, and no instance that no entry of the record binds. The nomination
   is no part of the proof: behind the owner's ended entry the loop goes on without one, and a standby that restarted
@@ -1474,7 +1484,9 @@ one page together: step F1 reads every shard of the zone.
 - **Timeout:** `{detach_wait}` for the row, then two settle periods and two ticks for the mark.
 - **Deviation:** the row keeps the attachment: escalate to `{escalation_provider}`. The row omits it and no mark
   follows: step F1 again. The shard record names another owner or standby, the row omits the standby's instance, or a
-  receipt is pending at `Created` with its volume named spare: do not force the detach; step F1 again.
+  receipt is pending at `Created` with its volume named spare: do not force the detach; step F1 again. The last
+  report of another live or paired host of the record states the owner's instance: do not force the detach; escalate
+  to `{escalation_owner}` with the report, the record and the row.
 - **Retry or reconcile:** reread the row and the target proof before a second request. Send none once the row omits
   the instance.
 - **Rollback or roll-forward:** none: attaching the instance again would undo the fence.

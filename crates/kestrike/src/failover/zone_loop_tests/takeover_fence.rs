@@ -4342,6 +4342,9 @@ fn the_fence_counts_no_listed_instance_by_a_row_that_its_host_s_report_contradic
                 let seq = cell.volume(1).latest_entry(owner).unwrap().0;
                 let kept = (Shard::new(1).unwrap(), active, seq);
                 assert!(!cell.zone.clean.contains_key(&kept), "{restated:?}");
+                let own = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == owner);
+                let tried = cell.zone.tried.iter().any(|(step, ..)| own(step));
+                assert!(!tried, "{restated:?}: the refused mark kept its write");
             }
             seen.push((at, outcomes));
             if restated == Restated::BehindTheEnd && ended(&cell) {
