@@ -2340,7 +2340,7 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
         let (ended, log) = process.served(None, None);
         let stale = StartError::Inventory(DataplaneError::Inventory(check));
         assert_eq!(stale.stage(), None);
-        assert_eq!(ended.body, Err(stale), "{check}");
+        assert_eq!(ended.body, Err(stale.clone()), "{check}");
         assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
         assert_eq!(
             log,
@@ -2350,6 +2350,19 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
         let memory = process.memory.as_ref().expect("the start ran");
         assert!(memory.all().is_empty(), "{check}: nothing was mapped");
         assert!(!process.latched(), "{check}: the start reserved nothing");
+        // `start` reports the stale inventory even when `batch` is zero.
+        let zero = DataplaneConfig {
+            batch: 0,
+            ..config()
+        };
+        let (unvalued, log) = process.start(None, None, &zero, |dataplane, _| {
+            (Returned::Transport(dataplane.transport), ())
+        });
+        assert_eq!(
+            (unvalued.body, log),
+            (Err(stale), vec![]),
+            "{check}: the inventory is judged ahead of the values"
+        );
         process.inventory = mappings(false);
         let (current, _) = process.served(None, None);
         current.body.expect("this boot's inventory starts");
@@ -2608,6 +2621,15 @@ fn a_reserve_at_the_receive_count_is_refused_by_its_field_ahead_of_every_stage()
         process.caller.claimed.is_some(),
         "premise: the corrected start's stage claimed its controller"
     );
+    // `check_values` gives `ValueError::Reserve` precedence over the descriptor and batch errors.
+    let all = DataplaneConfig {
+        receive: 32,
+        reserve: 32,
+        descriptors: 0,
+        batch: 0,
+        ..config()
+    };
+    assert_eq!(all.check_values(), Err(ValueError::Reserve));
 }
 
 #[cfg_attr(
@@ -2619,6 +2641,14 @@ fn a_payload_pool_of_no_descriptor_is_refused_by_its_field_ahead_of_every_stage(
     refused_by_its_value(&mut Process::new(), ValueError::Descriptors, |config| {
         config.descriptors = 0;
     });
+    // `check_values` gives `ValueError::Descriptors` precedence over the batch error.
+    let two = DataplaneConfig {
+        descriptors: 0,
+        batch: 0,
+        ..config()
+    };
+    assert!(two.reserve < two.receive, "premise: the reserve passes");
+    assert_eq!(two.check_values(), Err(ValueError::Descriptors));
 }
 
 #[cfg_attr(

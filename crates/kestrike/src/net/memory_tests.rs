@@ -322,6 +322,23 @@ fn a_reserve_of_the_stated_ring_plus_the_batch_passes_below_the_receive_count() 
     assert_eq!(judged_under_a_ring(24, 16), Ok(()));
 }
 
+/// The validator reports `Ring` before `Receive` when the reserve is below `ring + batch` and at least the receive buffer count.
+#[test]
+fn a_reserve_below_the_ring_plus_the_batch_and_above_the_receive_count_is_refused_as_ring() {
+    let counted = EndpointConfigError::Receive(PacketPoolError::Reserve);
+    assert_eq!(
+        judged_under_a_ring(40, 0),
+        Err(counted),
+        "premise: 40 >= 32 receive buffers"
+    );
+    let both = EndpointConfigError::Ring {
+        reserve: 40,
+        ring: 40,
+        batch: 8,
+    };
+    assert_eq!(judged_under_a_ring(40, 40), Err(both), "40 + 8 = 48 > 40");
+}
+
 /// A lease holds its buffer exclusively and returns it to the pool it came from; a forgotten lease keeps its buffer out of the pool for good, and data never takes the control reserve.
 #[test]
 fn leases_return_to_their_own_pool_and_data_leaves_the_control_reserve() {
