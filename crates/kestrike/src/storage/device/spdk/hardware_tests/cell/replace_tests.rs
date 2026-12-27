@@ -1239,7 +1239,7 @@ fn a_second_check_of_one_start_of_a_replace_is_refused_and_a_start_with_no_owner
     assert_eq!(recorded(&event, 4, &judged), Err(once.to_owned()));
     let refused = opening(Opened::Refused, 2, 1);
     assert_eq!(recorded(&event, 4, &refused), Err(once.to_owned()));
-    assert_eq!(recorded(&control, 4, &judged), Ok(None));
+    assert_eq!(recorded(&control, 4, &judged), Err(once.to_owned()));
     let plain = exercise(&base, Event::Plain, Arm::Event);
     assert_eq!(recorded(&plain, 4, &judged), Ok(None));
     let first = state::read(dir, "cell-check.4").unwrap();

@@ -3271,7 +3271,7 @@ pub(crate) fn filled_by<C: Call>(
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
-        let peer = peer(exercise)?;
+        let peer = peer(exercise)?.map(|(peer, _)| peer);
         let marked = super::boundary::read(exercise)?;
         if marked.is_some_and(|record| !record.taken_over()) {
             let name = Reader::name(super::boundary::BOUNDARY);
@@ -3353,9 +3353,26 @@ pub(crate) fn roomed(
     }
 }
 
-type Rows = std::io::BufReader<std::fs::File>;
+struct Sealing<R> {
+    inner: R,
+    bytes: u64,
+    digest: sha2::Sha256,
+}
+
+impl<R: std::io::Read> std::io::Read for Sealing<R> {
+    fn read(&mut self, block: &mut [u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        let read = self.inner.read(block)?;
+        self.digest.update(&block[..read]);
+        self.bytes = self.bytes.saturating_add(read as u64);
+        Ok(read)
+    }
+}
+
+type Rows = std::io::BufReader<Sealing<std::fs::File>>;
 
 fn identified(path: &Path) -> std::io::Result<(Rows, (u64, u64))> {
+    use sha2::Digest;
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -3368,10 +3385,18 @@ fn identified(path: &Path) -> std::io::Result<(Rows, (u64, u64))> {
     if meta.len() > MAX_LEDGER {
         return Err(std::io::ErrorKind::FileTooLarge.into());
     }
-    Ok((std::io::BufReader::new(file), (meta.dev(), meta.ino())))
+    let sealing = Sealing {
+        inner: file,
+        bytes: 0,
+        digest: sha2::Sha256::new(),
+    };
+    Ok((std::io::BufReader::new(sealing), (meta.dev(), meta.ino())))
 }
 
-pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, String> {
+/// The second pair gives the byte count and SHA-256 digest for the same read that produced the peer ledger.
+pub(crate) type Peered = ((Opening, Ledger), (u64, String));
+
+pub(crate) fn peer(exercise: &Exercise) -> Result<Option<Peered>, String> {
     let Some((open, ledger)) = &exercise.peer else {
         return Ok(None);
     };
@@ -3391,7 +3416,7 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
         .ok_or_else(|| format!("{}: the peer's open record", Reader::name("PEER_OPEN")))?;
     let own = exercise.header();
     let expected = Header::new(&opening.run, opening.cycle, own.seed, own.keys);
-    let (rows, identity) = identified(ledger).map_err(|_| unread("PEER_LEDGER"))?;
+    let (mut rows, identity) = identified(ledger).map_err(|_| unread("PEER_LEDGER"))?;
     let local = std::fs::symlink_metadata(exercise.base.state.join(LEDGER));
     if local.is_ok_and(|local| (local.dev(), local.ino()) == identity) {
         let name = Reader::name("PEER_LEDGER");
@@ -3399,7 +3424,10 @@ pub(crate) fn peer(exercise: &Exercise) -> Result<Option<(Opening, Ledger)>, Str
             "{name}: the peer's ledger is this cycle's own ledger"
         ));
     }
-    Ok(Some((opening, peer_rows(rows, &expected)?)))
+    let former = peer_rows(&mut rows, &expected)?;
+    let Sealing { bytes, digest, .. } = rows.into_inner();
+    let sha256 = super::tools::hex(&sha2::Digest::finalize(digest));
+    Ok(Some(((opening, former), (bytes, sha256))))
 }
 
 pub(crate) fn peer_rows(rows: impl BufRead, expected: &Header) -> Result<Ledger, String> {
@@ -3446,10 +3474,10 @@ pub(crate) fn check_as<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    check_with(var, (owner, caller), seams, clock, out, None)
+    check_with(var, (owner, caller), seams, clock, out, (None, None))
 }
 
-pub(crate) fn check_with<C: Call>(
+pub(crate) fn check_with<'p, C: Call>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     seams: (
@@ -3458,7 +3486,7 @@ pub(crate) fn check_with<C: Call>(
     ),
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
-    publisher: Option<Publish<'_>>,
+    (seam, pin): (impl Into<Seam<'p>>, Option<&mut Option<std::fs::File>>),
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let seen = Seen {
@@ -3468,7 +3496,7 @@ pub(crate) fn check_with<C: Call>(
         let held = (owner, &seen);
         match super::holds::checked_ahead(var, &exercise) {
             Ok(None) => super::holds::plain_check(var, seams, |seams| {
-                checked_held_with(exercise, owner, &seen, seams, clock, out, publisher)
+                checked_held_with(exercise, owner, &seen, seams, clock, out, (seam, pin))
             }),
             Ok(Some(instant)) => {
                 super::holds::held_check(var, exercise, held, seams, clock, out, instant)
@@ -3490,10 +3518,10 @@ pub(crate) fn checked_held<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    checked_held_with(exercise, owner, seen, seams, clock, out, None)
+    checked_held_with(exercise, owner, seen, seams, clock, out, (None, None))
 }
 
-fn checked_held_with<C: Call>(
+fn checked_held_with<'p, C: Call>(
     mut exercise: Exercise,
     owner: u32,
     seen: &Seen,
@@ -3503,7 +3531,7 @@ fn checked_held_with<C: Call>(
     ),
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
-    publisher: Option<Publish<'_>>,
+    (seam, pin): (impl Into<Seam<'p>>, Option<&mut Option<std::fs::File>>),
 ) -> i32 {
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
@@ -3511,8 +3539,10 @@ fn checked_held_with<C: Call>(
         Err(reason) => return usage(&reason),
     };
     exercise.base.state = pinned(&held);
-    let exit = checked(&exercise, seen, seams, clock, out, publisher);
-    drop(held);
+    let exit = checked(&exercise, seen, seams, clock, out, seam);
+    if let (0, Some(pin)) = (exit, pin) {
+        *pin = Some(held);
+    }
     exit
 }
 
@@ -3553,7 +3583,9 @@ pub(crate) fn ledgered(
     let strayed = match historied(pattern, lines, opening, exercise.event, peered) {
         Ok(()) => None,
         Err(why) => {
-            historied(pattern, &empty, opening, exercise.event, peered).map_err(refused)?;
+            let apart = peered.1.map(|boundary| boundary.unmarked_where_held(lines));
+            historied(pattern, &empty, opening, exercise.event, (peered.0, apart))
+                .map_err(refused)?;
             Some(why)
         }
     };
@@ -3641,7 +3673,7 @@ pub(crate) fn checked<'p, C: Call>(
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
-        let peer = peer(exercise)?;
+        let (peer, pair) = peer(exercise)?.unzip();
         let marked = super::boundary::read(exercise)?;
         // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
@@ -3658,17 +3690,16 @@ pub(crate) fn checked<'p, C: Call>(
             opening,
             start,
             clean,
-            (peer, marked),
+            (peer, pair, marked),
             last,
             returned,
         ))
     });
-    let (pattern, opening, start, clean, (peer, marked), last, returned) = match taken {
+    let (pattern, opening, start, clean, (peer, pair, marked), last, returned) = match taken {
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let paths = exercise.peer.as_ref().map(|(_, ledger)| ledger.as_path());
-    let former = peer.as_ref().map(|(_, ledger)| ledger).zip(paths);
+    let former = peer.as_ref().map(|(_, ledger)| ledger).zip(pair.as_ref());
     let judged = (last, &opening);
     let boundary = marked
         .as_ref()

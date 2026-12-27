@@ -808,6 +808,39 @@ fn the_record_s_reader_refuses_a_missing_act_another_tenure_and_a_member_out_of_
     assert!(Record::parse(text.trim_end()).is_err(), "no line feed");
 }
 
+#[test]
+fn a_takeover_s_record_whose_two_reports_show_one_holder_is_refused() {
+    let (_former, _doubled, took, _) = taken_over();
+    let dir = &took.setup.state;
+    let text = super::super::cell::state::read(dir, "cell-successor.1")
+        .unwrap()
+        .unwrap();
+    let open = opening(dir, 1);
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rows = |report: usize| value["reports"][report]["rows"].as_array().unwrap().len();
+    assert_eq!(
+        (rows(0), rows(1)),
+        (1, 1),
+        "premise: each Report holds one registrant, so either stands in the other's place"
+    );
+    assert_ne!(value["former"]["pair"], value["successor"]["pair"]);
+    let refused =
+        [(0, "former", "successor"), (1, "successor", "former")].map(|(kept, named, renamed)| {
+            let mut one = value.clone();
+            for member in ["bytes", "rows"] {
+                one["reports"][1 - kept][member] = value["reports"][kept][member].clone();
+            }
+            one[renamed]["pair"] = value[named]["pair"].clone();
+            Record::parse(&format!("{one}\n")).unwrap().held_to(&open)
+        });
+    let one_pair = "the record names one pair as the former owner's and the successor's";
+    assert_eq!(
+        refused,
+        [Err(one_pair.to_owned()), Err(one_pair.to_owned())],
+        "both Reports show the former's pair holding, then both the successor's"
+    );
+}
+
 fn restarted(taken: (&Former, &mut Doubled, Succeeded, &LocalRecord)) -> Succeeded {
     restarted_at(taken, 2)
 }

@@ -151,10 +151,10 @@ form refuses the change itself with exit 2.
 A check of a replace reads the open record of the start before the judged one and cell-generation.<ordinal>
 of the judged start, or of the first of the starts ahead of it that left neither an open record nor a
 tenure record, ahead of its connect, and exits 2 where either stands and is refused. It reads the generation
-record's nine members by name and value, and the record may hold further members. In the event arm check
+record's nine members by name and value, and the record may hold further members. In either arm check
 exits 2 ahead of its first request where cell-check.<ordinal> of the judged start stands, so a start is
-checked once and the first report stays, and where the ledger does not hold the pattern's whole fill or
-leaves no key invalidated or no key live. Each key whose last ledger line is
+checked once and the first report stays, and in the event arm where the ledger does not hold the pattern's
+whole fill or leaves no key invalidated or no key live. Each key whose last ledger line is
 an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
 judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
 the generation record is absent; its successor generation is not its former generation and one, its
@@ -410,8 +410,8 @@ Optional:
                              acknowledgment, or null; the successor's session is null; and the record
                              holds neither the detach, the listings nor the invalidations. check takes
                              it with the event successor and no peer, on the owner's own cell, and
-                             exits 2 where it is given beside a peer, is another text than
-                             cell-boundary.<ordinal> of the last start in the state directory, names
+                             exits 2 where it is given beside a peer, is another text than the highest
+                             cell-boundary.<ordinal> at or below the last start in the state directory, names
                              another run, cycle or former cell than this cell's and this host, a
                              successor session, another code or another variant, or holds no reply and
                              no word silent; where the state directory's mappings record names another
@@ -878,7 +878,7 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
     let serial = value["serial"].as_str().ok_or("the identity record")?;
     let recorded = value["namespace"].as_str().ok_or("the identity record")?;
     if super::record::identity(base, serial, recorded) != text {
-        return Err("the state directory is of another run, cycle, size or device".to_owned());
+        return Err("the state directory is of another run, cycle or size".to_owned());
     }
     Ok(serial.to_owned())
 }
