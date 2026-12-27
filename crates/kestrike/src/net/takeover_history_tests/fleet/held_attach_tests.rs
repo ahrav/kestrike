@@ -100,7 +100,14 @@ fn judged(root: u64, form: Form, lingers: bool) {
     assert!(!retired(&row), "{:?}", stall.exit);
     assert!(report.duties.exits.is_empty() && report.hosts.parks.is_empty());
     assert_eq!(stall.no_tenure, 0);
-    assert_eq!(row.credit, Verdict::Pass, "{}", report.summary());
+    let taken_over = Verdict::Fail(hosts::STANDBY_LOSS_TAKEOVER, "1 takeovers".into());
+    let (credit, owners) = match form {
+        Form::Replaced => (taken_over, vec![(5, 1001)]),
+        Form::Stuck => (Verdict::Pass, Vec::new()),
+    };
+    assert_eq!(row.credit, credit, "{}", report.summary());
+    assert_eq!(report.failures().next(), None, "{}", report.summary());
+    assert_eq!(super::host_tests::taken(report), owners);
     assert!(!held.sent && stall.landed.is_none());
 }
 

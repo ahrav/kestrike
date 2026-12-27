@@ -240,7 +240,7 @@ pub struct Evidence {
 pub(crate) struct Rows<'a> {
     pub(crate) records: &'a ShardRecords,
     pub(crate) owner: Option<HostEvidence>,
-    pub(crate) known_us: u64,
+    pub(crate) parked_us: u64,
     pub(crate) dwell_us: u64,
     pub(crate) terminated: &'a [InstanceId],
     pub(crate) error_views: Option<u32>,
@@ -272,22 +272,34 @@ impl Rows<'_> {
     }
 }
 
+pub(crate) fn refused(records: &ShardRecords) -> bool {
+    let record = &records.record;
+    let Some(tenure) = held_tenure(Target::of(record)) else {
+        return false;
+    };
+    let committed = JudgedTenure::of(record).committed;
+    records.entries.iter().any(|(host, entry)| {
+        *host == record.owner
+            && (entry.shard, entry.volume) == (record.shard, record.active)
+            && entry.role == Some(RecordedRole::Owner)
+            && entry.tenure == Some(tenure)
+            && (entry.phase, entry.ended) == (Some(OwnerPhase::Parked), Some(Ended::Refused))
+            && entry.serving.is_none()
+            && entry.readiness.is_none()
+            && match entry.metadata {
+                Some(Metadata::OtherDevice) => true,
+                Some(Metadata::BlankDevice) => committed,
+                _ => false,
+            }
+    })
+}
+
 impl Evidence {
     pub(crate) fn opened(rows: &Rows<'_>) -> Option<Self> {
         let record = &rows.records.record;
-        let tenure = Some(held_tenure(Target::of(record))?);
-        let parked = rows.records.entries.iter().any(|(host, entry)| {
-            *host == record.owner
-                && (entry.shard, entry.volume) == (record.shard, record.active)
-                && entry.role == Some(RecordedRole::Owner)
-                && entry.tenure == tenure
-                && (entry.phase, entry.ended) == (Some(OwnerPhase::Parked), Some(Ended::Refused))
-                && matches!(
-                    entry.metadata,
-                    Some(Metadata::OtherDevice | Metadata::BlankDevice)
-                )
-        });
-        let settled = !JudgedTenure::of(record).committed || rows.known_us >= rows.dwell_us;
+        let committed = JudgedTenure::of(record).committed;
+        let parked = refused(rows.records);
+        let settled = !committed || rows.parked_us >= rows.dwell_us;
         let live = rows.owner == Some(HostEvidence::Live);
         let admitted = match record.reach {
             Reach::Shared => false,
