@@ -5,8 +5,7 @@ use serde_json::{Value, json};
 use super::super::boundary::{Excluded, INSTANCE, Last, Record, Silent, boundary, read};
 use super::super::commands::{ledgered, peer};
 use super::super::exercise::{
-    composed, composing, open_record, opening, record_name, start_record, successor_pattern,
-    tenure_record,
+    composed, composing, open_record, opening, record_name, start_record, tenure_record,
 };
 use super::super::ledger::{Book, LEDGER, Ledger};
 use super::super::ops::{Op, Outcome};
@@ -401,35 +400,33 @@ fn a_boundary_with_a_reply_that_its_operation_does_not_produce_is_refused_ahead_
 }
 
 #[test]
-fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_words() {
-    let (mut cell, _) = taken_over(Opened::Warm, true);
-    let mut record = probed(&cell, &ANSWERED);
-    let beyond = former(&cell).lines.len() as u64;
-    record.last_acknowledged.as_mut().unwrap().seq = beyond;
-    given(&mut cell, &record);
-    let base = cell.exercise.base.clone();
-    let ((theirs, acknowledged), pair) = peer(&cell.exercise).unwrap().unwrap();
-    let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
-    let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
-    let read = read(&cell.exercise).unwrap().unwrap();
-    let marked = boundary(&read, &base, (1, &open), Some((&acknowledged, &pair))).unwrap();
-    let former = Peer {
-        open: &theirs,
-        ledger: &acknowledged,
-        base: 1,
-    };
-    let (own, _) = cell.exercise.loaded().unwrap();
-    let above = successor_pattern(own, &open, Some(former)).unwrap();
-    let held = ledgered(&cell.exercise, &above, &open, (Some(former), Some(marked)));
-    assert_eq!(
-        held.map(drop),
-        Err((
-            2,
-            "the takeover boundary marks a line the former's ledger does not hold".to_owned()
-        ))
-    );
-    let mut mem = Mem::new();
-    refused(&cell, &mut mem, "a last_seq the peer's ledger lacks");
+fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_record_s_words() {
+    let lacks = "KESTRIKE_CELL_BOUNDARY: the boundary record's last_acknowledged: the peer's ledger holds no line at that seq";
+    for (at, what) in [
+        (
+            "2026-12-24T10:10:01Z",
+            "a last_seq the peer's ledger lacks, acknowledged one second behind the second listing",
+        ),
+        (
+            "2026-12-24T09:59:30Z",
+            "a last_seq the peer's ledger lacks, acknowledged ahead of the detach's ask",
+        ),
+    ] {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let mut record = probed(&cell, &ANSWERED);
+        let beyond = former(&cell).lines.len() as u64;
+        let last = record.last_acknowledged.as_mut().unwrap();
+        (last.seq, last.at) = (beyond, at.to_owned());
+        given(&mut cell, &record);
+        refused(&cell, &mut mem, what);
+        let base = cell.exercise.base.clone();
+        let ((_, acknowledged), pair) = peer(&cell.exercise).unwrap().unwrap();
+        let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
+        let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
+        let read = read(&cell.exercise).unwrap().unwrap();
+        let marked = boundary(&read, &base, (1, &open), Some((&acknowledged, &pair)));
+        assert_eq!(marked.map(drop), Err(lacks.to_owned()), "{what}");
+    }
 }
 
 fn former_s_cell(replies: &[(Op, Outcome)]) -> (Cell, Mem) {

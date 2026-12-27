@@ -607,7 +607,9 @@ impl Record {
         };
         let marked = usize::try_from(last.seq).ok();
         let Some(line) = marked.and_then(|at| former.lines.get(at)) else {
-            return Ok(());
+            return Err(refused(
+                "last_acknowledged: the peer's ledger holds no line at that seq",
+            ));
         };
         if line.key != last.key {
             return Err(refused(
