@@ -315,7 +315,12 @@
 //!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
 //!   function, and read, with nothing written, where it is not, and
-//!   behind either no request of the function's own pending. Where
+//!   behind either no request of the function's own pending. A start
+//!   that its registration or its port's attach refuses is asked for
+//!   that inside its release, ahead of everything the release gives
+//!   back, and where it is not shown its release is held at the port's
+//!   stop, which its end record then names as held; every other end is
+//!   asked where the bring-up's call returns. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -551,7 +556,7 @@ const UNBACKED: &str = "none";
 /// The window of the program's client: the fragments one request holds, in
 /// its session's caps and in its fetch core, whose boxes are the words'
 /// slots times this.
-const WINDOW: u32 = 4;
+const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
@@ -2412,7 +2417,9 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
-/// returns has them, and the calling thread then parks for good whether or not
+/// returns has them, `held` naming the port's stop for a start refused at
+/// its registration or its port's attach whose release is held there with
+/// nothing given back, and the calling thread then parks for good whether or not
 /// that attempt published the record, as the supervisor parks a thread
 /// asked to contain, so the process keeps that memory and its locks. An
 /// unwind of the calling thread behind such a start parks it as well,
@@ -2541,7 +2548,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused; the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops.
+    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused, and it reads the release's own ask for a start that its registration or its port's attach refused; the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops.
     drop(pays);
     let line = |(Unserved::Unready(line) | Unserved::Failed(line))| line;
     let mut unsaid: Vec<String> = unserved.into_iter().map(line).collect();

@@ -343,6 +343,20 @@ const MUTANTS: &[Mutant] = &[
         ),
     ),
     (
+        "seal-ignores-withdrawn-spare",
+        "sealReadsSpare",
+        "spared",
+        (
+            SPARE,
+            concat!(
+                "      else if (marked(\"bare\")) ",
+                "stepped({...ex, marks: ex.marks.union(Set(\"spareless\"))},\n",
+                "        p, {...l, pc: \"back\", pver: ex.page.ver, pent: ex.page.entries}, \"\")\n",
+                "      else if (marked(\"barred\"))"
+            ),
+        ),
+    ),
+    (
         "seal-writes-no-receipt-back",
         "SealOrHold",
         "holding",
