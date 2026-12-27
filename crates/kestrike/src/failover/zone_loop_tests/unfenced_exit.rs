@@ -268,6 +268,12 @@ fn a_host_lost_behind_a_fenced_generation_is_never_replaced() {
         let breaks = plant.is_some();
         assert_eq!((planned > 0, started), (breaks, breaks), "{plant:?}");
         assert_eq!(cell.shard(1).active, named.active);
+        if !breaks {
+            let (tick, _) = round(&mut cell);
+            let held = read(&tick, 1);
+            let looked = (held.page(), held.judgement.complete);
+            assert_eq!(looked, (Some(PageZero::Fenced), false), "a lookup");
+        }
     }
 }
 
@@ -614,6 +620,36 @@ fn a_spare_rejected_ahead_of_the_seal_takes_page_0_past_the_version_a_seal_read(
 }
 
 #[test]
+fn a_lost_spare_ahead_of_the_seal_is_withdrawn_only_behind_a_reading_of_page_0() {
+    let _open = open();
+    let (mut cell, _) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    let before = page_writes(&cell, 1);
+    cell.faults.borrow_mut().unread = Some(Key::Page(shard(1), 0));
+    cell.fixture.world.volume(spare, error());
+    for _ in 0..FLIP_TICKS {
+        round(&mut cell);
+        let stands = (
+            record_of(&cell, spare).state,
+            receipt(&cell, 1).unwrap().attempt,
+        );
+        assert_eq!(
+            stands,
+            (VolumeState::Fresh, 1),
+            "a withdrawal on no reading"
+        );
+    }
+    cell.faults.borrow_mut().unread = None;
+    cell.run_until(FLIP_TICKS, |cell| receipt(cell, 1).unwrap().attempt == 2);
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    assert!(
+        page_writes(&cell, 1) > before,
+        "the withdrawal's page write"
+    );
+}
+
+#[test]
 fn a_spare_rejected_behind_the_seal_gives_way_to_the_next_attempt_s_and_the_flip_stands() {
     for listing in ["available", "impaired", "unlisted"] {
         let _open = open();
@@ -700,8 +736,9 @@ fn a_sealed_exit_takes_no_hold_when_its_volume_reads_lost_beside_an_impaired_one
             let (tick, _) = round(&mut cell);
             let judged = read(&tick, 1).judgement;
             confirmed |= judged.confirmed && judged.others > 0;
+            let due = cell.zone.hold_due(zone_of(&tick), read(&tick, 1));
             let held = receipt(&cell, 1).unwrap().held;
-            assert!(!held, "a hold behind the seal, {respared} {unread}");
+            assert!(!held && !due, "a hold behind the seal, {respared} {unread}");
             if cell.shard(1).generation > named.generation {
                 break;
             }

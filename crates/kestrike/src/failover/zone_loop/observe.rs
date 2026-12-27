@@ -1129,7 +1129,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 || (record.reach == Reach::Attached
                     && self.volumes.error_views(record.active, tick) > Some(0))
                 || created_generation(record, records.receipt.as_ref())
-                || records.page_zero.is_some()
+                || records.page() == Some(PageZero::Unfenced)
         });
         let (lookup, unnamed) = match needed {
             true => {
