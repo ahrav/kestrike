@@ -75,7 +75,7 @@
 //!   After process exit, `check` compares the host's count with the first count.
 //!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the arena count is the first count less the arena's backing pages, the third count is at or above the level and the second count is lower than the level.
-//!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
+//!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process's takes and returns of pages of that size across the arena's stage leave a net change between the two reads; changes that cancel out between those reads pass unseen.
 //!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
 //!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the arena count is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //!   `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
@@ -94,8 +94,8 @@
 //!   record reads a release that ran to its end behind a start that met
 //!   its own rule with the host's count as its third. `check` tries the
 //!   lock once and answers at once, so its `check:running` names any
-//!   holder: a start that has not exited, another `check` that runs at
-//!   that moment, or, where the state directory is the one `kestrike-bind`
+//!   holder: a start that has not exited, a concurrent `check`, another
+//!   program that locks the directory, or, for a state directory `kestrike-bind`
 //!   wrote, that tool's bind or release. A monitor runs one `check` at a time for one state
 //!   directory. `check` renders its line under the lock and gives the
 //!   lock back ahead of the line's write, so a monitor that takes none of
@@ -240,8 +240,11 @@
 //!   `TOLD` behind the ready record's publication. Behind the end
 //!   record's publication the start's lines for the error stream and its
 //!   end line go out on one helper thread, which the start waits on for at
-//!   most `SAID`: a line no reader takes is lost, changes no status and
-//!   holds the process and its locks no longer than that. The
+//!   most `SAID`. If the wait expires while the helper is writing, the
+//!   helper continues: it can still write all or part of a line if its
+//!   reader accepts it before process exit. The start keeps its status in
+//!   either case, and the wait holds the process and its locks for at most
+//!   `SAID`. The
 //!   environment's native log of its initialization goes out there too,
 //!   ahead of the start's own lines: the start has its environment stage
 //!   keep that log in place of the stage's write of it to the error
@@ -281,9 +284,13 @@
 //!   step ends at 1 or at 2. The usage of refused words is a best effort
 //!   as a start's last lines are: a helper thread, which starts with the
 //!   calling thread's mask, writes it through a duplicate of the error
-//!   stream, and the step waits on it for at most `SAID`, so a line no
-//!   reader takes is lost and the step still ends at 2. A `stop` that runs keeps the disposition and
+//!   stream, and the step waits on it for at most `SAID`. If the wait
+//!   expires while that helper is writing, the helper continues: it can
+//!   still write all or part of the usage if its reader accepts it before
+//!   process exit. The step keeps its exit status in either case. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
+//!   `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The step waits at most `SAID` for the helper.
+//!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
@@ -1003,14 +1010,15 @@ const COUNT_BYTES: u64 = 21;
 /// `root` names the kernel's hugepage pool directory.
 /// `free_hugepages` returns `None` unless `root` opens as a directory on sysfs and every entry is a pool directory `hugepages-<size>kB` whose count file `free_hugepages` parses as a count.
 /// `free_hugepages` returns `None` if any count file exceeds [`COUNT_BYTES`].
-/// It returns `None` as well where a pool or a count is a symbolic link, where one stands on another mount than the directory above it or the two mounts cannot be compared, and where the kernel reports no mount ID.
+/// It returns `None` as well where a pool or a count is a symbolic link, and where one stands on another mount than the directory above it or the two mounts cannot be compared, as on a kernel that reports no mount ID.
+/// A directory that holds no entry has no mount to compare and gives an empty map.
 pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
     let pools = HeldDirectory::open(root).ok()?;
     if pools.file_system_type().ok()? != libc::SYSFS_MAGIC {
         return None;
     }
     let mut free = Free::new();
-    for name in pools.names_where(|_| true).ok()? {
+    for name in pools.names().ok()? {
         let size = name.to_str()?.strip_prefix("hugepages-")?;
         let size = number(size.strip_suffix("kB")?)?;
         let pool = pools.placed(&name).ok()?;
@@ -1409,7 +1417,7 @@ impl End {
         let Some(taken) = less(first, arena) else {
             return Some("the count behind the arena's stage is above the first");
         };
-        // COUNTS: the arena's stage maps its backing and nothing else, in pages of the words' size, so the free pages of that size fall by the backing pages across it and no other size's count moves. An equality: a surplus page, another user's page and a page of another size each fail it.
+        // COUNTS: the arena's stage maps its backing and nothing else, in pages of the words' size, so the free pages of that size fall by the backing pages across it and no other size's count moves. An equality on the net change between the two reads: a surplus page, a page of another size and another user's net take or return each fail it.
         let size = kilobytes(self.page);
         if self.backing.is_none() || taken.get(&size) != self.backing.as_ref() {
             return Some(
@@ -1672,6 +1680,8 @@ impl Supervisor for Parked {
 /// first to the case's listener where it set one. A start under its guard
 /// writes no line this way: SIGNAL gives its lines to a helper thread, as
 /// it gives the usage of refused words.
+/// [`complained`] sends pre-guard start refusals and `check` reasons to a helper thread.
+/// In test builds, [`complained`] calls `complain` for each line on the calling thread.
 fn complain(line: impl Display) {
     #[cfg(test)]
     {
@@ -1886,10 +1896,12 @@ pub(crate) fn within<T: Send + 'static>(
 /// # Errors
 ///
 /// The error of a write or a flush the stream refused, `WriteZero` for a
-/// stream that took only part of the line, and `TimedOut` where [`within`]
+/// write that took zero bytes while bytes of the line remained, and `TimedOut` where [`within`]
 /// gave no result or `slot` held no stream. `TimedOut` does not show that
 /// the line is missing from the stream: a line can go out whole in time
 /// and its result still miss the caller's wait.
+/// After a short write, `write_all` retries with the remaining bytes.
+/// A stream that takes part of the line and then blocks past `bound` gives `TimedOut`.
 pub(crate) fn printed(
     slot: &mut Option<Stream>,
     line: String,
@@ -1912,7 +1924,7 @@ pub(crate) fn printed(
     written
 }
 
-/// A start refused ahead of its guard: its reason on the error stream through [`complained`], so the start waits at most [`SAID`] on a stream that takes none of the line, and status 1 whether or not the line went out.
+/// [`complained`] waits at most [`SAID`] to write `reason` to standard error. `refused` returns status 1 regardless of the write outcome.
 fn refused(reason: impl Display) -> u8 {
     complained(vec![reason.to_string()]);
     1
@@ -2252,6 +2264,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
 /// thread that holds the transport comes back to its stop. A send that a
 /// signal interrupts goes again within that wait, so a stop that lands
 /// inside it leaves ready reported.
+/// `notified` reports readiness only if the socket accepts the datagram before the deadline.
+/// `notified` returns `WouldBlock` if the queue stays full until the deadline.
 ///
 /// # Errors
 ///
@@ -2814,7 +2828,8 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         // A start records the same `first` and `second` counts in its ready and end records.
         Ok(end) if end.first != up.first || end.second.as_ref() != Some(&up.second) => {
             failed(bounded(format!(
-                "the end record is another start's than the one that was up: it holds first={} second={}, and the ready record held first={} second={}",
+                "the ready and end records of run={} disagree on their counts: the end record holds first={} second={}, and the ready record held first={} second={}",
+                up.run,
                 counted(end.first.as_ref()),
                 asked(&end.second),
                 counted(up.first.as_ref()),
@@ -2853,8 +2868,9 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// reason code of a step that could not: `check:state` for a directory it
 /// could not admit or lock, and `check:running` where another holder has
 /// the lock. A start holds the lock until its process exits; another
-/// `check`, or a `kestrike-bind` bind or release of a state directory that
-/// `kestrike-bind` wrote, can hold it as well.
+/// `check`, a `kestrike-bind` bind or release of a state directory that
+/// `kestrike-bind` wrote, or another program that locks the directory can
+/// hold it as well.
 ///
 /// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
 pub(crate) fn check(
@@ -2978,7 +2994,7 @@ pub(crate) fn checked(
                 .and_then(|held| OwnerLock::acquire_held(&held, state));
             let lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
-                    "another holder has the lock: a start that names this directory has not exited, another check runs, or, where kestrike-bind wrote this directory, its bind or its release runs"
+                    "another holder has the lock, and this step cannot tell which: it can be a start that names this directory and has not exited, another check, a kestrike-bind bind or release where kestrike-bind wrote this directory, or another program that locks it"
                         .to_owned(),
                     "check:running",
                 ),
@@ -3009,6 +3025,9 @@ pub(crate) fn checked(
 /// `check`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
+/// `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The call waits at most `SAID` for the helper.
+/// A helper whose write the error stream has not taken by then keeps running behind the call's return, with its duplicate of that stream, until its write returns or the process exits.
+/// In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
@@ -3052,7 +3071,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             arguments,
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
-            // SIGNAL: the step's line and its reasons go out with SIGXFSZ blocked on this thread, so a write that meets the file size limit fails as a write and the step ends at 1. A thread whose mask the kernel did not change writes nothing.
+            // SIGNAL: each writing thread must block SIGXFSZ before writing. After the calling thread blocks SIGXFSZ and duplicates standard output, only its `RESULT` write and flush determine the exit status. If the file size limit cuts the line short, the step exits with status 1. `complained` ignores errors writing the reasons and uses a helper thread outside test builds.
             if !file_size_signal_blocked() {
                 return 1;
             }
@@ -3061,10 +3080,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let mut counts = || free_hugepages(Path::new(HUGEPAGES));
             match out {
                 Ok(out) => checked(&state, &mut counts, &mut File::from(out)),
-                Err(error) => {
-                    complained(vec![format!("standard output: {error}")]);
-                    1
-                }
+                Err(error) => refused(format_args!("standard output: {error}")),
             }
         }
         Step::Ask { state, ask, line } => {
