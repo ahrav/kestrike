@@ -94,7 +94,7 @@
 //! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
 use super::super::sim_tests::{placed, prefix, storage, storage_changed, storage_of};
-use super::super::tests::{live, tick, units};
+use super::super::tests::{live, resident, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -778,6 +778,7 @@ struct Tenure {
     refused: Vec<(u8, ReadStatus, usize)>,
     removed: bool,
     published: bool,
+    acknowledged: Vec<u8>,
 }
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
@@ -924,6 +925,7 @@ fn warm_tenure_on(
         refused: Vec::new(),
         removed: false,
         published: false,
+        acknowledged: Vec::new(),
     };
     if outcome != MetadataOutcome::Open {
         return tenure;
@@ -1017,14 +1019,19 @@ fn warm_tenure_on(
     if let Some((new, held)) = plan.fill {
         let unpublished =
             reserved(storage, &key(held), &body(held)).expect("premise: the held fill reserves");
-        tenure.published = acknowledged(storage, &mut dev, new);
+        if acknowledged(storage, &mut dev, new) {
+            tenure.acknowledged.push(new);
+        }
         drop(unpublished);
         landed(storage, &mut dev);
     }
     if let Some(n) = plan.alone {
-        tenure.published = acknowledged(storage, &mut dev, n);
+        if acknowledged(storage, &mut dev, n) {
+            tenure.acknowledged.push(n);
+        }
         landed(storage, &mut dev);
     }
+    tenure.published = !tenure.acknowledged.is_empty();
     drop(dev);
     tenure
 }
@@ -3232,6 +3239,8 @@ struct OmittedEntry {
     fills: Result<Vec<(u8, Located)>, Vec<Record>>,
     third: Tenure,
     fourth: Option<Tenure>,
+    kept_by_third: [bool; 2],
+    pools: [((u64, u64), usize); 2],
     covered: Vec<u8>,
     records: Shared,
     medium: Media,
@@ -3349,7 +3358,18 @@ fn omitted_entry(kind: Omitted) -> OmittedEntry {
         .chain([WIDE_KEY])
         .collect();
     READING.with(|reading| reading.set(readings[1]));
+    let named_by = |record: &ShardRecord| (record.checkpoint, record.cut, record.ancestry.clone());
+    let before = (named_by(&behind), medium.borrow().clone());
     let third = warm_tenure_on(&storage, world, (5, &covered), &served, Warm::default());
+    let kept_by_third = [
+        named_by(&restart_tests::shard_now(&records)) == before.0,
+        *medium.borrow() == before.1,
+    ];
+    let fresh = reserved_storage();
+    let pools = [
+        (units(&fresh), resident(&fresh)),
+        (units(&storage), resident(&storage)),
+    ];
     let fourth = matches!(kind, Omitted::Widened { over: false, .. }).then(|| {
         READING.with(|reading| reading.set(readings[0]));
         let storage = reserved_storage();
@@ -3367,6 +3387,8 @@ fn omitted_entry(kind: Omitted) -> OmittedEntry {
         fills,
         third,
         fourth,
+        kept_by_third,
+        pools,
         covered,
         records,
         medium,
@@ -3416,6 +3438,10 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         fills.iter().map(|fill| fill.0).collect::<Vec<_>>(),
         acknowledged,
         "the second tenure's suffix holds its fills, each durable"
+    );
+    assert_eq!(
+        seen.second.acknowledged, acknowledged,
+        "the second tenure acknowledged each of its fills to its caller, in their order"
     );
     if over {
         let fill = &fills[0].1;
@@ -3487,12 +3513,22 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         "under a reading whose earliest bound lies below the kept entry's deadline the third load restores \
          that entry as an expired member beside the two fills and refuses the units past the capacity"
     );
+    assert_eq!(
+        seen.kept_by_third, [true; 2],
+        "the refused third load left the checkpoint, the cut and the suffixes that the shard record names, \
+         and every byte of the media, as the second tenure left them"
+    );
+    assert_eq!(
+        seen.pools[1], seen.pools[0],
+        "the refused third load left its pool as a fresh storage holds it: the same free and placeable \
+         units and no resident slot"
+    );
     let fourth = (seen.fourth.as_ref()).expect("the history runs a fourth tenure");
     assert_eq!(
         ended(fourth),
         (MetadataOutcome::Open, None, (2, skipped(1), 2), Vec::new()),
         "control: a load under the second load's reading omits the entry again and serves both fills, so the \
-         wider reading alone refused the third load, which changed neither the record nor the media"
+         wider reading alone refused the third load"
     );
 }
 

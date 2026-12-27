@@ -4063,14 +4063,20 @@ fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops
     let stepped: Edit = |entry| entry.deadline_ns = u64::MAX / 2;
     let outside: Edit =
         |entry| entry.extents = vec![super::ExtentLocator::new(4096, 1).unwrap().bits()];
+    let malformed: Edit = |entry| entry.lifetime_ms = 0;
     let backward = Some(ClockReason::Other(ClockOther::BackwardStep));
     let unrestorable = LoadRefusal::Unrestorable;
     type Ended = (LoadRefusal, Option<LoadCause>, Option<ClockReason>, usize);
     type Case<'a> = (&'a str, &'a [(usize, Edit)], Ended);
-    let cases: [Case<'_>; 6] = [
+    let cases: [Case<'_>; 7] = [
         (
             "an entry that drops alone",
             &[(0, two_extents)],
+            (unrestorable, Some(Limit), None, 2),
+        ),
+        (
+            "a malformed pair behind an entry of two extents",
+            &[(0, two_extents), (5, malformed)],
             (unrestorable, Some(Limit), None, 2),
         ),
         (
