@@ -2063,6 +2063,11 @@ fn a_reread_below_the_fence_at_the_known_version_withdraws_as_a_regression() {
 /// compare at the known version by itself, on each road: the store loses the tenure's write, refuses the next one and
 /// then takes a page that holds the known entry and one more, at the version of the lost write. That page keeps the
 /// successor rule over the known one. Behind a size rejection no saturated write commits.
+///
+/// The third row shows the compare by the saturation alone, behind a size rejection: the store goes back to what it
+/// held ahead of the tenure's fence and takes, at the version of the fence write, the fence write's page with its
+/// saturation set. That page holds the known page's entries, none, and keeps the successor rule over it. A write on
+/// the version the store holds passes its condition, so the store's size limit alone refuses the coverage write.
 #[test]
 fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a_regression() {
     let store = seeded();
@@ -2195,6 +2200,15 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         );
         assert_eq!(fencing.known(0), Some(&known), "{road}");
         assert!(fencing.complete() && fencing.coverage().is_none(), "{road}");
+        let mut holds = unfenced(&earlier());
+        for covered in [lost, entry(0, 5, 9)] {
+            holds.hold(covered);
+        }
+        assert_eq!(
+            fencing.partial(),
+            holds.partial(),
+            "{road}: the refused page gives the held coverage none of its entries, and no saturation"
+        );
         assert_eq!(
             fencing.cover_page(&mut client, &[entry(1, 5, 9)]),
             Err(regressed()),
@@ -2203,6 +2217,11 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         assert_eq!(fencing.known(0), Some(&known), "{road}: behind the latch");
         assert!(fencing.coverage().is_none(), "{road}: behind the latch");
         assert_eq!(
+            fencing.partial(),
+            holds.partial(),
+            "{road}: the held coverage behind the latch"
+        );
+        assert_eq!(
             (commits(&store, 0), store.0.borrow().asked()),
             (committed, asked + 1),
             "{road}: no write follows the re-read, a saturated one among them, and the latched cover sends no request"
@@ -2210,6 +2229,39 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         assert_eq!(page(&store, 0), planted, "{road}");
         assert!(!client.withdrawn(), "{road}: the answer is the fencing's");
     }
+
+    let store = seeded();
+    let unfenced_store = store.0.borrow().clone();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    let known = fencing.known(0).cloned().unwrap();
+    *store.0.borrow_mut() = unfenced_store;
+    let planted = CoveragePage {
+        saturated: true,
+        ..known.value().clone()
+    };
+    plant(&store, &planted);
+    assert_eq!(
+        (stored_version(&store), planted.succeeds(known.value())),
+        (known.version(), Ok(())),
+        "premise: the planted page stands at the known version and keeps the successor rule over the known page"
+    );
+    assert!(known.value().entries.is_empty() && !known.value().saturated);
+    store.0.borrow_mut().limit = page_len(0);
+    let (committed, asked) = (commits(&store, 0), store.0.borrow().asked());
+    assert_eq!(
+        fencing.cover_page(&mut client, &[entry(0, 5, 9)]),
+        Err(regressed()),
+        "the re-read of the page that differs in its saturation alone"
+    );
+    assert_eq!(fencing.known(0), Some(&known));
+    assert_eq!(
+        (commits(&store, 0), store.0.borrow().asked()),
+        (committed, asked + 2),
+        "the rejected write and its re-read alone reach the store, and no saturated write commits"
+    );
+    assert_eq!(page(&store, 0), planted);
+    assert!(!client.withdrawn(), "the answer is the fencing's");
 }
 
 /// A re-read under the tenure's own fence and valid in form, below a version that an earlier re-read returned, is a
@@ -2217,6 +2269,10 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
 /// acknowledged, two commits of the same page raise the version by two, and the re-read behind the tenure's failed
 /// write takes it. The store then goes back to the fence write, and a further write re-reads the page there on each
 /// road. The two versions hold one page, so the version alone tells the re-read's page from the known one.
+///
+/// A second row on each road holds the bound one version below the known one, and the page that the answer names.
+/// It runs the same over page 1 with one commit of the same page in place of two. The answer names page 1, the page
+/// keeps its known value, no write of it follows and the client that read is not withdrawn.
 #[test]
 fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression() {
     for (road, limit) in roads() {
@@ -2239,6 +2295,57 @@ fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression
         assert_eq!(Some(known.version()), next.next());
         assert_eq!((known.value(), &page(&store, 0)), (&same, &same));
         reread_withdraws(road, &record(), &store, fencing, &[held], regressed());
+
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut fencing = fenced(&mut client, &earlier());
+        let earlier_store = store.0.borrow().clone();
+        let key = Key::Page(shard(), 1);
+        let fence_write = fencing.known(1).cloned().unwrap();
+        let same = Write::Exact {
+            expect: fence_write.version(),
+            value: fence_write.value().encode(),
+        };
+        let raised = fence_write.version().next();
+        assert_eq!(
+            Some(store.clone().write(&key, &same)),
+            raised.map(Outcome::Committed),
+            "{road}"
+        );
+        assert_eq!(
+            fencing.cover_page(&mut client, &[entry(1, 1, 2)]),
+            Ok(Progress::Unresolved),
+            "{road}"
+        );
+        *store.0.borrow_mut() = earlier_store;
+        store.0.borrow_mut().limit = limit;
+        let known = fencing.known(1).cloned().unwrap();
+        let stored = store.0.borrow().current(&key).unwrap().version;
+        assert_eq!(
+            (Some(known.version()), stored),
+            (raised, fence_write.version()),
+            "{road}: the store holds page 1 one version below the known one"
+        );
+        assert_eq!(
+            (known.value(), &page(&store, 1)),
+            (fence_write.value(), fence_write.value()),
+            "{road}: the two versions hold one page"
+        );
+        let before = commits(&store, 1);
+        let mut lane = process(&store, &MemLog::default());
+        let regression = StoreError::Regression(Regression::Value(key));
+        assert_eq!(
+            fencing.cover_page(&mut lane, &[entry(1, 5, 9)]),
+            Err(Withdraw::Store(regression)),
+            "{road}: the re-read of page 1, one version below the known one"
+        );
+        assert_eq!(fencing.known(1), Some(&known), "{road}");
+        assert_eq!(
+            commits(&store, 1),
+            before,
+            "{road}: no write of page 1 follows"
+        );
+        assert!(!lane.withdrawn(), "{road}: the answer is the fencing's");
     }
 }
 
