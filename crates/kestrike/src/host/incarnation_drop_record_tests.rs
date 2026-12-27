@@ -65,12 +65,11 @@ impl Hosting {
     fn over(world: &World, link: &'static Link) -> Self {
         let record = shard_now(&world.store);
         let own = record.owner;
-        let peers = [c_host(), host(21), host(22)];
         let agent = Agent::new(
             (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
-            keys(own, &peers),
+            keys(own),
             reporting(own, REPORT_US),
         )
         .unwrap();
@@ -94,6 +93,7 @@ impl Hosting {
                 fresh: true,
                 reported: true,
                 recovery: Gauge::known(0, 1),
+                schema: crate::failover::report::SCHEMA,
             };
             around.hosts.insert(number, hosted);
         }
@@ -133,7 +133,7 @@ impl Hosting {
         let record = shard_now(&self.store);
         let synced = Synced {
             records: &[record],
-            placement: &self.placement,
+            directory: &directory(1, &self.placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -226,7 +226,10 @@ fn started(
 ) -> (Incarnation, Option<Label>) {
     let now_us = hosting.borrow().now;
     let out = core.borrow_mut().step(Supervised::Tick { now_us });
-    let Some(Output::Start { incarnation, ended }) = out else {
+    let Some(Output::Start {
+        incarnation, ended, ..
+    }) = out
+    else {
         panic!("the core answered a due tick with {out:?}");
     };
     hosting.borrow_mut().running = incarnation.get();

@@ -169,7 +169,9 @@
 //!   interface unmoved.
 //!   Each `ip` that
 //!   writes a replay's routes is started holding the lock's open file
-//!   (`Kernel::run_holding`) and keeps it to its exit. So the lock stands
+//!   (`Kernel::run_holding`; an implementation of `Kernel` that does not
+//!   override that method is refused there and starts no `ip`) and keeps
+//!   it to its exit. So the lock stands
 //!   until the replay has returned and every such `ip` has exited, also
 //!   where the replay's process ended first or its tool runner gave the
 //!   `ip` up unreaped: no other replay makes its route read, and no bind

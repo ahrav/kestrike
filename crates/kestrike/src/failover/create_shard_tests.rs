@@ -5,9 +5,10 @@
 
 use core::num::{NonZeroU16, NonZeroU32};
 
+use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
-    Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    ERA, Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::sim::{host, layout};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -270,9 +271,31 @@ fn stored_volume(store: &Shared, volume: VolumeId) -> VolumeRecord {
     VolumeRecord::decode(&item.unwrap().value).unwrap()
 }
 
+#[test]
+fn the_first_volume_s_record_stands_fresh_with_its_owner_s_attach_as_event_0() {
+    let store = Shared::new();
+    let volume = creation().active;
+    let made = provisioner(&store).provision_first(shard(), volume, layout(), host(OWNER), ERA);
+    let stood = stored_volume(&store, volume);
+    let repeated = Reconciler::new(client(&store)).record_attach(volume, host(OWNER), ERA);
+
+    assert_eq!(made.map(drop), Ok(()));
+    assert_eq!(stood, volume_of(VolumeState::Fresh, host(OWNER)));
+    assert_eq!(repeated.map(drop), Ok(()), "the same host and era");
+    assert_eq!(
+        (
+            stored_volume(&store, volume),
+            volume_commits(&store, volume)
+        ),
+        (stood, 1),
+        "the attach's repeat writes nothing"
+    );
+}
+
 fn create(store: &Shared, record: ShardRecord) -> Result<ShardRecord, ReconcileError> {
     let mut provisioner = provisioner(store);
-    let first = provisioner.provision_first(record.shard, record.active, layout())?;
+    let first =
+        provisioner.provision_first(record.shard, record.active, layout(), record.owner, ERA)?;
     let created = provisioner.create_shard(&first, record)?;
     Ok(*created.value())
 }
@@ -293,7 +316,7 @@ fn a_create_cut_behind_its_volume_record_is_taken_up_by_no_retry_of_either_shard
         if lost {
             store.schedule(Arm::Timeout { commit: true });
         }
-        let cut = provisioner(&store).provision_first(shard(), first, layout());
+        let cut = provisioner(&store).provision_first(shard(), first, layout(), host(OWNER), ERA);
         let orphan = stored_volume(&store, first);
         let retried = create(&store, creation()).map(drop);
         let taken = create(&store, theirs).map(drop);
@@ -302,7 +325,7 @@ fn a_create_cut_behind_its_volume_record_is_taken_up_by_no_retry_of_either_shard
         assert_eq!(cut.map(drop), reply, "the cut create's reply");
         assert_eq!(
             (orphan.state, orphan.shard),
-            (VolumeState::Provisioning, Some(shard())),
+            (VolumeState::Fresh, Some(shard())),
             "premise: the record the cut create left names its shard"
         );
         assert_eq!(
@@ -328,7 +351,7 @@ fn a_witness_of_another_shard_or_volume_creates_no_shard_record_and_no_page() {
     let store = Shared::new();
     let mut provisioner = provisioner(&store);
     let first = provisioner
-        .provision_first(shard(), creation().active, layout())
+        .provision_first(shard(), creation().active, layout(), host(OWNER), ERA)
         .unwrap();
     let another = [
         ShardRecord {
