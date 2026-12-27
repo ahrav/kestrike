@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "eni-unrepresented-state-refuses",
-    "reason": "Its invariant states the new contract of a capture: the addresses and the names come from the address listing's JSON in the closed form, with the refusal details of an address unchanged and the detail ip for a listing outside the form, and the detail text stands for a rule's device name alone. The record keeps its tests."
+    "reason": "Its invariant states the new contract of a capture: the addresses and the names come from the address listing's JSON in the closed form, with the refusal details of an address unchanged and the detail ip for a listing outside the form, and the detail text stands for a rule's device name and for an alternative name with a line feed. The record's tests gain five cases: a listing without addr_info beside an empty one, and a listing outside the closed form by a raw control byte in a label, each of which refuses with the detail ip or gives no address; an alternative name with a line feed; a rule that holds a later word of an alternative name alone; and each row of an address outside its row of the closed form."
   }
 }
