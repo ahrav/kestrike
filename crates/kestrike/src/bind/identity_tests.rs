@@ -9784,7 +9784,10 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
 /// `an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered`. Each
 /// layout holds its own refusal by the error's text. The boot ID by its own path and through an ordinary link
 /// reads under both, an absent name and a name below a file pass as the kernel's own absence, and an entry
-/// under `sys` is not opened: the asset tag reads through the same kind of link.
+/// under `sys` is not opened: the asset tag reads through the same kind of link. That last row shows that the
+/// rule makes no call for an entry under `sys`, and it is the fixture's: the link's text leads outside the
+/// fixture's root, to a place the walk leaves out. On a host whose root is `/` the same place lies outside
+/// `sys`, and the entry counts as covered, as `Host::shown` states.
 ///
 /// A descriptor link on the way of an entry is refused as one at its end is. The link `held/directory` names a
 /// descriptor held on the directory of the boot ID. The boot ID named below it reads by a plain read, which is
@@ -9889,7 +9892,8 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
         assert_eq!(
             host.kernel_text(&host.sys.join("held")).as_deref(),
             Some(INSTANCE),
-            "the asset tag through a descriptor link below sys, which is not opened, under {layout}"
+            "the asset tag through a descriptor link below sys, which is not opened and whose place the \
+             fixture's walk leaves out, under {layout}"
         );
     }
 }
@@ -9907,7 +9911,7 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// lookup finds absent. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
 /// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
 /// second for one that both lookups find absent, and none for the asset tag, which reads under each answer: an
-/// entry under `sys` is not opened.
+/// entry under `sys` is not opened, for the reason `Host::shown` states.
 ///
 /// The rows of a refusing answer on the boot ID cannot tell that answer from an absence, since the plain lookup
 /// finds the boot ID under either reading. So each such answer is also given for an absent name, on the rule's

@@ -2453,12 +2453,17 @@ impl Host {
     /// no part of that premise. An entry whose lookup passes a
     /// [task's place link](place_link), one of those three, counts as
     /// covered by its name, and so does an entry whose own path spells such
-    /// a link, or whose resolved end names one, present or not. The kernel
-    /// answers for every such link: an
-    /// entry under `proc` that the cover rules pass is
+    /// a link, or whose resolved end names one, present or not. For an
+    /// entry under `proc` the kernel answers for every such link: an
+    /// entry that the cover rules pass is
     /// [opened](Self::unheld) as spelled, with no such link followed,
     /// and is refused where the open meets one or cannot be checked. An
-    /// entry under `sys` is not opened.
+    /// entry under `sys` is not opened, and the kernel's word is not asked
+    /// for it: on a host whose root is `/`, a link of `proc` on its way
+    /// stands at a place outside `sys`, and the rule on a place outside the
+    /// base counts the entry as covered. [`lookups`] leaves out a place
+    /// outside the host's root, so a host with another root, as a fixture
+    /// has, judges no such place.
     ///
     /// # Errors
     ///
