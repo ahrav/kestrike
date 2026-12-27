@@ -200,10 +200,13 @@ impl Checker {
         Ok(())
     }
 
-    /// `refused` calls [`Checker::stamp`] only for a record with a nonzero integer `exit_status` and
-    /// `refused` set to `true`.
+    /// `refused` takes an integer `exit_status` from 1 to 255 alone. A command that exited has a
+    /// status from 0 to 255, and a refused probe exits with another status than 0, so a negative
+    /// number or one above 255 is the status of no refused probe. `refused` calls
+    /// [`Checker::stamp`] only for a record with such an `exit_status` and `refused` set to `true`.
     fn refused(&self, record: &Object, wanted: &Object) -> Result<bool, Refusal> {
-        let status = matches!(get(record, "exit_status"), Value::Integer(status) if *status != Integer::from(0u64));
+        let status = matches!(get(record, "exit_status"), Value::Integer(status)
+            if Integer::from(1u64) <= *status && *status <= Integer::from(255u64));
         if !status || !matches!(get(record, "refused"), Value::Bool(true)) {
             return Ok(false);
         }
