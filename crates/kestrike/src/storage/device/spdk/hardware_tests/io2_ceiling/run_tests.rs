@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{BOOT, OwnerLock};
 use super::super::cell::measure::{clock_us, queued};
 use super::super::cell::record::Ended;
-use super::super::cell::tools::{MEASURES_BYTES, children_awaited, sha256_of, tool};
+use super::super::cell::tools::{MEASURES, MEASURES_BYTES, children_awaited, sha256_of, tool};
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::Dir;
 use super::conversion::{Table, table_admitted, under_targets};
@@ -88,7 +88,7 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
     assert_eq!(ran.words[0][3], ran.words[1][3], "one copy of the workload");
 }
 
-/// A whole run prints a line for each row of the table, in its order, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote.
+/// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote.
 #[test]
 fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
     let ran = StandIn::WHOLE.ran(TABLE);
@@ -101,6 +101,8 @@ fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
     );
     let lines = tagged_lines(&ran.printed, "MEASURE");
     assert_eq!(lines, [time("first"), time("second"), rate]);
+    let last = ran.printed.lines().last().expect("a print");
+    assert!(last.starts_with("RECORD "), "the print's end: {last}");
     assert_eq!((ran.exit, ran.proven), (0, true));
     assert_eq!(ran.marked.as_deref(), Some(BOOT), "the mark at the start");
     let record = record(&ran);
@@ -174,7 +176,7 @@ fn a_run_that_did_not_hold_prints_no_line_and_keeps_its_mark_where_a_fio_can_wri
     }
 }
 
-/// A raw figure that the judge did not print, a rate in another form than three whole numbers and a time in another form than one figure of three decimals each refuse every line of the table.
+/// A raw figure that the judge did not print, a rate in another form than three whole numbers and a time in another form than one figure of three decimals each refuse every line of the table. A time of two decimals, one with no digit ahead of its point and one with a sign are in another form.
 #[test]
 fn a_figure_that_is_missing_or_in_another_form_refuses_every_line() {
     let line = |name: &str, [value, low, high]: [&str; 3]| {
@@ -201,13 +203,16 @@ fn a_figure_that_is_missing_or_in_another_form_refuses_every_line() {
         ["2.000", "2.000", "3.000"],
         ["2", "2", "2"],
         ["2.000000"; 3],
+        ["2.00"; 3],
+        [".000"; 3],
+        ["-2.000"; 3],
     ] {
         let formed = formed([line("raw-write-p99", figures), whole.clone()]);
         assert_eq!(formed, Err(why.to_owned()), "{figures:?}");
     }
 }
 
-/// `fio-run` can exit 0 and leave a process of fio at work. Where the driver's wait meets the limit first, the run prints no line and its mark stays. Where the process ends within the limit, the run is whole, its mark leaves, and no process is left behind it. The wait takes the end of every child, so the case runs in a child of its own.
+/// `fio-run` can exit 0 and leave a process of fio at work. Where the driver's wait meets the limit first, the run prints no line and its mark stays, and the wait has ended with that process still at work. Where the process ends within the limit, the run is whole, its mark leaves, and no process is left behind it. The wait takes the end of every child, so the case runs in a child of its own.
 #[test]
 fn a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended() {
     let id = concat!(
@@ -233,6 +238,8 @@ fn a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended() {
         assert_eq!(record(&met)["cut"], left);
         assert_eq!((met.exit, met.proven, met.words.len()), (1, false, 1));
         assert_eq!(met.kept.as_deref(), Some(BOOT), "the mark");
+        // A wait that stayed until the process ended would have taken its end.
+        assert_eq!(look(), Err(left.to_owned()), "the process runs on");
         let ran = StandIn {
             childless: |clock| {
                 let adopted = adopting()?;
@@ -416,11 +423,11 @@ fn a_print_that_is_refused_ends_with_exit_1() {
     assert_eq!((held, exit), (true, 1));
 }
 
-/// A table that no run can print is refused with exit 2 ahead of every read of a variable, so no volume is written for it: one of no row, one with an id that a printed line cannot hold or that stands twice, and one that names a figure the judge does not print. Each figure of the judge's recorded lines passes, under two ids as well.
+/// A table that no run can print is refused with exit 2 ahead of every read of a variable, so no volume is written for it: one of no row, one with an id that is not made of small letters, digits and hyphens or that stands twice, and one that names a figure the judge does not print. Each figure of the judge's recorded lines passes, under two ids as well, and a run over the stand-in prints each of them.
 #[test]
 fn a_table_that_no_run_can_print_is_refused_ahead_of_the_admission() {
     let unread = |name: &str| -> Option<OsString> { panic!("{name} is read") };
-    let refused: [(Table, &str); 5] = [
+    let refused: [(Table, &str); 7] = [
         (&[], "the table of ids holds no row"),
         (
             &[("", "raw-write-p99")],
@@ -429,6 +436,14 @@ fn a_table_that_no_run_can_print_is_refused_ahead_of_the_admission() {
         (
             &[("a\"b", "raw-write-p99")],
             r#"the table of ids: "a\"b" is no measure's id"#,
+        ),
+        (
+            &[("Fill", "raw-write-p99")],
+            r#"the table of ids: "Fill" is no measure's id"#,
+        ),
+        (
+            &[("fill.rate", "raw-write-rate")],
+            r#"the table of ids: "fill.rate" is no measure's id"#,
         ),
         (
             &[("one", "raw-write-p99"), ("one", "raw-read-p99")],
@@ -459,11 +474,24 @@ fn a_table_that_no_run_can_print_is_refused_ahead_of_the_admission() {
         assert!(LINES.contains(&named), "premise: the judge prints {figure}");
     }
     assert_eq!(table_admitted(every), Ok(()));
+    // A run prints each of them: the times as recorded, but for the reads' 90th percentile, which the stand-in prints apart from the 99th, and each rate times 273,022 over 274,432, rounded down.
+    let ran = StandIn::WHOLE.ran(every);
+    let value = |line: &str| -> Value {
+        let line: Value = serde_json::from_str(line).expect("a line");
+        line["value"].clone()
+    };
+    let lines = tagged_lines(&ran.printed, "MEASURE");
+    let values: Vec<Value> = lines.into_iter().map(value).collect();
+    let (reads, writes) = (1_041_108_400_u64, 654_467_933_u64);
+    let printed = [1.581, 2.0, 2.146, 1.974, 3.883].map(|time| json!(time));
+    let rates = [reads, writes, writes].map(|rate| json!(rate));
+    assert_eq!(values, [&printed[..], &rates[..]].concat());
+    assert_eq!(ran.exit, 0);
 }
 
-/// The stand-in opens a name for writing only where it is one of a run's own in the state directory, so words handed in another order write no other file, the device among them. Words in their own order end with exit 0, so no other step gave the refusal.
+/// The stand-in opens a name for writing only where it is one of a run's own in the state directory, so words handed in another order write no other file, the device among them. Words in their own order end with exit 0, so no other step gave the refusal. Its judge takes the output and the receipt of that run alone, each behind its own word: with the two in each other's place it ends with exit 9 and prints nothing.
 #[test]
-fn the_stand_in_writes_no_name_that_is_not_the_run_s_own() {
+fn the_stand_in_refuses_words_in_another_order() {
     let dir = Dir::new();
     let (inputs, tools) = StandIn::WHOLE.written(dir.path());
     // The script keeps a copy of the run's mark, so it takes no run without one.
@@ -499,5 +527,22 @@ fn the_stand_in_writes_no_name_that_is_not_the_run_s_own() {
         let ran = tool((&inputs, &tools), &words, staged, (&mut clock_us, limit_us));
         assert_eq!(ran, Ok((exit, String::new())), "{changed:?}");
         assert_eq!(std::fs::read_to_string(&device).unwrap(), "kept");
+    }
+    let [_, output, receipt] = own.each_ref().map(|path| path.as_os_str());
+    for (handed, exit) in [([receipt, output], 9), ([output, receipt], 0)] {
+        let words: [&OsStr; 8] = [
+            "measure-judge".as_ref(),
+            "fio".as_ref(),
+            "--workload".as_ref(),
+            inputs.workload.as_os_str(),
+            "--output".as_ref(),
+            handed[0],
+            "--receipt".as_ref(),
+            handed[1],
+        ];
+        let staged = (MEASURES, MEASURES_BYTES);
+        let ran = tool((&inputs, &tools), &words, staged, (&mut clock_us, limit_us));
+        let ended = ran.map(|(exit, lines)| (exit, lines.is_empty()));
+        assert_eq!(ended, Ok((exit, exit != 0)), "{handed:?}");
     }
 }
