@@ -209,6 +209,7 @@
 {"family": "detect", "name": "detect-mutant-suspecting-observer-nominates", "after": "detect-reach-witnessBrakedByOwnDeclaration"},
 {"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates"},
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
-{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"}
+{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
+{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"}
 ]
 }
