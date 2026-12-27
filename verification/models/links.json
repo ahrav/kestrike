@@ -666,7 +666,7 @@
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn run<S: Store, L: WatermarkLog>(self, client: &mut Client<S, L>) -> PageReply", "digest": "36217593a5eb84ee96547da2f5e21ae1d5bcaae008333013f89a36efa47ca87b"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn issue(&mut self, page: u16, op: Op) -> PageRequest", "digest": "4a3ae5245b247920dbd2276185ff670c9e60f7770344e9de964dac805eb8967e"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn settle(", "digest": "58040a7d6bbe0975eed6aa0132c96df644ef5237bc5f1d7145b55643e0efa227"},
-        {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn reread(\n        &mut self,", "digest": "13089fcd39033f6bd16151804f0f73b5eb69894ec14e195adf06151866e8657a"},
+        {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn reread(\n        &mut self,", "digest": "b666305610f71011a357208ba5f751659d821b0e4a3e51e8ce02736da5b4b425"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw>", "digest": "f68acfbfd897728669a639a609b4a35d2cba2157d431cb21a45c354ec492c0e5"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn awaited(&self, page: u16) -> Option<Step>", "digest": "225852111e96f82f7b283ac8146fe166b66b66ed62f2cb3f3f53e2a5dfce9cdf"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn awaits(&self, request: &PageRequest) -> bool", "digest": "ddb400ea54cd601c113f21b60f6cc35a0098a82aaba7f9086f4dc2d90aff6c25"},
