@@ -1562,6 +1562,170 @@ fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     drop(held);
 }
 
+/// A refund leaves its popped bucket linked and empty, and the next removal
+/// from the bucket that links it unlinks it and pushes it back: the stack
+/// holds its entries of before the pop in their order, the base bucket
+/// links none, and a reservation at the base bucket filled again pops the
+/// same bucket.
+///
+/// The twin holds the reservation, so the popped bucket keeps a pending
+/// pair: the same removal leaves it linked and off the stack, and the fill
+/// then publishes into its pair.
+#[test]
+fn a_removal_unlinks_the_empty_bucket_its_bucket_links_and_keeps_one_with_a_pending_pair() {
+    let keys = chain_keys();
+    // Key `0x10` shares the chain of the keys `0x11` to `0x1f`.
+    let further = key(0x10);
+
+    let storage = chain_storage(16);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let held = fill_base(&storage, &mut dev, &keys, 2);
+    let (full, stack) = (report(&storage, 0).free_overflow, free_stack(&storage));
+    reserved(&storage, &keys[BUCKET], &[14; 20])
+        .unwrap()
+        .abort();
+    drain(&storage);
+    assert_eq!(
+        (report(&storage, 0).free_overflow, chain_words(&storage)),
+        (full - 1, (Some(0), 0)),
+        "the refund leaves the popped bucket linked and empty"
+    );
+    storage
+        .remove(&keys[BUCKET - 1], held[1].id(), TRIES, &mut budget())
+        .unwrap();
+    assert_eq!(
+        (report(&storage, 0).free_overflow, free_stack(&storage)),
+        (full, stack),
+        "the removal pushed the empty bucket back"
+    );
+    assert_eq!(
+        chain_words(&storage),
+        (None, 0),
+        "the base bucket links none"
+    );
+    // The removal freed one pair of the base bucket; the next key takes it and the one behind pops again.
+    let refill = publish(&storage, &mut dev, &keys[BUCKET], &[14; 20]).unwrap();
+    assert_eq!(
+        report(&storage, 0).free_overflow,
+        full,
+        "the base bucket's free pair took the key"
+    );
+    let popped = reserved(&storage, &further, &[15; 20]).unwrap();
+    assert_eq!(report(&storage, 0).free_overflow, full - 1);
+    assert_eq!(
+        chain_words(&storage).0,
+        Some(0),
+        "the same bucket is popped and linked"
+    );
+    drop((popped, refill, held));
+
+    let storage = chain_storage(16);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let held = fill_base(&storage, &mut dev, &keys, 2);
+    let full = report(&storage, 0).free_overflow;
+    let mut fill = reserved(&storage, &keys[BUCKET], &[14; 20]).unwrap();
+    storage
+        .remove(&keys[BUCKET - 1], held[1].id(), TRIES, &mut budget())
+        .unwrap();
+    assert_eq!(
+        (report(&storage, 0).free_overflow, chain_words(&storage).0),
+        (full - 1, Some(0)),
+        "a bucket with a pending pair stays linked"
+    );
+    assert_eq!(pending_lanes(&storage), 1);
+    dev.fill(&mut fill, &payload(&keys[BUCKET], &[14; 20]));
+    let lease = fill
+        .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
+        .unwrap();
+    assert!(candidates(&storage, &keys[BUCKET]).contains(&lease.id()));
+    assert_eq!(
+        chain_words(&storage),
+        (Some(0), 1),
+        "the fill published into its pair"
+    );
+    drop((lease, held));
+}
+
+/// The empty bucket a removal unlinks hands its own link to the bucket
+/// that linked it. The chain is the full base bucket, overflow bucket zero
+/// with fourteen pending pairs and overflow bucket one with one. Aborting
+/// the fourteen leaves bucket zero linked and empty between the two. A
+/// removal from the base bucket then links the base bucket to bucket one
+/// and pushes bucket zero back, and the last reservation publishes into
+/// its pair of bucket one, where a walk of the chain finds it.
+#[test]
+fn a_removal_hands_the_link_of_the_empty_bucket_it_unlinks_to_the_bucket_ahead() {
+    let index = IndexConfig {
+        fills: &[16],
+        ..index_config(&[48], (1, 1), 2)
+    };
+    let config = super::config::StorageConfig {
+        lease_limit: 40,
+        object_rights: 8,
+        ..storage_config(48)
+    };
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    install_seam(&mut storage, one_chain);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let keys = chain_keys();
+    let held = fill_base(&storage, &mut dev, &keys, 2);
+    let full = report(&storage, 0).free_overflow;
+    // Keys of the chain beyond its fifteen: the first byte keeps the chain and the second tells them apart.
+    let beyond = |n: u8| {
+        let mut k = key(0x10);
+        k[1] = n;
+        k
+    };
+    let middle: Vec<_> = (1..=BUCKET as u8)
+        .map(|n| reserved(&storage, &beyond(n), &[n; 20]).unwrap())
+        .collect();
+    let mut last = reserved(&storage, &keys[BUCKET], &[14; 20]).unwrap();
+    let links = |storage: &Storage<TestPlatform>| {
+        let index = storage.index().unwrap();
+        let base = index.geometry.shards()[0].base;
+        // SAFETY: the storage is live, so the index mapping is owned, and no publisher runs.
+        let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
+        [1, base, base + 1].map(|bucket| OverflowLink::decode(buckets[bucket].next()))
+    };
+    assert_eq!(
+        (report(&storage, 0).free_overflow, links(&storage)),
+        (full - 2, [Some(0), Some(1), None]),
+        "the reservations popped bucket zero and then bucket one"
+    );
+    for fill in middle {
+        fill.abort();
+    }
+    drain(&storage);
+    assert_eq!(
+        (pending_lanes(&storage), links(&storage)),
+        (1, [Some(0), Some(1), None]),
+        "the refunds leave bucket zero linked and empty"
+    );
+    storage
+        .remove(&keys[BUCKET - 1], held[1].id(), TRIES, &mut budget())
+        .unwrap();
+    assert_eq!(
+        (report(&storage, 0).free_overflow, links(&storage)),
+        (full - 1, [Some(1), None, None]),
+        "the base bucket links bucket one and bucket zero links none"
+    );
+    assert_eq!(
+        free_stack(&storage).last(),
+        Some(&0),
+        "bucket zero is the stack's top"
+    );
+    dev.fill(&mut last, &payload(&keys[BUCKET], &[14; 20]));
+    let lease = last
+        .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
+        .unwrap();
+    assert!(candidates(&storage, &keys[BUCKET]).contains(&lease.id()));
+    drop((lease, held));
+}
+
 /// A reservation whose chain needs an overflow bucket takes one sequence
 /// bracket for the link and leaves publication its own: with two brackets
 /// of room it publishes, and with one it refuses `IndexFull` before any

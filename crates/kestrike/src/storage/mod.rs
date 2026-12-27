@@ -966,6 +966,8 @@ mod recovery_judge;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod refund_churn_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refused_unmap_retained_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod register;
