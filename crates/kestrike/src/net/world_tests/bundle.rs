@@ -417,7 +417,7 @@ const TRUNCATED: u8 = 0x80;
 
 fn failure_parts(failure: &Failure) -> (u8, Option<Obligation>, &'static str) {
     match failure {
-        Failure::Violation(obligation, rule) => (1, Some(*obligation), rule),
+        Failure::Violation(obligation, rule) => (1, Some(*obligation), rule.text()),
         Failure::Oracle(verdict) => match verdict.violated() {
             Some((obligation, rule)) => (2, Some(obligation), rule),
             None => (2, None, "inconclusive"),
