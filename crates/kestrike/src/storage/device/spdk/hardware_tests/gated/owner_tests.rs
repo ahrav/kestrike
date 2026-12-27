@@ -5680,6 +5680,84 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     );
 }
 
+/// What a tenure's end takes for its committed first Publish, by the pointer the store names there. The tenure
+/// is stopped at its first serving turn, behind its accepted open and ahead of any Publish of its own, and the
+/// hook at the lane's end, which runs ahead of the end's read of the shard record, writes a pointer into that
+/// record through the file store. A pointer of the tenure's session that names no unit is one no Publish
+/// submits, so the start's record states no first Publish; under the session's comparison alone the record
+/// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
+/// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
+/// refused for its units and for no session the case states wrongly.
+#[test]
+fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
+    use crate::failover::records::{NamedCheckpoint, Record};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut stated = Vec::new();
+    for (own, units) in [(true, 0), (false, 1), (true, 1)] {
+        let what = format!("a pointer of the tenure's session {own} with {units} units");
+        let setup = Rc::new(owner_setup());
+        let (mut rig, _) = rig(&arena);
+        let stop = Rc::new(AtomicBool::new(false));
+        let raised = Rc::clone(&stop);
+        super::owner::DOMAIN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
+        });
+        let named_ahead = Rc::new(Cell::new(None));
+        let (held, ahead) = (Rc::clone(&setup), Rc::clone(&named_ahead));
+        super::owner::LANE_ENDS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let read = shard_read(&held);
+                let record = *read.value();
+                ahead.set(Some(record.checkpoint));
+                let attempts = record.attempts + u32::from(!own);
+                let named = NamedCheckpoint {
+                    slot: 0,
+                    session: crate::net::ownership::session_of(
+                        record.generation.get() as u32,
+                        attempts * 2,
+                    ),
+                    capture: 1,
+                    units,
+                };
+                let written = ShardRecord {
+                    checkpoint: Some(named),
+                    ..record
+                };
+                let key = Key::Shard(record.shard);
+                crate::soak::planted(&held.lock, key, read.version(), written.encode());
+            }));
+        });
+        let run = Run {
+            stop: Some(&stop),
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
+        super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+        assert_eq!(
+            named_ahead.get(),
+            Some(None),
+            "premise: the lane ended once, over a record that named no checkpoint: {tenured:?}"
+        );
+        assert_eq!(
+            shard_record(&setup).checkpoint.map(|named| named.units),
+            Some(units),
+            "premise: the store names the written pointer: {what}"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{what}: {tenured:?}");
+        stated.push(record(&setup, "cell-gated.1")["first_publish"].clone());
+    }
+    let read = |first: &serde_json::Value| match first {
+        serde_json::Value::Null => None,
+        first => Some((first["cause"].clone(), first["turn_us"].is_u64())),
+    };
+    assert_eq!(
+        stated.iter().map(read).collect::<Vec<_>>(),
+        [None, None, Some(("cold-open".into(), true))],
+        "the first publish each start's record states, by the pointer written: {stated:?}"
+    );
+}
+
 /// An accepted tenure whose store lane's end unwound is no clean tenure, through the tenure's own result. The
 /// flag takes the store client the incarnation returned, which is what a lane whose end unwound leaves. A
 /// tenure served to its stop request, whose open record was written, ends naming the lane and nothing else. A
