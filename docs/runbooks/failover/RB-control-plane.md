@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -66,8 +66,9 @@
   ([the reconciler guide](../../agents/reconciler.md#credential-read)).
 - The command `verdict` is no service and the unit never starts it. It reads the zone's volume listing once, writes
   nothing, and exits 0 on a complete volume read, 5 on an incomplete one, 2 on a refused command line or
-  configuration and 1 on a boot clock that fails to read; the CPU check ends it at 126 ahead of any read, as
-  it ends the service; a run that exits 2, 1 or 126 prints no line on standard
+  configuration and 1 on a boot clock that fails to read, or on a complete read whose lines standard output
+  refused; the CPU check ends it at 126 ahead of any read, as
+  it ends the service; a run that exits 2 or 126, or 1 on a failed clock, prints no line on standard
   output and names its cause on standard error, and a run that exits 5 names there the first failure of a
   listing that failed
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
@@ -379,9 +380,13 @@
   `kestrike-reconciler: the volume listing: <failure>`, the first failure of its own listing, in the forms of
   the unit's `volumes:` line ([the reconciler guide](../../agents/reconciler.md#verdict-output) lists them and
   the command's limits); a listing that returned its rows and that the loop's read refused prints none.
-  A run that exits 2 or 1 prints no line on standard output; on standard error it prints one line, and for a
-  refused command line that line and the usage. A run whose standard output refuses a line can print nothing
-  there as well, whatever its exit status, so a missing first line alone shows no exit 2 or 1. An exit 2 is a
+  A run that exits 2, or 1 on a failed clock, prints no line on standard output; on standard error it prints
+  one line, and for a
+  refused command line that line and the usage. A run whose standard output refuses its lines can print nothing
+  there as well: it exits 1 behind a complete read and 5 behind an incomplete one, and names standard output on
+  standard error. Behind its exit 1 the Deviation takes that line as an unclassified diagnostic. So a missing
+  first line alone shows
+  no exit 2 and no failed clock. An exit 2 is a
   refused command line or configuration: the line names the file and the failed check as the journal's line of
   a refused start does, and step 3's branch for exit 2 lists those lines. A refusal that the run alone shows
   authorizes no repair: this step repairs nothing and leaves the unit running, and its Deviation says where

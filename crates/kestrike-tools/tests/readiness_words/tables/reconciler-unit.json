@@ -82,7 +82,7 @@
     "the check prints one line on standard error and the process exits 126",
     "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`",
     "The tree holds AArch64 install records for the cores `neoverse-v1` (Graviton3) and `neoverse-v2` (Graviton4) alone",
-    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2, 1 or 126 prints no line on standard output and names its cause on standard error",
+    "the CPU check ends it at 126 ahead of any read, as it ends the service; a run that exits 2 or 126, or 1 on a failed clock, prints no line on standard output and names its cause on standard error",
     "`status=4/NOPERMISSION` or `status=126/n/a`"
    ]
   },
