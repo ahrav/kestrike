@@ -9173,7 +9173,14 @@
         "failover::rollout::tests::rule_rows::two_host_builds_of_which_one_s_wait_does_not_cover_the_other_s_window_are_refused_in_both_roles",
         "failover::rollout::tests::rule_rows::the_window_ceiling_and_the_generation_wait_stand_beside_their_version",
         "failover::rollout::tests::rule_rows::the_wave_grade_s_answers_stand_beside_its_version",
-        "failover::rollout::tests::landed::a_rule_number_that_moved_with_no_recorded_break_is_reported"
+        "failover::rollout::tests::landed::a_rule_number_that_moved_with_no_recorded_break_is_reported",
+        "failover::rollout::tests::wait::a_seeded_gate_in_its_rebuild_wait_latches_a_fault_of_a_watched_row",
+        "failover::rollout::tests::wait::a_seeded_gate_in_its_rebuild_wait_compares_each_recorded_owner_and_records_the_listed_one",
+        "failover::rollout::tests::wait::a_seeded_gate_in_its_rebuild_wait_latches_a_takeover_ahead_of_its_canary_s_full_evidence",
+        "failover::rollout::tests::wait::a_gate_that_watches_nothing_records_each_listed_owner_in_its_rebuild_wait",
+        "failover::rollout::tests::wait::a_seeded_gate_reads_the_progress_bound_behind_its_rebuild_wait",
+        "failover::rollout::tests::wait::a_gate_that_has_not_rebuilt_answers_an_abandon_of_an_action_it_does_not_hold_rebuilding",
+        "failover::rollout::tests::wait::a_gate_that_ticked_before_a_rebuild_wait_decides_a_removal_on_the_tick_behind_the_wait"
       ],
       "controls": [
         {
