@@ -877,6 +877,11 @@ A `watermark` that the service refuses with exit 4 and
 ``state directory <path>: the file `watermark`: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written``
 is not shown lost or damaged by that line, which rests on the file's first 64 bytes alone, and it licenses no
 step W1: run the build that wrote the file, which reads it or names its damage, and restore nothing over it.
+A `watermark` beside an entry at `watermark.displaced`, which the service refuses with exit 4 and a line that
+opens `the displaced name "watermark.displaced" holds an entry, and this write changed nothing`, is not shown
+lost or replaced by that line, and the line licenses no step W1:
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds that exit, reads the
+marks of both files with `kestrike-reconciler marks` and moves neither.
 A `watermark` that a mount covers is not shown lost by that alone: the service exits 4 with
 `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`, or 3 with `Log`
 where the cover lands during a

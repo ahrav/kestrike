@@ -1482,6 +1482,31 @@
     Put no file in the place of `watermark` and none under a staging name.
     A line `removed the staging entry "<name>" in <directory>: <proof>` of the same run reports an entry the
     sweep removed and asks no act.
+  - 4 with `the displaced name "watermark.displaced" holds an entry, and this write changed nothing`: the
+    reload of a start, behind the table's open, found an entry at `watermark.displaced` that it could not
+    show to be a watermark of `{reconciler_user}` at mode 0600 with one name whose every mark the
+    `watermark` meets, and left that entry and the `watermark` as they stood
+    ([the reconciler guide](../../agents/reconciler.md#commands)). The line is the record writer's own: its
+    `record` is the `watermark`, and its `owner` is the process that writes it, here the reconciler. The
+    entry can hold marks ahead of the `watermark`'s, as a watermark that was put at `watermark` while a
+    start ran does. Keep the unit stopped: it reads `failed` behind exit
+    4, and each start of the unit ends at exit 4 with this line while the entry stands. This branch's act
+    holds over the act the line gives and over the guide's two acts for an operator. Move nothing and
+    restore nothing: a start behind a move of the entry runs over the marks of the `watermark` with no
+    line, also where the entry's marks stand ahead of them. Read both entries,
+    `sudo stat -c '%n %F %U %a %h %s %y' -- {state_dir}/watermark {state_dir}/watermark.displaced` and
+    `sudo sha256sum -- {state_dir}/watermark {state_dir}/watermark.displaced`, then the marks of each file,
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler marks {state_dir}/watermark` and
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler marks {state_dir}/watermark.displaced`,
+    and record what each command prints with its exit status. `marks` writes nothing: it prints
+    `format <version>, marks: <count>` and one line for each mark of the file, and it ends at exit 2 with
+    one line `file <path>: <cause>` for a file it does not read whole, whose marks are then unread
+    ([the reconciler guide](../../agents/reconciler.md#commands) states the lines and the comparison). A
+    line of the entry whose key the `watermark` prints with a lower version, with a lower `(g, E)` or fence
+    or not at all shows the entry ahead of the `watermark` at that mark; `cmp` and `sha256sum` show that two
+    files differ and not which of them stands ahead. The lines show nothing of which file the service last
+    wrote. Escalate to `{escalation_owner}` with the journal's line and every reading. The entry moves, or
+    takes the name `watermark`, on the escalation's word alone.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
