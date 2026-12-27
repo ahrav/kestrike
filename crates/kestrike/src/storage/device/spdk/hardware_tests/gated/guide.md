@@ -2233,8 +2233,9 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
-which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
-line.
+which also replaces the cell's `RESULT` line. Where the ledger has left its name in the directory the cell
+checked, the step ends with exit 1 ahead of the publication. A step that ends with 1 or 2 publishes no
+report and prints no line.
 
 A cycle whose check ended with 1 or 2 is ended. The cell's check appends a row for each refill ahead of the
 step, so a second check of the same start finds a row under the judged open's session in the ledger and
@@ -2536,7 +2537,9 @@ publishes the record ahead of the refused open. A store read that fails ahead of
 its first Report shows B's pair holding; a takeover's where A's pair and B's pair differ, its first Report
 shows A's pair holding and its second B's pair alone, where each Report's rows are what its bytes hold, and
 where the mark's reading stands at or behind the second listing's by 900 seconds at most and at or ahead of
-the first Report's.
+the first Report's. A Report shows a pair holding where the product's parser reads its bytes, under the
+gated owner's limits, as a Report of the reservation type Exclusive Access. Under type zero, and under
+bytes that the parser refuses, a row's `holder` names no holder.
 
 A cycle on a volume begins with no registration of an earlier cycle on it. On B the first `check` runs
 ahead of any `fill` of B: it is the one that shows what A had acknowledged.
@@ -2594,7 +2597,8 @@ The record's members, in the order of their names:
 | `successor` | `cell`, the second host's instance ID, and `session`, always null |
 | `refusals` | `provider`, the `code` `VolumeInUse`, `at`, the instant the attach was asked, and `volume`; `product`, `SingleReach` |
 | `probe` | `key` and `version` of the fill the case asked for, and `seq`, the ledger line it appended behind the acknowledgment, the one behind `last_seq`, or null where the fill was not acknowledged |
-| `replies`, `silent` | as `probe` states them |
+| `replies` | each reply as its operation and the outcome the cell's channel reads from it: a reply that the asked operation does not produce reads `error` |
+| `silent` | absent in the record as first created; in the final record, where the case got fewer than its two replies, `ended` where nobody listened at the socket when the case looked behind the missing reply and `unanswered` where an owner still listened |
 | `excluded_by`, `store` | `refused` and `one-host` |
 | `limits` | `store-copied` and `provider-answer-stated`, and `volume-record-laid` where the case laid the volume record: the product answered over a copy of the owner's store, the provider's answer is the caller's statement, and the copy got a volume record the owner's store does not hold |
 
@@ -2610,8 +2614,9 @@ over the store of a gated tenure of shared reach, which it names, where the prod
 cause, as with `Conflict` over the store of the cell's own owner of shared reach, which it names, where
 nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It exits
 1 with the record as first created, with no reply and a null `seq`, where the fill's reply fails otherwise,
-or either reply stands
-under another session than the open's; the ledger then holds the fill's line where the fill was
+either reply stands
+under another session than the open's, or the look behind a missing reply fails; the ledger then holds the
+fill's line where the fill was
 acknowledged first. It exits 1 with the final record standing where the line `BOUNDARY` cannot be written
 to its output. `probe` takes no record of this form.
 

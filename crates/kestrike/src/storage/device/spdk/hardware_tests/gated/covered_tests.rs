@@ -555,6 +555,8 @@ struct Cycled {
     /// During the first check, a replacement directory takes the state path after the cell's
     /// `commands::remote` succeeds.
     substituted: bool,
+    /// During the first check, the cell's connection unlinks the ledger at its first get behind a refill.
+    unlinked: bool,
 }
 
 impl Cycled {
@@ -570,6 +572,7 @@ impl Cycled {
             refused_bind: false,
             again: false,
             substituted: false,
+            unlinked: false,
         }
     }
 }
@@ -595,13 +598,24 @@ fn tagged_result(text: &str) -> Option<Value> {
 
 /// A connection that hands each request to the owner, or, where `fills` holds a reply and a session, answers
 /// each fill with that reply under that session, states no status, and hands the owner no fill.
+/// Where `unlinks` holds the ledger's name, the connection simulates another writer unlinking that name while
+/// the cell still holds the file.
 struct Standing<C> {
     call: C,
     fills: Option<(Replied, u64)>,
+    unlinks: Option<PathBuf>,
+    filled: bool,
 }
 
 impl<C: Call> Call for Standing<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.filled |= request.op == Op::Fill;
+        if let Some(ledger) = self
+            .unlinks
+            .take_if(|_| self.filled && request.op == Op::Get)
+        {
+            std::fs::remove_file(ledger).unwrap();
+        }
         match (request.op, &self.fills) {
             (Op::Fill, Some((replied, session))) => Ok(Reply {
                 session: *session,
@@ -717,13 +731,19 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
             move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
                 let call = commands::remote(exercise, pattern, opening)?;
                 let fills = fills.zip(opening.session);
-                Ok(Standing { call, fills })
+                Ok(Standing {
+                    call,
+                    fills,
+                    unlinks: None,
+                    filled: false,
+                })
             }
         };
-        let check = |forgetful: bool, unstated: bool, swapped: bool| {
+        let check = |forgetful: bool, unstated: bool, (swapped, unlinked): (bool, bool)| {
             let answered = standing(forgetful.then_some(Replied::Acked));
             let connected = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
-                let call = answered(exercise, pattern, opening)?;
+                let mut call = answered(exercise, pattern, opening)?;
+                call.unlinks = unlinked.then(|| dir.join(LEDGER));
                 if swapped {
                     std::fs::rename(dir, judged).unwrap();
                     DirBuilder::new().mode(0o700).create(dir).unwrap();
@@ -742,7 +762,8 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
             let opened_once = SCANNED.take().is_some();
             (exit, String::from_utf8(out).unwrap(), opened_once)
         };
-        let first = check(cycled.forgetful, cycled.unstated, cycled.substituted);
+        let planted = (cycled.substituted, cycled.unlinked);
+        let first = check(cycled.forgetful, cycled.unstated, planted);
         let replacement_entries = cycled.substituted.then(|| {
             let entries = std::fs::read_dir(dir).unwrap();
             let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
@@ -753,7 +774,7 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         });
         let report = state::read(&exercise.base.state, &report_name).unwrap();
         let again = cycled.again.then(|| {
-            let (exit, out, _) = check(false, false, false);
+            let (exit, out, _) = check(false, false, (false, false));
             let kept = state::read(&exercise.base.state, &report_name).unwrap() == report;
             (
                 exit,
@@ -982,6 +1003,23 @@ fn a_step_that_ends_in_an_error_leaves_no_report_and_a_second_check_exits_2() {
     let refills = (checked.rows.iter()).filter(|line| line.session == checked.behind);
     assert!(refills.count() > 0, "premise: the first check refilled");
     assert_eq!(checked.again, Some((2, 0, true)));
+}
+
+#[test]
+fn a_ledger_that_leaves_its_name_behind_the_cell_s_refills_ends_the_step_with_exit_1_and_no_report()
+{
+    let unlinked = Cycled {
+        unlinked: true,
+        ..Cycled::of(|_| {})
+    };
+    let Some(checked) = whole_cycle(&unlinked) else {
+        return;
+    };
+    assert!(checked.rows.is_empty(), "premise: the ledger left its name");
+    assert_eq!(
+        (checked.exit, checked.lines, &checked.report),
+        (1, 0, &None)
+    );
 }
 
 #[test]

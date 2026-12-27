@@ -22,7 +22,7 @@ use super::relay::Tap;
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{Pair, Registrant, ReservationType};
 use crate::failover::identity::{Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
@@ -42,7 +42,9 @@ use crate::storage::device::sim::SimDisk;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
-use crate::storage::{BootClock, BufferArena, ServingClock, SpdkAttachError};
+use crate::storage::{
+    BootClock, BufferArena, ReservationLimits, ServingClock, SpdkAttachError, parse_extended_report,
+};
 
 pub(crate) const FORMER_INSTANCE: &str = "FORMER_INSTANCE";
 pub(crate) const FORMER_SESSION: &str = "FORMER_SESSION";
@@ -743,6 +745,17 @@ fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
     (0..count).map(row).collect()
 }
 
+fn exclusive(bytes: &[u8], limits: ReservationLimits) -> bool {
+    let row = Registrant {
+        cntlid: 0,
+        pair: pair(),
+        holder: false,
+    };
+    let mut parsed = vec![row; limits.registrants() as usize];
+    parse_extended_report(bytes, limits, 0, &mut parsed)
+        .is_ok_and(|report| report.rtype == ReservationType::ExclusiveAccess)
+}
+
 pub(crate) struct Stated<'s> {
     pub(crate) run: &'s str,
     pub(crate) cycle: u64,
@@ -953,6 +966,8 @@ impl Record {
         let mut held = Vec::with_capacity(reports.len());
         let keyed = |row: &Value| Some((row["host_id"].as_str()?.to_owned(), row["key"].as_u64()?));
         let host_id = |tenure: &Value| keyed(&tenure["pair"]);
+        let limits = super::owner::limits()
+            .map_err(|refused| format!("the reservation limits: {}", refused.code))?;
         for report in reports {
             let report = members(report, &["at_us", "bytes", "rows"], "a report")?;
             let bytes = report["bytes"]
@@ -972,8 +987,9 @@ impl Record {
                 return Err("a report's rows are not what its bytes hold".to_owned());
             }
             let listed = report["rows"].as_array().map_or(&[][..], Vec::as_slice);
-            let holding = (listed.iter().filter(|row| row["holder"] == true)).filter_map(keyed);
-            held.push((listed.len(), holding.collect()));
+            let holds = raw.as_deref().is_some_and(|raw| exclusive(raw, limits));
+            let holding = listed.iter().filter(|row| holds && row["holder"] == true);
+            held.push((listed.len(), holding.filter_map(keyed).collect()));
         }
         if reports.len() > REPORTS {
             return Err(format!("the record holds more than {REPORTS} reports"));
