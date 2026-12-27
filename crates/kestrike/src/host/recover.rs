@@ -409,10 +409,9 @@ pub struct Ended<'a, D: Disk> {
     /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
     /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
     /// parks among them, as does
-    /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart. The
-    /// fresh arm of single reach reads the refusal's recovery target in its place, the record as that sequence
-    /// observed it, which a refusal ahead of the bump can carry past `E = 0` as well; `incarnation::begin`
-    /// refuses a record of single reach ahead of that arm, so no park reads the value from it.
+    /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
+    /// For single reach, the fresh arm reads the refusal's recovery target. A pre-bump refusal can carry a target
+    /// already past `E = 0`.
     pub bumped: bool,
 }
 
@@ -1505,11 +1504,8 @@ fn early_end(
 /// no `(g, owner, E)`. Its entry holds the role `Owner`, as the role read gave it, and the recovery part `recovery`
 /// reads at `now_us`: kind `fresh`, outcome `refused`, the refusal's check and its next step.
 ///
-/// `None` for every other end. A refusal that ends [`Exit::Deposed`] found a later tenure, so the role no longer
-/// stands. A refusal that parks keeps the `Starting` status of its process, which still runs, and a request to
-/// retire parks on a status of its own. An end with no refused fresh attempt has no refusal to state: a restart's
-/// end, an attempt that still runs, as after a sequence that unwound, and no attempt. A refusal whose end unwound
-/// as its clock or its connector dropped ends [`Rerun::Unwound`], which states the unwind.
+/// A request to retire parks on its own status. A refused `fresh` attempt supplies a refusal status when `exit` is
+/// `Rerun::Records` or `Rerun::Unactivated`.
 pub(super) fn fresh_rerun_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,

@@ -99,7 +99,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::failover::evidence::Pair;
-use crate::failover::records::{Host, Record, RecordedPair, ShardRecord, VolumeRecord};
+use crate::failover::records::{self, Host, Record, RecordedPair, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, Stored};
 use crate::failover::route::HighWater;
 use crate::failover::serving::State;
@@ -187,6 +187,8 @@ mod owner_tests;
 mod park_tests;
 #[cfg(test)]
 mod planned_handoff_tests;
+#[cfg(test)]
+mod reaches_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
@@ -560,10 +562,12 @@ pub(crate) enum Plant {
     /// In [`Scenario::SupervisedKill`], each rerun of the owner process of the cell at the index publishes as its
     /// predecessor did, with the incarnation the core gave the run ahead of it.
     ReusedIncarnation,
+    /// `Fleet::rise` withholds the renewal handle at the start of each tenure of the single-reach shard at the index.
+    RenewalWithheld,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 90] = [
+    pub(crate) const ALL: [Self; 91] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -654,6 +658,7 @@ impl Plant {
         Self::BlockerKept,
         Self::EarlyStart,
         Self::ReusedIncarnation,
+        Self::RenewalWithheld,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -749,6 +754,7 @@ impl Plant {
             Self::BlockerKept => 90,
             Self::EarlyStart => 107,
             Self::ReusedIncarnation => 108,
+            Self::RenewalWithheld => 120,
         }
     }
 }
@@ -806,6 +812,13 @@ impl Config {
             profile: Profile::Legal,
             scenario: Scenario::Restarts,
             drawn: cycles::Kinds::DRAWN,
+        }
+    }
+
+    pub(crate) fn reaches(root: u64) -> Self {
+        Self {
+            scenario: Scenario::Reaches,
+            ..Self::six(root)
         }
     }
 
@@ -2876,6 +2889,7 @@ struct Charge {
 struct Cell {
     world: World,
     placement: Placement,
+    reach: records::Reach,
     owner: Host,
     standby: Host,
     local: Stored,
@@ -3025,6 +3039,7 @@ pub(crate) struct Seed {
     /// [`seeded_suffix`] writes one removal block and returns a suffix for the capturing session with
     /// `certified = start + 1`.
     pub(crate) suffix: Option<bool>,
+    pub(crate) reach: records::Reach,
 }
 
 /// `seeded_suffix` writes a delta block for `a.named.session` to `a`'s media at `block_unit(region())`: the removal
@@ -3121,6 +3136,9 @@ impl Cell {
             cut,
             ancestry,
             standby: seed.standby.then_some(standby),
+            reach: seed.reach,
+            label: (seed.reach != records::Reach::Shared)
+                .then(|| crate::storage::volume_fixture::committed_label(&a.media)),
             ..unsuffixed
         };
         let mut successors = Vec::new();
@@ -3186,6 +3204,7 @@ impl Cell {
         Self {
             world,
             placement,
+            reach: seed.reach,
             owner,
             standby,
             pair: own.pair(),
@@ -6538,6 +6557,10 @@ impl<'c> Fleet<'c> {
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
         for cell in &self.cells {
             let (world, shard) = (&cell.world, cell.placement.shard);
+            assert!(
+                cell.reach == records::Reach::Shared || world.reservation.borrow().log.is_empty(),
+                "the single-reach device of shard {shard:?} took a reservation command"
+            );
             let rows = world.events.iter().filter_map(|event| match event {
                 super::Event::Dropped { tenure, cut, cause } => Some((*tenure, *cut, *cause)),
                 _ => None,
@@ -6586,7 +6609,7 @@ impl<'c> Fleet<'c> {
                     shard: cell.placement.shard,
                     serving: (serving.as_ref())
                         .is_some_and(|serving| serves(cell, serving, record)),
-                    standby: record.standby.is_some(),
+                    standby: cell.reach != records::Reach::Shared || record.standby.is_some(),
                     blockers: usize::from(cell.blocked),
                     withdrawals: cell.withdrawals,
                     rounds: (cell.recoveries.iter())
@@ -7009,10 +7032,14 @@ fn serves(cell: &Cell, serving: &Serving<'_>, record: &ShardRecord) -> bool {
     };
     let route = cell.world.routes.route(cell.placement.shard);
     let authority = serving.owner.authority_report();
+    let windowed = match authority.basis {
+        Some(crate::storage::Basis::Record) => authority.refusal.is_none(),
+        _ => authority.report_age_us.is_some_and(|age| age < WINDOW),
+    };
     serving.tenure == named
         && serving.duty_exit.is_none()
         && authority.state == State::Serving
-        && authority.report_age_us.is_some_and(|age| age < WINDOW)
+        && windowed
         && serving.owner.readiness() == Readiness::Live
         && serving.client.state() == SessionState::Active
         && matches!(route, Some(HighWater::Bound(_)))

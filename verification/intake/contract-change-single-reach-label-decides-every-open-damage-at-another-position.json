@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-damage-at-another-position",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record single-reach-label-decides-every-open gains a clause. Under a committed label, where neither nominal slot holds a valid root of the label's ID, a damaged root at another layout's position ends the open SlotUnreadable at slot B, where the open passed over it and ended BlankDevice over two zeroed slots or OtherDevice over a root of another ID. A slot counts as damaged where it starts with the root magic and that layout's recorded unit and fails its checksum or its header's fields, or where it verifies with the label's ID over a payload the root decoder refuses. A slot whose magic is damaged is not told from other bytes and leaves the nominal pair's end. No clause changes for an open whose nominal slots hold a valid root of the label's ID, for a pending label, for no label or for shared reach.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "BlankDevice and OtherDevice under a committed label are evidence that the device under a shard is another one, on which a later generation starts empty. A damaged root at another layout's position can be the label's own root, as a damaged nominal slot can. A cold and a warm case plant the label's root at bytes 8,192, 12,288 and 16,384 of an area of each kind with one bit flipped, over zeroed nominal slots and over roots of another ID."
+  }
+}

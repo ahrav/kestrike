@@ -102,6 +102,7 @@ pub(crate) fn read_step<P: Platform, D: Disk>(
         }),
         Ok(()) if superseded => Err(SoakFailure::Label),
         Ok(()) if window_open(volume) => Ok(Step::Renewed),
+        Ok(()) if volume.serving_window().2 > records.sent_at() => Ok(Step::Idle),
         Ok(()) => Ok(Step::Closed { store: None }),
     }
 }
