@@ -15,8 +15,10 @@
 //! `git ls-files`; [`judged_through`] reads the committed inventory, registry and catalog under the
 //! supplied root and the clock for a default `--today`, and takes its three inputs' texts from its
 //! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
-//! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
-//! result from its arguments alone.
+//! [`judge_rows`] read a crate's manifest under the supplied root, and [`harnesses_at`] the manifest it
+//! is given; [`recorded`] and [`record_names`] list the directory they are given, and [`recorded`] reads
+//! each record through its caller's `Inputs`. Each other function computes its result from its
+//! arguments alone.
 //! `check` uses the local date to evaluate policy gaps.
 
 mod catalog_form;

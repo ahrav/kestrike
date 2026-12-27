@@ -442,7 +442,9 @@ struct Judged {
 /// opens with `-` reads as a path. Where `held.selected` returns `Ok(None)` for `list.txt` or
 /// `ignored.txt`, where `run` or `exit_text` is `None`, or where `exit_text`
 /// is no exit code, no judgment runs and `unbound` names each such input; a judge that refuses
-/// its arguments gives one `unbound` reason with its exit.
+/// its arguments gives one `unbound` reason with its exit. Under `--cfg=ordinary`, `judged_selection`
+/// reads each name of `selector::record_names` through `held.selected` and, where there is one, adds
+/// `--outcomes=` with the evidence directory to the judge's words.
 fn judged_selection(
     top: &Path,
     cfg_args: &[Text],

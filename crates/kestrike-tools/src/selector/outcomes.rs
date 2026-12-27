@@ -8,7 +8,8 @@
 //! standard streams, which the run's text holds.
 //!
 //! [`recorded`] checks for a one-to-one match between the programs that `Running` headers name and
-//! the records.
+//! the records. The names of a `doc:` target and of a target that runs its own harness come from the
+//! text's lines.
 
 use std::collections::HashSet;
 use std::fs;
@@ -122,7 +123,18 @@ fn outcomes(file: &str, record: &Text) -> Result<[Vec<String>; 3], Error> {
     Ok(names)
 }
 
-/// `recorded` matches records in `directory` to programs named by `Running` headers in `run`.
+/// `recorded` reads the record of each program that a `Running` header of `run` names, in `directory`
+/// and through `inputs`, and passes the record's names to the target's summary with
+/// [`Summary::take_record`]. It skips each target that `own_harness` selects. The result lists each
+/// target that took a record with the count [`Summary::take_record`] returned.
+///
+/// # Errors
+///
+/// [`Error::Refused`] with [`TOOL_FAILURE`] where listing `directory` or reading a record fails, and with
+/// [`EXECUTION_MISMATCH`] for an `.outcomes` name outside the form `<program>.<digits>.outcomes`, for a
+/// record whose program the kept headers lack, for a kept header's program with zero or several records,
+/// and for a record with a lone surrogate, an unterminated last line, a line outside the five forms or one
+/// name on two lines.
 pub fn recorded(
     run: &Text,
     summaries: &mut [(String, Summary)],

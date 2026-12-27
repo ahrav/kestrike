@@ -104,8 +104,9 @@ fn left(place: &Place, tree: libc::c_long) -> Option<u64> {
     None
 }
 
-/// `logged` uses a nonempty lowercase hexadecimal suffix after the final `-` as evidence of a libtest
-/// target.
+/// `logged` returns false for a `name` outside the form `<target>-<hash>`, whose hash is lowercase
+/// hexadecimal digits, and for a target that a `[[test]]` table of `manifest` gives `harness = false`.
+/// It returns true for every other name.
 pub(super) fn logged(name: &str, manifest: Option<&OsStr>) -> Result<bool, String> {
     let hex = |hash: &str| hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let Some((target, _)) = name
