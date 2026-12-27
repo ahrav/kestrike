@@ -67,7 +67,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
+| Revision | The runbook's revision, raised on every change. From the first rehearsal of a runbook on, a change of a step that it delegates to in another runbook raises its revision as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -356,6 +356,10 @@ names the member at fault as a path from the index's top.
   changes `crates/kestrike/src/failover/report/alarms.json` recomputes it
   the same way. A change to a runbook's text alone moves no pin:
   `runbooks_sha256` covers `index.json`, not the runbooks' bytes.
+- A change that moves a line of RB-activation sets the line numbers of the table of blocked reads ahead of its
+  step 1 in the same change; the case
+  `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
+  `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,
   reads the entry `STALE` until a new rehearsal records its digest.
 - An index entry anchors one declaration of every Rust or Python production
@@ -747,9 +751,129 @@ for a shard record, `volume#<volume id>` for a volume record,
 the standby census and `page#<shard>#<page>` for a coverage page. The item holds
 the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
-(`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
-of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
-decodes the `val` that `base64 -d` gives it on standard input, in bash. Enter
+(`--query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]'`),
+so the version printed is the version of the bytes decoded. The request asks
+for the consumed capacity, and the query takes the table's name from it as
+the reply's first field, so a reply that holds no item still opens with that
+name, and an output that opens with another field is no reply. The query
+takes the item's `pk` behind that name, and the commands hold it to the key
+entered: an item that stands under the key holds its `pk` whatever else it
+holds, so a reply with none of the four is an absent item, and a reply with
+the `pk` and none of the three is an item that cannot be read. The request
+names the table by `{store_table}`, the table's name, and the reply carries
+the name as the request gave it. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
+has three parts, in this order: the decoder's build, one decode of a record
+this tree tracks, and the commands, the bash block that reads the store.
+
+The block under this paragraph is the build: enter it whole at the checkout's
+root, and enter the command it holds in no other form. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). Give the build the checkout's commit in
+`KESTRIKE_SOURCE_REVISION`, the variable from which the decoder answers
+`--version`: the lines below read the commit as
+`crates/kestrike/help/kestrike-bind.md` reads it for the binder's build, remove
+the file and run that command; the command without the variable builds a
+decoder that records no commit.
+`--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again.
+
+```sh
+(
+  revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
+  if [ -n "$revision" ]; then
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    [ -z "$changed" ] || revision="$revision-dirty"
+  fi
+  rm -f -- target/release/kestrike-record &&
+    KESTRIKE_SOURCE_REVISION="$revision" cargo build --release -p kestrike --bin kestrike-record --target-dir target
+)
+```
+
+Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, and put the checkout's
+`target/release` directory on `PATH`, since the
+commands call the decoder by its name: at the checkout's root,
+`PATH="$PWD/target/release:$PATH"` puts it ahead of the other entries, in
+each new shell.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again. Behind that line enter
+`kestrike-record --version`, and go on only where it ends with status 0 and
+its first line reads `kestrike-record`, one space and the recorded commit, with
+nothing behind it on that line; record that first line with each decode. The
+lines under it name the record formats the build reads. A first line that
+holds the word `unrecorded` in the commit's place, at status 1, is a build whose
+command gave
+no `KESTRIKE_SOURCE_REVISION`, and a commit with `-dirty` behind it is a build
+of a checkout in which a tracked file differed from that commit: build again
+as above.
+
+A decoder built so runs on a host of the same architecture that holds no such
+install, where that host holds the shared libraries the file names. The file
+names no library of the install: a build on aarch64 names seven,
+`libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
+`libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
+that runs the file, with what those name in turn, as `libz.so.1` where the
+host's `libcrypto.so.3` names it. On the host that takes the copy, `ldd` on the
+file lists them: go on
+only where it names a file for each. No command of this tree brings the file
+to such a host: copy `target/release/kestrike-record` there, hold `sha256sum`
+of the copy to that of the built file, put the copy's directory on `PATH`, and
+make the reads of `type -a` and of `--version` above on that host, where the
+first line of `type -a` names the copy. A host that lacks one of the libraries
+starts no decoder: the loader names the library on standard error, the
+commands below print that line ahead of `no decoder`, and a step that reads a
+store record there stops at the read and escalates to its runbook's
+escalation owner.
+
+Then, behind the reads of `type -a` and of `--version`, decode once the volume
+record this tree tracks, ahead of any record of the store. At the checkout's
+root the command below
+reads no store, prints the lines under it and ends with status 0; a host that
+holds a copy of the decoder takes a copy of that record's file. Other lines or
+another status show a decoder that is not this build or a file that is not the
+tracked one: stop, and build again.
+
+```sh
+kestrike-record 'volume#vol-0b' < crates/kestrike/src/failover/fixtures/volume-v2.rec
+```
+
+```text
+key: volume#vol-0b
+format: 2
+volume: vol-0b
+state: active
+source: provisioned
+lineage: none
+modification: none
+layout: units 2455207 slots 3 slot_units 818402 entries 33554432
+next: 4
+forced: true
+fence: 12884901898
+shard: none
+pairs: 1
+pair: host 12 exhid e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1 key epoch 3 incarnation 7 attach 3
+events: 2
+event: seq 2 force host 9 era 2 instance none
+event: seq 3 attach host 12 era 8 instance none
+```
+
+The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
 The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
@@ -777,16 +901,23 @@ escalation owner.
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
-    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+    0|2) probe='key refused';; *) probe='no decoder';;
   esac
+  [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
+    printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-      --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-      --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
+      --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
+      --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
+      --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
+  [ "${reply%%$'\t'*}" = '{store_table}' ] || { echo 'item unreadable'; exit 2; }
+  reply=${reply#*$'\t'}
+  [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
+  [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
+  reply=${reply#*$'\t'}
   row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
   row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
   [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
@@ -833,20 +964,26 @@ shell holds read-only
 and a key check that ends with status 0 or 2 each print `key refused`: 2 is
 the decoder's status for a key it refuses, and its setup ends with 2 as well
 where it fails, so behind that status the word can name a fault of the host
-and none of the key. One check that reads no store tells the two apart:
-`printf x | kestrike-record 'shard#1'` gives the decoder one byte under a key
-it takes. Where that ends with status 1 and the line
-`kestrike-record: the 1 bytes do not decode as the record of shard#1: Length`,
+and none of the key. Where the key check ran, the commands print on standard
+error, ahead of the word and ahead of `no decoder`, the first line the check
+wrote: a line that quotes the key, as
+`kestrike-record: "shard#7 " is no key of a store record` does for a key with
+a space behind it, is the decoder's refusal of the key as the commands read
+it, and an empty line is a check that wrote nothing, as a failed setup does.
+The first decode above, made again, tells the two apart: where it prints its
+lines at status 0,
 the decoder runs on this host now, and the key's line is at fault or the
-shell is: enter the key again on one whole line in a new shell. Where the
-check ends with another status or another line, the fault is the
+shell is: enter the key again on one whole line in a new shell. Where it
+ends otherwise, the fault is the
 host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
 the read; a read that
-fails prints `read failed`; a reply that is not the one line of a
+fails prints `read failed`; a reply that does not open with the table's name,
+or that is not, behind that name, the one line of the key entered, a
 version, a value and a 16-byte write ID the store writes prints
-`item unreadable`; a value that names another shard, volume or zone than the key
+`item unreadable`, an item that holds its key and none of the three among
+them; a value that names another shard, volume or zone than the key
 exits 1 and names both keys; a value that does not decode as the key's kind
 exits 1 and names the decoder's refusal. None of them prints a field, and
 where the decoder refuses a value the commands print the item's `val` in a
@@ -868,16 +1005,22 @@ message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
 deadline. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
-escalation owner with the printed lines. A reply that holds no item prints
+escalation owner with the printed lines. A reply that holds its consumed
+capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
 written. A step that states a rule for that absence follows it, and every
-other step takes the reply as it takes a record that cannot be read. The read
+other step takes the reply as it takes a record that cannot be read. On an
+HTTP 200 whose body is cut short, is empty or is a page of a party on the
+path, the AWS CLI ends with status 0 and prints `None` for each field of the
+query: the commands print `item unreadable` for that output, and it shows
+nothing of the key. The read
 ignores the endpoint URLs that the shell's environment and the profile's
 configuration set, so it goes to the own endpoint of `{region}`; that selects
-the endpoint and authenticates no table. The commands check the item's `ver`,
-`val` and `wid` as the store client reads them: a `wid` that does not decode to
-16 bytes prints `item unreadable`. They convert the value twice, once into
+the endpoint and authenticates no table. The commands check the item's `pk`,
+`ver`, `val` and `wid` as the store client reads them: a `pk` that is not the
+key entered and a `wid` that does not decode to
+16 bytes print `item unreadable`. They convert the value twice, once into
 `/dev/null`, which shows that the whole value converts, and once into the
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
@@ -885,33 +1028,7 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
-decoder in a clean checkout of `main`'s head: remove the file
-`target/release/kestrike-record` where the checkout holds one, then run
-`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
-on a host that holds the native SPDK install the crate links (the build stops and
-names it where it is missing). `--target-dir` puts the build under the
-checkout's `target` directory whatever target directory the shell or Cargo's
-configuration names, so behind a build that ends with status 0 a file at
-`target/release/kestrike-record` is the one that build made. Where the build
-fails, or no file stands there behind it, as under a configuration that names a
-build target, stop: correct the configuration and build again. Record that
-checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
-`target/release` directory on `PATH`, since the
-commands call the decoder by its name, and record the commit with each decode.
-The recorded commit names the decoder that ran only where that name resolved
-to the built file: the commands run what the shell finds under the bare name,
-a function or an alias of that name or an earlier entry of `PATH` among them.
-So ahead of each decode, in the shell that runs the commands, enter
-`hash -r; type -a kestrike-record`, and go on only where its first line names
-the file `kestrike-record` in that checkout's `target/release` directory;
-record that line with the decode. The line shows what the name resolved to
-when it was entered, and a file replaced behind it is not shown. Where it
-names a function, an alias or another file, the decode is of an unknown
-build: correct the shell or `PATH`, and decode again. No command of this tree
-brings a built decoder to a host that holds no such install: a step that reads
-a store record on such a host stops at the read and escalates to its runbook's
-escalation owner.
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
@@ -1089,7 +1206,13 @@ file names on each reconciler host for the unit `kestrike-reconciler` of
 that host, which is the lock and the record of the unit's holds as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 states them), tools (`{report_viewer}`) and
-the waits, wave values and controller commands each runbook names. A read step
+the waits, wave values and controller commands each runbook names.
+[RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+and
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+list the processes that have a lock's file open with `lsof`, a program that
+no command of this tree installs: the operator brings it to each reconciler
+host. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step. For each role slot of RB-activation's step
 13, the operator file that
@@ -1165,7 +1288,7 @@ step that needs one stops.
 | `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
 | `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
 | `{config}` | The reconciler's configuration file ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
-| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the name of the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
@@ -1204,11 +1327,19 @@ write, and root alone writes the file. The operator provisions it once on
 each reconciler host, as root, ahead of the unit's first start on that host,
 and on a host that takes a zone over ahead of the takeover's first act on
 the former host:
-`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
-The `noclobber` option makes the write fail over a file that exists, and the
-two `sync` commands write out the file and its directory entry, which holds
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file}.new ) && sync {hold_file}.new && ln -T -- {hold_file}.new {hold_file} && sync "$(dirname {hold_file})" && rm -- {hold_file}.new`.
+It writes the lines to a new name beside the file and syncs them there,
+since the shell writes each line by a call of its own, and only then
+links that name to `{hold_file}`: a try that is cut ahead of the link
+leaves `{hold_file}` absent, which stands as a hold, and never a file
+that holds its first lines alone. The `ln -T` fails over a `{hold_file}`
+that exists and leaves it as it stands, and the `noclobber` option makes
+the write fail over a new name that an earlier try left. Behind either,
+remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
+make the command again only where `{hold_file}` is absent. The
+two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
-behind those three exits of 0. On a host whose unit ran before the file
+behind that command's exit 0. On a host whose unit ran before the file
 existed, the provisioning carries each hold, of step R1 and of a takeover,
 that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
 takes, behind the first line, one `hold` line for each as a further
@@ -1383,8 +1514,10 @@ a host gives parts 4 and 5 `--retire <host>`. A start applies one check more tha
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
 `$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
 line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
-ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as
-`{reconciler_user}`, against the digest of part 4, recorded outside the shell, ahead of any removal or second run.
+ends with no line, as behind a lost session, or with exit 1, take the lock again where it was lost and hold
+`sha256sum` of `{directory_file}`, read as `{reconciler_user}`, against the digest of part 4, recorded outside the
+shell, ahead of any removal or second run. An exit 1 of part 5 can stand behind an install that was done, as
+[the lines of a refusal](#the-lines-of-a-refusal) state.
 
 ### The end of an edit
 
@@ -1450,7 +1583,14 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   misspelled or out of its order, or a digest that is not 64 lowercase hexadecimal digits. Record and remove as above.
   Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
   does not take: escalate.
-- All three 0: leave `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
+- `standard output` 1, by a fourth count that an exit 1 of part 5 asks for,
+  `grep -c '^kestrike-reconciler: standard output: ' -- "$refusal"`: `install` put the file in place, and standard
+  output refused its report. The line copies no text of a key: read it. It names the installed file, the kept copy
+  and both digests, and stands for the `installed` line and exit 0. Record that copy as `$kept` with its digest,
+  remove `$refusal` and take the edit to its end. In a repair, record it apart and leave `$kept`, as behind the
+  `installed` line.
+- All three 0 behind another exit than 0, apart from an exit 1 of part 5 whose fourth count reads 1: leave
+  `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
   `unknown variant`. Where the word written for `{config}` names another file, that text can be key material. Record
   the exit status and the fixed label `diagnostic withheld`, and send the file whole to `{escalation_security}` alone,

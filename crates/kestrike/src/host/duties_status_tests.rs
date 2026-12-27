@@ -614,6 +614,55 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
     });
 }
 
+fn versioned(version: u16) -> [u8; 192] {
+    let mut frame = [0; 192];
+    frame[..8].copy_from_slice(b"IMGNET01");
+    frame[8..10].copy_from_slice(&version.to_be_bytes());
+    frame[12..14].copy_from_slice(&192u16.to_be_bytes());
+    frame
+}
+
+#[test]
+fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
+    use crate::net::DropReason;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: 2 * ROUND_US,
+            ..linked(link)
+        });
+        let sent = Cell::new(false);
+        let counted = Cell::new(None::<(Status, u64)>);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if !sent.replace(true) {
+                    rounds.inject_toward_owner(&versioned(3));
+                    rounds.inject_toward_owner(&versioned(5));
+                    rounds.inject_toward_owner(&[0; 192]);
+                }
+                if counted.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let report = owner.report();
+                if let Some(status) = link.status.take()
+                    && report.dropped_by[DropReason::Version as usize] == 2
+                {
+                    counted.set(Some((status, report.dropped)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (status, dropped) = counted.get().expect("a status behind the three datagrams");
+        assert_eq!(dropped, 3, "the owner dropped all three");
+        assert_eq!(status.other_version_frames, 2);
+        assert_eq!(received(&status).other_version_frames, 2);
+    });
+}
+
 /// One published status with what the tenure and its device read at the same turn.
 #[derive(Debug, Clone, Copy)]
 struct Turned {
@@ -1855,8 +1904,9 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
 /// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
 /// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
-/// baseline. `store-unknown-rate`, the one such row whose window is a time and not a count of reports, reads the
-/// gain of `entries.store.unknown`, and every status reads that count the same, so that monitor reads no gain. A
+/// baseline. `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate` measure gains in
+/// `entries.store.unknown`, `entries.store.refused` and `entries.store.unavailable` over time windows. All three
+/// counters stay constant across status entries, so each rate is zero. A
 /// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
 /// from zero, and this case does not judge it.
 #[test]
@@ -1888,10 +1938,20 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
     let timed: Vec<(&str, &str)> = (timed.iter())
         .map(|(id, signal)| (id.as_str(), signal.as_str()))
         .collect();
-    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
-    let unknown = entries[0].store.unknown;
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
+    let counts = |entry: &VolumeEntry| {
+        let store = entry.store;
+        (store.unknown, store.refused, store.unavailable)
+    };
     for entry in entries {
-        assert_eq!(entry.store.unknown, unknown, "{entry:?}");
+        assert_eq!(counts(entry), counts(&entries[0]), "{entry:?}");
     }
 }
 
@@ -2068,3 +2128,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the capturing tenure rolls at its own bound"
     );
 }
+
+#[path = "duties_store_window_tests.rs"]
+mod store_window_tests;

@@ -332,11 +332,10 @@ pub(crate) struct Tight<'a, const POLLS: usize> {
     pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, each poll with `accepted == first + 1` runs `clear` extra simulation steps, one per buffer-sized chunk of the delta region.
-    clear: usize,
+    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
+    survey: usize,
     warmed: bool,
     fallback: bool,
-    writes: Option<usize>,
 }
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
@@ -355,10 +354,9 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            clear: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
-            writes: None,
         }
     }
 
@@ -366,7 +364,6 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
         let warm = super::binding::warm_sourced(authority);
         self.fallback = self.warmed && !warm;
         self.warmed |= warm;
-        self.writes = None;
     }
 }
 
@@ -392,10 +389,8 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         if let (Some(ahead), Some(control)) = (&mut self.ahead, self.sim.control()) {
             ahead(control);
         }
-        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
-        let first = *self.writes.get_or_insert(accepted);
-        if self.fallback && accepted == first + 1 {
-            for _ in 0..self.clear {
+        if std::mem::take(&mut self.fallback) {
+            for _ in 0..self.survey {
                 self.sim.step(volume, out);
             }
         }
@@ -2113,7 +2108,12 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
+    let named = format!(
+        "the staging name \"record.tmp\" in {} holds an entry this write did not make: a file of 21 bytes, \
+         where the write removes an empty file alone",
+        dir.display()
+    );
+    assert!(error.to_string().starts_with(&named), "{error}");
     assert_eq!(
         std::fs::read(dir.join("record.tmp")).unwrap(),
         b"a cut publish's file\n"
@@ -2121,6 +2121,57 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
     assert_eq!(
         state::read(dir, "record").unwrap().as_deref(),
         Some("one\n")
+    );
+}
+
+#[test]
+fn a_retirement_passes_over_the_empty_stages_that_cut_empty_publishes_of_its_two_records_left() {
+    use std::os::unix::fs::OpenOptionsExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let device = dir.join("device");
+    private(&device);
+    let entry = super::owner::entry("vol0abc");
+    state::publish(&scratch.anchored(), state::OWNER, b"an owner\n").unwrap();
+    state::publish(&device, &entry, b"an authorization\n").unwrap();
+    let stages = [
+        dir.join(format!("{}.tmp", state::OWNER)),
+        device.join(format!("{entry}.tmp")),
+    ];
+    for stage in &stages {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(stage).unwrap());
+    }
+    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
+    let retired = marks.retire();
+    let left = stages.map(|stage| stage.exists());
+    assert_eq!(
+        (retired, marks.retired(), left),
+        (Ok(()), true, [false, false]),
+        "(the retirement, its mark, an entry at the owner file's and at the authorization's staging name)"
+    );
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    assert!(
+        !device.join(&entry).exists(),
+        "the authorization is revoked"
+    );
+    let stage = dir.join("record.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    drop(options.open(&stage).unwrap());
+    let (file, answered) = state::published(&scratch.anchored(), "record", b"one\n");
+    assert_eq!(
+        (
+            file.is_some(),
+            answered.map_err(|error| error.to_string()),
+            stage.exists()
+        ),
+        (true, Ok(()), false),
+        "(the answered write hands its file back, its answer, an entry at the record's staging name)"
     );
 }
 

@@ -6,8 +6,8 @@
 //! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the activation
 //! record's write and read-back at its unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose
 //! `checkpoint` is `None`, first conditioned on the bump's committed version, so a record unchanged since the bump
-//! confirms on that first write; and the fence of every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a
-//! `Fencing::fence_all` pass. The tenure starts with an empty index and serves misses until `Fencing::coverage`
+//! confirms on that first write; and the fence of every coverage page.
+//! The tenure starts with an empty index and serves misses until `Fencing::coverage`
 //! answers, so every FILL follows the fence of every page.
 //!
 //! Invariants:
@@ -181,7 +181,7 @@ pub enum Check {
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unresolved after [`FENCE_ROUNDS`] fencing rounds.
+    /// Page `page` remains unfenced when `Fencing::fenced` ends.
     UnresolvedPage {
         page: u16,
     },
@@ -714,13 +714,19 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(
+            flip: matches!(
                 error,
-                StoreError::Unavailable
-                    | StoreError::Unknown
-                    | StoreError::Refused(_)
-                    | StoreError::Log
-            ))
+                StoreError::Throttled
+                    | StoreError::Absent
+                    | StoreError::Codec(_)
+                    | StoreError::Successor(_)
+                    | StoreError::Flip(_)
+                    | StoreError::Stale(_)
+                    | StoreError::AttemptsExhausted
+                    | StoreError::Regression(_)
+                    | StoreError::Withdrawn
+                    | StoreError::Namespace
+            )
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {

@@ -248,10 +248,12 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
         first_damage: None,
         installed: Some(12),
         omitted: Some(0),
-        expired: None,
+        expired: Some(0),
         held_units: 48,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,
@@ -268,6 +270,37 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     Twin {
         fault: Some(damaged),
         clean: Some(intact),
+    }
+}
+
+pub(crate) fn unit_disputed() -> Twin<Option<Retention>> {
+    let failed = Retention {
+        first_damage: Some(Damage::Unread),
+        unread_units: 1,
+        ..retention_damage().clean.unwrap()
+    };
+    let disputed = Retention {
+        disputed_units: Some(1),
+        ..failed
+    };
+    Twin {
+        fault: Some(disputed),
+        clean: Some(failed),
+    }
+}
+
+pub(crate) fn block_disputed() -> Twin<Option<Retention>> {
+    let failed = Retention {
+        suffix_unread: 1,
+        ..retention_damage().clean.unwrap()
+    };
+    let disputed = Retention {
+        disputed_blocks: Some(1),
+        ..failed
+    };
+    Twin {
+        fault: Some(disputed),
+        clean: Some(failed),
     }
 }
 
@@ -330,9 +363,9 @@ pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
     }
 }
 
-/// The gauge of invalidations at its bound of 64, and at none.
+/// `fault` represents a full backlog of 4,096 invalidations; `clean` represents an empty backlog.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
-    let bound = 64;
+    let bound = 4096;
     Twin {
         fault: Gauge::known(bound, bound),
         clean: Gauge::known(0, bound),
@@ -759,6 +792,14 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
     }
 }
 
+/// The first report uses the `other_version_frames` count at index 0; each later report uses the count at index 1.
+pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
 pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::Unformatted),
@@ -823,11 +864,11 @@ fn entries(n: u64, edit: impl Fn(u64, &mut VolumeEntry)) -> Vec<Step> {
 }
 
 /// `n` reports of host 1 with no entry and the host part `edit` changes.
-fn hosts(n: u64, edit: impl Fn(&mut HostState)) -> Vec<Step> {
+fn hosts(n: u64, edit: impl Fn(u64, &mut HostState)) -> Vec<Step> {
     (0..n)
-        .map(|_| {
+        .map(|at| {
             let mut state = host_state();
-            edit(&mut state);
+            edit(at, &mut state);
             Step::Report {
                 host: 1,
                 state: Box::new(state),
@@ -870,7 +911,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 90] = [
+    let rows: [(&'static str, Build); 95] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -933,6 +974,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("retention_damage", |_, f| {
             entries(6, |_, e| e.retention = retention_damage().pick(f))
+        }),
+        ("unit_disputed", |_, f| {
+            entries(6, |_, e| e.retention = unit_disputed().pick(f))
+        }),
+        ("block_disputed", |_, f| {
+            entries(6, |_, e| e.retention = block_disputed().pick(f))
         }),
         ("read_defect", |row, f| {
             let counts = read_defect().pick(f);
@@ -1005,6 +1052,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 e.store.unknown = Some(if at == 0 { 0 } else { rise });
             })
         }),
+        ("store_refused_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.refused = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
+        ("store_unavailable_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.unavailable = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
         ("mutation_backlog_full", |row, f| {
             entries(span(row), |_, e| {
                 e.invalidations = mutation_backlog_full().pick(f)
@@ -1051,12 +1110,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             })
         }),
         ("self_suspect_host", |row, f| {
-            hosts(span(row), |h| {
+            hosts(span(row), |_, h| {
                 h.detector.self_suspect_us = self_suspect_host().pick(f)
             })
         }),
         ("producer_missing", |row, f| {
-            hosts(span(row), |h| {
+            hosts(span(row), |_, h| {
                 h.producer_missing = producer_missing().pick(f)
             })
         }),
@@ -1416,7 +1475,8 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_lost_unfenced", |row, f| {
             let unfenced = owner_lost_unfenced().pick(f);
             zones(span(row), |_, z| {
-                z.flags.instances = true;
+                (z.flags.instances, z.flags.volumes) = (true, true);
+                z.classes[slot(CLASSES, Class::Fresh)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),
@@ -1424,6 +1484,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = absent_pair().pick(f);
             entries(span(row), |at, e| {
                 e.absent_pairs = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("frames_other_version", |row, f| {
+            let counts = frames_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_frames = Some(counts[(at as usize).min(1)])
             })
         }),
         ("first_format_held", |row, f| {
