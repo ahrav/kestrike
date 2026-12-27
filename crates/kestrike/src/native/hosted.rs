@@ -2263,6 +2263,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
 /// thread that holds the transport comes back to its stop. A send that a
 /// signal interrupts goes again within that wait, so a stop that lands
 /// inside it leaves ready reported.
+/// `notified` reports readiness only if the socket accepts the datagram before the deadline.
+/// `notified` returns `WouldBlock` if the queue stays full until the deadline.
 ///
 /// # Errors
 ///

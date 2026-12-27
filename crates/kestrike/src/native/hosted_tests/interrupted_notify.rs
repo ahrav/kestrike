@@ -1,4 +1,4 @@
-//! A stop that interrupts the send of the ready datagram leaves ready reported: the notify loop sends again.
+//! A stop interrupts the send of the ready datagram. `notified` retries the send within the original `TOLD` deadline and reports readiness only if the socket accepts the ready datagram before the deadline.
 
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
