@@ -884,7 +884,7 @@ The client's own port recovers in place on the polling thread, behind the public
 
 ## Counters
 
-`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part is as the last finished turn of the polling thread left it; the port's part, six counts and the instant of their read, is as the last read of the client's port gave it ([the client port's counts](#the-client-ports-counts)); the four behind it follow two writes: the request driver's failed polls with its last failure are as the last finished turn left them, and the port's two counts of recoveries are as the last look at the port counted them, behind that turn's publication ([failed polls and recoveries](#failed-polls-and-recoveries)). The counters stay readable behind a stop.
+`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part, with the count of the polling thread's turns, is as the last finished turn of the polling thread left it ([the count of turns](#the-count-of-turns)); the port's part, six counts and the instant of their read, is as the last read of the client's port gave it ([the client port's counts](#the-client-ports-counts)); the four behind it follow two writes: the request driver's failed polls with its last failure are as the last finished turn left them, and the port's two counts of recoveries are as the last look at the port counted them, behind that turn's publication ([failed polls and recoveries](#failed-polls-and-recoveries)). The counters stay readable behind a stop.
 
 | Field | What it counts |
 | --- | --- |
@@ -905,6 +905,7 @@ The client's own port recovers in place on the polling thread, behind the public
 | `last_failure: Option<Option<i32>>` | What the last failed poll recorded: absent while no poll has failed, `Some(None)` for a failure with no error number, else the transport's error number; written with `failed_polls` |
 | `port_resets: Option<u64>` | The recoveries of the client's port begun, as the last look at the port counted them; absent until the first look's write, which stands behind the first turn's publication and the port's service, and for the runtime's life on a transport with no port |
 | `port_recoveries: Option<u64>` | The recoveries of the client's port that left its link up, written with `port_resets`; absent where `port_resets` is |
+| `poll_turns: u64` | The turns of the polling thread that ended in a report: 0 until a turn has finished, and one more behind each |
 
 - "The snapshot sums the engine's reports over all clients." This runtime runs one client, so the fetch counters are that client's report. For the four fields of `refusals` the contract's later words stand in the place of that sum: "A get is one call the handle accepts, with one ticket." Each field "counts a get once, at its first admission offer that the engine refuses" for its cause: receive-buffer pressure, request-slot or request-identity pressure, no session, or no route. "Later refusals of the same get for the same cause add nothing, at the same endpoint or at another. One get can count in more than one field. A turn that does not offer a get does not refuse it." "Each field of `refusals` gives the number of gets the engine refused at least once for that cause, at most the number of gets callers submitted." "No field tells how many gets waited or how long one waited. None counts distinct customers, `Busy` calls with no ticket, lost packets or a peer's refusals." The request driver keeps the four counts, and no member of the snapshot carries the engine's own counts of refused offers, repeat offers of one waiting get among them. A revision before the driver counted by operation gave those counts of offers in the four fields: "Do not combine the old and new values in one series labeled “refused offers”."
 - The figure counts answers that came too late for their ticket, the table's and the driver's, and no ending that no reply decided: a dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is never counted, since it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
@@ -928,6 +929,16 @@ The client's own port recovers in place on the polling thread, behind the public
 | `session.active: Option<ActiveSession>` | The active session as the READY that activated it declared it: the owner's boot nonce, which differs between two boots of one owner, the shard and the tenure. Absent while no session is active, which means that the driver observed none, never that the owner sent no READY |
 
 Give every client of a service the same slot order, count, key function and declared numbers: the order, the count and the key function are checked by nothing on the wire.
+
+### The count of turns
+
+`poll_turns` is the polling thread's: it writes the count in each turn's report, in the one section of the report's lock that writes the engine's counters, so one snapshot holds the count and the engine's part of one report. It adds no lock and no device call, and no C form of it exists: the record of the C interface has no member for it ([The counters](c-interface.md#the-counters)).
+
+`poll_turns` counts the polling thread's turns that ended in a report: 0 until a turn has finished, and one more behind each, whatever the turn did, an idle turn, a turn whose poll failed and a turn over a transport with no port alike.
+
+- The count never falls and never starts again while a handle of the runtime lives: not across a session's loss and its return, and not behind a stop, where it reads the last turn's count. At the largest count it stands.
+- A pass of the polling thread that finds admission closed is no turn: it returns ahead of the driver's turn, makes no report and is not counted. That pass is the one that ends the thread's loop at a stop.
+- The count is of turns and no clock. While a recovery of the client's own port holds the polling thread no turn runs and the count stands ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)); a call of the counters adds nothing to it.
 
 ### The client port's counts
 
