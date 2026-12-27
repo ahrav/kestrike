@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
@@ -470,17 +470,6 @@ pub(crate) enum Turn {
     Taken,
     Over,
     Cut(Cut),
-}
-
-impl Turn {
-    /// The wait polls only when the caller's clock reading at the start of the turn precedes the exclusive `until_us` deadline.
-    pub(crate) fn within(reading: Option<u64>, until_us: u64) -> Self {
-        match reading {
-            None => Self::Cut(Cut::new("clock")),
-            Some(at) if at < until_us => Self::Taken,
-            Some(_) => Self::Over,
-        }
-    }
 }
 
 impl<F: FnMut() -> Result<(), Cut>> Attach for F {
@@ -975,26 +964,11 @@ impl OwnerFile {
 }
 
 fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
-    waited_behind::<R, T>(Duration::ZERO, attempt)
-}
-
-fn waited_behind<'a, R: Rig<'a>, T>(
-    wait: Duration,
-    attempt: impl FnMut() -> Option<T>,
-) -> Option<T> {
-    turned_behind::<R, T>(wait, || Turn::Patience, attempt).unwrap_or(None)
+    turned::<R, T>(|| Turn::Patience, attempt).unwrap_or(None)
 }
 
 /// `turned` calls `turn` before every attempt, including the first. `Turn::Patience` checks `R::PATIENCE` against elapsed time since entry and all prior attempts, including those authorized by `Turn::Taken`.
 fn turned<'a, R: Rig<'a>, T>(
-    turn: impl FnMut() -> Turn,
-    attempt: impl FnMut() -> Option<T>,
-) -> Result<Option<T>, Cut> {
-    turned_behind::<R, T>(Duration::ZERO, turn, attempt)
-}
-
-fn turned_behind<'a, R: Rig<'a>, T>(
-    wait: Duration,
     mut turn: impl FnMut() -> Turn,
     mut attempt: impl FnMut() -> Option<T>,
 ) -> Result<Option<T>, Cut> {
@@ -1002,8 +976,7 @@ fn turned_behind<'a, R: Rig<'a>, T>(
     loop {
         match turn() {
             Turn::Taken => {}
-            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed().saturating_sub(wait)) => {
-            }
+            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed()) => {}
             Turn::Patience | Turn::Over => return Ok(None),
             Turn::Cut(cut) => return Err(cut),
         }
@@ -1014,7 +987,7 @@ fn turned_behind<'a, R: Rig<'a>, T>(
     }
 }
 
-pub(crate) fn label(outcome: &MetadataOutcome) -> String {
+fn label(outcome: &MetadataOutcome) -> String {
     format!("{:?}", crate::failover::report::Metadata::from(outcome))
 }
 
@@ -1119,18 +1092,15 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
-    let wait = super::binding::generation_wait(&authority);
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
-    let opened = waited_behind::<R, _>(wait, || {
+    let opened = waited::<R, _>(|| {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
         }
-        let unformatted = volume.metadata_outcome() == MetadataOutcome::Unformatted;
-        if unformatted && !super::holds::formats() {
-            return Some(Err(label(&MetadataOutcome::Unformatted)));
-        }
-        if unformatted && let Err(failure) = super::binding::format(&mut volume, rig.records()) {
+        if volume.metadata_outcome() == MetadataOutcome::Unformatted
+            && let Err(failure) = super::binding::format(&mut volume, rig.records())
+        {
             return Some(Err(match failure {
                 crate::soak::SoakFailure::Metadata { outcome } => label(&outcome),
                 failure => format!("{failure:?}"),
@@ -1352,17 +1322,10 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
             record.len()
         )));
     }
-    let failed = |error: std::io::Error| custody_cut("owner-authorization", &error);
+    let failed =
+        |error: std::io::Error| Cut::new(format!("owner-authorization {:?}", error.kind()));
     state::made_private(device).map_err(failed)?;
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
-}
-
-fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
-    let kind = error.kind();
-    match state::foreign_staging(error) {
-        true => Cut::new(format!("{code} {kind:?}: {error}")),
-        false => Cut::new(format!("{code} {kind:?}")),
-    }
 }
 
 /// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
@@ -1592,7 +1555,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
     draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
-    let failed = |error: std::io::Error| custody_cut("owner-file", &error);
+    let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
     // A refusal keeps the owner file.
     admit()?;
     let storage = volume.storage();
@@ -1680,7 +1643,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
     authorize(&device, rig.serial(), line.as_bytes())?;
     state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| custody_cut("owner-scope", &error))?;
+        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }
@@ -1902,7 +1865,6 @@ fn record(name: &str) -> bool {
         (rest.split_once('-')).is_some_and(|(of, page)| shard(of) && number::<u16>(page).is_some())
     };
     name == "watermark"
-        || name == "label"
         || ["shard-", "replacement-"]
             .iter()
             .any(|kind| name.strip_prefix(kind).is_some_and(shard))

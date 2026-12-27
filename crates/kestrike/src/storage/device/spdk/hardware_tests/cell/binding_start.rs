@@ -22,7 +22,6 @@ use super::measure::{
 };
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
-use super::state;
 use super::tools::sha256_of;
 use crate::bind::{
     self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,
@@ -41,20 +40,11 @@ pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {
     std::process::exit(super::subcommands::LISTED)
 }
 
-/// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.
-pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {
-    marked(state, boot)
-}
-
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
-/// `discarded` renames the mappings file to `DISCARD` in the state directory.
-pub(crate) const DISCARD: &str = "cell-discard";
-/// Commands holding the owner lock report `DISCARD_HELD` when they leave an entry at `DISCARD`.
-const DISCARD_HELD: &str = "cell-discard holds an entry: with no command of the cell running, move it to a free name outside the state directory, leave the mappings file where one stands, and run the command again";
 /// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
 const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
 /// The refusal's words for a record whose stored instance ID `instance_id` rejects.
@@ -130,33 +120,8 @@ pub(crate) fn boot_id(text: &str) -> bool {
 }
 
 impl OwnerLock {
-    /// While holding the lock on `state`, `acquire` attempts to restore `DISCARD` to the mappings name if `DISCARD` decodes as a mappings record. If both names are occupied, `acquire` preserves both entries.
-    ///
-    /// # Errors
-    ///
-    /// `acquire` returns the lock's error. For a restore error other than `NotFound` or `AlreadyExists`, it drops the lock and returns that error.
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
-        let lock = bind::OwnerLock::acquire(state).map(Self)?;
-        let dir = held_state(&lock);
-        let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
-        let Ok((held, Ok(_))) = parked(&moved) else {
-            return Ok(lock);
-        };
-        #[cfg(test)]
-        handing(Handing::Read);
-        match back(&held, &moved, &named) {
-            Back::Returned | Back::Taken => Ok(lock),
-            Back::Unmoved(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
-            Back::Unmoved(error) | Back::Unconfirmed(error) => Err(error),
-            Back::Foreign => {
-                let foreign = format!("another entry took {DISCARD} behind its read");
-                Err(io::Error::other(foreign))
-            }
-            Back::Replaced => {
-                let replaced = "another entry took the mappings name behind the return from";
-                Err(io::Error::other(format!("{replaced} {DISCARD}")))
-            }
-        }
+        bind::OwnerLock::acquire(state).map(Self)
     }
 }
 
@@ -272,17 +237,6 @@ pub(crate) fn cold_authority(
     authority
 }
 
-pub(crate) fn generation_wait(authority: &crate::storage::ServingAuthority) -> std::time::Duration {
-    let _ = authority;
-    std::time::Duration::ZERO
-}
-
-#[cfg(test)]
-pub(crate) fn warm_sourced(authority: &crate::storage::ServingAuthority) -> bool {
-    let _ = authority;
-    false
-}
-
 /// One try at the capture mutex for a membership change, with a poisoned mutex settled.
 pub(crate) fn membership(
     storage: &Storage<TestPlatform>,
@@ -300,19 +254,6 @@ pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Re
 
 pub(crate) fn joins(join: u32) -> bool {
     join == 0
-}
-
-#[cfg(test)]
-pub(crate) fn watermarks(
-    low_units: u64,
-    min_free_slots: usize,
-    retired_units: u64,
-) -> crate::storage::VolumeWatermarks {
-    crate::storage::VolumeWatermarks {
-        low_units,
-        min_free_slots,
-        retired_units,
-    }
 }
 
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
@@ -393,8 +334,7 @@ pub(crate) fn held(
     let mappings = match lock.0.mappings() {
         Ok(mappings) => mappings,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            let parked = |refused| format!("the mappings file: no file, and {refused}");
-            return discard_vacant(lock).map(|()| None).map_err(parked);
+            return Ok(None);
         }
         Err(error) => return Err(format!("the mappings file: {error:?}")),
     };
@@ -440,12 +380,6 @@ pub(crate) enum Handing {
     Created,
     /// `handed` reaches `Held` before writing the mappings file.
     Held,
-    /// `discarded` reaches `Moved` after renaming the mappings file to `DISCARD` and before reading the renamed file.
-    Moved,
-    /// `discarded` reaches `Read` after reading the entry at `DISCARD` and before the next rename or unlink.
-    Read,
-    /// `back` reaches `Returned` after renaming `DISCARD` to the mappings name and before reading the entry at that name.
-    Returned,
 }
 
 #[cfg(test)]
@@ -594,154 +528,14 @@ pub(crate) fn handoff_cleared_with(
     }
 }
 
-/// `discarded` moves the mappings file of the state directory `lock` holds to `DISCARD` and reads the entry at `DISCARD` through one descriptor. It calls `record_discarded` only when the mappings read from `DISCARD` equal `record` and `DISCARD` still names the file read. If the name check finds a different entry or fails, `discarded` returns an error immediately. If the entry reads as another record or is unread, or `record_discarded` fails, `discarded` attempts to restore the mappings name through `back`.
-///
-/// # Errors
-///
-/// If the first `state::aside` call returns `AlreadyExists`, `discarded` reports that `DISCARD` holds an entry. For every other error from that call, `discarded` reports the mappings file as unread and includes the `MappingsError::Io` diagnostic.
+/// `discarded` removes the mappings file of the state directory `lock` holds when it still reads as `record`. A file that reads as another record, or that is unread, stays in place and is refused by that state.
 fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
-    let dir = held_state(lock);
-    let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
-    match state::aside(&named, &moved) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(format!("the mappings file: {DISCARD_HELD}"));
-        }
-        Err(error) => {
-            let unread = MappingsError::Io(error);
-            return Err(format!("the mappings file: unread, {unread:?}"));
-        }
+    match lock.0.mappings() {
+        Ok(standing) if standing == *record => {}
+        Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
+        Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
     }
-    #[cfg(test)]
-    handing(Handing::Moved);
-    let read = parked(&moved);
-    #[cfg(test)]
-    handing(Handing::Read);
-    let kind = |error: &io::Error| format!("{:?}", error.kind());
-    let (held, refused) = match read {
-        Ok((held, Ok(standing))) if standing == *record => match names(&moved, &held) {
-            Ok(true) => match record_discarded(lock) {
-                Ok(()) => return Ok(()),
-                Err(error) => (held, format!("the mappings file: {}", kind(&error))),
-            },
-            Ok(false) => {
-                let other = "holds another entry than the record read";
-                return Err(format!("the mappings file: {DISCARD} {other}"));
-            }
-            Err(error) => {
-                let unread = "is unread behind the record's read";
-                let unread = format!("{DISCARD} {unread}: {}", kind(&error));
-                return Err(format!("the mappings file: {unread}"));
-            }
-        },
-        Ok((held, Ok(_))) => (held, "the mappings file: mappings-replaced".to_owned()),
-        Ok((held, Err(error))) => (held, format!("the mappings file: unread, {error:?}")),
-        Err(error) => {
-            let unread = MappingsError::Io(error);
-            let untried = format!("no return from {DISCARD} was tried");
-            return Err(format!("the mappings file: unread, {unread:?}; {untried}"));
-        }
-    };
-    let left = match back(&held, &moved, &named) {
-        Back::Returned => return Err(refused),
-        Back::Unmoved(error) if error.kind() == io::ErrorKind::NotFound => return Err(refused),
-        Back::Taken => {
-            format!("the mappings name holds a later entry, and the entry read stays at {DISCARD}")
-        }
-        Back::Unmoved(error) => {
-            let failed = "to the mappings name failed";
-            format!("the return from {DISCARD} {failed}: {}", kind(&error))
-        }
-        Back::Foreign => {
-            format!("another entry took {DISCARD} behind the read and stands there")
-        }
-        Back::Replaced => {
-            let replaced = "another entry took the mappings name behind the return from";
-            format!("{replaced} {DISCARD} and stands there")
-        }
-        Back::Unconfirmed(error) => {
-            let unconfirmed = "the return to the mappings name is unconfirmed";
-            format!("{unconfirmed}: {}", kind(&error))
-        }
-    };
-    Err(format!("{refused}; {left}"))
-}
-
-fn parked(moved: &Path) -> io::Result<(File, Result<Mappings, MappingsError>)> {
-    use std::io::Read;
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let held = (OpenOptions::new().read(true))
-        .custom_flags(flags)
-        .open(moved)?;
-    let invalid = || MappingsError::Io(io::ErrorKind::InvalidData.into());
-    let meta = held.metadata()?;
-    if !meta.is_file() || meta.len() > FORMAT_3_BYTES {
-        return Ok((held, Err(invalid())));
-    }
-    let mut text = String::new();
-    let opened = (OpenOptions::new().read(true))
-        .custom_flags(libc::O_NONBLOCK)
-        .open(descriptor_path(&held));
-    let read = opened.and_then(|file| file.take(FORMAT_3_BYTES + 1).read_to_string(&mut text));
-    let record = match read {
-        Ok(read) if read as u64 <= FORMAT_3_BYTES => native(&text),
-        Ok(_) => Err(invalid()),
-        Err(error) => Err(MappingsError::Io(error)),
-    };
-    Ok((held, record))
-}
-
-fn names(path: &Path, held: &File) -> io::Result<bool> {
-    let (named, own) = (fs::symlink_metadata(path)?, held.metadata()?);
-    Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
-}
-
-enum Back {
-    /// `named` holds the entry and its directory is synced.
-    Returned,
-    /// An existing entry at `named` blocked the rename.
-    Taken,
-    /// The read of the entry at `moved`, or the rename to `named`, failed with this error.
-    Unmoved(io::Error),
-    /// `back` left the entry at `moved` in place because it referred to a different file than `held`.
-    Foreign,
-    /// After the rename, `named` referred to a different file than `held`, and `back` left that file at `named`.
-    Replaced,
-    /// After the rename, the read of the entry at `named` or the directory's sync failed with this error.
-    Unconfirmed(io::Error),
-}
-
-/// `back` renames `moved` to `named` when `moved` and `held` refer to the same file. `Back::Returned` means `back` verified that `named` referred to that file after the rename and synced the parent directory of `named`.
-fn back(held: &File, moved: &Path, named: &Path) -> Back {
-    match names(moved, held) {
-        Ok(true) => {}
-        Ok(false) => return Back::Foreign,
-        Err(error) => return Back::Unmoved(error),
-    }
-    match state::aside(moved, named) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Back::Taken,
-        Err(error) => return Back::Unmoved(error),
-    }
-    #[cfg(test)]
-    handing(Handing::Returned);
-    match names(named, held) {
-        Ok(true) => {}
-        Ok(false) => return Back::Replaced,
-        Err(error) => return Back::Unconfirmed(error),
-    }
-    match Mappings::sync_directory_of(named) {
-        Ok(()) => Back::Returned,
-        Err(error) => Back::Unconfirmed(error),
-    }
-}
-
-pub(crate) fn discard_vacant(lock: &OwnerLock) -> Result<(), String> {
-    match fs::symlink_metadata(held_state(lock).join(DISCARD)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(DISCARD_HELD.to_owned()),
-        Err(error) => Err(format!("{DISCARD} is unread: {:?}", error.kind())),
-    }
+    record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
 }
 
 fn handoff_held(lock: &OwnerLock) -> io::Result<Handoff> {
@@ -801,27 +595,16 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
     }
 }
 
-pub(crate) fn cleared(
-    step: Binding,
-    lock: &OwnerLock,
-    stale: Option<&Recorded>,
-) -> Result<(), String> {
-    match (step, stale) {
-        (Binding::RemoveThenBind, Some(stale)) => discarded(lock, stale.whole()),
-        (Binding::RemoveThenBind, None) => Err("the mappings file: no record was read".to_owned()),
+pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
+    match step {
+        Binding::RemoveThenBind => {
+            record_discarded(lock).map_err(|error| format!("mappings: {:?}", error.kind()))
+        }
         _ => Ok(()),
     }
 }
 
-fn owner_ruled(owner: u32) -> bool {
-    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").ok();
-    super::measure::owner_apart(owner, overflow.as_deref())
-}
-
 pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
-    if !owner_ruled(owner) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
     bind::prepare_state_dir(state, owner)
 }
 
@@ -902,42 +685,24 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 
 fn mappings_serial(
     state: &Path,
-    admit: impl Fn(&Mappings) -> Result<String, String>,
+    admit: impl FnOnce(&Mappings) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
-    unlocked(state, |path| match Mappings::read_regular(path) {
+    let path = bind::mappings_path(state);
+    match Mappings::read_regular(&path) {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(MappingsError::Version) => {
-            let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true)
+            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
                 .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
             let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
         Ok(mappings) => admit(&mappings).map(Some),
-    })
-}
-
-pub(crate) fn unlocked<T>(
-    state: &Path,
-    read: impl Fn(&Path) -> Result<Option<T>, String>,
-) -> Result<Option<T>, String> {
-    let (named, moved) = (bind::mappings_path(state), state.join(DISCARD));
-    if let Some(found) = read(&named)? {
-        return Ok(Some(found));
-    }
-    let vacant = matches!(fs::symlink_metadata(&named), Err(error) if error.kind() == io::ErrorKind::NotFound);
-    if !vacant || matches!(read_whole(&moved), Ok(None)) {
-        return Ok(None);
-    }
-    match read(&moved)? {
-        Some(found) => Ok(Some(found)),
-        None => read(&named),
     }
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`. For a format 3 record it checks the
-/// stored boot ID with `boot_id` and the stored instance ID with `instance_id` before `standing`, and returns
-/// `Ok(Some(serial))` when both pass and `standing` admits the record. It returns `Err` for every other record.
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// format 3 record that `standing` admits. It returns `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, |mappings| {
         if !boot_id(&mappings.boot) {
@@ -955,23 +720,6 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
-/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.
-///
-/// # Errors
-///
-/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
-pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
-    recorded_serial(state)?.ok_or("the mappings record: none stands")?;
-    Ok(None)
-}
-
-fn native(text: &str) -> Result<Mappings, MappingsError> {
-    parsed(text)
-}
-
-/// `parsed` reads `text` with the start commit's `Mappings::read`, which takes a path, since that commit's parser of
-/// a text is private to its module. It writes `text` to an anonymous memory file and hands over that file's
-/// `/proc/self/fd` path. A failure of the memory file or of the write is `MappingsError::Io`.
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     use std::io::Write;
     let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
@@ -981,9 +729,6 @@ fn parsed(text: &str) -> Result<Mappings, MappingsError> {
 
 const STATED: [&str; 3] = ["nvme.kind=", "nvme.serial=", "nvme.pci="];
 
-/// `stated_whole` returns true where the three values that a format 4 record states for its volume are well formed.
-/// `kind` is `ebs`, `nvme` or `hdd`. `serial` is 1 to 20 printable ASCII bytes with no space and no `=`, or `vol`
-/// and hexadecimal digits of any count. `pci` is two numbers of four lowercase hexadecimal digits joined by `:`.
 fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
     let hex = |part: &str| {
         part.len() == 4 && (part.bytes()).all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -995,12 +740,6 @@ fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
         && (pci.split_once(':')).is_some_and(|(vendor, device)| hex(vendor) && hex(device))
 }
 
-/// `format_3_of` rewrites the format 4 record `text` into format 3, the one format that the start commit reads:
-/// `format=4` becomes `format=3`, the `STATED` lines go with their line endings, and every other byte stays. Beside
-/// the rewritten text it returns the volume's stated kind and serial, or `None` for a record of no volume.
-///
-/// It returns `None` for the whole where no line reads `format=4`, where a `STATED` line stands twice, where a
-/// volume lacks one of the three, where a record of no volume holds one, and where `stated_whole` returns false.
 fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
     let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
     let format = text.lines().find(|line| *line == "format=4")?;
@@ -1044,14 +783,6 @@ fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
     Some((restated, fields))
 }
 
-/// `restated` reads the format 4 record `text` through `format_3_of` and holds the stated kind and serial to the
-/// volume that `parsed` returns. It returns `Ok(None)` where `format_3_of` rewrites nothing and where the rewritten
-/// text does not parse.
-///
-/// # Errors
-///
-/// `restated` returns the refusal of `volume_alone`, and one of its own where the stated kind is not `ebs` or the
-/// stated serial is not the one that the record's volume ID gives.
 fn restated(text: &str) -> Result<Option<Mappings>, String> {
     let Some((restated, stated)) = format_3_of(text) else {
         return Ok(None);
@@ -1084,12 +815,8 @@ fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
     }
 }
 
-/// `stop_serial` returns the serial of the mappings record of `state` that reads whole, under any stored boot ID and
-/// instance ID. Where that record holds anything but one `ebs` volume bound from the driver `nvme`, `stop_serial`
-/// returns a refusal. Where no mappings file stands it reads the record at `DISCARD`, and where no record reads
-/// whole it returns `Ok(None)`.
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
-    let Some(mappings) = unlocked(state, read_whole)? else {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
         return Ok(None);
     };
     let (recorded, _) = standing(&mappings, Ok(()))?;
@@ -1110,10 +837,6 @@ pub(crate) fn staging_refused(_error: &io::Error) -> bool {
     false
 }
 
-pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
-    name.strip_suffix(b".tmp")
-}
-
 pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
@@ -1126,90 +849,10 @@ pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {
     false
 }
 
-/// `stepped` runs `call` as the step `at` of [`written`]. A test build first reads the record writer's script of
-/// the calling thread, as the start commit's writer does at each of its own steps: the script's observer runs,
-/// the step is recorded as reached with the outcome scripted for this occurrence, and a scripted errno fails
-/// the step ahead of `call`. A short outcome panics at every step.
-fn stepped<T>(
-    _at: bind::record_step::RecordStep,
-    call: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
-    #[cfg(test)]
-    {
-        let scripted = SCRIPT.with(|script| {
-            let mut script = script.borrow_mut();
-            let script = script.as_mut()?;
-            (script.observe)(_at);
-            let next = script.outcomes.iter().position(|(step, _)| *step == _at);
-            let outcome = next.map(|next| script.outcomes.remove(next).1);
-            script.reached.push((_at, outcome));
-            outcome
-        });
-        match scripted {
-            Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
-            Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
-            Some(Scripted::Pass) | None => {}
-        }
-    }
-    call()
-}
-
-/// `Staged` passes each write of the staging file through the step `Write`, so a write of no byte reaches no
-/// step, as under the start commit's writer.
-struct Staged<'f>(&'f File);
-
-impl io::Write for Staged<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut file = self.0;
-        stepped(bind::record_step::RecordStep::Write, || {
-            io::Write::write(&mut file, bytes)
-        })
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// `written` writes `bytes` to `path` through the harness's own writer and returns the written file beside the
-/// result of the directory's open and sync behind the rename, so the file is handed back also where that
-/// result is an error. An outer error precedes a completed rename and hands no file back.
-///
-/// The writer takes the steps of the start commit's `Mappings::write_kept` in that writer's order and with its
-/// mode, but for its unlink and its cleanup. It reaches that writer's first step, `TemporaryUnlink`, for the
-/// script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that
-/// stands at the staging name ahead of the write is not removed. It creates the staging file at `path` with
-/// `.tmp` behind it exclusively: an entry that stands at the staging name refuses the write with
-/// `AlreadyExists` and stays, a file that an ended write left there included. It writes the bytes, syncs the
-/// file, renames it over `path`, and opens and syncs the directory. Behind a failed write, file sync or rename
-/// it unlinks the staging name where one look, with no link followed, reads the device and inode of the file
-/// this call created; the look and the unlink are two calls, and an entry that takes the staging name between
-/// them is unlinked. Behind the rename it unlinks nothing and takes no look at `path`.
-pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
-    use bind::record_step::RecordStep;
-    let mut staging = path.as_os_str().to_owned();
-    staging.push(".tmp");
-    let staging = PathBuf::from(staging);
-    let _ = stepped(RecordStep::TemporaryUnlink, || Ok(()));
-    let file = stepped(RecordStep::Create, || {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&staging)
-    })?;
-    let renamed = io::Write::write_all(&mut Staged(&file), bytes)
-        .and_then(|()| stepped(RecordStep::FileSync, || file.sync_all()))
-        .and_then(|()| stepped(RecordStep::Rename, || fs::rename(&staging, path)));
-    if let Err(error) = renamed {
-        let own = fs::symlink_metadata(&staging).and_then(|entry| Ok((entry, file.metadata()?)));
-        if own.is_ok_and(|(entry, own)| (entry.dev(), entry.ino()) == (own.dev(), own.ino())) {
-            let _ = fs::remove_file(&staging);
-        }
-        return Err(error);
-    }
-    Ok((file, Mappings::sync_directory_of(path)))
+pub(crate) fn unstaged(target: &Path) {
+    let mut staged = target.to_owned().into_os_string();
+    staged.push(".tmp");
+    let _ = fs::remove_file(staged);
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
@@ -1229,113 +872,11 @@ pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
 }
 
 fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
-    Mappings::discard(&lock.0.state_dir().join(DISCARD))
+    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
 }
 
-pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
-    let owner = (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
-    match state_type(lock.0.state_dir()) {
-        Ok(kind) if owner_ruled(owner) && !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => {
-            Ok(())
-        }
-        Ok(_) | Err(_) => Err("StateDirectory".to_owned()),
-    }
-}
-
-/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
-const RAMFS_MAGIC: libc::c_long = 0x8584_58f6;
-
-fn state_type(dir: &Path) -> io::Result<libc::c_long> {
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let held = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(dir)?;
-    #[cfg(test)]
-    if let Some((at, answer)) = TYPED.get() {
-        let meta = held.metadata()?;
-        if at == (meta.dev(), meta.ino()) {
-            return answer.map_err(io::Error::from_raw_os_error);
-        }
-    }
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: `held` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
-    if unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the call wrote.
-    Ok(unsafe { found.assume_init() }.f_type)
-}
-
-#[cfg(test)]
-type Answer = ((u64, u64), Result<libc::c_long, i32>);
-
-#[cfg(test)]
-thread_local! {
-    static TYPED: Cell<Option<Answer>> = const { Cell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
-    base
-}
-
-#[cfg(test)]
-pub(crate) struct Roots(());
-
-#[cfg(test)]
-pub(crate) fn volatile_at(_root: PathBuf) -> Roots {
-    Roots(())
-}
-
-#[cfg(test)]
-pub(crate) struct Typed(());
-
-#[cfg(test)]
-impl Drop for Typed {
-    fn drop(&mut self) {
-        TYPED.set(None);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
-    let meta = fs::metadata(dir).unwrap();
-    TYPED.set(Some(((meta.dev(), meta.ino()), answer)));
-    Typed(())
-}
-
-/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
-pub(crate) struct Quiet {
-    _spawn_guard: MutexGuard<'static, u32>,
-}
-
-/// The returned `Quiet` holds the spawn guard until drop. Drop it before calling another function that acquires the guard.
-#[must_use = "the spawn guard ends where this value drops"]
-pub(crate) fn spawn_quiet() -> Quiet {
-    Quiet {
-        _spawn_guard: bind::fixture::spawn_quiet(),
-    }
-}
-
-/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
-pub(crate) fn spawned(
-    _quiet: &mut Quiet,
-    command: &mut std::process::Command,
-) -> io::Result<std::process::Child> {
-    command.spawn()
-}
-
-/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
-///
-/// # Safety
-///
-/// On success with `CLONE_FILES`, the calling thread uses a private descriptor table. The same descriptor number can then identify different open files on different threads. Owners and borrowers must use each descriptor in the table containing its entry; owners must close it in that table. The caller is responsible for the effect of every other flag in `flags` on the calling thread.
-#[cfg(test)]
-#[must_use = "a result other than 0 is a refused call"]
-pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
-    // SAFETY: The caller's contract covers the effect of `flags` on this thread.
-    unsafe { libc::unshare(flags) }
+pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
+    bind::fixture::spawn_quiet()
 }
 
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
@@ -1351,9 +892,6 @@ pub(crate) fn serial_normal(serial: &str) -> String {
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
 /// the way to it. The error names an entry that breaks the rule.
 pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
-    if !owner_ruled(owner) {
-        return Err(state.to_owned());
-    }
     bind::private_state_dir(state, owner)
 }
 
@@ -1593,8 +1131,6 @@ impl<'r, K: Kernel> Restoring<'r, K> {
 
     fn shown(&self) -> Result<(), String> {
         let linked = || self.host.on_kernel(self.record.bdf());
-        // The window opens ahead of the first read, so that read's time counts against the caller's time.
-        self.window();
         let read = shown_by(
             &self.kernel,
             self.bound.get(),
@@ -1632,14 +1168,6 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         self.kernel.start(program, args)
-    }
-
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -1763,8 +1291,6 @@ impl Binder {
             let why = "release: the admitted serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
-        discard_vacant(&lock)
-            .map_err(|refused| format!("release: the mappings file: {refused}"))?;
         let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();
@@ -1818,10 +1344,6 @@ impl Recorded {
 
     pub(crate) fn capacity(&self) -> u64 {
         self.nvme.capacity
-    }
-
-    fn whole(&self) -> &Mappings {
-        &self.whole
     }
 }
 
@@ -1885,12 +1407,6 @@ impl Host {
         fs::create_dir_all(proc.join("self")).unwrap();
         fs::write(identity.join("board_asset_tag"), instance).unwrap();
         fs::write(random.join("boot_id"), boot).unwrap();
-        let size = sys.join("kernel/mm/hugepages/hugepages-2048kB");
-        fs::create_dir_all(&size).unwrap();
-        fs::create_dir_all(proc.join("sys/vm")).unwrap();
-        fs::write(proc.join("sys/vm/nr_overcommit_hugepages"), "0\n").unwrap();
-        fs::write(size.join("nr_overcommit_hugepages"), "0\n").unwrap();
-        fs::write(size.join("surplus_hugepages"), "0\n").unwrap();
         let host = Self(bind::Host {
             root: root.to_owned(),
             sys,
@@ -1907,6 +1423,7 @@ impl Host {
         fs::write(self.0.proc.join("self/mounts"), table).unwrap();
     }
 
+    #[cfg(test)]
     pub(crate) fn proc(&self) -> &Path {
         &self.0.proc
     }
@@ -2025,10 +1542,6 @@ impl Record {
     }
 
     pub(crate) fn of_another_kind(&self) -> Option<Self> {
-        None
-    }
-
-    pub(crate) fn of_one_host(&self) -> Option<Self> {
         None
     }
 
@@ -2163,19 +1676,6 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
-/// `start-form` labels both the install and commit patch sets.
-pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
-    (Some("start-form"), "start-form")
-}
-
-pub(crate) fn attach_budget(_kind: &str) -> usize {
-    super::owner::ENGINE_BUDGET
-}
-
-pub(crate) fn gated_returned(_code: &str) -> bool {
-    false
-}
-
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}
@@ -2264,39 +1764,3 @@ pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
 }
 
 pub(crate) use crate::storage::recovery::session_at;
-
-#[cfg(test)]
-pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
-    type Read = Result<super::replace::Held, String>;
-    let given = lock;
-    let lacking = "this tree's store holds no single-reach record".to_owned();
-    let held: Cell<Read> = Cell::new(Err(lacking));
-    head_form! {
-        fn held_over(lock: &bind::OwnerLock) -> Read {
-            use crate::failover::records::{LabelState, ShardRecord};
-            use crate::storage::store::Key;
-            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
-            let read = client
-                .read::<ShardRecord>(Key::Shard(shard))
-                .map_err(|error| format!("soak store: {error:?}"))?;
-            let record = read.value();
-            let committed = (record.label).filter(|label| label.state == LabelState::Committed);
-            Ok(super::replace::Held {
-                generation: record.generation.get(),
-                owner: record.owner.get(),
-                attempts: record.attempts,
-                active: record.active.as_str().to_owned(),
-                own: record.owner == host,
-                single: record.reach != Reach::Shared,
-                label: committed.map(|label| super::tools::hex(&label.id.bytes())),
-            })
-        }
-        held.set(held_over(given));
-    }
-    let _ = given;
-    held.into_inner()
-}
-
-#[cfg(test)]
-pub(crate) const PARKS: &str =
-    "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";

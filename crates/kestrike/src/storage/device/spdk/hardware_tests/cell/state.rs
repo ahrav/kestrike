@@ -33,70 +33,38 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 /// A failed write leaves no staging file of this call. Where the writer refuses because the staging name links
 /// another file than the one it wrote, that file stays; `foreign_staging` names this refusal.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    published(dir, name, bytes).1
-}
-
-/// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
-/// one this call wrote, returned where the writer handed it back: beside success, beside an error of this
-/// call's own look behind the writer's successful return, and beside an error of the writer that follows its
-/// rename. It is `None` behind an error ahead of a completed rename. An error that [`replaced`] reads true for
-/// says that one look at `dir/name` behind the rename, the writer's or this call's own, read another device
-/// or inode than the returned file's; it says nothing of the entry at `dir/name` when the call returns. Where
-/// the writer's look itself fails, the file is returned beside the look's error, or beside the directory
-/// sync's where that failed as well.
-pub(crate) fn published(
-    dir: &Path,
-    name: &str,
-    bytes: &[u8],
-) -> (Option<fs::File>, io::Result<()>) {
     let target = dir.join(name);
     match fs::symlink_metadata(&target) {
         Ok(meta) if !meta.file_type().is_file() => {
-            let held = format!("{} is no regular file", target.display());
-            return (
-                None,
-                Err(io::Error::new(io::ErrorKind::AlreadyExists, held)),
-            );
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} is no regular file", target.display()),
+            ));
         }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return (None, Err(error)),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let refused = |error: io::Error| {
-        if binding::install_refused(&error) {
-            return io::Error::other(Replaced(target.clone()));
+    let written = match Files::write_kept(&target, bytes) {
+        Ok(written) => written,
+        Err(error) => {
+            if binding::install_refused(&error) {
+                return Err(io::Error::other(Replaced(target)));
+            }
+            let foreign =
+                binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
+            if foreign {
+                return Err(io::Error::new(error.kind(), ForeignStaging(error)));
+            }
+            binding::unstaged(&target);
+            return Err(error);
         }
-        let foreign =
-            binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
-        if foreign {
-            return io::Error::new(error.kind(), ForeignStaging(error));
-        }
-        error
     };
-    match binding::written(&target, bytes) {
-        Err(error) => (None, Err(refused(error))),
-        Ok((written, Err(error))) => (Some(written), Err(refused(error))),
-        Ok((written, Ok(()))) => {
-            let installed = installed(&target, &written);
-            (Some(written), installed)
-        }
-    }
-}
-
-/// `named` opens the entry at `dir/name` itself, with no link followed, on a descriptor that reads no byte of it
-/// (`O_PATH`): the descriptor names the entry by its device and inode, a link's own included, for a later
-/// [`unlinked`]. It returns `None` for an absent name, for a directory, which no unlink removes, and where the
-/// open or the read of the entry's type fails.
-pub(crate) fn named(dir: &Path, name: &str) -> Option<fs::File> {
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let entry = (OpenOptions::new().read(true).custom_flags(flags)).open(dir.join(name));
-    entry
-        .ok()
-        .filter(|entry| entry.metadata().is_ok_and(|meta| !meta.is_dir()))
+    installed(&target, &written)
 }
 
 /// `foreign_staging` returns true for either staging-name conflict: a publish whose staging name linked another
 /// file than the one it wrote, or a [`lodged_first`] that found an entry there ahead of its install. That entry
-/// stands at the staging name, and it refuses a further publish under the same name while it stands there.
+/// stands at the staging name, and a further publish under the same name would begin by unlinking it.
 pub(crate) fn foreign_staging(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<ForeignStaging>())
 }
@@ -281,30 +249,16 @@ pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
 /// `lodged_held` installs as [`lodged`] does and, where it links its file to `dir/name`, keeps the file open in
 /// this process. [`own`] reads the entry at `dir/name` as this writer's while it is that file. The file stays held
 /// behind an error that leaves it at `dir/name`, so [`remove_own`] removes it.
-pub(crate) fn lodged_held(dir: &Path, name: &str, bytes: &[u8]) -> Result<bool, Unlodged> {
-    let unlinked = |error| Unlodged {
-        linked: false,
-        error,
-    };
-    let key = key(dir, name).map_err(unlinked)?;
-    let Some(file) = linked(dir, name, bytes).map_err(unlinked)? else {
+pub(crate) fn lodged_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
+    let key = key(dir, name)?;
+    let Some(file) = linked(dir, name, bytes)? else {
         return Ok(false);
     };
     let settled = settled(dir, name, &file);
     if !settled.as_ref().is_err_and(gone) {
         hold(key, file);
     }
-    let linked = true;
-    settled
-        .map(|()| true)
-        .map_err(|error| Unlodged { linked, error })
-}
-
-/// `linked` is true when the failed [`lodged_held`] call linked its own file at the name before `error`. A caller removes the entry through [`remove_own`] only then, since the held file under that name can belong to an earlier call.
-#[derive(Debug)]
-pub(crate) struct Unlodged {
-    pub(crate) linked: bool,
-    pub(crate) error: io::Error,
+    settled.map(|()| true)
 }
 
 /// `gone` reads true for the two errors of [`installed`] that say the name no longer holds the file.
@@ -421,14 +375,6 @@ pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::
     })
 }
 
-/// `aside_name` is the name of this process that a removal takes the entry `name` aside to,
-/// `<name>.<pid>.aside`. The removals of this module rename to it without replacing, so an entry that an
-/// earlier process of this number left there refuses each of them, and the measure's sweep ahead of a run
-/// removes the record's and the samples' through this name.
-pub(crate) fn aside_name(name: &str) -> String {
-    format!("{name}.{}.aside", std::process::id())
-}
-
 fn unlinked_by(
     dir: &Path,
     name: &str,
@@ -446,7 +392,7 @@ fn unlinked_by(
     if let Some(between) = TAKING.take() {
         between();
     }
-    let taken = dir.join(aside_name(name));
+    let taken = dir.join(format!("{name}.{}.aside", std::process::id()));
     match aside(&target, &taken) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -539,11 +485,7 @@ pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<O
 
 /// `opened` returns the regular file at `dir/name` with at most `limit + 1` of its bytes, read through the returned
 /// descriptor by [`head`], or `None` where the name is absent.
-pub(crate) fn opened(
-    dir: &Path,
-    name: &str,
-    limit: usize,
-) -> io::Result<Option<(fs::File, Vec<u8>)>> {
+fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, Vec<u8>)>> {
     let Some(file) = unfollowed(dir, name)? else {
         return Ok(None);
     };
@@ -558,33 +500,14 @@ pub(crate) fn opened(
     Ok(Some((file, bytes)))
 }
 
-/// `unfollowed` pins `dir/name` with `O_PATH | O_NOFOLLOW` and reads the entry's type on the pin. It returns
-/// `ELOOP` for a symbolic link. For a regular file it returns a read-only open made through the pin's
-/// `/proc/thread-self/fd` path. For every other type it returns the pin, whose `metadata` answers and whose
-/// reads fail with `EBADF`. Only regular files receive a data open.
+/// `O_NOFOLLOW` rejects a final symlink. `O_NONBLOCK` lets the caller inspect a FIFO through the descriptor
+/// without waiting for a writer.
 pub(crate) fn unfollowed(dir: &Path, name: &str) -> io::Result<Option<fs::File>> {
-    use std::os::fd::AsRawFd;
-    let pin = libc::O_PATH | libc::O_NOFOLLOW;
-    let pinned = match (OpenOptions::new().read(true).custom_flags(pin)).open(dir.join(name)) {
-        Ok(pinned) => pinned,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let entry = pinned.metadata()?;
-    if entry.file_type().is_symlink() {
-        return Err(io::Error::from_raw_os_error(libc::ELOOP));
-    }
-    if !entry.is_file() {
-        return Ok(Some(pinned));
-    }
-    let through = format!("/proc/thread-self/fd/{}", pinned.as_raw_fd());
-    let file = (OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)).open(through)?;
-    let opened = file.metadata()?;
-    match (opened.dev(), opened.ino()) == (entry.dev(), entry.ino()) {
-        true => Ok(Some(file)),
-        false => Err(io::Error::other(format!(
-            "{name} opened as another file than the entry pinned"
-        ))),
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    match (OpenOptions::new().read(true).custom_flags(flags)).open(dir.join(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

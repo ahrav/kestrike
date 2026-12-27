@@ -12,7 +12,6 @@ use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
-use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -46,10 +45,10 @@ impl Scratch {
         }
         let base = std::env::temp_dir();
         match base.is_absolute() {
-            true => Self::under(&super::binding::scratch_base(base)),
+            true => Self::under(&base),
             false => {
                 let working = std::env::current_dir().expect("the working directory");
-                Self::under(&super::binding::scratch_base(working.join(base)))
+                Self::under(&working.join(base))
             }
         }
     }
@@ -319,31 +318,30 @@ fn synced_behind(marks: &[Mark], unlink: Option<usize>) -> usize {
 
 /// [`Tight`] records these events in call order. `Poll.loading` reflects the volume's readiness after the rig's step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Seen {
+enum Seen {
     Poll { loading: bool },
     Latch,
     Records,
 }
 
-pub(crate) struct Tight<'a, const POLLS: usize> {
-    pub(crate) sim: Sim<'a>,
-    pub(crate) steps: usize,
+struct Tight<'a, const POLLS: usize> {
+    sim: Sim<'a>,
+    steps: usize,
     fail_at: Option<usize>,
-    pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
+    seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
-    survey: usize,
+    /// On cold fallback, each poll with `accepted == first + 1` runs `clear` extra simulation steps, one per buffer-sized chunk of the delta region.
+    clear: usize,
     warmed: bool,
     fallback: bool,
+    writes: Option<usize>,
 }
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
 
-pub(super) const INSTANT: usize = 0;
-
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
-    pub(crate) fn over(sim: Sim<'a>) -> Self {
+    fn over(sim: Sim<'a>) -> Self {
         let shape = shape();
         let layout = shape.layout().expect("the shape lays out");
         let region =
@@ -354,26 +352,24 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            clear: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
+            writes: None,
         }
     }
 
     fn attaching(&mut self, authority: &ServingAuthority) {
-        let warm = super::binding::warm_sourced(authority);
-        self.fallback = self.warmed && !warm;
-        self.warmed |= warm;
+        self.fallback = self.warmed && authority.warm().is_none();
+        self.warmed |= authority.warm().is_some();
+        self.writes = None;
     }
 }
 
 impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
     type Disk = Capped<SimDisk>;
 
-    const PATIENCE: Patience = match POLLS {
-        INSTANT => Patience::Wall(std::time::Duration::from_nanos(1)),
-        polls => Patience::Polls(polls),
-    };
+    const PATIENCE: Patience = Patience::Polls(POLLS);
 
     fn attach<'s>(
         &mut self,
@@ -389,8 +385,10 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         if let (Some(ahead), Some(control)) = (&mut self.ahead, self.sim.control()) {
             ahead(control);
         }
-        if std::mem::take(&mut self.fallback) {
-            for _ in 0..self.survey {
+        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
+        let first = *self.writes.get_or_insert(accepted);
+        if self.fallback && accepted == first + 1 {
+            for _ in 0..self.clear {
                 self.sim.step(volume, out);
             }
         }
@@ -911,49 +909,6 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         assert_eq!(json["format_version"], 0x8004);
         stop(&mut rig, tenure).unwrap();
     }
-}
-
-#[test]
-fn an_owner_file_of_the_open_s_own_session_opens_cold_as_the_fallback() {
-    let scratch = Scratch::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
-    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
-    let file = clean_stop(&mut rig, tenure).unwrap();
-    let own = crate::storage::recovery::session_at(rig.generation, rig.attempts + 1).get();
-    assert!(own > file.session);
-    let named = NamedCheckpoint {
-        session: own,
-        ..file.captured.named
-    };
-    let captured = Captured {
-        named,
-        ..file.captured
-    };
-    let line = OwnerFile {
-        session: own,
-        captured,
-        ..file.clone()
-    }
-    .line();
-    authorized_owned(&rig, &scratch.anchored(), &line, shape().bytes);
-    let storages = Storages::default();
-    let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
-    assert_eq!(
-        (
-            record.open,
-            record.reason_code.as_str(),
-            record.owner_file,
-            record.fallback
-        ),
-        (Opened::Cold, "Session", true, true)
-    );
-    assert_eq!(record.session, Some(own));
-    let left = state::read_bounded(scratch.path(), state::OWNER, state::OWNER_LIMIT).unwrap();
-    assert_eq!(left, None);
-    stop(&mut rig, tenure).unwrap();
 }
 
 /// A session the store refuses reads `refused` with the code `store`, with no tenure and no byte written to the medium.
@@ -2108,12 +2063,7 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
         (error.kind(), state::foreign_staging(&error)),
         (std::io::ErrorKind::AlreadyExists, true)
     );
-    let named = format!(
-        "the staging name \"record.tmp\" in {} holds an entry this write did not make: a file of 21 bytes, \
-         where the write removes an empty file alone",
-        dir.display()
-    );
-    assert!(error.to_string().starts_with(&named), "{error}");
+    assert!(error.to_string().contains("\"record.tmp\""), "{error}");
     assert_eq!(
         std::fs::read(dir.join("record.tmp")).unwrap(),
         b"a cut publish's file\n"
@@ -2121,57 +2071,6 @@ fn a_publish_over_a_cut_staging_file_refuses_naming_it_and_keeps_it_and_the_reco
     assert_eq!(
         state::read(dir, "record").unwrap().as_deref(),
         Some("one\n")
-    );
-}
-
-#[test]
-fn a_retirement_passes_over_the_empty_stages_that_cut_empty_publishes_of_its_two_records_left() {
-    use std::os::unix::fs::OpenOptionsExt;
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return;
-    }
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let device = dir.join("device");
-    private(&device);
-    let entry = super::owner::entry("vol0abc");
-    state::publish(&scratch.anchored(), state::OWNER, b"an owner\n").unwrap();
-    state::publish(&device, &entry, b"an authorization\n").unwrap();
-    let stages = [
-        dir.join(format!("{}.tmp", state::OWNER)),
-        device.join(format!("{entry}.tmp")),
-    ];
-    for stage in &stages {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
-        drop(options.open(stage).unwrap());
-    }
-    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
-    let retired = marks.retire();
-    let left = stages.map(|stage| stage.exists());
-    assert_eq!(
-        (retired, marks.retired(), left),
-        (Ok(()), true, [false, false]),
-        "(the retirement, its mark, an entry at the owner file's and at the authorization's staging name)"
-    );
-    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
-    assert!(
-        !device.join(&entry).exists(),
-        "the authorization is revoked"
-    );
-    let stage = dir.join("record.tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    drop(options.open(&stage).unwrap());
-    let (file, answered) = state::published(&scratch.anchored(), "record", b"one\n");
-    assert_eq!(
-        (
-            file.is_some(),
-            answered.map_err(|error| error.to_string()),
-            stage.exists()
-        ),
-        (true, Ok(()), false),
-        "(the answered write hands its file back, its answer, an entry at the record's staging name)"
     );
 }
 
@@ -2492,28 +2391,20 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
 }
 
 const COLD_STEPS: usize = 15;
-const COLD_STEPS_START: usize = 6;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
 #[test]
 fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
-    match include_str!("binding.rs") != include_str!("binding_start.rs") {
-        true => cold_open_read::<COLD_STEPS, { COLD_STEPS - 1 }>(),
-        false => cold_open_read::<COLD_STEPS_START, { COLD_STEPS_START - 1 }>(),
-    }
-}
-
-fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let ample = Scratch::new();
     let mut rig = Tight::<{ 1 << 20 }>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
-    assert_eq!((record.open, rig.steps), (Opened::Cold, EXACT));
+    assert_eq!((record.open, rig.steps), (Opened::Cold, COLD_STEPS));
     stop(&mut rig, tenure.unwrap()).unwrap();
 
     let exact = Scratch::new();
-    let mut rig = Tight::<EXACT>::over(Sim::new(&arena, shape().bytes));
+    let mut rig = Tight::<COLD_STEPS>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, exact.path(), &shape(), &storages, &mut || Ok(()));
     assert_eq!(
@@ -2523,7 +2414,7 @@ fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     let _ = stop(&mut rig, tenure.unwrap());
 
     let short = Scratch::new();
-    let mut rig = Tight::<SHORT>::over(Sim::new(&arena, shape().bytes));
+    let mut rig = Tight::<{ COLD_STEPS - 1 }>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
     assert!(tenure.is_none());
@@ -2533,12 +2424,9 @@ fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     );
 }
 
-pub(crate) const WARM_STEPS: usize = 11;
+const WARM_STEPS: usize = 11;
 
-pub(crate) fn stopped_clean<'a>(
-    arena: &'a BufferArena<TestPlatform>,
-    dir: &std::path::Path,
-) -> Sim<'a> {
+fn stopped_clean<'a>(arena: &'a BufferArena<TestPlatform>, dir: &std::path::Path) -> Sim<'a> {
     let mut sim = Sim::new(arena, shape().bytes);
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut sim, dir, &storages);
@@ -4592,31 +4480,6 @@ fn drained<'a>(
     all
 }
 
-/// After a get starts, `failed_behind_its_first` drains `ops`. It lets the sole command ready at `Stage::Execute` complete and faults each later command at that stage with `Kernel(-5)`.
-///
-/// # Panics
-///
-/// `failed_behind_its_first` panics unless one command is ready at the call and at least one later command is faulted.
-fn failed_behind_its_first<'a>(
-    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
-    control: &SimControl,
-) -> Vec<(u64, Outcome)> {
-    use crate::storage::device::sim::{Fault, Stage};
-    let first = control.ready(Stage::Execute);
-    assert_eq!(first.len(), 1, "the get's first command");
-    let mut later = 0;
-    let ended = drained(ops, || {
-        for token in control.ready(Stage::Execute) {
-            if token != first[0] {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                later += 1;
-            }
-        }
-    });
-    assert!(later > 0, "a command behind the first failed");
-    ended
-}
-
 #[test]
 fn a_granted_fill_revoked_in_flight_returns_its_record_to_the_same_seam() {
     failed_in_flight(true);
@@ -5021,7 +4884,6 @@ fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
     assert!(!removed.exists());
     let records = [
         "watermark",
-        "label",
         "shard-1",
         "shard-4294967295",
         "replacement-7",
@@ -5343,8 +5205,9 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
 }
 
 #[test]
-fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_error_behind_the_pattern_s_bytes_within_it()
+fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of_matching_bytes_error()
  {
+    use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -5360,48 +5223,34 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
     let control = rig.control().unwrap().clone();
-    let chunk = BUFFER_BYTES as usize;
-    let (_, config, _) = shape().plan(false).unwrap();
-    let stored = ObjectGeometry::new((metadata + body) as u64, &config.record()).unwrap();
-    assert_eq!(stored.extents(), 1, "the record is one extent");
-    let handed = chunk - stored.header_bytes(0) as usize;
-    let first = Class {
-        metadata,
-        body: handed - metadata,
-    };
-    let under_first = Class {
-        metadata,
-        body: handed - metadata - 1,
-    };
-    let classes = [classes[0], classes[1], first, under_first];
-    assert!(
-        classes[0].staged() < handed,
-        "the first chunk passes the short class"
-    );
-    assert!(
-        first.staged() == handed && handed < metadata + body,
-        "the first chunk fills the third class, and the record passes it"
-    );
-    assert_eq!(
-        under_first.staged() + 1,
-        handed,
-        "the first chunk passes the fourth class by one byte"
-    );
-    let under = |class: usize| Request {
-        class,
+    let short = Request {
+        class: 0,
         ..request(Op::Get, 1)
     };
-    let rows = [
-        (SEED ^ 1, under(1), Outcome::Mismatched),
-        (SEED, under(1), Outcome::Error),
-        (SEED, under(0), Outcome::Mismatched),
-        (SEED, under(2), Outcome::Error),
-        (SEED, under(3), Outcome::Mismatched),
-    ];
-    for (seed, get, outcome) in rows {
+    let chunk = BUFFER_BYTES as usize;
+    assert!(
+        classes[0].staged() < chunk,
+        "one chunk passes the short class"
+    );
+    for (seed, get, outcome) in [
+        (SEED ^ 1, request(Op::Get, 1), Outcome::Mismatched),
+        (SEED, request(Op::Get, 1), Outcome::Error),
+        (SEED, short, Outcome::Mismatched),
+    ] {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
         assert_eq!(ops.start(0, get), None);
-        let ended = failed_behind_its_first(&mut ops, &control);
+        let first = control.ready(Stage::Execute);
+        assert_eq!(first.len(), 1, "the get's first command");
+        let mut later = 0;
+        let ended = drained(&mut ops, || {
+            for token in control.ready(Stage::Execute) {
+                if token != first[0] {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    later += 1;
+                }
+            }
+        });
+        assert!(later > 0, "seed {seed}: a command behind the first failed");
         assert_eq!(ended, [(0, outcome)], "seed {seed} class {}", get.class);
     }
     let hit = drive(
@@ -5413,48 +5262,8 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     assert_eq!(
         hit,
         [Outcome::Hit],
-        "the record stands behind the five failed gets"
+        "the record stands behind both failures"
     );
-    stop(&mut rig, tenure).unwrap();
-}
-
-#[test]
-fn a_get_under_a_class_whose_two_lengths_sum_past_usize_is_judged_against_usize_max() {
-    let scratch = Scratch::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
-    let fill = [request(Op::Fill, 1)];
-    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
-    assert_eq!(acked, [Outcome::Acked]);
-    let control = rig.control().unwrap().clone();
-    let classes = shape().classes;
-    let vast = [Class {
-        metadata: usize::MAX,
-        body: 1,
-    }];
-    assert_eq!(vast[0].staged(), usize::MAX);
-    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    ops.classes = &vast;
-    let get = Request {
-        class: 0,
-        ..request(Op::Get, 1)
-    };
-    assert_eq!(ops.start(0, get), None);
-    let failed = failed_behind_its_first(&mut ops, &control);
-    assert_eq!(
-        failed,
-        [(0, Outcome::Error)],
-        "the failed read's one chunk stands within usize::MAX bytes"
-    );
-    ops.keep_hits = true;
-    assert_eq!(ops.start(1, get), None);
-    let kept = drained(&mut ops, || {});
-    assert_eq!(kept, [(1, Outcome::Mismatched)], "the kept read");
-    let verified = ops.verified.take().expect("a complete read of the key");
-    assert_eq!((verified.version, verified.bytes.len()), (get.version, 0));
-    drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -6880,11 +6689,11 @@ fn removed_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     put(&store.join("watermark"), b"kept").unwrap();
     let forced = std::env::var_os(TABLE_REFUSED).is_some_and(|mode| mode == "1");
     let unshared = move || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         let status = match forced {
             true => -1,
             // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-            false => unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) },
+            false => unsafe { libc::unshare(libc::CLONE_FILES) },
         };
         (status == 0).then(|| owner::remove_store(&dir))
     };
@@ -10039,36 +9848,6 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
     assert!(!rig.attached());
     std::fs::remove_dir(dir.join(state::SCOPE)).unwrap();
-    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
-    let records = [
-        ("owner-authorization", device.as_path(), name.as_str()),
-        ("owner-scope", dir, state::SCOPE),
-        ("owner-file", dir, state::OWNER),
-    ];
-    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
-    for (code, held, record) in records {
-        let storages = Storages::default();
-        let (_, mut tenure) = opened(&mut rig, dir, &storages);
-        drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-        owner::revoke(&device, rig.serial()).unwrap();
-        let staging = held.join(format!("{record}.tmp"));
-        std::fs::write(&staging, b"another").unwrap();
-        let cut = clean_stop(&mut rig, tenure).unwrap_err();
-        let text = match start_form {
-            true => "File exists (os error 17)".to_owned(),
-            false => format!(
-                "the staging name \"{record}.tmp\" in {} holds an entry this write did not make: a file of 7 \
-                 bytes, where the write removes an empty file alone; the write leaves that entry and the \
-                 record as they stand",
-                held.display()
-            ),
-        };
-        assert_eq!(cut, Cut::new(format!("{code} AlreadyExists: {text}")));
-        assert_eq!(std::fs::read(&staging).unwrap(), b"another", "{code}");
-        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "{code}");
-        assert!(!rig.attached(), "{code}");
-        std::fs::remove_file(&staging).unwrap();
-    }
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);
     assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
@@ -10218,37 +9997,6 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     );
 }
 
-#[test]
-fn the_input_check_charges_a_shape_as_the_clean_stop_of_its_keys_does() {
-    use super::shape::{Arena, Dry, REFUSED, charged, held, stop_units};
-    let heap = || TestPlatform::heap(4096);
-    let shape = broad();
-    let layout = shape.admitted().unwrap();
-    let limits = super::device::limits().unwrap();
-    let rows = [
-        (Arena::Cell, shape.cell_arena(heap())),
-        (Arena::Stand, shape.arena(heap())),
-    ];
-    let charges = rows.map(|(arena, pools)| {
-        let (file, live) = attach_held(&pools);
-        let units = file.captured.named.units;
-        assert_eq!(Ok(units), stop_units(&shape), "{arena:?}");
-        assert!(units > 1, "{arena:?}: {file:?}");
-        let rig = Sim::new(&pools, shape.bytes);
-        let dry = Dry::new(shape.bytes, &shape.values(), limits).unwrap();
-        let stop = owner::enveloped(&rig, &dry, (&shape, layout), &file);
-        let stop = stop.unwrap().expect("a warm guard");
-        assert_eq!(charged(&shape, arena), Ok(stop), "{arena:?}");
-        assert_eq!(held(&shape, stop, arena), Ok(()), "{arena:?}");
-        let over = Err(format!("{REFUSED}: Envelope"));
-        assert_eq!(held(&shape, stop - 1, arena), over, "{arena:?}");
-        assert!(live <= stop, "{arena:?}: {live} {stop}");
-        stop
-    });
-    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    assert_eq!(charges[1] < charges[0], head_form, "{charges:?}");
-}
-
 fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     let reference = Scratch::new();
     let mut rig = Sim::new(arena, broad().bytes);
@@ -10274,20 +10022,11 @@ fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
         &storages,
         &mut || Ok(()),
     );
-    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let below = match head_form {
-        true => (Opened::Cold, "Unloadable", true),
-        false => (Opened::Refused, "Envelope", false),
-    };
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
-        below,
+        (Opened::Cold, "Unloadable", true),
         "the attach's own charge is the planned one"
     );
-    if !head_form {
-        assert!(tenure.is_none(), "a refused attach opens no tenure");
-        return (file, charge);
-    }
     let mut tenure = tenure.expect("the cold tenure");
     let run = (SEED, &broad().classes[..]);
     let get = |fill: Request| Request {
@@ -10316,11 +10055,16 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     single.captured.named.units = 1;
     let mut rig = Sim::new(arena, broad().bytes);
     let one = charge_of(&mut rig, &single).unwrap();
-    assert!(one < charge, "{one} {charge}");
+    let dry = super::shape::charged(&broad(), super::shape::Arena::Cell).unwrap();
+    assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut rig = Sim::new(arena, broad().bytes);
+    assert_eq!(
+        super::shape::held(&broad(), charge - 1, super::shape::Arena::Cell),
+        Ok(())
+    );
     rig.budget = charge - 1;
     assert_eq!(charge_of(&mut rig, &single), Ok(one));
     let storages = Storages::default();
@@ -12379,8 +12123,7 @@ fn a_clean_stop_cut_in_its_unit_loop_or_at_its_capture_check_leaves_no_authoriza
     dead_code,
     reason = "the cases of `reach.rs` alone call it, and the start form compiles that file empty"
 )]
-#[must_use = "the spawn guard ends where this value drops"]
-fn quiet() -> super::binding::Quiet {
+fn quiet() -> std::sync::MutexGuard<'static, u32> {
     super::binding::spawn_quiet()
 }
 
@@ -12635,124 +12378,4 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
     assert!(!ops.found(), "the settle took the events");
     drop(ops);
     stop(&mut rig, tenure).unwrap();
-}
-
-#[test]
-fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone()
- {
-    use super::owner::ENGINE_BUDGET;
-    use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
-    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let nvme = super::binding::attach_budget("nvme");
-    assert_eq!(nvme, if head { 1 << 30 } else { ENGINE_BUDGET });
-    let others = ["ebs", "hdd", "io2"].map(super::binding::attach_budget);
-    assert_eq!(others, [ENGINE_BUDGET; 3]);
-    if !head {
-        return;
-    }
-    let record = br#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":24,"metadata_commands":1}"#;
-    let keyed = |keys: u64| Shape {
-        bytes: 8 << 30,
-        keys,
-        classes: vec![Class {
-            metadata: 48,
-            body: 2048,
-        }],
-        concurrency: 8,
-        record: Some(super::shape::Record::parse(record).unwrap()),
-        cpus: None,
-    };
-    let past =
-        |shape: &Shape| charged(shape, Arena::Cell).is_ok_and(|charge| charge > ENGINE_BUDGET);
-    let shape = (13..=24)
-        .map(|steps| keyed(steps * 50_000))
-        .find(past)
-        .expect("a population whose clean stop charges past 2^28");
-    let charge = charged(&shape, Arena::Cell).unwrap();
-    assert!(
-        charge < (1 << 30) - (1_usize << 30).div_ceil(100),
-        "premise: {charge} lies between the two budgets"
-    );
-    let over = dry_checked(&shape, ENGINE_BUDGET, Arena::Cell).unwrap_err();
-    assert!(
-        over.starts_with(&format!("{REFUSED}: Envelope: ")),
-        "{over}"
-    );
-    assert_eq!(dry_checked(&shape, nvme, Arena::Cell), Ok(()));
-
-    let arena = shape.cell_arena(TestPlatform::heap(4096));
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let mut rig = Sim::shaped(&arena, &shape);
-    rig.budget = nvme;
-    let opening = |rig: &mut Sim<'_>| {
-        let storages = Storages::default();
-        let (record, tenure) = open(rig, dir, &shape, &storages, &mut || Ok(()));
-        let hit = tenure.map(|mut tenure| {
-            let last = Request {
-                op: Op::Get,
-                key: shape.keys - 1,
-                version: 1,
-                class: 0,
-            };
-            let run = (SEED, &shape.classes[..]);
-            let read = drive_with(rig, dir, &mut tenure, run, &[last]);
-            stop(rig, tenure).unwrap();
-            read
-        });
-        (record.open, record.reason_code, record.fallback, hit)
-    };
-    let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-    assert_eq!(record.open, Opened::Cold, "{record:?}");
-    let mut tenure = tenure.unwrap();
-    let fill = |key| Request {
-        op: Op::Fill,
-        key,
-        version: 1,
-        class: 0,
-    };
-    let fills: Vec<Request> = (0..shape.keys).map(fill).collect();
-    let run = (SEED, &shape.classes[..]);
-    let prefix = usize::try_from(shape.prefix().unwrap()).unwrap();
-    for part in fills.chunks(100_000) {
-        let mut without_payload = vec![0; rig.media.borrow().len()];
-        without_payload[..prefix].copy_from_slice(&rig.media.borrow()[..prefix]);
-        *rig.media.borrow_mut() = without_payload;
-        let acked = drive_with(&mut rig, dir, &mut tenure, run, part);
-        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
-    }
-    let file = clean_stop(&mut rig, tenure).unwrap();
-    let captured = (file.captured.named.units, file.captured.entries as u64);
-    let units = super::shape::stop_units(&shape).unwrap();
-    assert_eq!(captured, (units, shape.keys));
-    let limits = super::device::limits().unwrap();
-    let dry = Dry::new(shape.bytes, &shape.values(), limits).unwrap();
-    let layout = shape.admitted().unwrap();
-    let enveloped = |rig: &Sim<'_>| owner::enveloped(rig, &dry, (&shape, layout), &file);
-    assert_eq!(enveloped(&rig), Ok(Some(charge)), "the stop's own charge");
-    let lines = || [state::OWNER, state::SCOPE].map(|name| state::read(dir, name).unwrap());
-    let standing = lines();
-    assert!(standing.iter().all(Option::is_some), "{standing:?}");
-
-    rig.budget = ENGINE_BUDGET;
-    let cut = Err(Cut::new("warm-envelope Envelope"));
-    assert_eq!(enveloped(&rig), cut, "the stop under every other kind");
-
-    rig.budget = nvme;
-    let hit = Some(vec![Outcome::Hit]);
-    let warm = (Opened::Warm, "Open".to_owned(), false, hit);
-    assert_eq!(opening(&mut rig), warm, "the open under 2^30");
-    assert_eq!(lines(), standing, "the warm open keeps both lines");
-
-    rig.budget = ENGINE_BUDGET;
-    let missed = Some(vec![Outcome::Miss]);
-    let cold = (Opened::Cold, "Unloadable".to_owned(), true, missed);
-    assert_eq!(opening(&mut rig), cold, "the open under 2^28");
-    let [owner, scope] = lines();
-    assert_eq!(
-        (owner, &scope),
-        (None, &standing[1]),
-        "the cold fallback retires the owner file and keeps the scope"
-    );
 }

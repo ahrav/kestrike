@@ -326,11 +326,7 @@ pub(crate) fn jobs_words(prefix: &str) -> Vec<String> {
 }
 
 pub(crate) fn show_words(unit: &str) -> Vec<String> {
-    shown_words(unit, "Environment")
-}
-
-pub(crate) fn shown_words(unit: &str, property: &str) -> Vec<String> {
-    let words = ["show", &format!("--property={property}"), "--value", "--"];
+    let words = ["show", "--property=Environment", "--value", "--"];
     let mut words: Vec<String> = words.map(str::to_owned).to_vec();
     words.push(format!("{unit}.service"));
     words
@@ -350,11 +346,11 @@ pub(crate) fn own_unit(
     let Some(entries) = entries(environment) else {
         return false;
     };
-    let held = |name: &str| -> Vec<&[u8]> {
-        let values = (entries.iter()).filter_map(|entry| entry.strip_prefix(name.as_bytes()));
+    let held = |name: &str| -> Vec<&str> {
+        let values = entries.iter().filter_map(|entry| entry.strip_prefix(name));
         values.collect()
     };
-    let one = |name: &str, value: &str| held(name) == [value.as_bytes()];
+    let one = |name: &str, value: &str| held(name) == [value];
     let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
     let launched = match launch {
         Some(launch) => {
@@ -375,32 +371,27 @@ pub(crate) fn own_unit(
 /// `stated_over` returns the reason: an unclosed quote, no entry, more than one entry, or another value.
 pub(crate) fn stated_over(environment: &str, (device, inode): (u64, u64)) -> Result<(), String> {
     let name = Reader::name("STATE_ID");
-    let unread =
-        "its environment holds a quote that never closes or an escape systemctl does not write";
-    let entries = entries(environment).ok_or(unread)?;
+    let entries = entries(environment).ok_or("its environment holds a quote that never closes")?;
     let assigned = format!("{name}=");
-    let stated: Vec<&[u8]> = (entries.iter())
-        .filter_map(|entry| entry.strip_prefix(assigned.as_bytes()))
+    let stated: Vec<&str> = (entries.iter())
+        .filter_map(|entry| entry.strip_prefix(assigned.as_str()))
         .collect();
     match stated.as_slice() {
         [] => Err(format!("it states no {name}")),
-        [one] if *one == format!("{device}:{inode}").as_bytes() => Ok(()),
-        [one] => {
-            let one = String::from_utf8_lossy(one);
-            Err(format!("its {name} names another state directory, {one:?}"))
-        }
+        [one] if *one == format!("{device}:{inode}") => Ok(()),
+        [one] => Err(format!("its {name} names another state directory, {one:?}")),
         several => Err(format!("it states {name} {} times", several.len())),
     }
 }
 
-fn entries(environment: &str) -> Option<Vec<Vec<u8>>> {
-    let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), Vec::new(), false, false);
-    let mut bytes = environment.bytes();
-    while let Some(next) = bytes.next() {
+fn entries(environment: &str) -> Option<Vec<String>> {
+    let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), String::new(), false, false);
+    let mut chars = environment.chars();
+    while let Some(next) = chars.next() {
         match next {
-            b'"' => (quoted, begun) = (!quoted, true),
-            b'\\' if quoted => entry.push(escaped(&mut bytes)?),
-            b' ' | b'\t' | b'\n' | b'\r' if !quoted => {
+            '"' => (quoted, begun) = (!quoted, true),
+            '\\' if quoted => entry.push(chars.next()?),
+            ' ' | '\t' | '\n' | '\r' if !quoted => {
                 if std::mem::take(&mut begun) {
                     entries.push(std::mem::take(&mut entry));
                 }
@@ -415,30 +406,6 @@ fn entries(environment: &str) -> Option<Vec<Vec<u8>>> {
         entries.push(entry);
     }
     (!quoted).then_some(entries)
-}
-
-/// `escaped` decodes the bytes after a backslash inside double quotes as `systemctl show` writes them: `\\`, `\"`,
-/// `` \` `` and `\$` for those bytes; `a`, `b`, `t`, `n`, `v`, `f` and `r` for bytes 7 through 13 respectively; and
-/// three octal digits for a byte below 7, from 14 through 31, or at or above 127. It returns `None` for each other
-/// input.
-fn escaped(bytes: &mut std::str::Bytes<'_>) -> Option<u8> {
-    let first = bytes.next()?;
-    let lettered = [7, 8, b'\t', b'\n', 11, 12, b'\r'];
-    match first {
-        b'\\' | b'"' | b'`' | b'$' => Some(first),
-        b'a' | b'b' | b't' | b'n' | b'v' | b'f' | b'r' => {
-            let at = b"abtnvfr".iter().position(|letter| *letter == first)?;
-            Some(lettered[at])
-        }
-        b'0'..=b'3' => {
-            let mut digit = || bytes.next().filter(|digit| (b'0'..=b'7').contains(digit));
-            let (second, third) = (digit()?, digit()?);
-            let byte = (first - b'0') << 6 | (second - b'0') << 3 | (third - b'0');
-            let shown = (byte < b' ' && !lettered.contains(&byte)) || byte >= 127;
-            shown.then_some(byte)
-        }
-        _ => None,
-    }
 }
 
 pub(crate) fn stop_words(unit: &str) -> Vec<String> {
@@ -467,7 +434,6 @@ pub(crate) fn run_words(
         executable,
         (OWNER_CASE, Started::Case),
     )
-    .expect("a case's process launches every case")
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
@@ -478,8 +444,7 @@ pub(crate) fn cased_words(
     (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     (case, started): (&str, Started),
-) -> Result<Vec<String>, String> {
-    let lane = lane(case, started)?;
+) -> Vec<String> {
     let mut words = vec![
         format!("--unit={unit}"),
         "--collect".to_owned(),
@@ -495,8 +460,8 @@ pub(crate) fn cased_words(
     let unset = unset.iter();
     words.extend(unset.map(|name| format!("--property=UnsetEnvironment={name}")));
     words.push(executable.to_owned());
-    words.extend(lane);
-    Ok(words)
+    words.extend(lane(case, started));
+    words
 }
 
 /// Pass these arguments after the test executable to run only the ignored test named exactly `case`.
@@ -741,7 +706,7 @@ pub(crate) fn ran(
     } else {
         Stdio::null()
     };
-    let mut quiet = super::binding::spawn_quiet();
+    let quiet = super::binding::spawn_quiet();
     #[cfg(test)]
     if let Some(guarded) = SPAWN_GUARDED.take() {
         guarded();
@@ -749,7 +714,7 @@ pub(crate) fn ran(
     if !inside(clock(), limit_us) {
         return Err(unstarted());
     }
-    let spawned = super::binding::spawned(&mut quiet, command.stdin(Stdio::null()).stdout(out));
+    let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
     let mut listing = match child.stdout.take().map(Listing::over).transpose() {
@@ -950,18 +915,10 @@ pub(crate) fn awaited_by(
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
 /// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
-/// After each listing, `ended` keeps a recorded unit and its reason if a row of that listing names the unit or
-/// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
-/// [`Stopped::Ended`].
-///
-/// `ended` returns `Ok(true)` when a stop request of the call returned [`Stopped::Ended`] and `Ok(false)` when none
-/// did.
-///
 /// # Errors
 ///
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
-/// Each error names each recorded unit that the last listing may still show, with its reason.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -994,9 +951,8 @@ pub(crate) fn ended_by(
         let listed = units
             .active(&prefix(base), limit_us)
             .map_err(|error| beside(error, &left))?;
-        let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
-        left.retain(|(unit, _)| shown(unit));
-        asked.retain(shown);
+        left.retain(|(unit, _)| listed.iter().any(|live| live.may_be(unit)));
+        asked.retain(|unit: &String| listed.iter().any(|live| live.may_be(unit)));
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         if !clock().is_some_and(|now| now < limit_us) {
@@ -1048,15 +1004,8 @@ fn unread(error: std::io::Error) -> String {
     format!("the state directory: {:?}", error.kind())
 }
 
-/// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
-/// start writes: the open, end, tenure, took and ready records and a gated owner's endings record. Such an
-/// entry is of a tenure that this history holds no start of.
-///
-/// # Errors
-///
-/// `none_above` names the first such entry it finds, and returns the failure of a kind's listing.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
-    for kind in ["open", "end", "tenure", "took", "ready", "endings"] {
+    for kind in ["open", "end", "tenure", "took", "ready"] {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
