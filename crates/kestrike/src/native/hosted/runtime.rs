@@ -24,7 +24,7 @@
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. Behind those endings the same stop discharges, once, what the polling side owed the table for each request its driver took: the driver is dropped with them and answers none, so no such entry stays counted in use once the stop has returned and its completion is taken and dropped. A stop that proved nothing and returns, as one whose release is held, has its thread joined and its driver dropped as well, and discharges nothing all the same: it changes nothing in the table, as its report errs to the safe side, so each such entry stays counted. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
-//! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop alone turns that off. The polling thread claims the function ahead of the bring-up: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its `config` opens by the judged open. A refused claim refuses the start as the mappings', with no native step and nothing written. Where the bring-up's call returns at or behind this call's entry into the environment's native initialization with no stop of the port proven, the thread asks its stages, once, to show the function stopped, its bus mastering off and no request of its own pending, ahead of what it tells its starter and of the lock's return. Where the start is shown to control the function, by a port of its own environment at the recorded address that reports the ENA driver's name and the recorded MAC, the stages clear the function's bus mastering, read the clear back and wait until the function shows no request pending, as the port's stop does. Where it is not, they write nothing and read the function's command register once, and the function counts as stopped only where that read shows bus mastering off and the function then shows no request pending. The thread asks nothing for a start that did not enter that initialization, which probed nothing, and for one that proved its port's stop. Where the function's bus mastering is not shown off, or a request of its own stays pending or cannot be read, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal or report leaves the runtime; a start of the client program arms its starter's half of the hold there, [`StarterHold`], and the starter parks where that half drops. A stage's refusal or a stop's report that returns speaks of its own call alone: the call did not enter native initialization, or the function's bus mastering read off with no request of its own pending, by a proven stop of the port, by the start's own clear read back, or by a read where the start wrote nothing. `Ok` returns a running client. Neither the clear nor the read releases anything.
+//! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop turns that off. The polling thread claims the function ahead of the bring-up: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its `config` opens by the judged open. A refused claim refuses the start as the mappings', with no native step and nothing written. The function is asked once a start whose bring-up returns to show itself stopped, its bus mastering off and no request of its own pending, ahead of what the thread tells its starter and of the lock's return. A start that its registration or its port's attach refuses is asked inside the bring-up's release, at the port's stop stage, ahead of the registration's undo, the environment's finish and the arena's release: under the claim that stage asks the stages' stop of the claimed function, and where that stop is not shown the release is held there, with the registration standing where one was made, the environment unfinished and the arena mapped. For every other end the thread asks its stages itself, where the bring-up's call returns at or behind this call's entry into the environment's native initialization with no stop of the port proven: a failed environment stage, whose arena's release stands ahead of the ask, a release held at the caller's stop, ahead of the port's stop stage, and a release held at a pool or at the undo behind an attached port. Where the start is shown to control the function, by a port of its own environment at the recorded address that reports the ENA driver's name and the recorded MAC, the stages clear the function's bus mastering, read the clear back and wait until the function shows no request pending, as the port's stop does. Where it is not, they write nothing and read the function's command register once, and the function counts as stopped only where that read shows bus mastering off and the function then shows no request pending. The thread asks nothing for a start that did not enter that initialization, which probed nothing, and for one that proved its port's stop. Where the function's bus mastering is not shown off, or a request of its own stays pending or cannot be read, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal or report leaves the runtime; a start of the client program arms its starter's half of the hold there, [`StarterHold`], and the starter parks where that half drops. A stage's refusal or a stop's report that returns speaks of its own call alone: the call did not enter native initialization, or the function's bus mastering read off with no request of its own pending, by a proven stop of the port, by the start's own clear read back, or by a read where the start wrote nothing. `Ok` returns a running client. Neither the clear nor the read releases anything.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 //! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left at its pickup, behind its starts and ahead of the driver's turn, and a turn that took one reads the clock there: where no read was made yet, or [`PORT_READ_INTERVAL_US`] lie between the instant of the last read and that reading, the turn asks a read, and the same reading dates it; any other note is dropped, and no timer keeps it. A note left behind a turn's pickup, during the driver's turn among them, waits for the next turn that reaches its own pickup. A turn whose drain finds admission closed returns ahead of its pickup, so a close seen at a turn's drain prevents that turn's pickup, and a close that comes behind the drain does not: that turn still takes a note. A stop begins with that close, and behind a stop that has ended no turn runs to take one. The body's loop makes the loan's look at its port once a turn, directly behind the reclaim it makes behind the turn's publication, and a look that finds the port valid makes the read a turn asked, once, with neither the table's lock nor the report's held and with no answer of the turn waiting behind it. The read's six counts and its instant reach the handles in one write under the lock of the turn's report, ahead of the thread's wait, so a snapshot taken behind that look's write holds them; a caller that a completion of the same turn woke can take its snapshot ahead of that write. The request driver, its counters and the transport's trait take no part: the read is the loan's word, [`OnLoan`]'s, and its values are copied out through [`PortBoard`], which hands them to the shell.
@@ -260,7 +260,7 @@ impl Drop for Runtime {
     }
 }
 
-/// Whether `release` shows the port's stop proven: the port existed, its stop cleared the function's bus mastering and read the clear back, and the registration accepted that stop's proof. A release that ran to its end through the port's stop shows that. A held release shows it where its stages hold the port's stop and, behind it, the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse, and the undo alone shows nothing of a port: the release of a start whose port never attached runs the undo with no port to stop. The stop's report and the reading of a start's network function, [`in_reach`], both ask this, so the reading has one copy.
+/// Whether `release`, the release of a start whose port attached, shows the port's stop proven: the port's stop cleared the function's bus mastering and read the clear back, and the registration accepted that stop's proof. A release that ran to its end through the port's stop shows that. A held release shows it where its stages hold the port's stop and, behind it, the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse, and the undo alone shows nothing of a port. The release of a start whose port never attached is not read here: it runs the undo with no port to stop, and its port's stop stage is the claim's own stop of the function, which [`in_reach`] reads by the start's refusal. The stop's report and the reading of a start's network function, [`in_reach`], both ask this, so the reading has one copy.
 fn proven<E>(release: &Release<E>) -> bool {
     let stopped = |stages: &[ReleaseStage]| stages.contains(&ReleaseStage::PortStop);
     match release {
@@ -269,44 +269,58 @@ fn proven<E>(release: &Release<E>) -> bool {
     }
 }
 
-/// Whether a start that ended with the bring-up's error `refused` may have entered its environment's native initialization, whose probe turns the network function's bus mastering on and programs the environment's own queues into it. Every error of the bring-up is named, with no arm for the rest, so a new end of a start does not compile until it is classed here. A refusal that belongs to no stage or to the arena's stands ahead of the environment's stage. A refusal of the environment's stage came ahead of that call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Each later stage stands behind an initialization that returned.
-pub(crate) fn probed<E>(refused: &bringup::StartError<E>) -> bool {
-    use bringup::StartError as Refused;
-    match refused {
-        Refused::Inventory(_)
-        | Refused::Role(_)
-        | Refused::CallerClaim(_)
-        | Refused::Second
-        | Refused::Core
-        | Refused::Config(_)
-        | Refused::Arena(_) => false,
-        Refused::Environment(refused) => refused.probed(),
-        Refused::Registration(_)
-        | Refused::CallerAttach(_)
-        | Refused::PortAttach(_)
-        | Refused::Map(_)
-        | Refused::Verify(_)
-        | Refused::CallerCheck(_)
-        | Refused::View(_)
-        | Refused::HeaderPool(_)
-        | Refused::PayloadPool(_)
-        | Refused::ReceivePool(_)
-        | Refused::PortStart(_)
-        | Refused::Stations(_)
-        | Refused::Wire(_)
-        | Refused::Burst(_) => true,
-    }
-}
-
-/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`probed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, a function no port of the start holds whose register reads bus mastering on or does not read, and, behind bus mastering shown off on either arm, a function whose Transactions Pending stays set through the stop's wait or cannot be read.
+/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. The start's caller claimed that function ahead of the bring-up, as each caller of this does, so the port's stop stage of a release that attached no port is the claim's own stop. `refused` is the bring-up's error where the start was refused, and `release` the bring-up's release as the start ended with it. `stop` shows the function stopped where the start's end does not answer already, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all where the release asked it.
+///
+/// Every error of the bring-up is named, with no arm for the rest, so a new end of a start does not compile until it is classed here:
+///
+/// - A refusal that belongs to no stage or to the arena's stands ahead of the environment's stage, whose native initialization probes the function and turns its bus mastering on: nothing was probed, and nothing is asked.
+/// - A refusal of the environment's stage came ahead of that initialization's call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Behind that call the release made no stop, and `stop` is asked.
+/// - A refused registration, caller's attach or port's attach attached no port, and the release asked the claim's stop itself, at its port's stop stage, ahead of everything it gives back. [`ReleaseStage::PortStop`] among the stages that ran is that stop shown, wherever the release then held. A release held at that stage is that stop not shown, and the answer is `true` with no second ask. A release held ahead of that stage, at the caller's stop, asked nothing, and `stop` is asked.
+/// - Every later refusal, and a start that reached its body, stands behind an attached port: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back, and `stop` is asked where none is proven.
+///
+/// The answer is `true` only where the function was probed and is not shown stopped, because the stop failed, in the release or here: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, a function no port of the start holds whose register reads bus mastering on or does not read, and, behind bus mastering shown off on either arm, a function whose Transactions Pending stays set through the stop's wait or cannot be read.
 ///
 /// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
 pub(crate) fn in_reach<E>(
-    probed: bool,
+    refused: Option<&bringup::StartError<E>>,
     release: &Release<E>,
     stop: impl FnOnce() -> std::io::Result<()>,
 ) -> bool {
-    probed && !proven(release) && stop().is_err()
+    use bringup::StartError as Refused;
+    let owed = match refused {
+        Some(
+            Refused::Inventory(_)
+            | Refused::Role(_)
+            | Refused::CallerClaim(_)
+            | Refused::Second
+            | Refused::Core
+            | Refused::Config(_)
+            | Refused::Arena(_),
+        ) => false,
+        Some(Refused::Environment(refused)) => refused.probed(),
+        Some(Refused::Registration(_) | Refused::CallerAttach(_) | Refused::PortAttach(_)) => {
+            match release {
+                Ok(report) => !report.stages.contains(&ReleaseStage::PortStop),
+                Err(held) if held.stage == ReleaseStage::PortStop => return true,
+                Err(held) => !held.ran.contains(&ReleaseStage::PortStop),
+            }
+        }
+        Some(
+            Refused::Map(_)
+            | Refused::Verify(_)
+            | Refused::CallerCheck(_)
+            | Refused::View(_)
+            | Refused::HeaderPool(_)
+            | Refused::PayloadPool(_)
+            | Refused::ReceivePool(_)
+            | Refused::PortStart(_)
+            | Refused::Stations(_)
+            | Refused::Wire(_)
+            | Refused::Burst(_),
+        )
+        | None => !proven(release),
+    };
+    owed && stop().is_err()
 }
 
 /// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it attempts, at most once, ahead of parking, the polling thread of a start nobody watches and the client program's starter alike. The park stands with no line. The line is the same where no clear was made, because the start was not shown to control the function, where a clear was made and did not read back, and where bus mastering was shown off and a request of the function's own stayed pending or could not be read.
@@ -603,7 +617,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         window: 64,
 ///         // At least the fetch window as the engine clamps it, to 1 through 4,096, and at most
 ///         // the receive pool's count less the reserve: the start's driver stage judges both.
-///         boxes: 256,
+///         boxes: 64,
 ///     },
 ///     upload: UploadConfig { retry_us: 10_000, attempts: 5 },
 ///     bootstrap_retry_us: 10_000,
@@ -945,9 +959,8 @@ where
             (Returned::Port(burst.into_port()), served)
         },
     );
-    // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused or stopped, with the release run or held, ahead of what the thread tells and of the lock's return.
-    let probed = body.as_ref().err().is_none_or(probed);
-    let in_reach = in_reach(probed, &release, || {
+    // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused or stopped, with the release run or held, ahead of what the thread tells and of the lock's return. A start that its registration or its port's attach refused was asked inside its release, ahead of everything that release gives back, and is asked no second time here.
+    let in_reach = in_reach(body.as_ref().err(), &release, || {
         Stages::<P>::stop_function(&mut rig.stages)
     });
     if in_reach {

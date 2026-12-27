@@ -47,6 +47,8 @@ fn replay() -> Case {
 /// schedule of the cursor mutant.
 #[test]
 fn the_replay_declares_each_committed_trace_with_its_recipe_steps_and_model() {
+    use crate::json::{Object, Value};
+
     let replay = replay();
     assert_eq!(
         DISPATCH.replay_steps(&replay).unwrap().unwrap(),

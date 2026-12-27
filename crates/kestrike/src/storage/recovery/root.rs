@@ -540,12 +540,6 @@ pub(crate) enum Labeled {
     Committed(FormatId),
 }
 
-impl Labeled {
-    pub(crate) fn reads_twice(self) -> bool {
-        matches!(self, Self::Unlabeled | Self::Pending(_))
-    }
-}
-
 /// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
 pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
     #[cfg(test)]

@@ -6357,7 +6357,7 @@ fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_an
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let (store, entries, _) = written(2);
     let pair = [0, 4096];
-    let behind = [0, 4096, 8192, 12_288, 16_384, 0];
+    let behind = [0, 4096, 8192, 12_288, 16_384, 8192, 12_288, 16_384, 0];
     let cases: [(Planted, Option<LoadCause>, &[u64]); 3] = [
         (|entry, _| entry.lifetime_ms = 0, Some(Saved), &behind),
         (
