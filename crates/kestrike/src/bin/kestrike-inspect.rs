@@ -32,8 +32,8 @@
 //! exactly. The image is only read.
 //!
 //! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
-//! the opened image differs from the stated value, and when a file's length changes between its digest
-//! and the scan's end.
+//! the opened image differs from the stated value, and when a file's length, modification time or change
+//! time changes between its digest and the scan's end.
 //!
 //! The scan writes the image's line ahead of its first read of a unit; the
 //! reads of a stated digest stand ahead of that line. It writes the
