@@ -469,7 +469,12 @@ fn a_crash_at_each_command_of_a_cold_open_leaves_a_volume_that_a_later_start_ope
     let shard = session_at(1, 0).shard();
     let rows = [(true, false), (true, true), (false, false), (false, true)];
     for (formats, seeds) in rows {
-        let (count, zeroing) = if seeds { (18, 11) } else { (11, 0) };
+        let second_reads = if formats { 2 } else { 0 };
+        let (count, zeroing) = if seeds {
+            (18 + second_reads, 11 + second_reads)
+        } else {
+            (11 + second_reads, 0)
+        };
         for landed in 0..=count {
             let case = format!("a first format {formats}, blocks {seeds}, command {landed}");
             let store = used_media(1 << 22);
@@ -503,50 +508,67 @@ fn a_crash_at_each_command_of_a_cold_open_leaves_a_volume_that_a_later_start_ope
 }
 
 #[test]
-fn a_cold_reset_over_a_lower_root_of_another_format_id_reads_the_delta_region_ahead_of_slot_a_and_a_stop_at_each_command_leaves_roots_that_the_next_start_resets()
+fn a_cold_reset_over_a_lower_root_of_another_format_id_reads_the_delta_region_ahead_of_slot_a_and_a_stop_at_each_command_leaves_roots_that_a_later_start_resets_under_the_higher_id()
  {
     let reads = runs(SMALL_AT, SURVEY.0, SURVEY.1);
     let reads = reads.iter().map(|&(at, len)| (Operation::Read, at, len));
     let probes = ROOTS.map(|(at, len)| (Operation::Read, at, len));
     let roots = ROOTS.map(|(at, len)| (Operation::Write, at, len));
-    let order: Vec<_> = probes.into_iter().chain(reads).chain(roots).collect();
-    for landed in 0..=order.len() {
-        let store = used_media(1 << 22);
-        let earlier = next_session();
-        let (low, high) = (earlier.get(), next_session().get());
-        let slots = super::super::recovery::Layout {
-            unit: 4096,
-            metadata_units: SMALL.units,
+    let zero = (Operation::Write, 26 * UNIT, 4_096);
+    for seeds in [false, true] {
+        let behind: Vec<_> = match seeds {
+            true => std::iter::once(zero).chain(reads.clone()).collect(),
+            false => roots.to_vec(),
         };
-        place(&store, slots, STALE, &reset_at(low), Slot::A);
-        place(&store, slots, FORMAT, &reset_at(high), Slot::B);
-        put(&store, 15, &block(BlockWrite::Atomic, earlier.shard(), low));
-        let before = store.borrow().clone();
+        let order: Vec<_> = (probes.into_iter().chain(reads.clone()))
+            .chain(behind)
+            .collect();
+        for landed in 0..=order.len() {
+            let case = format!("a block at or above the session {seeds}, command {landed}");
+            let store = used_media(1 << 22);
+            let earlier = next_session();
+            let (low, high) = (earlier.get(), next_session().get());
+            let slots = super::super::recovery::Layout {
+                unit: 4096,
+                metadata_units: SMALL.units,
+            };
+            place(&store, slots, STALE, &reset_at(low), Slot::A);
+            place(&store, slots, FORMAT, &reset_at(high), Slot::B);
+            put(&store, 15, &block(BlockWrite::Atomic, earlier.shard(), low));
+            let stopped = upcoming_session();
+            if seeds {
+                let raised = stopped + (1 << 32);
+                put(
+                    &store,
+                    26,
+                    &block(BlockWrite::Sealed, earlier.shard(), raised),
+                );
+            }
+            let mut left = store.borrow().clone();
 
-        let stopped = upcoming_session();
-        assert_eq!(
-            crashed(&store, landed),
-            order.get(landed).copied(),
-            "{landed}: the two probes, the region's reads, slot A, slot B"
-        );
-        let slot_a = match landed {
-            10 => (FORMAT, stopped),
-            _ => (STALE, low),
-        };
-        if landed < order.len() {
             assert_eq!(
-                formats(&store),
-                [Some(slot_a), Some((FORMAT, high))],
-                "{landed}: the roots behind the stop"
+                crashed(&store, landed),
+                order.get(landed).copied(),
+                "{case}: the held command"
+            );
+            let behind_the_stop = match (seeds, landed) {
+                (false, 11) => [Some((FORMAT, stopped)); 2],
+                (false, 10) => [Some((FORMAT, stopped)), Some((FORMAT, high))],
+                _ => [Some((STALE, low)), Some((FORMAT, high))],
+            };
+            assert_eq!(formats(&store), behind_the_stop, "{case}: the roots");
+            let (starts, session) = opened(&store);
+            let twice = seeds && landed <= 9;
+            assert_eq!(starts, if twice { 2 } else { 1 }, "{case}");
+            assert_eq!(formats(&store), [Some((FORMAT, session)); 2], "{case}");
+            if seeds {
+                left[(26 * UNIT) as usize..][..4096].fill(0);
+            }
+            assert!(
+                store.borrow()[2 * 4096..] == left[2 * 4096..],
+                "{case}: the units left and zeroed"
             );
         }
-        let (starts, session) = opened(&store);
-        assert_eq!(starts, 1, "{landed}");
-        assert_eq!(formats(&store), [Some((FORMAT, session)); 2], "{landed}");
-        assert!(
-            store.borrow()[2 * 4096..] == before[2 * 4096..],
-            "{landed}: a byte outside the two root blocks changed"
-        );
     }
 }
 
