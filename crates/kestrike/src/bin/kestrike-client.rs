@@ -42,7 +42,24 @@
 //! stand. While it binds its socket a served start makes and removes the
 //! directory `requests.new` there. A start removes what an earlier start
 //! left of that directory, one that holds nothing or its socket alone, and
-//! refuses any other entry `requests.new`, with exit 1, as it stands. The lock file of `<dir>`, and of
+//! refuses any other entry `requests.new`, with exit 1, as it stands. A start
+//! reads the `end` record under its locks, ahead of its removal of the two
+//! records and of their staging names, and refuses, with exit 1 and one
+//! line that names the record's `run` and the stage, a state directory
+//! whose whole `end` record names the stage a release held at: that record
+//! is the word of an unresolved stop, no start that reads it as whole
+//! removes it, and a start begins there only once a person has removed
+//! it. The refused start leaves `end`, `ready`, `end.tmp` and `ready.tmp`
+//! as they stand. A start whose read of the entry `end` fails for another
+//! cause than the entry's absence, as it does over a symbolic link under
+//! that name, cannot tell whether that record names a held release: it
+//! is refused the same way, with exit 1 and one line that holds the
+//! read's error, leaves the same four entries as they stand, and a start
+//! begins there once the record reads or is gone.
+//! A `ready` record alone, an `end` record that reads as
+//! none and a whole staged `end.tmp` are no cause of either refusal,
+//! whatever they name: a start goes on to its removal over them, where an
+//! entry `end` that is a directory still ends it. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
 //! as the directory's owner makes it, and any other is refused with
@@ -180,7 +197,8 @@
 //! `--peer` names, and behind its `READY` line it answers the request
 //! words below, one at a time, until its stop.
 //!
-//! `serve` takes the locks, removes the state directory's `end` and `ready`
+//! `serve` takes the locks, reads the state directory's `end` record and is
+//! refused where it names a held release or its read fails, removes the `end` and `ready`
 //! records, reads
 //! the free hugepages of each page size, brings the dataplane up on the
 //! polling thread of its client's runtime, reads
