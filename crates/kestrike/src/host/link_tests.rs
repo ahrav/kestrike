@@ -298,7 +298,13 @@ fn each_phase_and_exit_label_takes_its_table_place() {
         ),
         (Exit::Retired, Ended::Retired),
         (Exit::Fault(String::new()), Ended::Fault),
+        (
+            Exit::Rerun(crate::host::Rerun::RoleChanged),
+            Ended::RoleChanged,
+        ),
+        (Exit::Rerun(crate::host::Rerun::Takeover), Ended::Takeover),
     ];
+    assert_eq!(exits.len(), super::ENDINGS.len());
     let idle = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
     for (i, (exit, label)) in exits.iter().enumerate() {
         assert_eq!(Ended::from(exit), *label);
