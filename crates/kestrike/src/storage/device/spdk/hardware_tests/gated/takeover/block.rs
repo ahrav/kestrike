@@ -1,5 +1,7 @@
 //! The named extents' places and the blocks that the recording disk writes there.
 
+use serde::{Deserialize, Serialize};
+
 use super::form::{EXTENTS, NAMED_BYTES, UNIT};
 
 /// The first bytes of the named extents: the [`EXTENTS`] units directly below the owner's byte bound `bound`.
@@ -8,16 +10,21 @@ pub(super) fn extents(bound: u64) -> [u64; EXTENTS] {
     std::array::from_fn(|at| first + (at * UNIT) as u64)
 }
 
-/// What a block written to a named extent is for: a write of the stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a block written to a named extent is for: a write of the stream, or the bytes an overwrite verifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Tag {
     Pending,
+    Verified,
 }
 
 impl Tag {
+    const ALL: [Self; 2] = [Self::Pending, Self::Verified];
+
     fn bytes(self) -> [u8; 8] {
         match self {
             Self::Pending => *b"pending\0",
+            Self::Verified => *b"verified",
         }
     }
 }
@@ -58,4 +65,39 @@ impl Block {
         self.fill(&mut unit);
         unit
     }
+
+    /// The block whose word `word` is, or `None` where it starts with no tag of [`Tag`].
+    fn of(word: &[u8; WORD]) -> Option<Self> {
+        let member = |at: usize| std::array::from_fn(|byte| word[at + byte]);
+        let number = |at| u64::from_le_bytes(member(at));
+        let tag = Tag::ALL.into_iter().find(|tag| tag.bytes() == member(0))?;
+        Some(Self {
+            tag,
+            session: number(8),
+            extent: number(16),
+            sequence: number(24),
+        })
+    }
+
+    /// `differs` is the first byte at which `unit` is not this block, or `None` where every byte is equal.
+    pub(super) fn differs(&self, unit: &[u8; UNIT]) -> Option<Differs> {
+        let word = self.word();
+        let offset = (0..UNIT).find(|&at| unit[at] != word[at % WORD])?;
+        let start = offset - offset % WORD;
+        let carried = Self::of(&std::array::from_fn(|byte| unit[start + byte]));
+        Some(Differs {
+            offset: offset as u64,
+            tag: carried.map(|block| block.tag),
+            sequence: carried.map(|block| block.sequence),
+        })
+    }
+}
+
+/// Where a named extent differs from its verified block: the first differing byte, and the tag and the sequence
+/// number of the word that holds it. Both are null where that word starts with no tag of [`Tag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Differs {
+    pub(super) offset: u64,
+    pub(super) tag: Option<Tag>,
+    pub(super) sequence: Option<u64>,
 }

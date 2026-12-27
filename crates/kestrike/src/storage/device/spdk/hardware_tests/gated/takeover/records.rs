@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::block::Differs;
 use crate::storage::DeviceStatus;
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -14,6 +15,10 @@ pub(super) const ASK: &str = "takeover-ask";
 pub(super) enum Act {
     /// Keep one `pending` write submitted for each named extent.
     Pending,
+    /// End the stream, write a `verified` block over each named extent and read it back.
+    Overwrite,
+    /// Read each named extent again.
+    Readback,
 }
 
 impl Act {
@@ -21,6 +26,8 @@ impl Act {
     pub(super) fn kind(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Overwrite => "overwrite",
+            Self::Readback => "readback",
         }
     }
 }
@@ -86,4 +93,43 @@ pub(super) struct Ended {
     pub(super) submitted: u64,
     pub(super) terminals: Vec<Terminals>,
     pub(super) outstanding: u64,
+}
+
+/// The verified blocks and what each read back as. `at_us` is `CLOCK_MONOTONIC` behind the last read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Overwrite {
+    #[serde(flatten)]
+    pub(super) of: Of,
+    pub(super) at_us: u64,
+    pub(super) extents: Vec<Written>,
+}
+
+/// One verified block, by its sequence number and its digest, with the status of its write and its read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Written {
+    pub(super) sequence: u64,
+    pub(super) sha256: String,
+    pub(super) write: Option<Raw>,
+    #[serde(flatten)]
+    pub(super) read: Reread,
+}
+
+/// The later read of each named extent against the block the overwrite left there. `waited_us` is the time from the
+/// overwrite's `at_us` to the first of these reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Readback {
+    #[serde(flatten)]
+    pub(super) of: Of,
+    pub(super) waited_us: u64,
+    pub(super) extents: Vec<Reread>,
+}
+
+/// One read of a named extent. `read` is null where the write ahead of it failed. `equal` is true only where every
+/// command on the extent succeeded and every byte is the verified block's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Reread {
+    pub(super) range: [u64; 2],
+    pub(super) read: Option<Raw>,
+    pub(super) equal: bool,
+    pub(super) differs: Option<Differs>,
 }

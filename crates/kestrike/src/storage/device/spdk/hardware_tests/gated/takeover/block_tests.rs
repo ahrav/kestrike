@@ -28,3 +28,26 @@ fn a_block_repeats_its_word_of_tag_session_extent_and_sequence() {
     assert_eq!(UNIT, 4_096);
     assert_eq!(block.bytes(), word.repeat(128));
 }
+
+/// The first differing byte names the word it stands in: the sequence of another block, whose own bytes start at
+/// 24, no block at all, and a word whose tag is damaged.
+#[test]
+fn a_unit_differs_at_its_first_other_byte_and_names_the_block_that_word_carries() {
+    let block = |sequence| Block {
+        tag: Tag::Verified,
+        session: 9,
+        extent: 1,
+        sequence,
+    };
+    let read = |change: &dyn Fn(&mut [u8; UNIT])| {
+        let mut unit: [u8; UNIT] = block(7).bytes().try_into().unwrap();
+        change(&mut unit);
+        let differs = block(7).differs(&unit);
+        differs.map(|differs| (differs.offset, differs.tag, differs.sequence))
+    };
+    assert_eq!(read(&|_| ()), None);
+    let other = |unit: &mut [u8; UNIT]| unit.copy_from_slice(&block(8).bytes());
+    assert_eq!(read(&other), Some((24, Some(Tag::Verified), Some(8))));
+    assert_eq!(read(&|unit| unit.fill(0)), Some((0, None, None)));
+    assert_eq!(read(&|unit| unit[67] ^= 1), Some((67, None, None)));
+}

@@ -361,6 +361,30 @@ A block repeats one word of 32 bytes: `pending` and a zero byte, then the sessio
 write's sequence number, each a little-endian number of eight bytes. The stream ends at a status that deposes
 the owner and at the tenure's hand-back.
 
+### `overwrite` and `readback`
+
+Both run on the host that serves behind the takeover, and ask that tenure's disk. `overwrite` ends a stream of
+the tenure's own. Once no write of that stream is out, the disk writes a verified block over each named extent
+and reads it back behind its write. The command prints `OVERWRITE <record>`. `readback` waits until
+`KESTRIKE_CELL_READBACK_MS` have passed behind that record's time (2,000 where unset; below the command's
+limit), has the disk read each named extent again and prints `READBACK <record>`. It is exit 1 with no line where
+the tenure that serves wrote no overwrite record.
+
+Each of the two exits 1 with its line where an extent is not equal to its verified block. A byte of the former
+that lands behind the fence shows there: the record names the write by its tag and its sequence number.
+
+`cell-overwrite.<start>` and `cell-readback.<start>` open as `cell-pending.<start>` does. The first adds `at_us`,
+the reading of `CLOCK_MONOTONIC` behind the last read; the second `waited_us`, the time from that reading to its
+first read. Each holds a row for each extent under `extents`:
+
+| Member | Value |
+| --- | --- |
+| `sequence`, `sha256`, `write` | in the overwrite record alone: the verified block's sequence number, its digest and the raw status of its write |
+| `range` | the extent as `[start, end)`, in bytes of the device |
+| `read` | the raw status of the read, `null` where the write ahead of it failed |
+| `equal` | `true` only where every command on the extent succeeded and every byte is the verified block's |
+| `differs` | `null`, or the `offset` of the first other byte with the `tag` and the `sequence` that its 32-byte word carries, both `null` where that word starts with no tag |
+
 ## The clock's word
 
 | Variable | Value |

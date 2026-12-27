@@ -22,6 +22,7 @@ mod adapter;
 mod block;
 mod block_tests;
 
+mod checks_tests;
 mod commands;
 mod commands_tests;
 
@@ -34,6 +35,6 @@ mod form_tests;
 mod records;
 
 pub(super) use adapter::tenured;
-pub(super) use commands::pending_command;
+pub(super) use commands::{overwrite_command, pending_command, readback_command};
 pub(super) use disk::{Armed, PATIENCE_US};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};

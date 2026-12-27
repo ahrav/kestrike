@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,24 +35,26 @@ use crate::storage::{
 };
 
 /// The first named extent under the fixture's 64 MiB, by hand: 67,108,864 less four units.
-const FIRST: u64 = 67_092_480;
-const SESSION: u64 = (1 << 32) | 2;
-const CONFLICT: DeviceStatus = DeviceStatus::Nvme(0x83 << 1);
-const LANDED: DeviceStatus = DeviceStatus::Nvme(0);
+pub(super) const FIRST: u64 = 67_092_480;
+pub(super) const SESSION: u64 = (1 << 32) | 2;
+pub(super) const CONFLICT: DeviceStatus = DeviceStatus::Nvme(0x83 << 1);
+pub(super) const LANDED: DeviceStatus = DeviceStatus::Nvme(0);
 
-/// A driver that notes each command it takes and hands out the completions a case puts in `ready`.
+/// A driver that notes each command it takes and hands out the completions a case puts in `ready`. A write stands on
+/// `medium` from its submit, and a read takes what stands there.
 #[derive(Default)]
-struct Bare {
-    taken: Vec<(CommandToken, &'static str, u64, u32, usize)>,
+pub(super) struct Bare {
+    pub(super) taken: Vec<(CommandToken, &'static str, u64, u32, usize)>,
     ready: VecDeque<Completion>,
     /// The content of each write it took, by its token.
     bytes: Vec<(CommandToken, Vec<u8>)>,
+    pub(super) medium: BTreeMap<u64, Vec<u8>>,
     refuses: bool,
     stops: bool,
 }
 
 #[derive(Clone, Default)]
-struct Handle(Rc<RefCell<Bare>>);
+pub(super) struct Handle(pub(super) Rc<RefCell<Bare>>);
 
 impl Handle {
     fn take(
@@ -73,7 +75,7 @@ impl Handle {
         Ok(())
     }
 
-    fn ends(&self, token: CommandToken, status: DeviceStatus) {
+    pub(super) fn ends(&self, token: CommandToken, status: DeviceStatus) {
         self.0
             .borrow_mut()
             .ready
@@ -81,7 +83,7 @@ impl Handle {
     }
 
     /// The commands of the disk's own among those taken since `from`.
-    fn own(&self, from: usize) -> Vec<CommandToken> {
+    pub(super) fn own(&self, from: usize) -> Vec<CommandToken> {
         let bare = self.0.borrow();
         let own = bare.taken[from..].iter().filter(|(token, ..)| own(*token));
         own.map(|(token, ..)| *token).collect()
@@ -89,12 +91,13 @@ impl Handle {
 }
 
 /// A command table issues tokens whose low 16 bits name a slot below its depth, 8 here.
-fn own(token: CommandToken) -> bool {
+pub(super) fn own(token: CommandToken) -> bool {
     token.raw() & 0xffff >= 8
 }
 
-// SAFETY: The driver accesses no memory but in `submit_write`, inside the call, where the caller's contract keeps the
-// range mapped and free of a writer; it reports each token once, as a case ends it.
+// SAFETY: The driver accesses no memory but in `submit_read` and `submit_write`, inside the call, where the caller's
+// contract keeps the range mapped, free of a writer and, for a read, of any other access; it reports each token
+// once, as a case ends it.
 unsafe impl Disk for Handle {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -111,7 +114,15 @@ unsafe impl Disk for Handle {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.take(token, "read", (device.start(), memory))
+        self.take(token, "read", (device.start(), memory))?;
+        let bare = self.0.borrow();
+        if let Some(unit) = bare.medium.get(&device.start()) {
+            let len = unit.len().min(memory.byte_len() as usize);
+            // SAFETY: The caller keeps the mapped bytes free of every other access from this submit to its terminal,
+            // and `len` is within both ranges.
+            unsafe { std::ptr::copy_nonoverlapping(unit.as_ptr(), memory.addr().as_ptr(), len) };
+        }
+        Ok(())
     }
 
     unsafe fn submit_write(
@@ -124,7 +135,9 @@ unsafe impl Disk for Handle {
         let len = memory.byte_len() as usize;
         // SAFETY: The caller keeps the `len` mapped bytes free of a writer and of a live reference during the call.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
-        self.0.borrow_mut().bytes.push((token, bytes.to_vec()));
+        let mut bare = self.0.borrow_mut();
+        bare.medium.insert(device.start(), bytes.to_vec());
+        bare.bytes.push((token, bytes.to_vec()));
         Ok(())
     }
 
@@ -171,7 +184,7 @@ fn armed(setup: &Setup, patience_us: u64) -> Rc<RefCell<Shared<'_>>> {
     })))
 }
 
-fn asks(state: &Path, number: u64) {
+pub(super) fn asks(state: &Path, number: u64, act: Act) {
     let of = Of {
         form: FORM,
         run: RUN.to_owned(),
@@ -180,20 +193,17 @@ fn asks(state: &Path, number: u64) {
         session: SESSION,
         ask: number,
     };
-    let ask = Ask {
-        of,
-        act: Act::Pending,
-    };
+    let ask = Ask { of, act };
     state::publish(state, &record_name(ASK, 1), line(&ask).as_bytes()).unwrap();
 }
 
-fn picked(disk: &mut impl Disk, room: usize) -> Vec<Completion> {
+pub(super) fn picked(disk: &mut impl Disk, room: usize) -> Vec<Completion> {
     let mut out = Vec::with_capacity(room);
     disk.pick_completions(&mut CompletionSink::new(&mut out, room));
     out
 }
 
-fn passed(disk: &mut impl Disk) {
+pub(super) fn passed(disk: &mut impl Disk) {
     disk.admit_medium(&Fenced::assumed_for(gate_fixture::own()));
 }
 
@@ -229,7 +239,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         let arena = shape().arena(TestPlatform::heap(4096));
         let (bare, inner) = (Handle::default(), Handle::default());
         let mut disk = Recorder::new(inner.clone(), &arena, armed(&setup, 0));
-        asks(&setup.state, 1);
+        asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         assert_eq!(
             picked(&mut disk, room),
@@ -311,7 +321,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
     let mut disk = Recorder::new(inner.clone(), &arena, armed(&setup, 0));
-    asks(&setup.state, 1);
+    asks(&setup.state, 1, Act::Pending);
     picked(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no write ahead of the gate pass");
     passed(&mut disk);
@@ -398,7 +408,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         let whole = free(&arena);
         let (inner, shared) = (Handle::default(), armed(&setup, 20_000));
         let mut disk = Recorder::new(inner.clone(), &arena, Rc::clone(&shared));
-        asks(&setup.state, 1);
+        asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         picked(&mut disk, 8);
         assert_eq!(free(&arena), whole - 4, "one buffer an extent");
@@ -425,7 +435,7 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
     }
 }
 
-const OWN: Given = Given {
+pub(super) const OWN: Given = Given {
     instant: None,
     rounds: DEFAULT_ROUNDS,
     pace_ms: DEFAULT_PACE_MS,
@@ -433,13 +443,13 @@ const OWN: Given = Given {
     takeover: Some(Form::Own),
 };
 
-fn roomy(arena: &BufferArena<TestPlatform>) -> Sim<'_> {
+pub(super) fn roomy(arena: &BufferArena<TestPlatform>) -> Sim<'_> {
     let (mut rig, _) = rig(arena);
     rig.grant = Some(12);
     rig
 }
 
-fn unit(rig: &Sim<'_>, extent: usize) -> Vec<u8> {
+pub(super) fn unit(rig: &Sim<'_>, extent: usize) -> Vec<u8> {
     let start = FIRST as usize + extent * UNIT;
     rig.media.borrow()[start..start + UNIT].to_vec()
 }
@@ -531,7 +541,7 @@ fn a_tenure_with_no_form_answers_no_ask_and_no_tenure_writes_a_named_extent_unas
         let dir = cycle.dir();
         let commands = |_: &AtomicBool| {
             if asked {
-                asks(dir, 1);
+                asks(dir, 1, Act::Pending);
             }
             let filled = fill(&cycle.exercise, &given);
             std::thread::sleep(Duration::from_millis(50));

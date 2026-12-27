@@ -123,7 +123,7 @@ impl Cycle {
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
-    fn ended(&self, ordinal: u64) {
+    pub(super) fn ended(&self, ordinal: u64) {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
