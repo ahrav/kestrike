@@ -168,24 +168,59 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
         checked(None, &[13], true)
     );
     let upper = digest.to_uppercase();
-    let refused: [&[&str]; 14] = [
-        &["--prior"],
-        &["--prior", "/k"],
-        &["--prior-sha256", &digest],
-        &["--prior", "/k", "--prior-sha256", &upper],
-        &["--prior", "/k", "--prior-sha256", &digest, "--prior", "/k"],
-        &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
-        &["--uncompared", "--prior", "/k", "--prior-sha256", &digest],
-        &["--retire"],
-        &["--retire", "0"],
-        &["--retire", "+13"],
-        &["--retire", "13 "],
-        &["--retire", "18446744073709551616"],
-        &["--retire", "13", "--retire", "13"],
-        &["--uncompared", "--uncompared"],
+    // Each refused tail with what its refusal names ahead of the form: the word at fault, and not the form
+    // alone, which is the same sentence for every tail.
+    let digits = "`--prior-sha256` takes a digest of 64 lowercase hexadecimal digits";
+    let together = "`--prior` and `--prior-sha256` stand together or not at all";
+    let excluded = "`--uncompared` excludes `--prior`";
+    let unlisted =
+        |given: &str| format!("`--retire` takes a host's number above zero, and not {given:?}");
+    let refused: [(&[&str], String); 15] = [
+        (&["--prior"], "`--prior` stands with no value".to_owned()),
+        (&["--prior", "/k"], together.to_owned()),
+        (&["--prior-sha256", &digest], together.to_owned()),
+        (
+            &["--prior", "/k", "--prior-sha256", &upper],
+            digits.to_owned(),
+        ),
+        (
+            &["--prior", "/k", "--prior-sha256", &digest, "--prior", "/k"],
+            "`--prior` stands twice".to_owned(),
+        ),
+        (
+            &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
+            excluded.to_owned(),
+        ),
+        (
+            &["--uncompared", "--prior", "/k", "--prior-sha256", &digest],
+            excluded.to_owned(),
+        ),
+        (&["--retire"], "`--retire` stands with no value".to_owned()),
+        (&["--retire", "0"], unlisted("0")),
+        (&["--retire", "+13"], unlisted("+13")),
+        (&["--retire", "13 "], unlisted("13 ")),
+        (
+            &["--retire", "18446744073709551616"],
+            unlisted("18446744073709551616"),
+        ),
+        (
+            &["--retire", "13", "--retire", "13"],
+            "`--retire 13` stands twice".to_owned(),
+        ),
+        (
+            &["--uncompared", "--uncompared"],
+            "`--uncompared` stands twice".to_owned(),
+        ),
+        (
+            &["--retier", "13"],
+            "\"--retier\" is no word of this command".to_owned(),
+        ),
     ];
-    for tail in refused {
-        assert!(parsed(tail).is_err(), "{tail:?}");
+    let form = "; expected `--config <file> --candidate <file>` and then optional `--prior <file> \
+                --prior-sha256 <digest>`, `--retire <host>` for each host the edit retires, and \
+                `--uncompared`, which excludes `--prior` after check";
+    for (tail, left) in refused {
+        assert_eq!(parsed(tail), Err(format!("{left}{form}")), "{tail:?}");
     }
     let install = |words: &[&str]| {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
@@ -215,12 +250,32 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
     let short = [&head[..7], &["--lock", "/l", "--directory", "/d"]].concat();
     let mut wrong = short.clone();
     wrong[6] = "abc";
-    for refused in [
-        &head[..],
-        &wrong[..],
-        &[&head[..], &["--directory"]].concat()[..],
-    ] {
-        assert!(install(refused).is_err(), "{refused:?}");
+    // The leading words stand in one order, and a refusal names the first place that leaves it: a command
+    // line that ends ahead of `--directory`, a digest outside its form, a flag with no value, and `--lock`
+    // where `--sha256` is expected.
+    let mut swapped = short.clone();
+    swapped.swap(5, 7);
+    swapped.swap(6, 8);
+    let rows: [(&[&str], &str); 4] = [
+        (&head[..], "`--directory` is missing"),
+        (
+            &wrong[..],
+            "`--sha256` takes a digest of 64 lowercase hexadecimal digits",
+        ),
+        (
+            &[&head[..], &["--directory"]].concat()[..],
+            "`--directory` stands with no value",
+        ),
+        (
+            &swapped[..],
+            "\"--lock\" stands where `--sha256` is expected",
+        ),
+    ];
+    for (refused, left) in rows {
+        let said = install(refused).expect_err("a refused command line");
+        let opens =
+            format!("{left}; expected `--config <file> --candidate <file> --sha256 <digest> ");
+        assert!(said.starts_with(&opens), "{refused:?}: {said}");
     }
     assert!(install(&short).is_ok());
 }
