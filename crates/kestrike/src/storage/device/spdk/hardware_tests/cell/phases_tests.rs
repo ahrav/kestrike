@@ -3480,12 +3480,15 @@ fn a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_le
             // SAFETY: `none` remains valid for the duration of `setrlimit`.
             let lowered = unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const none) };
             assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
-            let refused = threaded(Box::new(|| ())).is_err();
-            refused.then(|| Step::new(ends).map(drop).map_err(|error| error.kind()))
+            match threaded(Box::new(|| ())) {
+                Err(_) => Ok(Step::new(ends).map(drop).map_err(|error| error.kind())),
+                // A drop of `ends` here waits for the lock that the peer holds.
+                Ok(()) => Err(ends),
+            }
         });
         drop(lock);
         let made = made.expect("the gate's start ahead of the peer's end");
-        let Some(made) = made else {
+        let Ok(made) = made else {
             eprintln!("not run: this process starts a thread under a thread limit of 0");
             return;
         };

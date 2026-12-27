@@ -1,7 +1,7 @@
 {
   "id": "contract-change-host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh-both-ages-and-kept-count",
   "kind": "contract-change",
-  "changed": "Three clauses of the invariant of host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh. Two of them read a parked row behind a spent count silent by the age of its own receipt alone. Each now names the second age as well: the last receipt that renewed the clock is past the restart grace. The third said that a peer declares a host only after D windows in a row. It now says that a window with no heartbeat keeps the count of declaring windows and that one heartbeat with a true bit ends it. No production code and no case changes.",
+  "changed": "Three clauses of the invariant of host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh. Two of them read a parked row behind a turned clock silent by the age of its own receipt alone. Each now names the second age as well: the last receipt that renewed the clock is past the restart grace. The third said that a peer declares a host only after D windows in a row. It now says that a window with no heartbeat keeps the count of declaring windows and that one heartbeat with a true bit ends it. No production code and no case changes.",
   "property_action": {
     "action": "added",
     "place": "obligation",

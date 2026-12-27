@@ -8,7 +8,6 @@
 use super::faults::{Action, Episode, Faults, Trigger};
 use super::host_tests::{hosted_unstarted, taken};
 use super::*;
-use crate::host::agent::UNSERVED_STARTS;
 
 const LOST: u64 = 31;
 const DOWN: u64 = 2;
@@ -16,9 +15,9 @@ const GRACE: u64 = 60;
 const H0: u64 = 1001;
 const H3: u64 = 1004;
 const S4: u32 = 4;
-/// H3's health bit reads true through this round: the eighth start's status, at one start a round from H3's
-/// return, plus one restart grace.
-const SPENT: u64 = LOST + DOWN + (UNSERVED_STARTS as u64 - 1) + GRACE;
+/// H3 starts once per round after its return. `TURNED` is the round of its first start more than `GRACE` rounds
+/// after its initial start.
+const TURNED: u64 = LOST + DOWN + GRACE + 1;
 
 fn restart(member: usize) -> Episode {
     Episode {
@@ -55,24 +54,28 @@ fn owner_of(report: &Report, at: usize) -> u64 {
 }
 
 /// The requests of H3's owner process fail for 160 rounds. H0 takes s4 over during the outage, at or after
-/// round [`SPENT`].
+/// round [`TURNED`].
 #[test]
-fn an_outage_of_one_host_s_owner_process_past_the_count_moves_its_shard_to_the_standby() {
+fn an_outage_of_one_host_s_owner_process_past_the_grace_of_its_first_start_moves_its_shard() {
     let owner = restarting::owner_actor(hosts::FAULTED) as usize;
     let report = played(vec![restart(hosts::FAULTED), outage(vec![owner], 160)]);
     assert_eq!(taken(&report), [(S4, H0)]);
     let acquired = (report.hosts.takeovers.iter()).find(|of| of.refused.is_none());
     let round = acquired.expect("the takeover").round;
-    assert!((SPENT..LOST + 160).contains(&round), "round {round}");
+    assert!((TURNED..LOST + 160).contains(&round), "round {round}");
     assert_eq!(owner_of(&report, hosts::FAULTED), H0);
 }
 
-/// Every store request fails for 40 rounds, which ends before round [`SPENT`].
+/// Every store request fails from round [`LOST`] until round `end`.
 #[test]
-fn a_whole_store_outage_inside_the_count_leaves_a_restarting_owner_its_shard() {
-    let report = played(vec![restart(hosts::FAULTED), outage(Vec::new(), 40)]);
-    assert_eq!(taken(&report), []);
-    assert_eq!(owner_of(&report, hosts::FAULTED), H3);
+fn a_whole_store_outage_moves_a_restarting_owner_s_shard_only_past_the_grace_of_its_first_start() {
+    let through = |end: u64| {
+        let script = vec![restart(hosts::FAULTED), outage(Vec::new(), end - LOST)];
+        let report = played(script);
+        (taken(&report), owner_of(&report, hosts::FAULTED))
+    };
+    assert_eq!(through(TURNED - 1), (vec![], H3));
+    assert_eq!(through(TURNED), (vec![(S4, H0)], H0));
 }
 
 /// H0, H3 and H4 restart while every store request fails for 120 rounds. Each standby reads three hosts

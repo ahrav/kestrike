@@ -111,6 +111,7 @@ struct Plan {
     incarnation: Option<Incarnation>,
     rebase: bool,
     periodic: bool,
+    step: u64,
 }
 
 impl Plan {
@@ -129,6 +130,7 @@ impl Plan {
             incarnation: None,
             rebase: false,
             periodic: false,
+            step: 8,
         }
     }
 
@@ -183,6 +185,7 @@ struct Ran {
     named_at_end: Option<(ShardRecord, u64)>,
     failed: u64,
     first_failed: Option<u64>,
+    sooner_behind: u64,
     writes: BTreeMap<Class, u64>,
     durable: u64,
     before: ShardRecord,
@@ -243,6 +246,7 @@ fn duties_of<'w>(
             flush_ns: plan.flush_ns,
             ..wide().limits
         },
+        step: plan.step,
         ..wide()
     };
     let mut duties = Duties::new(
@@ -460,6 +464,7 @@ fn tenure(
         let rebased: RefCell<Option<Held>> = RefCell::new(None);
         let mut probe_next = 0_usize;
         let (mut failed, mut first_failed, mut fault_unit) = (0_u64, None, None);
+        let (failing, mut sooner_behind) = (Cell::new(false), 0_u64);
         let mut writes = BTreeMap::new();
         let mut left = None;
         let mut mutations = Mutations::new();
@@ -507,6 +512,7 @@ fn tenure(
                     if due && rounds.control.try_fault(token, status).is_ok() {
                         failed += 1;
                         first_failed.get_or_insert(at);
+                        failing.set(true);
                     }
                 }
                 rounds.control.clear_capture();
@@ -611,7 +617,9 @@ fn tenure(
                         None => {}
                     }
                 }
+                let (early, at) = (now < duties.step_at, duties.step_at);
                 let exit = duties.turn(owner, now);
+                sooner_behind += u64::from(failing.get() && early && duties.step_at != at);
                 tick_fills(storage, now);
                 if let Some(status) = link.status.take() {
                     entries.extend(status.entry);
@@ -728,6 +736,7 @@ fn tenure(
             named_at_end,
             failed,
             first_failed,
+            sooner_behind,
             writes,
             durable: durable_now.get(),
             before,
@@ -1380,6 +1389,47 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     );
 }
 
+#[test]
+fn a_block_that_fails_past_its_budget_under_a_capture_and_a_step_by_need_names_no_partial_checkpoint()
+ {
+    let capturing = Plan {
+        cover: true,
+        step: 16,
+        ..Plan::of(1_000, true, 3_000)
+    };
+    let (mut met, mut swept) = (0_u64, 0_u64);
+    for from in 1..=40 {
+        let mut world = World::seeded(1);
+        let warm = world.held.clone();
+        let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
+        let ran = world.run(Identity::owner(), plan);
+        if ran.failed == 0 {
+            break;
+        }
+        swept = from;
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{from}");
+        assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{from}");
+        let pass = ran.pass_at_end.expect("the pass at the end");
+        let (named, published) = ran.named_at_end.expect("the record at the end");
+        assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
+        let adopted = u64::from(pass == "publishing");
+        assert_eq!(ran.publications, published + adopted, "{from}: {pass}");
+        let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+        let (again, [durable, prefix, _]) = restarted.unwrap();
+        assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
+        assert_eq!(durable, prefix, "{from}: {pass}");
+        met += u64::from(ran.sooner_behind > 0);
+    }
+    assert!(
+        swept >= 10,
+        "the tenure wrote its journal for {swept} turns"
+    );
+    assert!(
+        met >= 1,
+        "no step by need went out behind a failed journal write in {swept} tenures"
+    );
+}
+
 struct Risen {
     short: Option<(Exit, Option<MetadataOutcome>)>,
     writes: BTreeMap<Class, u64>,
@@ -1529,7 +1579,10 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
     let (mut now, mut label) = (5 * S, None);
     for restart in 0..3 {
         let started = core.step(Supervised::Tick { now_us: now });
-        let Some(Output::Start { incarnation, ended }) = started else {
+        let Some(Output::Start {
+            incarnation, ended, ..
+        }) = started
+        else {
             panic!("{restart}: the tick at the backoff's end answered {started:?}");
         };
         assert_eq!(ended, label, "{restart}");

@@ -1519,7 +1519,9 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         }
     }
     let pair = format!("{go_fd},{ready_fd}");
-    let refused = refusal(&whole, &[("STEP", &pair), ("HUGEPAGES", "1")]);
+    // No host holds this many free pages of 2 MiB.
+    let most = u64::MAX.to_string();
+    let refused = refusal(&whole, &[("STEP", &pair), ("HUGEPAGES", &most)]);
     let refused = refused.unwrap_or_default();
     assert!(refused.starts_with("hugepages: "), "{refused}");
     assert_eq!([held_on(&go).len(), held_on(&ready).len()], [2, 2]);

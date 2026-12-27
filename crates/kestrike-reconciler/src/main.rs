@@ -198,10 +198,14 @@ fn init(service: &Service) -> u8 {
             return cli::EXIT_STATE;
         }
     }
-    match locked
-        .and_then(LockedState::swept)
-        .and_then(|state| state.init())
-    {
+    let mut removed = Vec::new();
+    let ended = locked
+        .and_then(|locked| locked.swept_into(&mut removed))
+        .and_then(|state| state.init());
+    for line in &removed {
+        cli::report(format_args!("{}", line.located(service.state(), "")));
+    }
+    match ended {
         Ok(()) => {
             let _ = writeln!(
                 std::io::stdout(),

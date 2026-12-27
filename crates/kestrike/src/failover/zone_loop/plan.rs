@@ -848,6 +848,15 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !entry.held_unrefused_load()
 }
 
+pub(super) fn short_of_service(entry: &VolumeEntry) -> bool {
+    let early = matches!(
+        entry.phase,
+        Some(OwnerPhase::Starting | OwnerPhase::Recovering)
+    );
+    let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
+    device_hold(entry) || (early && unobserved)
+}
+
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
 #[inline]
 fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
@@ -2064,10 +2073,11 @@ impl<'a> Zone<'a> {
             }
             let capped = protected && self.fence_capped(records);
             let (mut plan, work, silent) = match protected {
-                true => done(
-                    ShardState::Protected,
-                    self.protected_blocker(records, host_side),
-                ),
+                true => {
+                    let short = self.slots.short(shard).then_some(Blocker::MoveBound);
+                    let blocker = self.protected_blocker(records, host_side).or(short);
+                    done(ShardState::Protected, blocker)
+                }
                 false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
             };
             if capped {
@@ -2086,6 +2096,9 @@ impl<'a> Zone<'a> {
         }
         if need == Need::Standby && self.device_guard(records, owner) {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
+        }
+        if need == Need::Standby && self.slots.short(shard) {
+            return done(ShardState::NoCandidate, Some(Blocker::MoveBound));
         }
         let silent = self.silent(records);
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
@@ -2989,15 +3002,8 @@ impl<'a> Zone<'a> {
         if foreign(volume, shard) {
             return;
         }
-        let marks = volume
-            .events
-            .iter()
-            .filter(|event| event.kind == EventKind::Detach && event.instance.is_none());
-        let mut visited = BTreeSet::new();
-        for host in marks.map(|event| event.host) {
-            if !visited.insert(host) {
-                continue;
-            }
+        let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
+        for host in hosts {
             let Some((_, instance)) = volume.marked(host) else {
                 continue;
             };
