@@ -25,9 +25,7 @@ use std::process::Command;
 
 use shipped::output;
 
-/// What a probe prints where it loaded the library, read 2 from the version
-/// call and found no shared SPDK or DPDK library in its map.
-const LOADED: &str = "version 2\nmapped 0\n";
+const LOADED: &str = "version 3\nmapped 0\n";
 
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
@@ -231,7 +229,7 @@ mod library {
         for opening in SHARED_NATIVE {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);
             let mapped = named
-                .strip_prefix("version 2\nmapped ")
+                .strip_prefix("version 3\nmapped ")
                 .and_then(|count| count.trim_end().parse::<u32>().ok());
             assert!(
                 mapped.is_some_and(|count| count > 0),

@@ -12,7 +12,7 @@ use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError, Session
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.

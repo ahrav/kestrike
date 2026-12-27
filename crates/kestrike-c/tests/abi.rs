@@ -512,7 +512,7 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 2, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 3, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;

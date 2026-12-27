@@ -83,7 +83,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 2
+#define KESTRIKE_ABI_VERSION 3
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
