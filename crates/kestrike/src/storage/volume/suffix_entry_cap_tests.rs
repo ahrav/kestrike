@@ -395,14 +395,7 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
     }
 }
 
-/// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
-/// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
-/// ends the pass. Returns the committed record.
-///
-/// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
-/// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
-/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
-/// verdict; under another the unit write refuses.
+/// [`publish_pass_on`] for the volume and the control of `dev`.
 pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, '_>,
@@ -413,7 +406,15 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     publish_pass_on(storage, (&mut dev.volume, &dev.control), set, record, pass)
 }
 
-/// [`publish_pass`] for a volume over any disk, as a successor's volume over its reserving driver is.
+/// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
+/// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
+/// ends the pass. Returns the committed record. The volume stands over any disk, as a successor's volume over its
+/// reserving driver does.
+///
+/// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
+/// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
+/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
+/// verdict; under another the unit write refuses.
 pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     (volume, control): (
