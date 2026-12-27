@@ -1254,7 +1254,7 @@ fn a_handoff_whose_exit_ended_while_no_loop_ran_halts_at_its_progress_bound_on_a
             );
             assert_eq!(
                 report.credit(),
-                Verdict::Unrun("witness planned-handoff-verified missing".into()),
+                Verdict::Unrun("witness planned-handoff-verified missing"),
                 "root {root}, lost at {lost}"
             );
         }
