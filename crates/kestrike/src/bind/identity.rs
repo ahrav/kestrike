@@ -404,7 +404,8 @@ impl std::error::Error for IdentityError {}
 /// cannot tell: the cover test fails closed under this one label. The
 /// kernel's release is read through a file kept ahead of the table, and a
 /// kept file that stands on another mount than the one the rule accepts,
-/// or whose mount cannot be read, refuses under this label as well.
+/// or whose mount cannot be read, refuses under this label as well; so
+/// does one whose base directory is not the base the rule judged.
 pub(super) const COVERED: &str = "processes-covered";
 
 /// The label [`IdentityError::Unverifiable`] carries for a descriptor walk
@@ -796,9 +797,10 @@ impl Host {
     /// # Errors
     ///
     /// `Unverifiable("mounts")` when the mount table is unreadable. A try
-    /// looks the kernel's release up ahead of the table and reports a
-    /// failed lookup only behind it, so an unreadable table is reported
-    /// first. Every entry under `proc` or `sys` named below is
+    /// looks the kernel's release up ahead of the table and drops that
+    /// lookup's error: behind the table it reports a cover of the name
+    /// alone, so an unreadable table is reported first. Every entry under
+    /// `proc` or `sys` named below is
     /// unreadable where a mount of that table covers (`Host::shown`) it,
     /// and so are the host's last task ID and its uptime, which the walk
     /// reads, and its count of the tasks it has entered in the process
@@ -806,8 +808,9 @@ impl Host {
     /// (`"processes-covered"`). The kernel's release is read through the
     /// file the try kept (`Host::keep`, `Host::kept_shown`): it refuses
     /// under that label where a mount covers it, and where the kept file
-    /// stands on another mount than the one the rule accepts or its mount
-    /// cannot be read, with no covering mount in the table. A release the
+    /// stands on another mount than the one the rule accepts, its mount
+    /// cannot be read or its base directory is not the base the rule
+    /// judged, with no covering mount in the table. A release the
     /// try could not keep is judged by its name, and where no mount covers
     /// the name the ring readings go on with no release; so does a kept
     /// release whose file cannot be opened for data behind its verdict.
@@ -2590,9 +2593,11 @@ impl Host {
     /// through that path alone ([`keep`](Self::keep),
     /// [`kept_shown`](Self::kept_shown)). The binder reads four entries
     /// that way: the instance ID below `sys`, and the boot ID, the
-    /// kernel's release and the default IPv6 switch below `proc`. A bind
-    /// reads them, the IPv6 switch in its capture of an ENI; a release
-    /// operation and a start read the pair of IDs.
+    /// kernel's release and the default IPv6 switch below `proc`. The
+    /// two IDs are read through [`shown_text`](Self::shown_text) by every
+    /// reader of the pair or of the instance ID, the release by the
+    /// approved-kernel check and the in-use check, and the IPv6 switch
+    /// by a bind's capture of an ENI.
     /// [`evidence`](Self::evidence) runs the steps for a read that takes a
     /// table of its own; the in-use check runs them under its try's table.
     ///
@@ -2712,8 +2717,10 @@ impl Host {
     /// Takes `entry`, an evidence file below [`proc`](Self::proc) or below
     /// [`sys`](Self::sys), as a path alone and keeps it. A caller keeps the
     /// entry ahead of the read of the mount table it is judged by, so what
-    /// the name leads to behind this call changes nothing of what
-    /// [`kept_shown`](Self::kept_shown) accepts and its caller reads.
+    /// the name leads to behind this call cannot change which file
+    /// [`kept_shown`](Self::kept_shown) accepts and its caller reads. It
+    /// can turn the verdict to a refusal: a mount placed over the name
+    /// ahead of the table's read covers the entry in that table.
     ///
     /// The lookup takes two steps through [`opened`]. It opens the base the
     /// entry lies under as spelled and follows there no link of `proc` that
@@ -2874,8 +2881,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Those of `evidence`; the read's error; and an error of kind `Other`
-    /// for a file past `limit` bytes.
+    /// Those of `evidence`; the read's error, `InvalidData` for bytes
+    /// outside UTF-8 among them; and an error of kind `Other` for a file
+    /// past `limit` bytes.
     pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
         let text = Self::fitting(self.evidence(entry)?, limit)?;
         let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
@@ -3992,9 +4000,9 @@ struct OpenHow {
 /// `resolve`. A relative path starts at the directory `from` holds, or at
 /// the working directory where `from` is `None`. An absolute path starts at
 /// the root whatever `from` holds, and `RESOLVE_BENEATH` refuses it. A call
-/// that
-/// `EINTR` ends is made again, up to [`OPEN_RETRIES`](super::held_directory::OPEN_RETRIES) times, as the bind
-/// module's other opens are.
+/// that `EINTR` ends is made again, up to
+/// [`OPEN_RETRIES`](super::held_directory::OPEN_RETRIES) times, as the
+/// opens through the bind module's bounded `openat` are.
 ///
 /// An answer of 0 reads as a refused open and is owned by nobody: a system
 /// call filter's error answer can return 0, and owning that value would
