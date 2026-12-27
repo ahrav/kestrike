@@ -885,6 +885,10 @@ impl Fleet<'_> {
             "cell {at}: the hold of member {member} and the composition's marks name one recovery"
         );
         self.held(at, member, recovery);
+        let cell = &mut self.cells[at];
+        let kept = cell.held.iter().find(|(of, _)| *of == member).copied();
+        cell.handed.retain(|(of, _)| *of != member);
+        cell.handed.extend(kept);
         if let Some(rounds) = self.held_rerun_rounds {
             // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
             // past the last round saturates there, and the entry never comes due.

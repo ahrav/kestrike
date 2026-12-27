@@ -4615,6 +4615,7 @@ impl<'c> Fleet<'c> {
             report,
             ..
         } = out;
+        let report = report.map(|bytes| self.unrecorded(member, bytes));
         for (volume, message) in messages {
             let Inbound::Nominate(witness) = message else {
                 continue;
@@ -4932,7 +4933,6 @@ impl<'c> Fleet<'c> {
             statuses.push(self.serving_status(serving, (at, member), t, flat));
             self.planted |= flat;
         }
-        let mut unrecorded = Vec::new();
         let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
         // The duplicate-status checks below treat each volume in `holding` as already published.
         let holding: Vec<VolumeId> = (holds.iter())
@@ -4947,9 +4947,6 @@ impl<'c> Fleet<'c> {
             handed.push((member, held));
             let placement = &self.cells[at].placement;
             let (shard, volume) = (placement.shard, placement.volume);
-            if self.config.planted_at(Plant::HeldNoRecovery, at) {
-                unrecorded.push(volume);
-            }
             let recovery = held.status();
             let of = self.topology.members[member];
             let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
@@ -4957,9 +4954,13 @@ impl<'c> Fleet<'c> {
                 recovery: held.target.expect("the target `Fleet::held` records"),
             };
             let key = (&holder, shard, self.run_or_start(member, at));
-            statuses.extend(crate::host::held_status(key, &exit, &recovery, t));
+            statuses.extend(crate::host::held_status(
+                key,
+                &exit,
+                &recovery,
+                held.started_us,
+            ));
         }
-        self.planted |= !unrecorded.is_empty();
         // A retired serving tenure's parked process publishes its last status as parked, with its entry and flip flag.
         for parked in self.parks.iter().filter(|parked| parked.member == member) {
             let Some(last) = parked.last.filter(|_| !self.park_unpublished) else {
@@ -5098,18 +5099,6 @@ impl<'c> Fleet<'c> {
             statuses.push(status);
         }
         let announced = self.announced(member);
-        let last_word = |status: &LinkStatus| {
-            status.phase == OwnerPhase::Held
-                && status.tenure.is_none()
-                && status.ended == Some(report::Ended::Held)
-        };
-        statuses.retain(|built| {
-            let own = |published: &LinkStatus| {
-                last_word(published)
-                    && (published.volume, published.run()) == (built.volume, built.run())
-            };
-            !(last_word(built) && announced.iter().any(own))
-        });
         let stopped = statuses.len();
         let since = self.round - self.host_start;
         let restarts =
@@ -5152,13 +5141,46 @@ impl<'c> Fleet<'c> {
                 }
             }
         }
-        let held = |status: &&mut LinkStatus| {
-            status.phase == OwnerPhase::Held && unrecorded.contains(&status.volume)
-        };
-        for entry in (statuses.iter_mut().filter(held)).filter_map(|status| status.entry.as_mut()) {
-            entry.recovery = report::RecoveryStatus::NO_ATTEMPT.recovery(t);
-        }
         statuses
+    }
+
+    /// Readers receive the [`Plant::HeldNoRecovery`] version of `member`'s sealed report. Each `Held` entry on the
+    /// planted cell's volume takes [`report::Recovery::UNAVAILABLE`] where the entry still encodes. The report keeps
+    /// its boot, sequence, stamp, host part and remaining entry fields under a new tag. The agent's statuses,
+    /// latches and health bit match the legal run. The run counts as planted once an entry's recovery part changes.
+    fn unrecorded(&mut self, member: usize, bytes: Vec<u8>) -> Vec<u8> {
+        let planted = |at: &usize| self.config.planted_at(Plant::HeldNoRecovery, *at);
+        let Some(at) = (0..self.cells.len()).find(planted) else {
+            return bytes;
+        };
+        let volume = self.cells[at].placement.volume;
+        let host = self.topology.members[member].host;
+        let key = |host: Host| Some(report::ReportKey::derive(&host_key(host)));
+        let Ok(mut sealed) = report::Reader::default().accept(&bytes, key) else {
+            return bytes;
+        };
+        let mut changed = false;
+        let held = |entry: &&mut report::VolumeEntry| {
+            entry.phase == Some(OwnerPhase::Held) && entry.volume == volume
+        };
+        for entry in sealed.entries.iter_mut().filter(held) {
+            let bare = report::VolumeEntry {
+                recovery: report::Recovery::UNAVAILABLE,
+                ..*entry
+            };
+            if bare != *entry && bare.encode().is_ok() {
+                *entry = bare;
+                changed = true;
+            }
+        }
+        if !changed {
+            return bytes;
+        }
+        self.planted = true;
+        let writer = (host, &host_key(host), sealed.writer.boot);
+        let slot = (sealed.sequence, sealed.sealed_at_us);
+        use crate::failover::report::{ENTRY_LEN, form_tests::sealed_as};
+        sealed_as::<ENTRY_LEN>(sealed.schema, writer, &sealed.host, &sealed.entries, slot)
     }
 
     /// The status `serving`, a tenure of cell `at` on `member`, publishes at `t`: its authority's phase, tenure and
