@@ -16,8 +16,10 @@
 //! covered working directory mounts no such file: a plain read by its
 //! refused spelling gives the boot ID itself, and the texts of two links
 //! show that the directory the thread holds and the directory at its
-//! printed name lead to `proc` by different routes. Each refusal is held
-//! to its reason by the error's text.
+//! printed name lead to `proc` by different routes. The error's text
+//! tells a refusal of the cover rules from a refusal of the probe, and
+//! each layout holds the one it expects; every check of the cover rules
+//! gives the same text.
 
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -310,12 +312,16 @@ fn below_a_held_lower_base(boot: &str, held: Held) -> i32 {
 /// base's canonical name, and hides the lower mount's file mount over the
 /// boot ID from its lookup, while a read through a base spelled as the
 /// working directory or through a descriptor's link starts on the lower
-/// mount and reaches that file. The rule holds the base as spelled to the
-/// directory of its canonical name by mount ID, so each such base counts
-/// as covered. The boot ID below `/proc` reads, and so does the boot ID
-/// below the working directory once that directory is the upper mount's
-/// root. The base spelled through a descriptor's link has no such
-/// control: the probe refuses every entry below it.
+/// mount and reaches that file. The cover rules refuse each such base,
+/// ahead of the probe. The rule holds the base as spelled to the
+/// directory of its canonical name by mount ID; other checks of the cover
+/// rules refuse these two bases as well, with the same text, so the case
+/// holds the refusal and not which check gives it. The fixture case
+/// `a_base_link_that_leaves_the_directory_its_table_walks_from_is_covered`
+/// holds the first check by itself. The boot ID below `/proc` reads, and
+/// so does the boot ID below the working directory once that directory is
+/// the upper mount's root. The base spelled through a descriptor's link
+/// has no such control: the probe refuses every entry below it.
 #[test]
 fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
     run_body(
