@@ -1101,10 +1101,8 @@ fn wiped_for(kind: DeviceKind) -> Setup {
 /// `signed_for` states the zone that `Placement` answers, under the reach of `kind`'s mapped identity.
 fn signed_for(kind: DeviceKind) -> Assigned {
     let mapped = device(kind);
-    Assigned {
-        zone: "us-east-1a".to_owned(),
-        reach: identity_reach(mapped.kind, mapped.pci),
-    }
+    let reach = identity_reach(mapped.kind, mapped.pci);
+    Assigned::new("us-east-1a".to_owned(), reach).expect("a zone under a single-host reach")
 }
 
 fn files(setup: &Setup) -> [std::path::PathBuf; 3] {
@@ -1193,7 +1191,8 @@ fn the_laid_assignment_names_the_binding_the_zone_and_incarnation_1_and_states_a
     for (kind, reach, kept) in rows {
         let mut setup = wiped_for(kind);
         let signed = signed_for(kind);
-        assert_eq!(signed.reach, reach, "{kind:?}: premise");
+        let stated = Assigned::new("us-east-1a".to_owned(), reach);
+        assert_eq!(Some(&signed), stated.as_ref(), "{kind:?}: premise");
         assert_eq!(assigned(&mut setup.lock, &lay, (&signed, &KEYS[0])), Ok(()));
         let verified = setup.lock.verified_assignment().unwrap();
         let read = verified.fields();
@@ -1218,22 +1217,17 @@ fn the_laid_assignment_names_the_binding_the_zone_and_incarnation_1_and_states_a
     let refused = [
         (
             DeviceKind::Hdd,
-            Assigned {
-                reach: Reach::Instance,
-                ..signed_for(DeviceKind::Hdd)
-            },
+            Assigned::new("us-east-1a".to_owned(), Reach::Instance),
             AdmissionError::DeleteOnTermination,
         ),
         (
             DeviceKind::Nvme,
-            Assigned {
-                zone: "us-east-1b".to_owned(),
-                ..signed_for(DeviceKind::Nvme)
-            },
+            Assigned::new("us-east-1b".to_owned(), Reach::Instance),
             AdmissionError::Az,
         ),
     ];
     for (kind, signed, refusal) in refused {
+        let signed = signed.expect("a zone under a single-host reach");
         let mut setup = wiped_for(kind);
         assert_eq!(assigned(&mut setup.lock, &lay, (&signed, &KEYS[0])), Ok(()));
         let admitted = setup.lock.prepare_authority(setup.host(), &Placement);
@@ -1316,6 +1310,16 @@ fn the_single_host_command_reads_the_zone_ahead_of_its_lock_and_prints_what_it_s
         let exit = prepared_as(&cycle.var(), single, root, &mut out, &placed);
         assert_eq!(exit, 1, "{reach:?}: a second run");
         assert_eq!((read(&cycle), &out), (stood, &printed), "{reach:?}");
+    }
+    for (zone, reach) in [
+        ("us-east-1a", Reach::Shared),
+        ("US-EAST-1A", Reach::Instance),
+    ] {
+        assert_eq!(
+            Assigned::new(zone.to_owned(), reach),
+            None,
+            "{zone} {reach:?}"
+        );
     }
     let (single, shared) = (inputs_for(true), inputs());
     let zone = Reader::name(ZONE);

@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
@@ -14,15 +14,14 @@ use super::super::super::super::gated::commands::{
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
 use super::super::super::super::gated::owner::RESTART_PLAYED;
-use super::super::super::cap::Capped;
 use super::super::super::commands::{self, Owner, Var, own_euid};
-use super::super::super::device::{Medium, Spdk, no_iommu_allowed};
+use super::super::super::device::no_iommu_allowed;
 use super::super::super::exercise::{
     end_status, held, identity_serial, last_start, opening, record_name,
 };
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us, tagged};
-use super::super::super::owner::{FORM, Opened, Refused};
+use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
@@ -30,8 +29,6 @@ use super::super::{Binder, Host};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
 use crate::bind::{DeviceKind, SerialRule, identity_reach};
 use crate::failover::records::Reach;
-use crate::native::ArenaRegistration;
-use crate::storage::device::spdk::disk::SpdkDisk;
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";

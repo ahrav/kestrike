@@ -98,11 +98,15 @@ pub(crate) enum Unlaid {
 /// The assignment fields `prepare` reads for a single-host disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Assigned {
-    pub(crate) zone: String,
-    pub(crate) reach: Reach,
+    zone: String,
+    reach: Reach,
 }
 
 impl Assigned {
+    pub(crate) fn new(zone: String, reach: Reach) -> Option<Self> {
+        (is_az(&zone) && reach != Reach::Shared).then_some(Self { zone, reach })
+    }
+
     /// For `Reach::Attached`, the assignment requests volume retention with
     /// `delete_on_termination = Some(false)`. For instance reach, the field is `None`.
     pub(crate) fn kept(&self) -> Option<bool> {
@@ -229,10 +233,7 @@ fn refused(why: &str, single: bool) -> i32 {
 
 pub(crate) fn zoned(var: Var<'_>, reach: Reach) -> Result<Assigned, String> {
     let zone = Reader(var).text(ZONE)?;
-    match is_az(&zone) {
-        true => Ok(Assigned { zone, reach }),
-        false => Err(format!("{}: {ZONE_RULE}", Reader::name(ZONE))),
-    }
+    Assigned::new(zone, reach).ok_or_else(|| format!("{}: {ZONE_RULE}", Reader::name(ZONE)))
 }
 
 fn drawn() -> Option<[u8; 32]> {

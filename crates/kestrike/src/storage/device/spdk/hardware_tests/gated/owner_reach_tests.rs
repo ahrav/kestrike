@@ -494,10 +494,7 @@ fn prepared(row: usize, bdf: &str) -> Setup {
         std::fs::remove_file(setup.state.join(name)).unwrap();
     }
     let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
-    let signed = Assigned {
-        zone: "us-east-1a".to_owned(),
-        reach: reach_of(&mapped),
-    };
+    let signed = Assigned::new("us-east-1a".to_owned(), reach_of(&mapped)).unwrap();
     let record = crate::failover::fresh::tests::local_record();
     let laid = assigned(&mut setup.lock, &record, (&signed, &KEY));
     assert_eq!(laid, Ok(()));
