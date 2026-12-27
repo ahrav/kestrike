@@ -4141,6 +4141,10 @@ fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_accepted_a_newer_
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
 /// shard 2's.
 fn shared_candidate() -> Actuated {
+    shared_candidate_under(600 * S)
+}
+
+fn shared_candidate_under(progress_us: u64) -> Actuated {
     let mut cell = Actuated::new(6, 2);
     cell.fixture.waiting = true;
     for entry in &mut cell.fixture.listing.as_mut().unwrap().hosts {
@@ -4157,7 +4161,7 @@ fn shared_candidate() -> Actuated {
         (Some(host(1)), Some(host(5)))
     );
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -4343,6 +4347,131 @@ fn a_transfer_admitted_a_tick_before_its_target_s_withheld_designation_sends_its
         .map(|(to, _)| *to)
         .collect();
     assert_eq!(to, [host(2)]);
+}
+
+#[test]
+fn a_first_copy_leaves_ahead_of_an_older_action_s_resend() {
+    let mut cell = shared_candidate();
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    let config = cell.bounds.config().clone();
+    let period_us = config.report_period_us + config.tick_us;
+    let resend_us = u64::from(deadline().get()).max(period_us);
+    let sent_us = cell.now_us - config.tick_us;
+    while cell.now_us + config.tick_us < sent_us + resend_us {
+        turn_over(&mut cell, None);
+    }
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    assert!(cell.now_us >= sent_us + resend_us);
+    cell.call_us = config.tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [cell.shard(1).owner, second.owner]);
+    cell.call_us = 0;
+    turn_over(&mut cell, None);
+    let resent = cell.fixture.world.requests.last().map(|(to, _)| *to);
+    assert_eq!(cell.fixture.world.requests.len(), 3);
+    assert_eq!(resent, Some(cell.shard(1).owner));
+}
+
+#[test]
+fn a_resend_on_its_last_tick_inside_the_progress_bound_leaves_ahead_of_a_first_copy() {
+    let mut cell = shared_candidate_under(41 * S);
+    let tick_us = cell.bounds.config().tick_us;
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    turn_over(&mut cell, None);
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    cell.stall_us = Some(tick_us);
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    cell.stall_us = Some(0);
+    cell.call_us = tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [cell.shard(1).owner, cell.shard(1).owner]);
+}
+
+#[test]
+fn a_resend_that_a_late_entry_of_the_next_tick_would_carry_past_the_bound_leaves_ahead_of_a_first_copy()
+ {
+    let mut cell = shared_candidate_under(41 * S);
+    let tick_us = cell.bounds.config().tick_us;
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    turn_over(&mut cell, None);
+    let first_us = cell.now_us - tick_us;
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    turn_over(&mut cell, None);
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    cell.stall_us = Some(tick_us);
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    assert_eq!(cell.now_us - first_us, 30 * S);
+    cell.stall_us = Some(0);
+    cell.call_us = tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [cell.shard(1).owner, cell.shard(1).owner]);
+    cell.call_us = 0;
+    cell.lag_us = 2 * S;
+    turn_over(&mut cell, None);
+    let halted = cell.zone.deployed().unwrap();
+    let halt = (halted.state, halted.reason);
+    assert_eq!(halt, (State::Halted, Some(Reason::ProgressUnverified)));
+    assert_eq!(cell.fixture.world.requests.len(), 2);
 }
 
 /// The owner of shard `number` restarts in place: the record's `E` rises by one and its host reports the build `NEW`.
@@ -5400,12 +5529,12 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     let progress =
         |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     // An admission at T sends its first copy at T + 10 s, and the resend interval of this loop is 20 s.
-    let refused = (zone.fixture.zone).open_served(&gate, progress(30 * S), deadline(), 100);
+    let refused = (zone.fixture.zone).open_served(&gate, progress(40 * S - 2), deadline(), 100);
     assert_eq!(
         refused,
         Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
     );
-    let opened = (zone.fixture.zone).open_served(&gate, progress(31 * S), deadline(), 100);
+    let opened = (zone.fixture.zone).open_served(&gate, progress(40 * S - 1), deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
@@ -5426,9 +5555,79 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
             (2, false),
             (2, true)
         ],
-        "the resend leaves 20 s behind the first copy, and the gate halts on the first tick more than 31 s \
-         behind that copy"
+        "the resend leaves 20 s behind the first copy, and the gate halts on the first tick more than 40 s less a \
+         microsecond behind that copy"
     );
+}
+
+#[test]
+fn an_open_is_refused_unless_a_resend_of_a_copy_that_returns_at_the_end_of_its_tick_fits_the_progress_bound()
+ {
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let progress =
+        |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let refused = (zone.fixture.zone).open_served(&gate, progress(40 * S - 2), deadline(), 100);
+    assert_eq!(refused, Err(OpenRefusal::RetryWindow));
+    let opened = (zone.fixture.zone).open_served(&gate, progress(40 * S - 1), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    let mut ticks = Vec::new();
+    for tick in 0..6 {
+        zone.publish();
+        let survey = zone.survey();
+        let late = zone.now_us + 10 * S - 1;
+        let entry = if tick == 4 { late } else { zone.now_us };
+        one_gate_answer(&zone.fixture.zone, &survey, entry);
+        let clock = Stalled::new(entry, Some(late));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+        let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
+        ticks.push((zone.requests().len(), halted));
+    }
+    let resent = [
+        (0, false),
+        (1, false),
+        (1, false),
+        (1, false),
+        (2, false),
+        (2, true),
+    ];
+    assert_eq!(
+        ticks, resent,
+        "the resend leaves 40 s less a microsecond behind the first copy's entry, and the gate halts on the next tick"
+    );
+}
+
+#[test]
+fn a_copy_whose_return_reading_fails_is_resent_one_interval_behind_its_send() {
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 40 * S - 1, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.publish();
+    let survey = zone.survey();
+    one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+    let clock = Stalled::scripted(zone.now_us, vec![Some(zone.now_us), None], None);
+    let world = &mut zone.fixture.world;
+    (zone.fixture.zone)
+        .actuate(&gate, &survey, clock, world)
+        .unwrap();
+    assert_eq!(zone.requests().len(), 1);
+    zone.now_us += 30 * S;
+    zone.step();
+    let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
+    assert_eq!((zone.requests().len(), halted), (2, false));
 }
 
 impl Zone {
