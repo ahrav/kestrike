@@ -514,8 +514,12 @@ struct Raced {
     kept: bool,
     /// For a `0o400` regular file at `entry`, `ownerLockMade` records the initial mode, the `acquire` result,
     /// and the final mode.
-    unwritable: Option<(Option<u32>, Result<bool, io::ErrorKind>, Option<u32>)>,
+    unwritable: Option<Unwritable>,
 }
+
+/// What the race over a regular file of mode `0o400` read: the file's mode ahead of the acquisition, the
+/// acquisition's result, and the file's mode behind it.
+type Unwritable = (Option<u32>, Result<bool, io::ErrorKind>, Option<u32>);
 
 /// An entry that takes a lock's name between the acquisition's pin, which found none, and its create is pinned
 /// in its turn and judged as an entry that stood at the first pin. The case makes a FIFO beside each lock's
