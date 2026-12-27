@@ -629,7 +629,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "a4e8b812168399efdfa12857f3ce5099d248ad3530b0b4808f5cfb9b5a1724b4"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "ef82b2d9a98951895109f48dbc158f49d0deff4aeeb35a37afb6dd69412be871"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],
@@ -827,7 +827,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Format",
-      "abstraction": "The enrollment's two RESET root writes close the volume's format, which takes the pending label's ID from the bring-up. The format's clear of the delta region ahead of them changes no root slot and is no step of the model. The model writes one slot a step; no compare runs in this step.",
+      "abstraction": "The enrollment's two RESET root writes close the volume's format, which takes the pending label's ID from the bring-up. The format's survey of the delta region ahead of them, and the zeros it writes over a block of the shard at or above its session, change no root slot and are no step of the model. The model writes one slot a step; no compare runs in this step.",
       "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     },
     {
@@ -949,7 +949,7 @@
       "model": "tla/LossFence.tla", "kind": "action", "name": "Look",
       "anchors": [
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn stamp(", "digest": "c2469881294a826b105ac8367577fe8af7b65eb54cd41920800c01b5a9a03970"},
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "pub(super) fn replace(", "digest": "a4de9532866c00069b9fc7ee783e252b5bbdd29d25a7db9f7556fed84c786381"}
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "pub(super) fn replace(", "digest": "b65b5838076f8784ba9caa628ab588f7e725d3ca1ce9275016426cd787df868d"}
       ],
       "note": "`ZoneLoop::survey` stamps each fence at its start, through `ZoneLoop::returned` and ahead of the survey's reads: `Fencing::stamp` stamps the last request's return at the first survey after it, which also dates a request whose return the clock did not date, and raises a moved version's pending origin to that survey's time plus `tick_us`. `ZoneLoop::replace` reads the survey's records of the shard and returns `Wait(Held)` over a held receipt and `Wait(Moved)` once the shard record names another active volume, ahead of every path, and `Alarm(Attempts)` over a receipt that reads open past the attempts' bound, a stage with no named spare that the model starts behind, and `Alarm(Step(ForeignVolume))` ahead of every path but `Moved` while the survey's record of the active volume names another shard, a name that the model's displaced volume never holds; the model's `Look` ends the step there, leaves the hold's barrier of the tick's post-pass to `Post` where the survey read the receipt held and a commit is parked for that barrier to refuse, and drops the fence on a flipped shard. The step reads no witness: the step that reaches the fence reads one (`Witness`), and a wait ahead of it writes its barrier over the fence's stored witness (`Wait`, `Ahead`). The survey's listing of the displaced volume drops the first listing on any attachment (`ZoneLoop::forget_sighted`), and the model's `Look` keeps it (`lst`) for the step behind it, which writes the barrier over it: a commit that lands between the listing and that barrier, with the relisted owner attached, is the listing-to-barrier window of `tla/README.md`, which `LfNoLandBehindListing` reaches."
     },

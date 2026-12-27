@@ -1327,11 +1327,19 @@ write, and root alone writes the file. The operator provisions it once on
 each reconciler host, as root, ahead of the unit's first start on that host,
 and on a host that takes a zone over ahead of the takeover's first act on
 the former host:
-`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
-The `noclobber` option makes the write fail over a file that exists, and the
-two `sync` commands write out the file and its directory entry, which holds
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file}.new ) && sync {hold_file}.new && ln -T -- {hold_file}.new {hold_file} && sync "$(dirname {hold_file})" && rm -- {hold_file}.new`.
+It writes the lines to a new name beside the file and syncs them there,
+since the shell writes each line by a call of its own, and only then
+links that name to `{hold_file}`: a try that is cut ahead of the link
+leaves `{hold_file}` absent, which stands as a hold, and never a file
+that holds its first lines alone. The `ln -T` fails over a `{hold_file}`
+that exists and leaves it as it stands, and the `noclobber` option makes
+the write fail over a new name that an earlier try left. Behind either,
+remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
+make the command again only where `{hold_file}` is absent. The
+two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
-behind those three exits of 0. On a host whose unit ran before the file
+behind that command's exit 0. On a host whose unit ran before the file
 existed, the provisioning carries each hold, of step R1 and of a takeover,
 that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
 takes, behind the first line, one `hold` line for each as a further

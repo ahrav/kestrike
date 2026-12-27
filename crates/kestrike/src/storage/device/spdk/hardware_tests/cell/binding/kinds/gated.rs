@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
@@ -7,32 +7,28 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::super::super::super::gated::authority::{based, prepare_command as lay};
+use super::super::super::super::gated::authority::{based, prepare_single_command as lay};
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
-use super::super::super::super::gated::owner::{
-    RESTART_PLAYED, RESTART_REFUSED, RestartGated, Restarting,
-};
-use super::super::super::cap::Capped;
+use super::super::super::super::gated::owner::RESTART_PLAYED;
 use super::super::super::commands::{self, Owner, Var, own_euid};
-use super::super::super::device::{Medium, Spdk, no_iommu_allowed};
+use super::super::super::device::no_iommu_allowed;
 use super::super::super::exercise::{
     end_status, held, identity_serial, last_start, opening, record_name,
 };
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us, tagged};
-use super::super::super::owner::{FORM, Opened, Refused};
+use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
-use crate::bind::{DeviceKind, SerialRule};
-use crate::native::ArenaRegistration;
-use crate::storage::device::spdk::disk::SpdkDisk;
+use crate::bind::{DeviceKind, SerialRule, identity_reach};
+use crate::failover::records::Reach;
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
@@ -397,7 +393,7 @@ pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
     kind.map(drop).ok_or_else(|| unstated(Reader::name(KIND)))
 }
 
-pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32) -> i32 {
+pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
     let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
@@ -409,10 +405,11 @@ pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32
         ));
     }
     let volume = Reader::name(VOLUME);
-    lay(&|name| match name == volume {
+    let stated_volume = |name: &str| match name == volume {
         true => Some(stated.volume.clone().into()),
         false => var(name),
-    })
+    };
+    lay(&stated_volume, identity_reach(stated.kind, stated.pci))
 }
 
 pub(super) fn recording(var: Var<'_>, owner: &dyn Owner, boot: Option<&str>) -> Result<(), String> {
@@ -592,34 +589,6 @@ pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
         super::super::super::said::written(&NOTE.replace("<case>", case));
     }
     std::process::exit(status)
-}
-
-impl<'l> RestartGated<'l> for Spdk<'_, 'l> {
-    fn restart_gated(&mut self, held: Restarting<'_>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        let refusal = Cell::new(None);
-        let started = self.start_by(
-            (self.pair, Medium::Gate),
-            ArenaRegistration::register,
-            |host, lock, registration, config, _, limits| {
-                SpdkDisk::attach_single_restart(
-                    &host.0,
-                    &lock.0,
-                    registration,
-                    config,
-                    held,
-                    limits,
-                )
-                .inspect_err(|error| refusal.set(Some(format!("{error:?}"))))
-            },
-        );
-        started.map_err(|refused| match refusal.take() {
-            Some(why) => Refused {
-                reason: Some(format!("{RESTART_REFUSED}: {why}")),
-                ..refused
-            },
-            None => refused,
-        })
-    }
 }
 
 pub(super) fn restart_by_cache(dir: &Path, base: &Base) -> Result<(), String> {

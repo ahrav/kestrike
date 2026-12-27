@@ -677,11 +677,20 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     match owner.readiness() {
         Readiness::Live => Rising::Live,
-        _ => Rising::Short(short_of_live(
-            &owner.authority_report(),
-            owner.volume_metadata_outcome(),
-            owner.tenure().target(),
-        )),
+        _ => {
+            let report = owner.authority_report();
+            let exit = short_of_live(
+                &report,
+                owner.volume_metadata_outcome(),
+                owner.tenure().target(),
+            );
+            let cleared = owner.volume_zeroed() && matches!(exit, Exit::Held { .. });
+            Rising::Short(if cleared {
+                Exit::Rerun(Rerun::Cleared)
+            } else {
+                exit
+            })
+        }
     }
 }
 
