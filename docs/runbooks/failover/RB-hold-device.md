@@ -185,8 +185,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
-- **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the
-  restart holds and the record names a standby on another host, except where the owner's entry matches the
+- **Expected invariant:** the shard record names the same `(g, owner)`; where the record names a standby on
+  another host, `health` reads `unhealthy` from the next incarnation's `Starting` status or once the ended
+  process is silent past the restart grace, as the Precondition states, and can read healthy ahead of both,
+  except where the owner's entry matches the
   final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
   [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
 - **Timeout:** none.
