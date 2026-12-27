@@ -1514,7 +1514,7 @@ impl Host {
             dev: root.join("dev"),
             ..bind::Host::system()
         });
-        host.mounts("/dev/root / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        host.mounts("/dev/root / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n");
         host
     }
 

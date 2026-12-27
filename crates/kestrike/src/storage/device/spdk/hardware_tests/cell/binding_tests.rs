@@ -11404,7 +11404,8 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let random = host.proc().join("sys/kernel/random");
     let board = host.sys().join("devices/virtual/dmi/id");
-    let genuine = "/dev/root / xfs rw 0 0\n".to_owned();
+    let genuine =
+        "/dev/root / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n".to_owned();
     for covered in [&random, &board] {
         let inside = covered.strip_prefix(scratch.path()).unwrap();
         let mounts = format!("{genuine}tmpfs /{} tmpfs rw 0 0\n", inside.display());
