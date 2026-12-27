@@ -142,6 +142,25 @@ fn room<T>(of: &'static str, members: u128) -> Result<Vec<T>, Unbuilt> {
     reserved.map(|()| list).ok_or(Unbuilt::Room(of, bytes))
 }
 
+/// The three lists of a schedule, of no row each: room for `open` rows of the open section and for `load`
+/// and `saturation` rows of the two other sections, for which a schedule's workload names one count, its
+/// population. Each list takes its room once, through [`room`].
+///
+/// # Errors
+///
+/// [`Unbuilt::Room`] of the first of the three, in that order, that finds no memory.
+fn rooms(
+    open: u128,
+    load: u128,
+    saturation: u128,
+) -> Result<(Vec<Entry>, Vec<u8>, Vec<u8>), Unbuilt> {
+    Ok((
+        room("the schedule's open section", open)?,
+        room("the schedule's load section", load)?,
+        room("the schedule's saturation section", saturation)?,
+    ))
+}
+
 /// The tape's text while it is printed: `bytes` holds room for `bound` bytes, taken once, and takes none
 /// beyond them.
 struct Text {
@@ -404,9 +423,8 @@ impl Schedule {
         let steady_us = workload.steady_s() * 1_000_000;
         let population = workload.population_objects();
         let steady = workload.requests_per_second() * workload.steady_s();
-        let open = room("the schedule's open section", u128::from(steady))?;
-        let load = room("the schedule's load section", u128::from(population))?;
-        let saturation = room("the schedule's saturation section", u128::from(population))?;
+        let rows = u128::from(population);
+        let (open, load, saturation) = rooms(u128::from(steady), rows, rows)?;
         let bound = text_bound(workload);
         let mut text = Text {
             bytes: room("the tape's text", bound)?,

@@ -4,7 +4,7 @@ use std::io::Write;
 
 use super::{
     Entry, LINES_BYTES, Line, ROW_BYTES, Row, Schedule, Section, Text, Unbuilt, line, open_rows,
-    open_rows_within, room, text_bound,
+    open_rows_within, room, rooms, text_bound,
 };
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
@@ -497,23 +497,22 @@ fn the_schedule_of_the_fixture_workload_is_the_fixture_reader_s() {
 
 /// Each list of a schedule and the text of its tape take their room through one reservation that can fail. A
 /// reservation of more bytes than `isize::MAX` is refused with its name and its bytes and asks the allocator
-/// for nothing: 2^59 open rows of 16 bytes each, and 2^63 classes of a section or bytes of the text, one byte
-/// above `isize::MAX`. A reservation that cannot fail panics on each of them. A reservation the allocator
-/// takes gives a list of no member with room for its count, asked for once.
+/// for nothing. Each of a schedule's three lists is driven there by its own count, the two others at none:
+/// 2^59 open rows of 16 bytes each, and 2^63 classes of the load section and of the saturation section, one
+/// byte above `isize::MAX`; the text's room by 2^63 bytes. A reservation that cannot fail in the place of any
+/// one of them panics there. Counts the allocator takes give three lists of no member with room for each
+/// count, each asked for once.
 #[test]
 fn a_reservation_of_more_bytes_than_isize_max_is_refused_with_nothing_asked_of_the_allocator() {
     assert_eq!(size_of::<Entry>(), 16);
     let over = isize::MAX as u128 + 1;
-    let open = "the schedule's open section";
-    let (refused, bytes) = asked(|| room::<Entry>(open, over / 16));
-    assert!(matches!(refused, Err(Unbuilt::Room(of, room)) if of == open && room == over));
-    assert_eq!(bytes, 0, "nothing is asked of the allocator");
-    for of in [
-        "the schedule's load section",
-        "the schedule's saturation section",
-        "the tape's text",
+    for (counts, of) in [
+        ((over / 16, 0, 0), "the schedule's open section"),
+        ((0, over, 0), "the schedule's load section"),
+        ((0, 0, over), "the schedule's saturation section"),
     ] {
-        let (refused, bytes) = asked(|| room::<u8>(of, over));
+        let (open, load, saturation) = counts;
+        let (refused, bytes) = asked(|| rooms(open, load, saturation).map(drop));
         let refused = refused.unwrap_err();
         assert!(matches!(refused, Unbuilt::Room(named, room) if named == of && room == over));
         assert_eq!(bytes, 0, "nothing is asked of the allocator");
@@ -522,10 +521,15 @@ fn a_reservation_of_more_bytes_than_isize_max_is_refused_with_nothing_asked_of_t
             format!("{of} finds no memory for its 9223372036854775808 bytes")
         );
     }
-    let (taken, bytes) = asked(|| room::<Entry>(open, 3000));
-    let taken = taken.expect("room for 3,000 rows");
-    assert_eq!((taken.len(), bytes), (0, 48_000));
-    assert!(taken.capacity() >= 3000);
+    let text = "the tape's text";
+    let (refused, bytes) = asked(|| room::<u8>(text, over));
+    assert!(matches!(refused, Err(Unbuilt::Room(of, room)) if of == text && room == over));
+    assert_eq!(bytes, 0, "nothing is asked of the allocator");
+    let (taken, bytes) = asked(|| rooms(3000, 64, 64));
+    let (open, load, saturation) = taken.expect("room for the fixture's rows");
+    assert_eq!((open.len(), load.len(), saturation.len()), (0, 0, 0));
+    assert_eq!(bytes, 48_000 + 64 + 64);
+    assert!(open.capacity() >= 3000 && load.capacity() >= 64 && saturation.capacity() >= 64);
 }
 
 /// A schedule whose room the allocator refuses is unbuilt ahead of its tape. The fixture workload's schedule
