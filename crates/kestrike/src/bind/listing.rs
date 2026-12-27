@@ -19,6 +19,7 @@
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
 //! | An entry of a neighbor listing by device | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent, as the tool prints none in a listing by device, or the name the listing was asked by; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type; a `dev` of another name |
+//! | An entry of a listing of proxy entries | as every entry of a neighbor listing, and with `proxy` | an entry without `proxy` |
 //!
 //! A number the binder reads is an unsigned whole number. A member it does
 //! not read may hold any number of JSON's form: the tool prints a bridge's
@@ -630,4 +631,24 @@ pub(crate) fn neighbors<'v>(
     (listing.iter())
         .map(|entry| Neighbor::read(entry, device))
         .collect()
+}
+
+/// The entries of `listing`, the array `ip -4 -json -N` printed for a
+/// `neigh show proxy` asked by the device name `device`, in listed order.
+/// The tool prints the member `proxy` on each entry of that listing, so an
+/// entry without it shows an output that is not the listing asked for.
+///
+/// # Errors
+///
+/// [`Refusal::Neighbor`] for an entry outside its row of the form, and for
+/// one without the member `proxy`.
+pub(crate) fn proxies<'v>(
+    listing: &'v [Value],
+    device: &str,
+) -> Result<Vec<Neighbor<'v>>, Refusal> {
+    let entries = neighbors(listing, device)?;
+    match entries.iter().all(|entry| entry.proxy) {
+        true => Ok(entries),
+        false => Err(Refusal::Neighbor("proxy")),
+    }
 }

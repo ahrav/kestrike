@@ -300,13 +300,15 @@ fn an_entry_outside_its_row_refuses_the_read() {
     for (what, entry) in &outside {
         // The same entry under an address no peer routes through, where it holds an address.
         let moved = entry.replace("10.0.1.9", "10.0.1.40");
+        // The same entry as one of the proxy listing, which holds `proxy` where it is an object.
+        let marked = entry.replacen('{', "{\"proxy\":null,", 1);
         // The entry stands as the hop's own, as another address's behind an entry that refuses
         // the hop, in the proxy listing, and behind a proxy entry of the hop in the listing read
         // ahead of its own.
         let places = [
             ("[]\n".to_owned(), format!("[{entry}]\n")),
             ("[]\n".to_owned(), format!("[{noarp},{moved}]\n")),
-            (format!("[{entry}]\n"), format!("[{own}]\n")),
+            (format!("[{marked}]\n"), format!("[{own}]\n")),
             (format!("[{proxy}]\n"), format!("[{moved}]\n")),
         ];
         for (proxies, entries) in places {
@@ -395,4 +397,41 @@ fn an_output_outside_the_form_refuses_the_read() {
         );
         assert!(kernel.solicits.borrow().is_empty(), "{what}");
     }
+}
+
+/// Every entry of the proxy listing holds the member `proxy`. An entry
+/// without it shows an output that is not the listing asked for, and
+/// refuses the whole read with `neighbors` ahead of every hop's judgment:
+/// as the hop's own reachable entry beside an empty ordinary listing,
+/// under an address no peer routes through, and behind a proxy entry that
+/// refuses the hop by itself. The control is the same entry with the
+/// member, which refuses its hop as `Neighbor`.
+#[test]
+fn an_entry_of_the_proxy_listing_without_the_proxy_member_refuses_the_read() {
+    let unmarked = table(&[reachable()]);
+    let unmarked = unmarked.trim_end();
+    let marked = table(&[reachable().flag("proxy")]);
+    let marked = marked.trim_end();
+    let elsewhere = unmarked.replace("10.0.1.9", "10.0.1.40");
+    let places = [
+        (format!("[{unmarked}]\n"), "[]\n".to_owned()),
+        (format!("[{elsewhere}]\n"), format!("[{unmarked}]\n")),
+        (format!("[{marked},{elsewhere}]\n"), "[]\n".to_owned()),
+    ];
+    for (proxies, entries) in places {
+        let (fixture, kernel, eni) = listed(&proxies, &entries);
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(EniError::Unverifiable("neighbors")),
+            "{proxies:?} {entries:?}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{proxies:?}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxies:?}");
+    }
+    let (fixture, kernel, eni) = listed(&format!("[{marked}]\n"), "[]\n");
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Err(EniError::Neighbor(HOP))
+    );
 }

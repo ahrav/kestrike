@@ -1807,7 +1807,8 @@ impl Host {
 /// whole output is held to the form ahead of any entry's judgment: an
 /// unreadable listing, one `ip` flags as
 /// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
-/// an output outside the form, an entry outside its row, or a `netdev`
+/// an output outside the form, an entry outside its row, an entry of the
+/// proxy listing without the member `proxy`, or a `netdev`
 /// that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(
@@ -1825,8 +1826,8 @@ fn read_neighbors(
         .list_at("ip", &IP_NEIGHBORS, &show, at)
         .map_err(|_| unreadable())?;
     let [proxies, entries] = listing::arrays(&output).map_err(|_| unreadable())?;
-    let listed = |listing| listing::neighbors(listing, netdev).map_err(|_| unreadable());
-    let (proxies, entries) = (listed(&proxies)?, listed(&entries)?);
+    let proxies = listing::proxies(&proxies, netdev).map_err(|_| unreadable())?;
+    let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
     for entry in proxies.iter().chain(&entries) {
         let address = entry.address;
         let Some(hop) = hops
