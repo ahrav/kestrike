@@ -182,7 +182,7 @@ fn ran(command: &mut Command) -> Output {
     command.output().unwrap()
 }
 
-/// What a child is started with for SIGTERM.
+/// Each variant specifies the disposition and mask the child inherits for SIGTERM or SIGCHLD.
 #[derive(Debug, Clone, Copy)]
 enum Inherited {
     /// The default action, unblocked.
@@ -191,12 +191,23 @@ enum Inherited {
     Ignored,
     /// The child keeps the default action and blocks SIGTERM.
     Blocked,
+    /// The child ignores SIGCHLD, so the kernel reaps that child's own children with no wait.
+    Reaping,
 }
 
 /// A case's child process. Dropping it kills the child and waits for it.
 struct Started(Option<Child>);
 
 impl Started {
+    /// The guard kills its child by PID. Requiring [`children_stay_until_waited_for`] keeps that PID reserved until the guard waits for the child.
+    fn spawn(command: &mut Command) -> Self {
+        assert!(
+            children_stay_until_waited_for(),
+            "a guarded child starts only where SIGCHLD has its default action and SA_NOCLDWAIT is clear: elsewhere a child can be reaped with no wait of its guard's, and its id can name another process where the guard kills it"
+        );
+        Self(Some(command.spawn().unwrap()))
+    }
+
     /// As [`Child::wait_with_output`].
     fn wait_with_output(mut self) -> std::io::Result<Output> {
         let child = self.0.take().expect("the child stands until this call");
@@ -231,6 +242,7 @@ impl Drop for Started {
 /// returns at once. `inherited` is the child's disposition and mask of
 /// SIGTERM, which stand across its `exec`. The caller runs inside
 /// [`alone`]: it holds a lock while the child runs.
+/// [`Inherited::Reaping`] sets the child's SIGCHLD disposition.
 fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started {
     use std::os::unix::process::CommandExt;
     assert!(ALONE.get(), "a child beside a held lock is spawned alone");
@@ -242,24 +254,25 @@ fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let prepared = move || {
-        // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone and `sigprocmask` its mask of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
+        // SAFETY: `sigemptyset` initializes `one` before `sigaddset` adds the selected signal. `signal` and `sigprocmask` change only that signal's disposition and mask in the calling process. `sigprocmask` accepts a null old-mask pointer.
         let done = unsafe {
-            let (action, how) = match inherited {
-                Inherited::Default => (libc::SIG_DFL, libc::SIG_UNBLOCK),
-                Inherited::Ignored => (libc::SIG_IGN, libc::SIG_UNBLOCK),
-                Inherited::Blocked => (libc::SIG_DFL, libc::SIG_BLOCK),
+            let (signal, action, how) = match inherited {
+                Inherited::Default => (libc::SIGTERM, libc::SIG_DFL, libc::SIG_UNBLOCK),
+                Inherited::Ignored => (libc::SIGTERM, libc::SIG_IGN, libc::SIG_UNBLOCK),
+                Inherited::Blocked => (libc::SIGTERM, libc::SIG_DFL, libc::SIG_BLOCK),
+                Inherited::Reaping => (libc::SIGCHLD, libc::SIG_IGN, libc::SIG_UNBLOCK),
             };
-            let mut term: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&raw mut term);
-            libc::sigaddset(&raw mut term, libc::SIGTERM);
-            libc::signal(libc::SIGTERM, action) != libc::SIG_ERR
-                && libc::sigprocmask(how, &raw const term, std::ptr::null_mut()) == 0
+            let mut one: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut one);
+            libc::sigaddset(&raw mut one, signal);
+            libc::signal(signal, action) != libc::SIG_ERR
+                && libc::sigprocmask(how, &raw const one, std::ptr::null_mut()) == 0
         };
         done.then_some(()).ok_or_else(std::io::Error::last_os_error)
     };
-    // SAFETY: between `fork` and `exec` the closure calls `signal` and `sigprocmask`, which change the child's disposition and mask of SIGTERM and nothing of this process.
+    // SAFETY: Between `fork` and `exec`, the closure uses async-signal-safe operations to set the child's disposition and mask for the selected signal.
     unsafe { command.pre_exec(prepared) };
-    Started(Some(command.spawn().unwrap()))
+    Started::spawn(&mut command)
 }
 
 #[test]
@@ -1907,6 +1920,34 @@ fn children_stay_until_waited_for() -> bool {
     stays(action, flags)
 }
 
+/// With SIGCHLD ignored, `/dev/null/none` distinguishes the [`Started::spawn`] precondition panic from the error a spawn attempt would produce.
+#[test]
+fn a_process_that_ignores_sigchld_starts_no_guarded_child() {
+    const CASE: &str = "a_process_that_ignores_sigchld_starts_no_guarded_child";
+    if children_stay_until_waited_for() {
+        let again = std::env::current_exe().unwrap();
+        let exact = ["--exact".as_ref(), CASE.as_ref()];
+        let output = alone(|| {
+            let child = spawned_as(again.as_os_str(), &exact, Inherited::Reaping);
+            child.wait_with_output().unwrap()
+        });
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && printed.contains("test result: ok. 1 passed"),
+            "in a process that ignores SIGCHLD: {printed}"
+        );
+        return;
+    }
+    let refused = std::panic::catch_unwind(|| Started::spawn(&mut Command::new("/dev/null/none")));
+    let Err(refused) = refused else {
+        panic!("a guarded child started in a process that reaps its children with no wait");
+    };
+    let said = refused.downcast_ref::<&str>().copied();
+    let said = said.or_else(|| refused.downcast_ref::<String>().map(String::as_str));
+    let premise = "a guarded child starts only where SIGCHLD has its default action and SA_NOCLDWAIT is clear: elsewhere a child can be reaped with no wait of its guard's, and its id can name another process where the guard kills it";
+    assert_eq!(said, Some(premise), "the constructor's panic");
+}
+
 /// A stop that arrives while a start waits for the state directory's lock
 /// ends the process by the signal. The start has not reached the guard
 /// that holds SIGTERM, which stands behind its locks: it removes no
@@ -2029,7 +2070,7 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
             .stdin(Stdio::null())
             .stdout(writer)
             .stderr(Stdio::piped());
-        let check = Started(Some(command.spawn().unwrap()));
+        let check = Started::spawn(&mut command);
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
         let id = check.id();
@@ -2084,7 +2125,7 @@ fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
             .stdout(Stdio::piped())
             .stderr(writer);
         let began = now();
-        let refused = Started(Some(command.spawn().unwrap()));
+        let refused = Started::spawn(&mut command);
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
         let (ended, output) = ended_or_killed(refused);
@@ -2122,7 +2163,7 @@ fn a_start_whose_error_stream_takes_no_byte_ends_at_one_two_seconds_behind_its_s
             .stdout(Stdio::piped())
             .stderr(writer);
         let began = now();
-        let child = Started(Some(command.spawn().unwrap()));
+        let child = Started::spawn(&mut command);
         // Dropping `command` closes the parent's pipe writer, so `reader.read_to_end` can reach EOF after the child exits.
         drop(command);
         let (ended, output) = ended_or_killed(child);
@@ -2249,7 +2290,7 @@ fn a_start_refused_at_a_held_lock_whose_error_stream_takes_no_byte_still_exits_o
                 .stdout(Stdio::piped())
                 .stderr(writer);
             let began = now();
-            let refused = Started(Some(command.spawn().unwrap()));
+            let refused = Started::spawn(&mut command);
             // Dropping `command` closes this process's pipe writer, so `reader` sees the end of the pipe when the child exits.
             drop(command);
             let (ended, output) = ended_or_killed(refused);
@@ -2714,7 +2755,7 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
                 .stdout(Stdio::piped())
                 .stderr(writer);
             let began = now();
-            let check = Started(Some(command.spawn().unwrap()));
+            let check = Started::spawn(&mut command);
             // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
             drop(command);
             let (ended, output) = ended_or_killed(check);
