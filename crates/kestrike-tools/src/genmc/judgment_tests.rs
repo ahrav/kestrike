@@ -1303,10 +1303,6 @@ fn each_python_case_of_the_document_has_its_rust_case() {
     }
 }
 
-/// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, [`RECORDED_RC11`] for
-/// `scripts/judge-rc11.py` and [`RECORDED_GATE`] for `scripts/hit-gate.py`, and the recorded identity
-/// document, the one other file the recorder loaded, must hash in the working tree to the Git blob id the
-/// head names for it.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1317,8 +1313,12 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     assert_eq!(utf8(at(scripts, "scripts/hit-gate.py")), RECORDED_GATE);
     let name = "crates/kestrike-tools/src/genmc/identity_recorded.json";
     assert_eq!(
-        entry_blob(&top, name),
         utf8(at(scripts, name)),
+        "2d36c6bfaefd6de7fd6c969fe12f72822a2fa792"
+    );
+    assert_eq!(
+        entry_blob(&top, name),
+        "250f308a504814d2fa98bb05f6b0ad554e7532ee",
         "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
          the change against the rows it touches and, where they still hold, pin its new blob in this \
          case, leaving the document's head as recorded"
@@ -1830,7 +1830,7 @@ fn two_names_of_one_fifo_are_each_read_on_their_own() {
 }
 
 #[test]
-fn a_listing_refused_permission_gives_no_names_and_another_failure_its_error() {
+fn a_listing_or_a_lookup_refused_permission_gives_its_error() {
     let scratch = Scratch::new("genmc-judgment-listing");
     let listable = private_directory(&scratch, "listable");
     file_at(&listable.join("genmc-a.txt"), b"a\n", 0o600);
@@ -1854,14 +1854,13 @@ fn a_listing_refused_permission_gives_no_names_and_another_failure_its_error() {
         println!("the modes of the directories do not bind this process");
         return;
     }
-    assert!(
-        refused
-            .expect("a refused listing gives no names")
-            .is_empty()
-    );
-    match failed {
-        Err(Error::Os(error)) => assert_eq!(error.raw_os_error(), Some(libc::EACCES), "{error}"),
-        other => panic!("an operating-system error, not {other:?}"),
+    for refused in [refused, failed] {
+        match refused {
+            Err(Error::Os(error)) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EACCES), "{error}");
+            }
+            other => panic!("an operating-system error, not {other:?}"),
+        }
     }
 }
 

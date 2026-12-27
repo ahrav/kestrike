@@ -247,13 +247,8 @@ fn installed_refuses_a_jdk_directory_it_cannot_list_and_a_jar_that_is_no_regular
     directory(&closed);
     fs::write(closed.join("added"), "unread\n").expect("the added file is written");
     fs::set_permissions(&closed, Permissions::from_mode(0o311)).expect("the mode is set");
-    let unseen = digest(&at("jdk"));
     let (code, said) = ran(&installed, "tla.jar");
     fs::set_permissions(&closed, Permissions::from_mode(0o700)).expect("the mode is set");
-    assert!(
-        declared.contains(unseen.sha256()),
-        "the digest alone passes"
-    );
     assert_eq!(code, 2, "{said}");
     assert!(said.contains("Permission denied"), "{said}");
     assert!(said.contains("jdk/closed"), "{said}");
