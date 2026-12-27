@@ -7,7 +7,7 @@
 //!   [`IndexConfig::validate`], [`BufferConfig::validate`]), then calls `Volume::plan`, the checks of
 //!   [`Volume::attach`]. A refusal carries the error the start's own step returns.
 //! - READ-ONLY: `admit_start` borrows the volume shared. It reads the driver's `geometry`, `attach_facts` and
-//!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
+//!   the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
 //! - FENCER-READY: the reserving fencer requires `next.limits.reported_by(next.reservation)` to be true at its
