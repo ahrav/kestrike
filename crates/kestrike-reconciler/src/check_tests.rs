@@ -113,8 +113,8 @@ fn a_candidate_equal_to_the_compared_file_repeats_it() {
     // reads the lower format alone, so the line names the format, beside a raised version as well.
     let rewritten = candidate(&scratch, |directory| directory["format"] = json!(3));
     let checked = check(&config, &rewritten, None).unwrap();
-    let moved = "format 2 -> 3".to_owned();
-    assert_eq!(checked.change, Change::Reformats(1, moved));
+    let format = "format 2 -> 3".to_owned();
+    assert_eq!(checked.change, Change::Reformats { version: 1, format });
     assert_eq!(
         checked.to_string(),
         format!("{admits}it repeats version 1, with the same listing and keys; format 2 -> 3")

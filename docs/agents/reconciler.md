@@ -227,17 +227,15 @@ version word is answered ahead of the parse.
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
-  A phrase names the version, the file's `format` where the candidate
-  states another than the compared file, as `format 2 -> 3`, right behind
-  the version, `zone_hold`, `host_roles_max`, a host added
+  A phrase names the version, the file's `format`, `zone_hold`,
+  `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
   number, and a disk added with its host, reach and size, removed, or given
-  another of the three, by its volume ID. A line with no `format` phrase is
-  of a candidate in the compared file's format: the directory holds no
-  member for the format, so the rule admits either format of the range the
-  build reads, and the phrase alone shows a file that goes to format 3 or
-  back to format 2 ([the zone's local disks](#the-zones-local-disks)).
+  another of the three, by its volume ID. The `format` phrase stands right
+  behind the version, as `format 2 -> 3`, where the candidate states another
+  format than the compared file; the succession rule reads no format and
+  admits either ([the zone's local disks](#the-zones-local-disks)).
   A changed layout prints each value that moved with its old and
   its new one, and an added shard prints its four values. A phrase holds
   no key: beside each added or replaced key it holds the SHA-256 of the
