@@ -22,7 +22,8 @@ use std::time::Duration;
 use super::thread_listing_tests::{register, ring, unregister};
 use super::{CARRY, Kernel, Reader, SCRATCH, Scan, Table, record, registered_files};
 use crate::bind::fixture::{
-    Fixture, RELEASE, Slots, hold_ring, make_fifo, ring_info, ring_info_listing,
+    Fixture, RELEASE, Slots, hold_ring, listened_behind_opens, make_fifo, ring_info,
+    ring_info_listing,
 };
 use crate::bind::host::CHUNK;
 use crate::bind::identity::ring_label;
@@ -1018,8 +1019,52 @@ fn a_record_that_ends_inside_a_line_ahead_of_its_count_reads_as_unread() {
     }
 }
 
-/// Bounds the fresh child of the real ring's case, which registers two
-/// tables with a ring, one after the other, and reads the record of each.
+/// The eighth interrupt in a row is the error of the read itself. One
+/// read of a ring's record through [`Reader::table`] runs under a listener
+/// that lets the record's first read through, answers the next eight with
+/// an interrupt in the kernel's place, and would let each later one run.
+/// The read returns that interrupt, `EINTR`, and has read the record nine
+/// times, no more. The piece the first read returns holds a root's slot,
+/// so an answer made from it would be [`Table::Unread`] and no error, and
+/// the eight interrupts stand behind a read that returned bytes, so the
+/// bound holds there as at a record's start.
+#[test]
+fn the_eighth_interrupt_in_a_row_is_the_error_of_a_record_s_read() {
+    exact_child::run(
+        "bind::rings::record_tests::the_eighth_interrupt_in_a_row_is_the_error_of_a_record_s_read",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let root = ring_info_listing(Slots::Filled, &["/"]);
+            hold_ring(&fixture, "4242", 5, &root);
+            let info = fixture.host.proc.join("4242/fdinfo/5");
+            let record = fs::canonicalize(&info).unwrap();
+            let matches = |name: &str| name == "nvme1n1";
+            let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+            let mut reads = 0;
+            let read = listened_behind_opens(
+                || reader.table(&info),
+                |call, open| {
+                    if call != libc::SYS_read || open != record {
+                        return None;
+                    }
+                    reads += 1;
+                    (2..=9).contains(&reads).then_some(libc::EINTR)
+                },
+            );
+            assert_eq!(
+                (read.map_err(|error| error.raw_os_error()), reads),
+                (Err(Some(libc::EINTR)), 9),
+                "the read's answer and the reads of the record: one that returned bytes, then \
+                 eight interrupted"
+            );
+        },
+    );
+}
+
+/// Bounds the fresh child of a case: the real ring's case, which registers
+/// two tables with a ring, one after the other, and reads the record of
+/// each, and the case of a record's read that a listener interrupts.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 /// The slots of a real ring's table in the case below. The kernel refuses
 /// a table of more slots than the caller may hold open files, 1,024 on a
