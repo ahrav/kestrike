@@ -1742,3 +1742,32 @@ fn a_host_below_the_era_floor_takes_no_attach_event_and_its_row_names_the_block(
         });
     }
 }
+
+#[test]
+fn a_queued_retirement_of_a_volume_that_names_another_shard_is_tried_once() {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        let mut survey = cell.survey();
+        for _ in 0..4 {
+            if !cell.zone.displaced.is_empty() {
+                break;
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+            survey = cell.survey();
+        }
+        assert!(!cell.zone.displaced.is_empty(), "premise: a queued one");
+        rewrite::<VolumeRecord>(cell.store(), Key::Volume(own), |held| VolumeRecord {
+            shard: Some(id(2)),
+            ..held
+        });
+        let written = cell.faults.borrow().effects();
+        cell.actuate(&survey);
+        cell.after_actuate();
+        assert_eq!(cell.faults.borrow().effects(), written, "{reach:?}");
+        assert!(cell.zone.displaced.is_empty(), "{reach:?}");
+        ticks(&mut cell, 3);
+        assert!(!retired(&cell, own), "{reach:?}");
+        cell.clean();
+    }
+}

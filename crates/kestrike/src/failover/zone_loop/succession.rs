@@ -13,7 +13,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{
     CreateError, Decision, Evidence, Phase, Provider, Receipt, refused, single_reach,
 };
-use crate::failover::reconcile::{StandbyGate, marks, misstated};
+use crate::failover::reconcile::{ReconcileError, StandbyGate, marks, misstated};
 use crate::failover::records::{Host, Layout, MIN_ERA, Reach, VolumeId, VolumeState};
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::Target;
@@ -351,6 +351,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     return (self.failed(error), None);
                 }
                 if let Err(error) = self.reconciler.retire(shard, displaced) {
+                    if error == ReconcileError::ForeignVolume {
+                        self.displaced.remove(&(shard, displaced));
+                    }
                     return (self.failed(error), Some(Replaced::Flipped));
                 }
                 self.displaced.remove(&(shard, displaced));

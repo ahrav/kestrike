@@ -2040,7 +2040,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.displaced.remove(&(shard, volume));
             }
             Err(error) => {
-                self.displaced.insert((shard, volume), Some(self.actuated));
+                match error {
+                    ReconcileError::ForeignVolume => self.displaced.remove(&(shard, volume)),
+                    _ => (self.displaced).insert((shard, volume), Some(self.actuated)),
+                };
                 self.failed(error);
             }
         }
