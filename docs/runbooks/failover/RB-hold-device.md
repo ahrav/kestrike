@@ -9,7 +9,7 @@
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`; for step D2's read of a mappings record and its devices on the holding host, the Required access of [RB-bind-volume](RB-bind-volume.md) on that host, with `{bind_state_dir}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`; for step D2's read of a mappings record and its devices on the holding host, root on that host as the Required access of [RB-bind-volume](RB-bind-volume.md) states it for steps 1 to 4, with `{bind_state_dir}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
@@ -277,9 +277,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   and `boot=` to the host's instance and to its `boot now:` line. The second is the controller's driver link
   at the address the record names, the read's `driver:` line. A line `record: of another boot` or
   `record: of another instance` confirms a stale record (`Driver::StaleRecord` in `failover/restart.rs`) and
-  no ready failure of the device: an owner whose restart's attach refuses the record reports `driver`, and
-  one that refuses it at its install on a withheld attachment, or an owner of an earlier build, reports
-  `ready`. A `driver:` line that names another driver than `vfio-pci`, as the line of a controller on `nvme`
+  no ready failure of the device: an owner whose restart's attach refuses the record reports `driver`, and a
+  lab build of `kestrike-owner`, which refuses it at the install on its withheld attach
+  (`Pending::install_restart`), or an owner of an earlier build, reports `ready`. A `driver:` line that names
+  another driver than `vfio-pci`, as the line of a controller on `nvme`
   does, or that holds `unread:` and ends in `No such file or directory`, the line of an address with no
   driver link, confirms a kernel binding (`Driver::KernelBinding`) and no live queue. Each cause that the
   read confirms goes to
@@ -289,11 +290,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   `host:` line in the place of `boot now:` says that the instance ID or the boot ID could not be read as the
   kernel's own, which the owner's attach refuses as it refuses a stale record: escalate to
   `{escalation_owner}` with the entry and the read. A read that was not made, that has not returned three
-  minutes behind its start, or that answers in any other way, a `driver:` line that holds
-  `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
-  `{escalation_owner}` with the entry and what the read printed. Where the read shows a record of this
-  instance and boot and a `driver:` line that ends in `/vfio-pci`, neither cause holds, and the hold goes on
-  as another check's does, by the sentence that follows.
+  minutes behind its start, or that answers in a way that no other sentence of this passage names, a
+  `driver:` line that holds `no answer inside the read's bound` among them, confirms no cause and opens no
+  provider case: escalate to `{escalation_owner}` with the entry and what the read printed. Where the read
+  shows a record of this instance and boot and a `driver:` line that ends in `/vfio-pci`, neither cause
+  holds, and the hold goes on as another check's does, by the sentence that follows.
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case

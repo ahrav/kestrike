@@ -3458,10 +3458,11 @@ this boot and routes each end. For a bind by hand, the one act is the release th
 of [step 3](#step-3-bind)'s Deviation makes over a record of another boot. That item states the read, the
 two prerequisites, the conditions that the Rollback sets ahead of every release and the command, and this
 section restates none of them. The release clears a record of an earlier boot alone, and it refuses and
-keeps the record in three cases: a process holds the lock of `{bind_state_dir}` (`Lock(Kind(WouldBlock))`);
-the record is of another instance (`Mappings(Instance)`); a device the record names does not stand on its
-kernel driver at its recorded address (`Mappings(Boot)`). A record of the running boot is no such record:
-the release restores its devices, removes it and prints `released`, which that item escalates. Only the line
+keeps the record in these cases among others: a process holds the lock of `{bind_state_dir}`
+(`Lock(Kind(WouldBlock))`); the record is of another instance (`Mappings(Instance)`); a device the record
+names does not stand on its kernel driver at its recorded address (`Mappings(Boot)`). A record of the
+running boot is no such record: the release restores its devices, removes it and prints `released`, which
+that item escalates. Only the line
 `cleared the record of the earlier boot <boot>`, with the `boot=` value of the read's `record:` line, at exit
 0 leads on: run steps 1 to 3 then, with a fresh read of step 2 right before the bind. A read that ended
 `record: of another instance: no read of a device` licenses no release, as that item states, and a release
