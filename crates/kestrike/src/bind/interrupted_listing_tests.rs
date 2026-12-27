@@ -1475,3 +1475,55 @@ fn a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_re
         );
     });
 }
+
+/// A rule of the host's IPv6 rules that names the fixture's ENI, as `ip`
+/// lists it: a capture that lists it refuses the bind with `"rules"`.
+const RULE6: &str = "32765:\tfrom all iif ens6 lookup 7";
+
+/// The capture's IPv6 program is a settled listing run as its IPv4 program
+/// is. The host has IPv6, and a rule of its IPv6 rules names the ENI from
+/// the start. The first run of the IPv6 program prints the listings
+/// without that rule, as `ip` prints them where a removal between two
+/// replies made the kernel pass over it, and every later run prints them
+/// whole. The read runs the program again until two runs in a row agree,
+/// so the capture judges the whole listing and refuses the bind with
+/// `"rules"`, before any driver write and with no record, behind three
+/// runs. A capture that read its IPv6 program as one plain listing run
+/// would pass the rule.
+#[test]
+fn a_bind_whose_ipv6_capture_s_first_run_leaves_out_a_rule_reads_again_and_is_refused() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_ipv6_capture_s_first_run_leaves_out_a_rule_reads_again_and_is_refused";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside(Vec::new(), |fixture, kernel| {
+            fixture.file(
+                "proc/thread-self/net/if_inet6",
+                "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+            );
+            let mut outputs = kernel.outputs.borrow_mut();
+            let derived = "fe80::/64 proto kernel metric 256 pref medium\n\
+                           local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
+                           multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
+            outputs.insert(
+                "ip -6 -o route show table all dev ens6".to_owned(),
+                Some(derived.to_owned()),
+            );
+            let rules =
+                format!("0:\tfrom all lookup local\n{RULE6}\n32766:\tfrom all lookup main\n");
+            outputs.insert("ip -6 -o rule show".to_owned(), Some(rules));
+            Some(Torn::of(fixture, Read::Capture6, RULE6, "first"))
+        });
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (unverifiable("rules"), false, false, Some("ena"), vec![3]),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             IPv6 listing run of a capture)"
+        );
+    });
+}
