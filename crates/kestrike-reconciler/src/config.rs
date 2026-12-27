@@ -108,9 +108,9 @@ impl Service {
     }
 
     pub fn opening(&self) -> String {
-        let zone = self.bounds.config().zone.0;
-        let writer = self.writer.get();
-        format!("zone={zone} writer={writer}; {}", self.times())
+        let ZoneConfig { zone, name, .. } = self.bounds.config();
+        let (zone, writer) = (zone.0, self.writer.get());
+        format!("zone={zone} name={name} writer={writer}; {}", self.times())
     }
 
     pub fn times(&self) -> String {
