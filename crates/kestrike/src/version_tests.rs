@@ -263,6 +263,8 @@ fn a_text_outside_the_form_is_refused_with_the_line_or_the_family_it_fails_on() 
         line("family=Census reads=1 writes=1-1\n"),
         line("family=Census reads=01-1 writes=1-1\n"),
         line("family=Census reads=+1-1 writes=1-1\n"),
+        line("family=Census reads=1-+1 writes=1-1\n"),
+        line("family=Census reads=1-1 writes=1-01\n"),
         line("family=Census reads=1-1 writes=1-4294967296\n"),
         line("family=Census reads=1-1 writes=1-1 \n"),
         line("family=Census reads=1-1 writes=1-1\r\n"),
