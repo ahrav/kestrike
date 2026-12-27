@@ -1166,7 +1166,7 @@ fn a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_att
 }
 
 #[test]
-fn a_withdrawn_exit_of_a_tenure_whose_attach_ended_is_no_exit_of_the_fence() {
+fn a_withdrawn_exit_behind_an_ended_attach_is_the_fence_s_for_a_lapse_and_a_conflict_alone() {
     let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
     assert_eq!(hosts::DUTY_EXIT, unscripted);
     use crate::failover::serving::{Cause, Deposing};
