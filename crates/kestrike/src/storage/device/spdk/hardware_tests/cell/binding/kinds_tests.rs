@@ -3554,7 +3554,9 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         steps: std::cell::RefCell::default(),
         passed: None,
     };
-    const LIMIT_US: u64 = 500_000;
+    // `release` reads the host's clock and waits out this limit for a node that the tree lacks, so the case lasts
+    // the limit. The release's own step has to end inside it.
+    const LIMIT_US: u64 = 5_000_000;
     let opened = clock_us().unwrap();
     let released = release(LOCAL_SERIAL, Some(&handed.recorded), &told, || {
         opened + LIMIT_US
