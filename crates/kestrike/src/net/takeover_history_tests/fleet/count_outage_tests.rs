@@ -6,7 +6,7 @@
 //! shard records each round (`Scenario::ImpairedReread`).
 
 use super::faults::{Action, Episode, Faults, Trigger};
-use super::host_tests::hosted_unstarted;
+use super::host_tests::{hosted_unstarted, taken};
 use super::*;
 use crate::host::agent::UNSERVED_STARTS;
 
@@ -54,24 +54,16 @@ fn owner_of(report: &Report, at: usize) -> u64 {
     versions.last().expect("a version").owner.get()
 }
 
-/// An attempt qualifies if the takeover or its next incarnation acquired a tenure. `round` marks the end of
-/// the logged attempt's period.
-fn taken(report: &Report) -> Vec<(u32, u64, u64)> {
-    let acquired = (report.hosts.takeovers.iter()).filter(|of| of.refused.is_none());
-    acquired.map(|of| (of.shard, of.host, of.round)).collect()
-}
-
 /// The requests of H3's owner process fail for 160 rounds. H0 takes s4 over during the outage, at or after
 /// round [`SPENT`].
 #[test]
 fn an_outage_of_one_host_s_owner_process_past_the_count_moves_its_shard_to_the_standby() {
     let owner = restarting::owner_actor(hosts::FAULTED) as usize;
     let report = played(vec![restart(hosts::FAULTED), outage(vec![owner], 160)]);
-    let taken = taken(&report);
-    assert_eq!(taken.len(), 1, "{taken:?}");
-    let (shard, host, round) = taken[0];
-    assert_eq!((shard, host), (S4, H0), "{taken:?}");
-    assert!((SPENT..LOST + 160).contains(&round), "{taken:?}");
+    assert_eq!(taken(&report), [(S4, H0)]);
+    let acquired = (report.hosts.takeovers.iter()).find(|of| of.refused.is_none());
+    let round = acquired.expect("the takeover").round;
+    assert!((SPENT..LOST + 160).contains(&round), "round {round}");
     assert_eq!(owner_of(&report, hosts::FAULTED), H0);
 }
 
