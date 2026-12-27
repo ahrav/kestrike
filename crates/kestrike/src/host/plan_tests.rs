@@ -80,7 +80,7 @@ use crate::storage::{
 /// values of the owner binary's lab configuration: its largest object fills one extent with its metadata, since
 /// the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB, 253,952 bytes, and
 /// the object's metadata takes 64 of them.
-fn configured() -> Config {
+pub(in crate::host) fn configured() -> Config {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000).unwrap();
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000).unwrap();
     let periods = Periods::new(&bounds, 50_000, 1_000_000, (5_000, 6_000)).unwrap();
@@ -110,7 +110,7 @@ fn configured() -> Config {
 
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
 /// warm restart's scoped workers take them where the kernel admits them.
-fn cpus() -> CpuSet {
+pub(in crate::host) fn cpus() -> CpuSet {
     CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width")
 }
 

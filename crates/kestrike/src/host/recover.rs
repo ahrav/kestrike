@@ -55,6 +55,7 @@ use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
 use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
+use super::incarnation::UNVETTED;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
 use super::time_namespace;
@@ -865,6 +866,28 @@ where
     }
 }
 
+pub type Vet<'v, S, L> =
+    &'v mut dyn FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>;
+
+pub type Selected<'s, S, L> = (
+    &'s Inputs,
+    &'s dyn Fn(Host) -> Option<InstanceId>,
+    Vet<'s, S, L>,
+);
+
+fn vetted<S: Store, L: WatermarkLog>(
+    vet: Vet<'_, S, L>,
+    client: &mut Client<S, L>,
+    role: Role,
+    (volume, shard): (&VolumeRecord, &ShardRecord),
+) -> Result<(), Exit> {
+    match contain(|| vet(client, role, volume, shard)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(reason)) => Err(Exit::Fault(format!("{UNVETTED}: {reason}"))),
+        Err(_) => Err(Exit::Rerun(Rerun::Unwound)),
+    }
+}
+
 /// What a waiting host is told: the stop flag, the view period, the nominations its host agent sends and the time
 /// they expire on, and the status cell it publishes to. The three closures are the caller's values, and
 /// [`stand_by`] drops them in its frame outside every unwind boundary, as it returns or as an unwind of the
@@ -1007,7 +1030,7 @@ pub struct Signals<'w, W, N, T> {
 )]
 pub fn stand_by<'a, P, D, C, S, L, R, K, W, N, T>(
     (host, standby, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
-    (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
+    (inputs, instance, vet): Selected<'_, S, L>,
     (client, plane): (&mut Client<S, L>, &mut K),
     local: &R,
     (mut persist, attached): (
@@ -1133,6 +1156,11 @@ where
             // the next view period's role read determines whether `stand_by` retries `enroll_standby`, writes
             // the shard record back, keeps waiting, or exits.
             if seen {
+                if let Ok((role, volume, shard)) = &read
+                    && let Err(exit) = vetted(&mut *vet, client, *role, (volume, shard))
+                {
+                    return Some(Err(exit));
+                }
                 let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
@@ -1156,7 +1184,7 @@ where
             Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
-            Ok((Role::Standby { .. }, volume, shard)) => {
+            Ok((role @ Role::Standby { .. }, volume, shard)) => {
                 let target = Target::of(&shard);
                 let kept = recovery.takeover(now()).filter(|(part, at)| {
                     part.outcome == Some(RecoveryOutcome::Refused) && *at == target
@@ -1194,12 +1222,21 @@ where
                         Some((mark, inputs::at_mark(inputs, peers, &mark, attachments)?))
                     };
                     let (witness, takeover) = nominated.or_else(at_mark)?;
-                    recovery.start_takeover(witness.target, accepted_us);
-                    Some(takeover)
+                    Some((witness.target, accepted_us, takeover))
                 });
+                if let Some((target, accepted_us, _)) = &started {
+                    if let Err(exit) = vetted(&mut *vet, client, role, (&volume, &shard)) {
+                        return Some(Err(exit));
+                    }
+                    recovery.start_takeover(*target, *accepted_us);
+                }
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
-                let ran = started.map(|takeover| {
-                    let ran = contain(|| takeover.run(client, local, &mut fencer));
+                let ran = started.map(|(_, _, takeover)| {
+                    let ran = contain(|| {
+                        takeover.run_vetted(client, local, &mut fencer, |client, volume, shard| {
+                            vet(client, role, volume, shard)
+                        })
+                    });
                     (takeover, ran)
                 });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.

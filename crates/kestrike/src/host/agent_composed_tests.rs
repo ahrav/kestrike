@@ -323,7 +323,7 @@ fn succeed_beside(
                     &StandbyGate::qualified(),
                     &Source::INITIAL,
                 ),
-                (&inputs_of(c_host()), &instance),
+                (&inputs_of(c_host()), &instance, &mut |_, _, _, _| Ok(())),
                 (&mut client(store), &mut plane),
                 &stored_c(),
                 (
