@@ -2218,6 +2218,7 @@
             "failover::zone_loop::tests::deploy::an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_none_to_the_target",
             "failover::zone_loop::tests::deploy::an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend",
             "failover::zone_loop::tests::deploy::an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admission_fits_the_progress_bound",
+            "failover::zone_loop::tests::deploy::an_open_is_refused_unless_a_resend_of_a_copy_that_returns_at_the_end_of_its_tick_fits_the_progress_bound",
             "failover::zone_loop::tests::deploy::an_owner_s_attached_volume_of_a_shard_the_directory_omits_withholds_the_resend",
             "failover::zone_loop::tests::deploy::an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend",
             "failover::zone_loop::tests::deploy::an_owner_whose_fresh_report_the_listing_contradicts_admits_no_handoff",

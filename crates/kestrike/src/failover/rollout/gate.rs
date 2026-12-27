@@ -1272,6 +1272,11 @@ impl Admitted {
         here.saturating_add(self.stood_us)
     }
 
+    fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
+        let opens_us = self.action.admitted_us.saturating_add(bounds.window_us);
+        self.stood(now_us) > bounds.progress_us && now_us >= opens_us
+    }
+
     fn spend(&mut self, observation: &Observation<'_>) {
         if let Progress::Abandoned { past, spent: false } = self.progress {
             let spent = spent(&self.action, observation);
@@ -2993,6 +2998,16 @@ impl Gate {
         }
     }
 
+    pub fn overdue_at(&self, id: ExitOperation, at_us: u64) -> bool {
+        (self.actions.iter()).any(|admitted| {
+            admitted.action.id == id
+                && admitted.progress == Progress::Unverified
+                && admitted.resumed_us.is_none()
+                && admitted.begun_us.is_some()
+                && admitted.overdue(at_us, &self.bounds)
+        })
+    }
+
     /// `resumed` reports whether an unverified row for `id` has a recorded resume ([`Reading::resumed`]).
     pub fn resumed(&self, id: ExitOperation) -> bool {
         (self.actions.iter()).any(|admitted| {
@@ -3385,9 +3400,7 @@ impl Gate {
                 Some(_) if action.retry > 0 => return Some(Reason::ResumedTwice),
                 Some(_) => {}
                 None => {
-                    let opens_us = action.admitted_us.saturating_add(self.bounds.window_us);
-                    let overdue = admitted.stood(observation.now_us) > self.bounds.progress_us;
-                    if overdue && observation.now_us >= opens_us {
+                    if admitted.overdue(observation.now_us, &self.bounds) {
                         return Some(Reason::ProgressUnverified);
                     }
                 }

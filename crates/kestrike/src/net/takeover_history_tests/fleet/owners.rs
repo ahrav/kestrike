@@ -1660,6 +1660,14 @@ impl Drop for AheadRun {
     }
 }
 
+pub(super) fn refuse_armed(entry: &str) {
+    let armed = AHEAD.with(|run| run.borrow().is_some());
+    assert!(
+        !armed,
+        "a wait-ahead run is armed, and {entry} stands for a run under no case"
+    );
+}
+
 fn unattached(cell: &Cell, host: Host) -> bool {
     let at = cell.placement.shard.get() as usize - 1;
     AHEAD.with(|run| {
