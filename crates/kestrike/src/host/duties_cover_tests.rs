@@ -710,6 +710,74 @@ fn a_page_throttled_ten_times_in_a_row_waits_alone_while_another_page_is_acknowl
     });
 }
 
+fn throttled_without_end(lowest: bool) {
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let store = stage.store.clone();
+        let bound = THROTTLE_VIEW_US + 10 * ROUND_US;
+        let mut slow: Option<(Entry, usize)> = None;
+        let mut other: Option<(Entry, u64, usize)> = None;
+        let mut acknowledged: Option<u64> = None;
+        let mut writes = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                let (stuck, free) = if lowest { (0, last) } else { (last, 0) };
+                if slow.is_none() {
+                    let held = entry(key_on(stuck, pages, 0));
+                    probe.throttle(stuck, u32::MAX);
+                    hold(owner, held);
+                    slow = Some((held, commits(&store, stuck)));
+                }
+                if writes == 3 && other.is_none() {
+                    let held = entry(key_on(free, pages, 0));
+                    hold(owner, held);
+                    other = Some((held, now, commits(&store, free)));
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                exclusive(&duties);
+                let sent = probe.log.borrow()[before..].to_vec();
+                let written = sent.iter().filter(|(_, page)| *page == stuck).count();
+                writes += written;
+                let (slow_entry, was) = slow.expect("held above");
+                assert_eq!(commits(&store, stuck), was, "page {stuck} commits");
+                assert!(!duties.acknowledged().contains(&slow_entry));
+                let Some((held, at, before)) = other else {
+                    assert!(duties.acknowledged().is_empty());
+                    return exit;
+                };
+                if let Some(at) = acknowledged {
+                    assert!(now <= at + bound, "no further write of page {stuck}");
+                    return (written > 0).then_some(Exit::Stopped).or(exit);
+                }
+                if duties.acknowledged().contains(&held) {
+                    assert!(commits(&store, free) > before && stored_covers(&store, free, held));
+                    assert_eq!(owner.held_invalidations(), 1, "page {stuck}'s entry");
+                    acknowledged = Some(now);
+                    return exit;
+                }
+                assert_eq!(written, 0, "page {stuck} is written ahead of page {free}");
+                assert!(now <= at + bound, "page {free}'s entry waits");
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(writes >= 4, "{writes} writes of the throttled page");
+    });
+}
+
+#[test]
+fn a_page_throttled_without_end_leaves_the_next_page_job_to_an_entry_of_another_page() {
+    throttled_without_end(true);
+    throttled_without_end(false);
+}
+
 /// One page job carries a throttled write of page 0 and a write of the last page whose outcome is unknown. The
 /// owner issues its next page request between THROTTLE_VIEW_US and THROTTLE_VIEW_US + 10 * ROUND_US after that
 /// job, and that request is the only page request of its turn.
@@ -1479,6 +1547,10 @@ enum Answers {
         units: u64,
         page: u64,
     },
+    /// `Below` throttles writes to pages numbered below `page` and permits writes to pages numbered `page` or higher.
+    Below {
+        page: u16,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1545,6 +1617,7 @@ impl Timed {
                 self.reserve.set((left, at));
                 cost <= held
             }
+            (Answers::Below { page }, Key::Page(_, on)) => *on >= page,
             _ => true,
         };
         if !admitted {
@@ -1825,6 +1898,20 @@ fn sixty_four_invalidates_in_flight_over_1024_pages_keep_1400_a_second_at_one_pa
             "{acknowledged} acknowledged in 30 s with {share} page writes in 1,000 throttled"
         );
     }
+}
+
+#[test]
+fn two_pages_throttled_without_end_leave_1000_acknowledged_invalidates_a_second_of_64_in_flight_over_1024_pages()
+ {
+    let run_us = 10_000_000;
+    let below = Answers::Below { page: 2 };
+    let paced = paced(1024, below, Load::Scattered(64), run_us);
+    let acknowledged = paced.waits.len() as u64;
+    assert!(
+        acknowledged >= 1_000 * run_us / 1_000_000,
+        "{acknowledged} acknowledged in 10 s over {} page write calls",
+        paced.calls.len()
+    );
 }
 
 #[test]

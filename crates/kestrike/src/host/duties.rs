@@ -72,12 +72,8 @@
 //!
 //! The coverage duty writes held INVALIDATEs' pages through [`Job::Page`] and submits each page job only to an idle
 //! lane, so a page job is the lane's one outstanding job: a due view, listing or shard-record write waits until the
-//! page completion is adopted. That turn submits a due view and defers the next page job to a later turn. On an idle
-//! lane, a turn that adopted no page completion gathers into one page job the saved follow-up requests of the
-//! writes in flight, each while [`Owner::cover_continues`] holds for its page, then the requests
-//! [`Owner::cover_begin_past`] returns for the `page_waiting` pages whose `page_until` has passed, in `page_until`
-//! order, and then the requests it returns for the next held pages in ascending order, wrapping to the lowest held
-//! page when every held page is at or below the last page written. The job holds at most one request when
+//! page completion is adopted. That turn submits a due view and defers the next page job to a later turn.
+//! The job holds at most one request when
 //! `page_single` is true and at most `page_most` requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
 //! the write's entries only on its acknowledged commit; an unresolved write with no value of the page from the
@@ -216,7 +212,7 @@ use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
-use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
+use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest, Withdraw};
 use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, Version, WatermarkLog};
 use crate::storage::{
     CaptureError, Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness,
@@ -848,20 +844,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         requests.retain(|request| owner.cover_continues(request));
         let follows = !requests.is_empty();
         let most = if self.page_single { 1 } else { self.page_most };
-        let ended = self.page_until.partition_point(|&until| until <= now);
-        let mut taken = 0;
-        while taken < ended && requests.len() < most {
-            let page = self.page_waiting[taken];
-            taken += 1;
-            let waiting = &self.page_waiting[taken..];
-            match owner.cover_begin_past(page.checked_sub(1), waiting, now) {
-                Ok(Some(request)) => requests.push(request),
-                Ok(None) => {}
-                Err(_) => return withdrawn(owner),
-            }
+        let ahead = requests.len() + most.saturating_sub(requests.len()) / 2;
+        if self.cover_due(owner, &mut requests, ahead, now).is_err() {
+            return withdrawn(owner);
         }
-        self.page_until.drain(..taken);
-        self.page_waiting.drain(..taken);
         let (mut found, mut lapped) = (false, false);
         while requests.len() < most {
             match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
@@ -883,6 +869,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 Err(_) => return withdrawn(owner),
             }
         }
+        if self.cover_due(owner, &mut requests, most, now).is_err() {
+            return withdrawn(owner);
+        }
         if requests.is_empty() {
             return None;
         }
@@ -898,6 +887,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         }
         None
+    }
+
+    fn cover_due<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        requests: &mut Vec<PageRequest>,
+        most: usize,
+        now: u64,
+    ) -> Result<(), Withdraw> {
+        let ended = self.page_until.partition_point(|&until| until <= now);
+        let mut taken = 0;
+        while taken < ended && requests.len() < most {
+            let page = self.page_waiting[taken];
+            taken += 1;
+            let waiting = &self.page_waiting[taken..];
+            if let Some(request) = owner.cover_begin_past(page.checked_sub(1), waiting, now)? {
+                requests.push(request);
+            }
+        }
+        self.page_until.drain(..taken);
+        self.page_waiting.drain(..taken);
+        Ok(())
     }
 
     #[inline(never)]
