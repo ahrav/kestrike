@@ -1717,13 +1717,14 @@ pub struct SlotReader {
     blocks: Vec<(DeviceRange, u64)>,
     budget: Option<u32>,
     splits: Vec<Split>,
-    lost: u64,
+    lost: Vec<u32>,
 }
 
 struct Split {
     first: u32,
     bytes: Vec<u8>,
     units: Vec<UnitRead>,
+    second: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1909,7 +1910,7 @@ impl SlotReader {
             blocks: Vec::new(),
             budget: None,
             splits: Vec::new(),
-            lost: 0,
+            lost: Vec::new(),
         })
     }
 
@@ -2007,10 +2008,15 @@ impl SlotReader {
         bytes.reserve_exact(len);
         bytes.resize(len, 0);
         let failures = u32::from(count == 1);
+        let class = |unit: u32| match self.lost.contains(&unit) {
+            true => UnitRead::Lost,
+            false => UnitRead::Due(failures),
+        };
         self.splits.push(Split {
             first,
             bytes,
-            units: vec![UnitRead::Due(failures); count as usize],
+            units: (first..first + count).map(class).collect(),
+            second: self.decode.rereads(first, count),
         });
         self.settled(self.splits.len() - 1)
     }
@@ -2032,15 +2038,20 @@ impl SlotReader {
     }
 
     fn settled(&mut self, at: usize) -> Taken {
-        let cap = LOST_WINDOWS * (self.read_len / IO_UNIT as u64);
+        let cap = (LOST_WINDOWS * (self.read_len / IO_UNIT as u64)) as usize;
         let split = &mut self.splits[at];
-        for unit in &mut split.units {
+        // An earlier read returned bytes for each due unit of a second read's split. When `self.budget` is `Some`, the
+        // first failed read of each due unit marks that unit `UnitRead::Unread`.
+        let budget = (self.budget).map(|budget| if split.second { 1 } else { budget });
+        for (unit, read) in (split.first..).zip(&mut split.units) {
             let spent =
-                |budget: u32| matches!(unit, UnitRead::Due(failures) if *failures >= budget);
-            if self.budget.is_some_and(spent) {
-                let lost = self.lost < cap;
-                self.lost += u64::from(lost);
-                *unit = match lost {
+                |budget: u32| matches!(read, UnitRead::Due(failures) if *failures >= budget);
+            if budget.is_some_and(spent) {
+                let lost = !split.second && self.lost.len() < cap;
+                if lost {
+                    self.lost.push(unit);
+                }
+                *read = match lost {
                     true => UnitRead::Lost,
                     false => UnitRead::Unread,
                 };
@@ -2063,6 +2074,7 @@ impl SlotReader {
             first,
             bytes,
             units,
+            ..
         } = self.splits.swap_remove(at);
         let of = |class: UnitRead| {
             let places = (first..)
@@ -2153,7 +2165,7 @@ impl SlotReader {
                 }
                 bytes
             }
-            Ended::Unreadable if self.budget.is_some() && !self.decode.rereads(first, count) => {
+            Ended::Unreadable if self.budget.is_some() => {
                 return self.split(first, count);
             }
             Ended::Failed | Ended::Unreadable => {

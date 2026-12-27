@@ -1527,7 +1527,7 @@ mod tests {
         warm_state,
     };
 
-    /// In `pc1-root`, a cut at root 66 leaves the sealed root slot with both whole old sectors and whole new sectors.
+    /// In `pc1-root`, a cut at root 84 leaves the sealed root slot with both whole old sectors and whole new sectors.
     const ROOTS: [u64; 18] = [
         1,
         2,
@@ -1537,7 +1537,7 @@ mod tests {
         13,
         21,
         34,
-        66,
+        84,
         140,
         144,
         233,
@@ -2428,10 +2428,10 @@ mod tests {
 
     #[test]
     fn a_pinned_root_tears_a_sealed_root_into_whole_old_and_whole_new_sectors() {
-        ends_as_declared_at(listed("pc1-root"), 66);
+        ends_as_declared_at(listed("pc1-root"), 84);
         assert!(
             MIXED.get(),
-            "root 66 leaves whole old and whole new sectors"
+            "root 84 leaves whole old and whole new sectors"
         );
         assert_eq!(IMAGE.get(), Some(IMAGE_TORN));
     }

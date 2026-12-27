@@ -1044,7 +1044,7 @@ fn bring_up_case(case: Case, drive: Drive) -> (Ended, Target) {
 fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
-        (Case::Fresh, (42, 3, 1)),
+        (Case::Fresh, (44, 3, 1)),
         (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {

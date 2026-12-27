@@ -508,3 +508,189 @@ fn a_load_with_a_lost_unit_and_an_untrusted_clock_holds_and_its_line_prints_the_
     );
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
+
+fn misread_alone(at: u64, mut times: usize) -> impl FnMut(u64, u32) -> Option<Fault> {
+    move |start, len| {
+        let wrong = start == at && len == UNIT as u32 && times > 0;
+        times -= usize::from(wrong);
+        wrong.then_some(Fault::CorruptSuccess)
+    }
+}
+
+#[test]
+fn a_lost_unit_beside_a_misread_one_in_one_read_window_costs_its_rows_and_no_start() {
+    let (store, _, named, layout) = wide_checkpoint();
+    let before = store.borrow().clone();
+    let slot = slot_start(named, &layout);
+    let (lost, misread) = (slot + 5 * UNIT, slot + 6 * UNIT);
+    let retries = wide(|_| {}).metadata_retries as usize;
+    let open = |times: usize| {
+        let mut wrong = misread_alone(misread, times);
+        let plant =
+            |start, len| covering(lost, UNREADABLE)(start, len).or_else(|| wrong(start, len));
+        let media = (&store, named, layout);
+        let ended = attached(wide(|_| {}), media, (16_384, true, &[]), plant, untouched);
+        let both = |&(start, len): &(u64, u32)| start <= lost && misread < start + u64::from(len);
+        assert!(
+            ended.reads.iter().any(both),
+            "premise: one read window holds both units"
+        );
+        assert_eq!(
+            (ended.reads_of(lost), ended.reads_of(misread)),
+            (retries + 3, 4),
+            "the lost unit takes the window's two reads and its budget of reads alone, and the misread one the \
+             window's two reads and a read alone behind each"
+        );
+        assert_eq!(
+            (ended.warm.first_unread_unit, ended.warm.second_reads),
+            (Some(5), 1)
+        );
+        ended
+    };
+    let for_good = open(usize::MAX);
+    assert_eq!(
+        (
+            for_good.outcome,
+            for_good.resident,
+            for_good.writes,
+            for_good.replacing
+        ),
+        (MetadataOutcome::Open, WIDE - 2 * ROWS, 0, true),
+        "a unit misread alike twice: the entries off the two units install with no device write"
+    );
+    let warm = for_good.warm;
+    assert_eq!(
+        (warm.installed, warm.failed_units, warm.unread_units),
+        ((WIDE - 2 * ROWS) as u64, 1, 1),
+        "a unit misread alike twice fails its check, and the lost unit counts as unread in the loss record"
+    );
+    assert_eq!(warm.disputed_units, 0);
+    let once = open(1);
+    assert_eq!(
+        (once.outcome, once.readiness, once.resident),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            State::Withheld,
+            0
+        ),
+        "a unit misread once: its two reads alone differ, and the load holds as it does with no lost unit"
+    );
+    assert_eq!((once.writes, once.replacing), (0, false));
+    let warm = once.warm;
+    assert_eq!(
+        (warm.failed_units, warm.unread_units, warm.disputed_units),
+        (0, 2, 1),
+        "a unit misread once: the loss record counts the lost unit and the disputed one, and no other unit of \
+         their window"
+    );
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
+}
+
+fn keyed_wide_checkpoint(pair: crate::index::KeyPair) -> Checkpointed {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::key_pair_tests::keyed;
+    let objects = (1..=WIDE as u16).map(|n| (wide_key(n), vec![n as u8; 40]));
+    let (store, entries, named, layout, session, _) =
+        checkpointed_on(&wide(|_| {}), WIDE_LAYOUT, objects);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: named.capture,
+    };
+    let units = keyed(BlockWrite::Atomic, checkpoint, &entries, pair);
+    let slot = slot_start(named, &layout) as usize;
+    {
+        let mut media = store.borrow_mut();
+        assert_eq!(
+            media[slot + IO_UNIT..][..IO_UNIT],
+            units[1][..],
+            "premise: the keyed encoding holds the written slot's data units"
+        );
+        assert_ne!(
+            media[slot..][..IO_UNIT],
+            units[0][..],
+            "premise: the written unit 0 states no key pair"
+        );
+        media[slot..][..IO_UNIT].copy_from_slice(&units[0][..]);
+    }
+    (store, entries, named, layout)
+}
+
+#[test]
+fn unit_0_read_alone_behind_its_failed_window_states_the_index_s_pair_and_a_unit_0_that_fails_once_alone_holds_the_load()
+ {
+    use crate::storage::volume::helpers::Charge;
+    let stated = crate::index::KeyPair::new(0x4b45_5945_445f_5030, 0x4b45_5945_445f_5031);
+    let (store, _, named, layout) = keyed_wide_checkpoint(stated);
+    let before = store.borrow().clone();
+    let slot = slot_start(named, &layout);
+    let funded = || {
+        let storage = wide(|limits| {
+            let window = Charge::decode(16_384);
+            (limits.input_bytes, limits.output_bytes) = (2 * window.input, 2 * window.output);
+        });
+        assert_eq!(
+            storage.recovery.decodes(16_384),
+            2,
+            "premise: the recovery limits fund two read windows"
+        );
+        storage
+    };
+    let drawn = funded().index_key_pair();
+    assert!(
+        drawn.is_some() && drawn != Some(stated),
+        "premise: the storage draws another pair than the slot states"
+    );
+    let open = |mut alone: usize| {
+        let mut pair = None;
+        let plant = |start: u64, len: u32| {
+            let fault = covering(slot, UNREADABLE)(start, len)?;
+            let fails = len > UNIT as u32 || alone > 0;
+            alone -= usize::from(len == UNIT as u32 && alone > 0);
+            fails.then_some(fault)
+        };
+        let media = (&store, named, layout);
+        let ended = attached(
+            funded(),
+            media,
+            (16_384, true, &[]),
+            plant,
+            |storage, _, _| pair = storage.index_key_pair(),
+        );
+        assert!(
+            ended
+                .reads
+                .iter()
+                .any(|&(start, len)| start == slot && len > UNIT as u32),
+            "premise: unit 0's window holds several units"
+        );
+        (ended, pair)
+    };
+    let (read, pair) = open(0);
+    assert_eq!(
+        (read.outcome, read.resident, read.writes, read.replacing),
+        (MetadataOutcome::Open, WIDE, 0, false),
+        "unit 0 reads alone behind its window's failed read: every entry installs"
+    );
+    assert_eq!(
+        (
+            read.warm.installed,
+            read.warm.unread_units,
+            read.reads_of(slot)
+        ),
+        (WIDE as u64, 0, 2)
+    );
+    assert_eq!(
+        pair,
+        Some(stated),
+        "the index hashes under the pair that unit 0 states on its first read alone"
+    );
+    let (failed, pair) = open(1);
+    held(&failed, "unit 0 fails one read alone and then reads");
+    assert_eq!(failed.reads_of(slot), 3);
+    assert_eq!(
+        pair, drawn,
+        "the index keeps the pair it drew where unit 0's read alone follows a failure of it"
+    );
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
+}
