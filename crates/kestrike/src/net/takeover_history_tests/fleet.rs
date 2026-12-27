@@ -5534,10 +5534,15 @@ impl<'c> Fleet<'c> {
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
+                let rising = self.rises.iter().any(|rise| {
+                    rise.at != at
+                        && rise.active_at.is_none()
+                        && self.cells[rise.at].holder == rise.member
+                });
                 self.neighbours.push(Settled {
                     at,
                     served,
-                    inside: self.window || !self.rises.is_empty(),
+                    inside: self.window || rising,
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
