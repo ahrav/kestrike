@@ -778,7 +778,7 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         let _running = kestrike::bind::OwnerLock::acquire(&dir).unwrap();
         let (line, said) = check_of(&dir);
         assert_eq!(line, result(false, "\"check:running\""));
-        let holder = "kestrike-client: check:running: --state: another holder has the lock: a start of this client has not exited, or another check runs; no record was read\n";
+        let holder = "kestrike-client: check:running: --state: another holder has the lock: a start that names this directory has not exited, another check runs, or, where kestrike-bind wrote this directory, its bind or its release runs; no record was read\n";
         assert_eq!(said, holder);
     });
     let came_up = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
@@ -1978,6 +1978,55 @@ fn a_check_whose_standard_output_takes_no_write_exits_one() {
     assert!(stderr.contains("standard output: "), "{stderr}");
 }
 
+#[test]
+fn a_start_refused_at_a_held_lock_whose_error_stream_takes_no_byte_still_exits_one() {
+    use std::io::Read;
+    let client = Locked::new("unheard-refusal");
+    let mappings = client.bound.join("mappings");
+    for step in ["serve", "start-fail"] {
+        client.plant();
+        let (mut reader, writer) = full_pipe();
+        let (ended, output, stood) = alone(|| {
+            let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+            let stood = files(&client.state);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(start(step, &client.state, &mappings))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(writer);
+            let mut refused = command.spawn().unwrap();
+            // Dropping `command` closes this process's pipe writer, so `reader` sees the end of the pipe when the child exits.
+            drop(command);
+            let mut ended = None;
+            for _ in 0..15_000 {
+                ended = refused.try_wait().unwrap();
+                if ended.is_some() {
+                    break;
+                }
+                pause(Duration::from_millis(2));
+            }
+            // Killing the child after polling expires lets `wait_with_output` reap it before the exit-status assertion fails.
+            if ended.is_none() {
+                refused.kill().unwrap();
+            }
+            let output = refused.wait_with_output().unwrap();
+            let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
+            assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
+            (ended, output, stood)
+        });
+        let status = ended.and_then(|ended| ended.code());
+        assert_eq!(status, Some(1), "{step}: the refusal inside the bound");
+        assert!(output.stdout.is_empty(), "{step}: standard output");
+        assert_eq!(files(&client.state), stood, "{step}: the records stand");
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        assert!(taken.iter().all(|byte| *byte == b'.'), "{step}: the fill");
+        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+    }
+}
+
 /// The request words of a served start and the checker beside them, each against a scripted service.
 mod words {
     use super::*;
@@ -2350,4 +2399,103 @@ mod words {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// `stop` exits 0 only if `first` and `second` in `end` match the values
+/// in the `ready` record read before the stop command ran.
+#[test]
+fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
+    let root = scratch("stop-counts");
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let (ready, end, planted) = (dir.join("ready"), dir.join("end"), root.join("planted"));
+    let (ten, six) = ("2048kB:10,1048576kB:0", "2048kB:6,1048576kB:0");
+    let (seven, five) = ("2048kB:7,1048576kB:0", "2048kB:5,1048576kB:0");
+    end_record(&planted, ("serve", A), [ten, six, ten], "none", true);
+    let stopped = |first: &str, second: &str| {
+        let up = format!(
+            "format=1\nword=serve\nrun={A}\nfirst={first}\nsecond={second}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
+        );
+        written(&ready, &up);
+        let output = client(&[
+            "stop".as_ref(),
+            "--state".as_ref(),
+            dir.as_os_str(),
+            "--".as_ref(),
+            "cp".as_ref(),
+            planted.as_os_str(),
+            end.as_os_str(),
+        ]);
+        assert!(output.stdout.is_empty());
+        assert!(end.exists(), "the stop command ran");
+        fs::remove_file(&end).unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), said)
+    };
+    let (status, said) = stopped(ten, six);
+    assert_eq!(status, Some(0), "the control: {said}");
+    for (first, second) in [(seven, six), (ten, five), ("unread", six)] {
+        let (status, said) = stopped(first, second);
+        assert_eq!(status, Some(1), "first={first} second={second}: {said}");
+        let other = format!(
+            "kestrike-client: the end record is another start's than the one that was up: it holds first={ten} second={six}, and the ready record held first={first} second={second}\n"
+        );
+        assert_eq!(said, other, "first={first} second={second}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `check` exits 0 after writing `RESULT` to standard output even when
+/// standard error is full. `check` waits at most two seconds for the
+/// diagnostic write to complete.
+#[test]
+fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
+    use std::io::Read;
+    let root = scratch("check-unheard");
+    let (absent, empty) = (root.join("absent"), root.join("state"));
+    fs::create_dir(&empty).unwrap();
+    mode(&empty, 0o700);
+    let unjudged = match host_count() {
+        Some(_) => result(false, "\"check:record\""),
+        None => result(false, "\"check:count\""),
+    };
+    for (state, line) in [
+        (&absent, result(false, "\"check:state\"")),
+        (&empty, unjudged),
+    ] {
+        let (mut reader, writer) = full_pipe();
+        let (ended, output) = alone(|| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(["check".as_ref(), "--state".as_ref(), state.as_os_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(writer);
+            let mut check = command.spawn().unwrap();
+            // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
+            drop(command);
+            // The test allows thirty seconds, fifteen times `check`'s diagnostic-write bound.
+            let mut ended = None;
+            for _ in 0..15_000 {
+                ended = check.try_wait().unwrap();
+                if ended.is_some() {
+                    break;
+                }
+                pause(Duration::from_millis(2));
+            }
+            if ended.is_none() {
+                check.kill().unwrap();
+            }
+            (ended, check.wait_with_output().unwrap())
+        });
+        let status = ended.and_then(|ended| ended.code());
+        assert_eq!(status, Some(0), "{state:?}: the check inside the bound");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), line, "{state:?}");
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+    }
+    let _ = fs::remove_dir_all(&root);
 }

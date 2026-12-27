@@ -1105,7 +1105,7 @@ fn backing_of(value: &str, page: HugepageSize) -> Option<Option<u64>> {
 pub(crate) struct Record(Vec<(String, String)>);
 
 impl Record {
-    fn with(mut self, key: impl Into<String>, value: impl Display) -> Self {
+    pub(crate) fn with(mut self, key: impl Into<String>, value: impl Display) -> Self {
         self.0.push((key.into(), value.to_string()));
         self
     }
@@ -1131,7 +1131,7 @@ impl Record {
     ///
     /// Why the record could not be published, as a line for the error
     /// stream, which the caller writes where SIGNAL lets it.
-    fn publish(&self, state: &HeldDirectory, name: &str) -> Result<(), String> {
+    pub(crate) fn publish(&self, state: &HeldDirectory, name: &str) -> Result<(), String> {
         let pairs = self.0.iter().map(|(key, value)| format!("{key}={value}\n"));
         let bytes = pairs.collect::<String>();
         Mappings::write_bytes_in(state, OsStr::new(name), bytes.as_bytes())
