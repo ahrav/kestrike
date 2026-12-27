@@ -8862,10 +8862,14 @@ fn a_mount_at_the_base_that_only_the_order_of_the_records_places_on_top_answers_
 /// A whole `sysfs` at the `sys` base certifies a missing name only where parent links place it on top there. Two
 /// whole `sysfs` records at the base with no parent link between them leave the mount that path lookup reaches
 /// unknown, whichever the table lists last, and so does such a record beside two that a parent link stacks:
-/// `Host::whole` names no mount there. `Host::shown` counts a controller listing that is missing below them as
-/// covered, so the resolution answers that the controllers cannot be verified, and the board's asset tag counts
-/// as covered. Where the second record names the first as its parent, `Host::whole` names the second, the miss is
-/// the kernel's own and the tag reads.
+/// `Host::whole` names no mount there. `Host::shown` counts a controller listing that is missing below them
+/// as covered, so the resolution answers that the controllers cannot be verified, and the board's asset tag
+/// counts as covered. Where the second record names the first as its parent, `Host::whole` names the second,
+/// the miss is the kernel's own and the tag reads. The links are held to ancestry, and a listed parent alone
+/// does not pass: with a second root record that names itself as its parent, and each of two whole `sysfs` at
+/// the base attached to another of the two roots, each names a listed parent, neither stands above the other,
+/// and `Host::whole` names no mount. No kernel prints that table; the row holds the test of the links apart
+/// from the question whether a record names a parent at all.
 #[test]
 fn two_whole_sysfs_mounts_at_the_base_with_no_parent_link_between_them_certify_no_miss() {
     let fixture = Fixture::new(4096);
@@ -8897,6 +8901,15 @@ fn two_whole_sysfs_mounts_at_the_base_with_no_parent_link_between_them_certify_n
             unverifiable.clone(),
             None,
             "the one named as its own parent listed first",
+        ),
+        (
+            format!(
+                "30 30 0:50 / / rw - tmpfs tmpfs rw\n{attached}31 30 0:25 / /sys rw - sysfs sysfs rw\n"
+            ),
+            None,
+            unverifiable.clone(),
+            None,
+            "two that each name another root record as their parent",
         ),
         (
             format!("{unlinked}{attached}{STACKED_SYS}"),
