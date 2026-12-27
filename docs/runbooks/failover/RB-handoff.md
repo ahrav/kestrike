@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 74 |
+| Revision | 75 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -266,7 +266,7 @@
   that is not engaged (`Gate::engaged`), as under a finished release with every action released, latches no
   halt for a build: the published `gate` keeps reading `Done`, and each handoff reads the input's reason
   (`failover::rollout::tests::rules::a_finished_release_refuses_a_handoff_while_a_host_reports_a_build_outside_its_sets`).
-  A `Resume` that the same batch carries ahead of the handoff clears the halt: the handoff then reads the
+  A `Resume` under a new order that the same batch carries ahead of the handoff clears the halt, where a copy of a `Resume` that the gate already decided reads its first answer and clears nothing ([RB-wave](RB-wave.md), ORDERED): the handoff then reads the
   reason of the first halt input that still stands, and the tick latches that input again behind its commands.
   Record the decision and the `build.digest` of each listed host's fresh report (`{report_viewer}`), and leave
   the shard on its owner. A resend is refused the same way while such a report stands fresh, and no step of
