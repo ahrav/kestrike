@@ -22,7 +22,20 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 7] = [
+const CURED: [(&str, &str); 9] = [
+    // The owner lock's acquisition can remove or move an input, so more entries than its file are compared ahead of it.
+    (
+        r#"use std::os::unix::fs::MetadataExt; let named = match std::fs::symlink_metadata(held.join(OWNER_LOCK)) {
+            Ok(entry) => std::collections::HashSet::from([(entry.dev(), entry.ino())]),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some("KESTRIKE_CELL_STATE"),
+        };"#,
+        r#"let Ok(named) = acquired_numbers(held) else { return Some("KESTRIKE_CELL_STATE"); };"#,
+    ),
+    (
+        r#""a path that the check reads to an entry other than the owner lock's file in the state directory""#,
+        r#""a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move""#,
+    ),
     // The probed volume is held to the serial that the caller names.
     (
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
@@ -59,7 +72,7 @@ const CURED: [(&str, &str); 7] = [
 ];
 
 /// The functions that the cures add, which the kind's driver has none of.
-const ADDED: [&str; 1] = ["serial_admitted"];
+const ADDED: [&str; 3] = ["serial_admitted", "swept", "acquired_numbers"];
 
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {

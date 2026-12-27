@@ -1,6 +1,6 @@
 //! The shared inputs held apart from the entries a run reserves in its state directory and in the cell's device directory.
 //!
-//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples under, by the spelling of its path, or through an entry of [`reserved_numbers`], by the device and inode of each level it leads through. A level that cannot be read, otherwise than as a missing entry, is held as taken. Held by their spelling alone are the tools' outputs `cell-tape` and `cell-measures`, the aside names of the record and the samples, and the bind's discarded record, so a hard link of one passes. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
+//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples under, by the spelling of its path, or through an entry of [`reserved_numbers`] or of [`acquired_numbers`], by the device and inode of each level it leads through. The second are compared ahead of the owner lock's acquisition, which removes or moves such an entry. A level that cannot be read, otherwise than as a missing entry, is held as taken. Held by their spelling alone are the tools' outputs `cell-tape` and `cell-measures` and the aside names of the record and the samples, so a hard link of one passes. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -273,17 +273,60 @@ fn aliased_among(
     given(targets.as_ref(), inputs).iter().find_map(aliased)
 }
 
-/// The variable of the first input that leads to or through the owner lock's file in `held`, by device and inode as [`aliased_among`] compares them, and the state's variable where that entry cannot be read. Where none stands, the acquisition makes a file of its own.
+/// Whether an acquisition of the owner lock can remove or move an entry `name` of the state directory: it sweeps the staged form of each record of the bind, and it moves the bind's discarded record back to the record's name.
+fn swept(name: &std::ffi::OsStr) -> bool {
+    use crate::bind::{
+        AUTHORITY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
+    };
+    let digest = |text: &str| {
+        text.len() == 64
+            && text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let record = |name: &str| {
+        let of_digest = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].map(|ahead| name.strip_prefix(ahead));
+        [MAPPINGS_NAME, AUTHORITY_NAME].contains(&name)
+            || of_digest.into_iter().flatten().any(digest)
+    };
+    name.to_str().is_some_and(|name| {
+        name == "cell-discard" || name.strip_suffix(STAGING_SUFFIX).is_some_and(record)
+    })
+}
+
+/// The numbers of the owner lock's file in `held`, whose mode an acquisition of the lock can change, and of each entry there that [`swept`] names. A name with no entry gives no numbers.
+///
+/// # Errors
+///
+/// The error of the listing, and that of a lookup that reads other than a missing entry.
+fn acquired_numbers(held: &Path) -> std::io::Result<Reserved> {
+    use std::os::unix::fs::MetadataExt;
+    let mut names = vec![OsString::from(OWNER_LOCK)];
+    for entry in std::fs::read_dir(held)? {
+        names.push(entry?.file_name());
+    }
+    let mut named = Reserved::new();
+    for name in names
+        .into_iter()
+        .filter(|name| name == OWNER_LOCK || swept(name))
+    {
+        match std::fs::symlink_metadata(held.join(name)) {
+            Ok(entry) => drop(named.insert((entry.dev(), entry.ino()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(named)
+}
+
+/// The variable of the first input that leads to or through an entry of [`acquired_numbers`] in `held`, as [`aliased_among`] compares them, and the state's variable where those entries cannot be read. Where no lock file stands, the acquisition makes a file of its own.
 fn locked_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
     held: &Path,
 ) -> Option<&'static str> {
-    use std::os::unix::fs::MetadataExt;
-    let named = match std::fs::symlink_metadata(held.join(OWNER_LOCK)) {
-        Ok(entry) => std::collections::HashSet::from([(entry.dev(), entry.ino())]),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("KESTRIKE_CELL_STATE"),
+    let Ok(named) = acquired_numbers(held) else {
+        return Some("KESTRIKE_CELL_STATE");
     };
     aliased_among(var, inputs, &named)
 }
@@ -299,14 +342,14 @@ pub(super) fn aliased(
     compared(inputs, fio, rule, |inputs| aliased_input(var, inputs, held))
 }
 
-/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through the owner lock's file in `held`, by device and inode as [`aliased_among`] compares them. Where that file cannot be read, the refusal is by the state's variable.
+/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through the owner lock's file in `held` or an entry there that the lock's acquisition can remove or move, by device and inode as [`aliased_among`] compares them. Where those entries cannot be read, the refusal is by the state's variable.
 pub(super) fn unlocked(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,
     held: &Path,
     fio: &Path,
 ) -> Result<(), String> {
-    let rule = "a path that the check reads to an entry other than the owner lock's file in the state directory";
+    let rule = "a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move";
     compared(inputs, fio, rule, |inputs| locked_input(var, inputs, held))
 }
 

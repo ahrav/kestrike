@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
+use super::super::cell::inputs::Inputs;
 use super::super::cell::record::Binding;
 use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
@@ -15,6 +16,7 @@ use super::cell_form::{data_opened, supplied};
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::guarded_lock_beside;
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
+use super::reserved::unlocked;
 use crate::storage::CpuSet;
 
 /// A workload that the cell's input check admits, of one weighted class of one block.
@@ -287,6 +289,53 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
         "KESTRIKE_CELL_STATE: /dev/null/state: a path that resolves: the read gave NotADirectory";
     let placed = fio_placed(Path::new("/dev/null/state"), Path::new("/fio"));
     assert_eq!(placed, Err(unresolved.to_owned()));
+}
+
+/// An input, or fio's program, at a name whose entry the owner lock's acquisition can remove or move is refused by its variable ahead of that acquisition, and the entry stands behind the refusal. An input at a name beside those is taken with the lock, and stands as well.
+#[test]
+fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
+    use std::os::unix::fs::MetadataExt;
+    let _live = crate::bind::fixture::Live::enter();
+    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the entry stands behind them.
+    let entered = |name: &str, manifest: bool| {
+        let (state, beside) = (Dir::new(), Dir::new());
+        let (entry, apart) = (state.path().join(name), beside.path().join("apart"));
+        std::fs::write(&entry, "").unwrap();
+        let (given, fio) = match manifest {
+            true => (&entry, &apart),
+            false => (&apart, &entry),
+        };
+        let mut variables = variables(beside.path(), "characterization");
+        variables.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), given.into());
+        let var = |name: &str| variables.get(name).cloned();
+        let inputs = Inputs::read(&var).unwrap();
+        let owner = std::fs::metadata(state.path()).unwrap().uid();
+        let unlocked = |held: &Path| unlocked(&var, &inputs, held, fio);
+        let device = beside.path().join("device");
+        let taken = guarded_lock_beside(state.path(), owner, &device, unlocked, OwnerLock::acquire);
+        (taken.map(drop), entry.exists(), entry.display().to_string())
+    };
+    let digest = "0123456789abcdef".repeat(4);
+    for name in [
+        "mappings.tmp",
+        "authority.tmp",
+        &format!("authority-refused-{digest}.tmp"),
+        &format!("authority-unconfirmed-{digest}.tmp"),
+        "cell-discard",
+    ] {
+        let (taken, stands, _) = entered(name, true);
+        assert_eq!(taken, Err("KESTRIKE_CELL_WC_MANIFEST".to_owned()), "{name}");
+        assert!(stands, "{name} is gone");
+    }
+    let (taken, stands, path) = entered("authority.tmp", false);
+    let refusal = format!(
+        "KESTRIKE_CELL_FIO: {path}: a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move"
+    );
+    assert_eq!((taken, stands), (Err(refusal), true));
+    for name in ["authority-refused-0.tmp", "authority.tmp.old"] {
+        let (taken, stands, _) = entered(name, true);
+        assert_eq!((taken, stands), (Ok(()), true), "{name}");
+    }
 }
 
 /// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition makes no lock file in the empty directory.

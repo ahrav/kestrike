@@ -151,7 +151,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     settled(&inputs.state, 0)?;
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
-    // The inputs are compared with the lock's file ahead of its acquisition, which can change that file's mode.
+    // The lock's acquisition can change the mode of its file, remove staged records and move the discarded one, so the inputs are compared with those entries ahead of it.
     let beside = Path::new(super::super::cell::device::DEVICE_DIR);
     let free = |held: &Path| unlocked(var, &inputs, held, &fio);
     let (guard, lock) = guarded_lock_beside(&inputs.state, 0, beside, free, OwnerLock::acquire)?;
