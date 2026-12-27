@@ -6,7 +6,9 @@
 //!
 //! The frame the device may hold is a control reply. A frame the owner offers behind it in the same turn stays
 //! where it waited: a second peer's control reply in its slot, the transfer core's frames staged. The owner counts
-//! no failed send for it, and the poll whose reclaim runs the recovery sends it. Each case takes what it expects
+//! no failed send for it and keeps it, and it leaves in a later poll behind the recovery, while it is still
+//! eligible. Each case reads the poll behind the uncertain turn, whose reclaim runs the recovery. Each case takes
+//! what it expects
 //! from the frames it staged itself: the HELLO each peer sent, and the frames of the one object the client reads,
 //! as the mock port saw them offered while it took none.
 //!
@@ -90,7 +92,7 @@ pub(super) fn recovered(c: &Composed<'_>) -> (u64, u64, Link) {
 
 /// Two peers' HELLOs reach the owner in one turn, so two CHALLENGEs wait, one in each peer's slot. The first the
 /// reply round offers meets the uncertain post and is the transport's. The other stays in its slot behind that
-/// turn with no failed send counted, and the next poll, whose reclaim runs the recovery, sends it: one CHALLENGE,
+/// turn with no failed send counted, is kept, and leaves in a later poll behind the recovery: one CHALLENGE,
 /// to the other peer, under the client nonce and the bootstrap sequence of that peer's HELLO. The case rejects an
 /// owner that reads the transport's answer to the second offer as a failed send, which frees the slot unsent.
 #[test]
@@ -156,7 +158,7 @@ fn a_reply_offered_behind_an_uncertain_post_waits_in_its_slot_and_leaves_behind_
     let waiting: Vec<_> = staged.into_iter().filter(|hello| *hello != kept).collect();
     assert_eq!(
         left, waiting,
-        "the next poll sends the CHALLENGE that waited, as its peer's HELLO staged it"
+        "a later poll behind the recovery sends the CHALLENGE that waited, as its peer's HELLO staged it"
     );
     assert_eq!(
         after,
@@ -194,10 +196,12 @@ fn data_of(frames: &[(Kind, u64, u32)]) -> Vec<u32> {
 /// The client reads an object of three fragments while the port takes no chain, so the read's frames stand staged
 /// and the owner offers them at each poll: the last such offer holds a DATA frame of each fragment. A second
 /// peer's HELLO then reaches the owner, and its CHALLENGE, which a turn sends ahead of its data round, meets the
-/// uncertain post. The data round of that turn settles no frame and counts none failed: the next poll, whose
-/// reclaim runs the recovery, sends exactly the staged frames in their order, and the client reads the object
+/// uncertain post. The data round of that turn settles no frame, counts none failed and none sent: the frames are
+/// kept and leave in a later poll behind the recovery, exactly the staged frames in their order, where they count
+/// sent, and the client reads the object
 /// whole with one GET and no frame resent. The case rejects an owner whose data round counts each frame the
-/// transport did not take as failed and steps past it, which settles the staged frames as sent.
+/// transport did not take as failed and steps past it, which settles the staged frames as sent, and one that
+/// counts the frames it keeps as sent.
 #[test]
 fn data_due_behind_an_uncertain_post_stays_staged_and_leaves_behind_the_recovery() {
     let storage = storage(8);
@@ -276,7 +280,7 @@ fn data_due_behind_an_uncertain_post_stays_staged_and_leaves_behind_the_recovery
     assert_eq!(
         (left, sent_with, recovered),
         (staged, kept_frames, (1, 1, Link::Up)),
-        "the poll that runs the recovery sends the staged frames, each once and in order, and they count sent \
+        "a later poll behind the recovery sends the staged frames, each once and in order, and they count sent \
          there"
     );
     assert_eq!(
