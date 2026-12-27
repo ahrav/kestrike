@@ -581,7 +581,7 @@ fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_f
     );
 }
 
-pub(super) const MOUNTS: &str = "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n23 23 0:23 / /proc rw - proc proc rw\n";
+pub(super) const MOUNTS: &str = "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:21 / /sys rw - sysfs sysfs rw\n23 20 0:23 / /proc rw - proc proc rw\n";
 
 pub(super) const COVERS: [(&str, &str); 2] = [
     (
