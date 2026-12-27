@@ -574,7 +574,7 @@
    "document": "crates/kestrike/src/host/recover.rs",
    "region": [],
    "count": {"if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {": 1,
-             "Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),": 1}},
+             "Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(settling.changed()))),": 1}},
   {"case": "the_committed_blocker_runbook_says_what_the_standby_wait_records_of_a_stopped_takeover_and_what_reaches_a_report",
    "document": "crates/kestrike/src/host/recover.rs",
    "region": [],
