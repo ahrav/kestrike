@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -840,8 +840,8 @@ What the read does not see:
   Status `75`: a bind was refused ahead of every record and driver write, by
   `Lock(Kind(WouldBlock))` or by an `instance metadata:` line of a service out of reach, and the same command
   may pass later. A bind with `--earlier-boot`, which this step's command is not, ends at `75` behind
-  `identity: not-found` and behind the cause `rings-listing` as well
-  ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
+  `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`
+  as well ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
   item below, and start the command again only as that item states. Status `1`: no caller starts a bind or a
   release again on the status, and the line's item below names the check or the repair. Status `2`: the request was
   refused with the usage line, and the tool read nothing. A unit or a script starts the tool again on no status
@@ -2853,14 +2853,19 @@ route:
   status for a refusal that the same
   command may pass later: `Lock(Kind(WouldBlock))`, where another holder has a lock the tool takes,
   `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
-  with `--earlier-boot`, `identity: not-found` and the cause `rings-listing`. A volume that
-  is attached late is waited for through three such pauses and the time of the runs, and no longer. A host
+  with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`
+  and `processes-listing`. A volume that
+  is attached late is waited for through three such pauses and the time of the runs, and no longer: a run
+  that finds no controller of the serial ends at `identity: not-found`, and a run that finds the controller
+  with no namespace listed ends at `identity: namespaces count=0`. A host
   that starts programs without a pause can keep a run from its check of the device's users: the run refuses on
-  the cause `rings-listing` of step 3's Deviation, and the unit's next start makes the check again. Behind
-  each of these two refusals the run made no driver write and no count, and the record of the earlier boot
+  the cause `rings-listing` or `processes-listing` of step 3's Deviation, and the unit's next start makes the
+  check again. Behind
+  each of these four refusals the run made no driver write and no count, and the record of the earlier boot
   stands. A file that names a volume which is never attached ends each run at `identity: not-found`, so the
   unit runs its four starts and ends `failed`. Every other refusal of a bind exits 1, one that an operator has
-  to rule on among them, and the unit makes no further start behind it.
+  to rule on among them, and the unit makes no further start behind it. A network interface that is attached
+  late is among them: its run ends at `Eni(NotFound)`, and the unit ends `failed` at that run.
 - `Result=exit-code` beside `ExecMainStatus=2`: the tool refused its command line, as where one of the first
   four values of `/etc/kestrike/bind.env` is absent, empty or outside its grammar, or where the file gives a
   help or a version word, and the unit made no further start. Correct the file, and start the unit by hand as
@@ -3710,8 +3715,10 @@ statements, and what does not:
   in 3 reads of 1 run. A copy that held `RestartForceExitStatus=75` in the
   list's place was refused at its load, with
   `Service has RestartForceExitStatus= set, which isn't allowed for Type=oneshot services`, in 2 starts. The
-  tool ran in none of these: the case of its table of exit statuses holds exit 75 to `identity: not-found`
-  and to the cause `rings-listing` under `--earlier-boot`. No run stands behind the
+  tool ran in none of these: the case of its table of exit statuses holds exit 75 to `identity: not-found`,
+  to `identity: namespaces count=0` and to the causes `rings-listing` and `processes-listing` under
+  `--earlier-boot`. The repository records no boot that met a controller with no namespace listed. No run
+  stands behind the
   install's statement on a unit
   directory that the boot mounts. The walk of the install's second condition ran once,
   over four paths of that host, one through a link. The runs under the user's service manager show nothing of

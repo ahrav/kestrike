@@ -2290,7 +2290,9 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
         Ok(_) => GO,
         Err(BindError::Lock(held)) if !release && held.kind() == io::ErrorKind::WouldBlock => AGAIN,
         Err(BindError::Identity(
-            IdentityError::NotFound | IdentityError::Unverifiable("rings-listing"),
+            IdentityError::NotFound
+            | IdentityError::Namespaces(0)
+            | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
         )) if arguments.earlier_boot => AGAIN,
         Err(_) => STOP,
     }
@@ -7623,13 +7625,17 @@ mod tests {
         let identity = |error: IdentityError| Err(BindError::Identity(error));
         let waited_for = [
             identity(IdentityError::NotFound),
+            identity(IdentityError::Namespaces(0)),
             identity(IdentityError::Unverifiable("rings-listing")),
+            identity(IdentityError::Unverifiable("processes-listing")),
         ];
         let stopped = [
             identity(IdentityError::Duplicate),
+            identity(IdentityError::Namespaces(2)),
             identity(IdentityError::Unverifiable("rings-moving")),
-            identity(IdentityError::Unverifiable("processes-listing")),
+            identity(IdentityError::Unverifiable("loops")),
             identity(IdentityError::InUse("nvme1n1".to_owned())),
+            Err(BindError::Eni(EniError::NotFound)),
             Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
         ];
         for (word, arguments, expected) in [
