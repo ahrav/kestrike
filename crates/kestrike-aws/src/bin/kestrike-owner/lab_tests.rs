@@ -1264,7 +1264,9 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// last component is a link, which no start follows, or by a name whose staging name its directory cannot
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
-/// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
+/// with one line that says what leaves the form, the word that stands in the place of `--config` or behind
+/// the file among them, and the usage under it: the usage alone, and a line that names another word than the
+/// one at fault, fail here. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
 /// answers `run`, `supervise` and `status` through their own modules and refuses every other.
 #[test]
@@ -1392,20 +1394,35 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         );
         let opening = format!("kestrike-owner: {command}: the configuration is refused: ");
         assert!(err.starts_with(&opening), "{command}: {err}");
-        let usage = (
-            Some(REFUSED),
-            String::new(),
-            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n"
-                .to_owned(),
-        );
-        let lines: [&[&str]; 4] = [
-            &[command],
-            &[command, "--config"],
-            &[command, "--state", config],
-            &[command, "--config", config, "fresh"],
+        let usage =
+            "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+        let joined = format!("--config={config}");
+        let lines: [(&[&str], String); 5] = [
+            (&[command], "--config FILE is missing".to_owned()),
+            (
+                &[command, "--config"],
+                "--config stands with no file".to_owned(),
+            ),
+            (
+                &[command, "--state", config],
+                "\"--state\" stands where --config is expected".to_owned(),
+            ),
+            (
+                &[command, &joined],
+                format!("{joined:?} stands where --config is expected"),
+            ),
+            (
+                &[command, "--config", config, "fresh"],
+                "\"fresh\" stands behind the file, where the command line ends".to_owned(),
+            ),
         ];
-        for line in lines {
-            assert_eq!(invoked(line, Some(INSTANCE)), usage, "{line:?}");
+        for (line, left) in lines {
+            let refused = (
+                Some(REFUSED),
+                String::new(),
+                format!("kestrike-owner: {command}: {left}\n{usage}"),
+            );
+            assert_eq!(invoked(line, Some(INSTANCE)), refused, "{line:?}");
         }
     }
     let unanswered = (None, String::new(), String::new());

@@ -129,19 +129,42 @@ pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
     format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
 }
 
+/// The file that `words`, the words behind `init`, `reset`, `supervise` or `status`, name as `--config FILE`:
+/// the one form the four take, read here for all four.
+///
+/// # Errors
+///
+/// What leaves the form, for the line a command prints ahead of its usage: that the two words are missing, that
+/// `--config` stands with no file, the word that stands where `--config` is expected, as `--config=FILE`
+/// does, or the first word behind the file. A word is written in Rust's debug form, which writes a control
+/// character of it as an escape.
+pub(crate) fn config_file(words: &[OsString]) -> Result<&Path, String> {
+    match words {
+        [flag, file] if flag == "--config" => Ok(Path::new(file)),
+        [] => Err("--config FILE is missing".to_owned()),
+        [flag] if flag == "--config" => Err("--config stands with no file".to_owned()),
+        [flag, _, more, ..] if flag == "--config" => Err(format!(
+            "{more:?} stands behind the file, where the command line ends"
+        )),
+        [other, ..] => Err(format!("{other:?} stands where --config is expected")),
+    }
+}
+
 impl Lab<'_> {
     /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
-    /// `reset`.
+    /// `reset`. A command line of another form than `--config FILE` ends with [`REFUSED`] behind the line of
+    /// [`config_file`] and the usage.
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
-        let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
+        let command = command.to_str()?;
+        let run: fn(&mut Self, &Path) -> u8 = match command {
             "init" => Self::init,
             "reset" => Self::reset,
             _ => return None,
         };
-        let status = match rest {
-            [flag, file] if flag == "--config" => run(self, Path::new(file)),
-            _ => self.ended(REFUSED, USAGE),
+        let status = match config_file(rest) {
+            Ok(file) => run(self, file),
+            Err(left) => self.ended(REFUSED, format!("{command}: {left}\n{USAGE}")),
         };
         Some(status)
     }

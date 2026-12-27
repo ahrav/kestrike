@@ -69,6 +69,7 @@ use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::time_namespace::Source;
 use kestrike::native::Handoff;
 
+use crate::lab::config_file;
 use crate::run::{Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its two lines
@@ -163,22 +164,21 @@ pub(crate) fn own(words: &[OsString], err: &mut dyn Write) -> u8 {
 }
 
 /// The configuration that the words `--config FILE` of `command` name, with its path, or the status of the
-/// refusal behind the line that says so: the usage text for another command line, and for the file the
+/// refusal behind the lines that say so: for another command line what leaves the form, as the lab module
+/// reads it for all four words (`config_file`), and the usage text under it, and for the file the
 /// refusal of the loader or of the admission of its places, which `init`, `reset` and `run` pass as well.
 fn configured(
     command: &str,
     words: &[OsString],
     err: &mut dyn Write,
 ) -> Result<(PathBuf, Config), u8> {
-    let [flag, file] = words else {
-        let _ = writeln!(err, "{USAGE}");
-        return Err(REFUSED);
+    let path = match config_file(words) {
+        Ok(file) => file.to_owned(),
+        Err(left) => {
+            said(err, format_args!("{command}: {left}\n{USAGE}"));
+            return Err(REFUSED);
+        }
     };
-    if flag != "--config" {
-        let _ = writeln!(err, "{USAGE}");
-        return Err(REFUSED);
-    }
-    let path = PathBuf::from(file);
     match lab_provision(&path, &Host::system()) {
         Ok((_, config)) => Ok((path, config)),
         Err(refused) => {

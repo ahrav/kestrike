@@ -160,8 +160,10 @@ fn a_supervision_s_end_names_the_word_s_status() {
 }
 
 /// A command line of another form, a configuration that does not load and one whose key file stands under
-/// the supervisor's record's name each end `supervise` and `status` with status 2 and one text, the usage
-/// or the refusal, ahead of the record: no entry is made in the state directory. A word that loaded the
+/// the supervisor's record's name each end `supervise` and `status` with status 2 and one text, ahead of the
+/// record: no entry is made in the state directory. For a command line the text is the word's name, what
+/// leaves the form `--config FILE` and the usage under it, so the usage alone fails here; for a
+/// configuration it is the refusal. A word that loaded the
 /// configuration without the admission the lab's other words pass would take the third.
 #[test]
 fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record() {
@@ -170,21 +172,29 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
     let config = config.to_str().expect("a path of text");
-    for line in [
-        &[][..],
-        &["--config"],
-        &["--state", config],
-        &["--config", config, "more"],
-    ] {
+    let lines: [(&[&str], &str); 4] = [
+        (&[], "--config FILE is missing"),
+        (&["--config"], "--config stands with no file"),
+        (
+            &["--state", config],
+            "\"--state\" stands where --config is expected",
+        ),
+        (
+            &["--config", config, "more"],
+            "\"more\" stands behind the file, where the command line ends",
+        ),
+    ];
+    for (line, left) in lines {
+        let said = |word: &str| format!("kestrike-owner: {word}: {left}\n{usage}");
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(status(&words(line), &mut out, &mut err), 2, "{line:?}");
         assert_eq!(
             (out.as_slice(), err.as_slice()),
-            (&b""[..], usage.as_bytes())
+            (&b""[..], said("status").as_bytes())
         );
         let mut err = Vec::new();
         assert_eq!(own(&words(line), &mut err), 2, "{line:?}");
-        assert_eq!(err, usage.as_bytes());
+        assert_eq!(err, said("supervise").as_bytes());
     }
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join(RECORD_NAME);
     let (other_files, other_state, unplaced) = lab_host("supervise-unplaced", Some(named));
