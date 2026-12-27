@@ -281,7 +281,14 @@
 //!   [`run_client`], with SIGPIPE and SIGTTOU as that caller left them.
 //!   A helper that could not block the three writes nothing, and its
 //!   line counts as one that did not go out: for the ready line, a ready
-//!   that went unreported. A `check`, and a step whose
+//!   that went unreported. The polling thread of a start blocks the same
+//!   three on itself as the first act of its body (`spawn` of
+//!   `hosted/runtime.rs`) and for its life, so what that thread writes to
+//!   the process's streams stops or ends no thread of the process either:
+//!   the native log of the port driver's reset, in a recovery of the port
+//!   in place, and a line a native library writes on it. A polling thread
+//!   that could not block the three runs nothing, and its start is
+//!   refused at its `Thread` stage. A `check`, and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
@@ -1720,9 +1727,11 @@ thread_local! {
     /// The witness of the case whose steps this thread runs.
     pub(crate) static JUDGED: std::cell::RefCell<Option<Witness>> =
         const { std::cell::RefCell::new(None) };
-    /// Whether the next lines' helper the calling thread starts finds its
-    /// block of the write signals refused: the seam through which a case
-    /// has a helper that cannot set its mask.
+    /// Whether the next thread the calling thread starts that blocks the
+    /// write signals as its first act finds that block refused, a start's
+    /// polling thread ([`runtime::spawn`]) or a lines' helper ([`within`]),
+    /// whichever the calling thread starts first: the seam through which a
+    /// case has such a thread that cannot set its mask.
     pub(crate) static UNBLOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What a case runs once on the calling thread at that thread's next
     /// step of a handoff of [`within`]: on a helper's thread ahead of its

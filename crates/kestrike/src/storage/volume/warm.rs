@@ -1788,10 +1788,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The predecessor suffix ends this attach certified, `Some` exactly while the volume is open. The value holds
-    /// zero ends after a cold attach and after a warm load that raised none.
+    /// zero ends after a cold attach and after a warm load that raised none, and says which of the two made it.
     pub fn certified(&self) -> Option<LoadedEnds> {
         let warm = self.metadata.warm.as_ref();
-        let raised = || warm.map_or(Vec::new(), |warm| warm.certified.clone());
+        let raised = || warm.map(|warm| warm.certified.clone());
         (self.metadata.is_open()).then(|| LoadedEnds::of(self.authority.session(), raised()))
     }
 

@@ -19536,3 +19536,228 @@ fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_
     let silent = super::alarms::rows(&fired_over(&clean));
     assert!(!silent.contains("fence-foreign"), "{silent:?}");
 }
+
+/// `config`'s fleet with each host of `holds` crashed at round `at` for two rounds and that many of its next
+/// shard-record writes timed out uncommitted.
+fn held(config: &Config, at: u64, holds: &[(usize, usize)]) -> Report {
+    let _guards = guards(config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    for &(host, writes) in holds {
+        fleet.faults.push(Episode {
+            trigger: Trigger::AtTime(at),
+            scope: vec![host],
+            action: Action::Crash,
+            heal: Some(2),
+        });
+        for _ in 0..writes {
+            fleet.faults.push(Episode {
+                trigger: Trigger::AtTime(at),
+                scope: vec![host],
+                action: Action::StoreWrite(Arm::Timeout { commit: false }),
+                heal: None,
+            });
+        }
+    }
+    fleet.play_script(draws).expect("a run inside the limits")
+}
+
+fn held_shards(report: &Report) -> Vec<(u32, u64)> {
+    (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (shard, host))
+        .collect()
+}
+
+/// On `small`, H3 stands by for shards 1 and 2, H5 for shard 3 and H0 for shard 4.
+#[test]
+fn two_hosts_held_on_an_unknown_bump_that_stand_by_for_each_other_are_each_taken_over() {
+    let config = Config::unknown_bump(1);
+    let alone = held(&config, 0, &[]);
+    assert_eq!(taken(&alone), [(4, H0)]);
+    let fired = alone.hosts.fired[0].expect("H3's crash fired");
+    let both = held(&config, fired, &[(0, 3)]);
+    assert_eq!(held_shards(&both), [(1, H0), (2, H0), (3, H0), (4, H3)]);
+    assert_eq!(taken(&both), [(1, H3), (2, H3), (3, H5), (4, H0)]);
+    let one = held(&config, fired, &[(0, 1)]);
+    assert_eq!(held_shards(&one), [(1, H0), (4, H3)]);
+    assert_eq!(
+        taken(&one),
+        [(1, H3), (4, H0)],
+        "the shards 2 and 3 that H0 serves keep their owner"
+    );
+}
+
+/// `Config::settle` runs `small` under one reconciler with no fault of its own.
+#[test]
+fn two_hosts_held_on_an_unknown_bump_that_stand_by_for_each_other_settle_under_a_reconciler() {
+    let config = Config::settle(1);
+    let alone = held(&config, 30, &[(3, 1)]);
+    assert_eq!(held_shards(&alone), [(4, H3)]);
+    assert_eq!(taken(&alone), [(4, H0)]);
+    assert_eq!(alone.credit(), Verdict::Pass, "H3 alone holds");
+    let both = held(&config, 30, &[(3, 1), (0, 3)]);
+    assert_eq!(held_shards(&both), [(1, H0), (2, H0), (3, H0), (4, H3)]);
+    assert_eq!(both.credit(), Verdict::Pass, "H0 and H3 hold");
+    assert_eq!(taken(&both), [(1, H3), (2, H3), (3, H5), (4, H0)]);
+}
+
+fn held_cut(config: &Config, at: u64, lost: u64, cut: Option<(u64, u64)>) -> Report {
+    let _guards = guards(config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let crash = |host: usize, at: u64, heal: Option<u64>| Episode {
+        trigger: Trigger::AtTime(at),
+        scope: vec![host],
+        action: Action::Crash,
+        heal,
+    };
+    fleet.faults.push(crash(0, at, Some(2)));
+    fleet.faults.push(Episode {
+        trigger: Trigger::AtTime(at),
+        scope: vec![0],
+        action: Action::StoreWrite(Arm::Timeout { commit: false }),
+        heal: None,
+    });
+    fleet.faults.push(crash(3, at + lost, None));
+    if let Some((from, rounds)) = cut {
+        fleet.faults.push(Episode {
+            trigger: Trigger::AtTime(from),
+            scope: vec![0],
+            action: Action::Drop(vec![5]),
+            heal: Some(rounds),
+        });
+    }
+    fleet.play_script(draws).expect("a run inside the limits")
+}
+
+#[test]
+fn a_cut_between_a_declared_host_and_a_standby_moves_no_shard_the_host_serves() {
+    let config = Config::unknown_bump(1);
+    let alone = held(&config, 0, &[]);
+    let fired = alone.hosts.fired[0].expect("H3's crash fired");
+    let served = |report: &Report| -> Vec<(u32, u64)> {
+        (taken(report).into_iter())
+            .filter(|&(shard, _)| shard != 4)
+            .collect()
+    };
+    let kept = held_cut(&config, fired, 4, None);
+    assert_eq!(held_shards(&kept), [(1, H0), (4, H3)]);
+    assert_eq!(served(&kept), [], "no cut");
+    let cut = held_cut(&config, fired, 4, Some((fired + 100, 3)));
+    assert_eq!(held_shards(&cut), [(1, H0), (4, H3)]);
+    assert_eq!(served(&cut), [], "a cut of three rounds");
+    assert_eq!(taken(&kept), [(4, H0)], "H0 takes the shard H3 held");
+    assert_eq!(taken(&cut), [(4, H0)]);
+}
+
+fn taker_holds(config: &Config, at: u64, also: Option<usize>, again: u64) -> Report {
+    let _guards = guards(config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let crash = |host: usize, at: u64| Episode {
+        trigger: Trigger::AtTime(at),
+        scope: vec![host],
+        action: Action::Crash,
+        heal: Some(2),
+    };
+    let write = |host: usize, at: u64| Episode {
+        trigger: Trigger::AtTime(at),
+        scope: vec![host],
+        action: Action::StoreWrite(Arm::Timeout { commit: false }),
+        heal: None,
+    };
+    for (host, writes) in [(0, 3)].into_iter().chain(also.map(|host| (host, 1))) {
+        fleet.faults.push(crash(host, at));
+        for _ in 0..writes {
+            fleet.faults.push(write(host, at));
+        }
+    }
+    fleet.faults.push(crash(0, again));
+    fleet.faults.push(write(0, again));
+    fleet.play_script(draws).expect("a run inside the limits")
+}
+
+fn owners_of(report: &Report, shard: u32) -> Vec<u64> {
+    let histories = report.evidence.histories.iter();
+    let mut owners: Vec<u64> = histories
+        .filter(|(_, versions)| versions[0].shard.get() == shard)
+        .flat_map(|(_, versions)| versions.iter().map(|record| record.owner.get()))
+        .collect();
+    owners.dedup();
+    owners
+}
+
+#[test]
+fn a_standby_that_holds_shards_of_its_own_and_then_the_shard_it_took_is_taken_over_once_more() {
+    let config = Config::unknown_bump(1);
+    let fired = held(&config, 0, &[]).hosts.fired[0].expect("H3's crash fired");
+    let alone = taker_holds(&config, fired, None, fired + 40);
+    assert_eq!(
+        held_shards(&alone),
+        [(1, H0), (2, H0), (3, H0), (4, H3), (4, H0)]
+    );
+    assert_eq!(owners_of(&alone, 4), [H3, H0], "no reconciler");
+    assert_eq!(taken(&alone), [(1, H3), (2, H3), (3, H5), (4, H0)]);
+
+    let config = Config::settle(1);
+    let settled = taker_holds(&config, 30, Some(3), 120);
+    assert_eq!(
+        held_shards(&settled),
+        [(1, H0), (2, H0), (3, H0), (4, H3), (4, H0)]
+    );
+    let owners = owners_of(&settled, 4);
+    assert_eq!(owners[..2], [H3, H0]);
+    assert_eq!(owners.len(), 3, "one takeover from H0: {owners:?}");
+    assert!(![H0, H3].contains(&owners[2]), "{owners:?}");
+    let again = (4, owners[2]);
+    assert_eq!(taken(&settled), [(1, H3), (2, H3), (3, H5), (4, H0), again]);
+    let failed: Vec<&str> = (settled.verdicts.named().into_iter())
+        .filter(|(_, verdict)| **verdict != Verdict::Pass)
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(failed, [""; 0]);
+    assert_eq!(
+        settled.credit().rule(),
+        Some(hosts::FIXPOINT),
+        "the loop's work on the second hold runs into the settle phase"
+    );
+}
+
+#[test]
+fn a_host_held_on_an_unknown_bump_takes_the_shards_of_an_owner_that_is_lost() {
+    let config = Config::unknown_bump(1);
+    let fired = held(&config, 0, &[]).hosts.fired[0].expect("H3's crash fired");
+    let _guards = guards(&config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.faults.push(Episode {
+        trigger: Trigger::AtTime(fired),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+    });
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    assert_eq!(held_shards(&report), [(4, H3)]);
+    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+}
+
+#[test]
+fn a_stall_that_ends_as_its_holder_returns_parks_each_process_of_the_host_once() {
+    let stall = Episode {
+        trigger: Trigger::AtTime(59),
+        scope: Vec::new(),
+        action: Action::Stall(1),
+        heal: Some(55),
+    };
+    let crash = Episode {
+        trigger: Trigger::AtTime(93),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: Some(21),
+    };
+    let report = scripted(&Config::settle(1), vec![stall, crash]);
+    let parks = report.hosts.parks.iter();
+    let mut parked: Vec<(u64, u32)> = parks.map(|park| (park.host, park.shard)).collect();
+    parked.sort_unstable();
+    assert_eq!(parked, [(H0, 1), (H0, 2), (H0, 3)]);
+}
