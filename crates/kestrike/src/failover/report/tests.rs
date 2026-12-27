@@ -1897,7 +1897,7 @@ fn fields_and_fixtures() {
                 saturated: Some(0),
             },
             attaches: known(0, 3),
-            invalidations: known(0, 64),
+            invalidations: known(0, 4096),
             read_defects: Some(0),
             served: Some(0),
             absent_pairs: Some(0),

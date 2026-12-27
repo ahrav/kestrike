@@ -208,6 +208,8 @@ pub struct ZoneView {
     pub hosts: Vec<HostView>,
     pub terminated: Vec<InstanceId>,
     pub volumes: Result<Vec<ListedVolume>, Unlisted>,
+    /// `VolumeSource::late` of the call that read `volumes`.
+    pub late: bool,
     /// `sighted` preserves attachment entries by volume when `volumes` is `Err(Unlisted)`.
     pub sighted: Vec<(VolumeId, Vec<String>)>,
     /// An absent census reads as the zone's empty census.
@@ -818,6 +820,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             hosts,
             terminated,
             volumes,
+            late,
             sighted,
             census,
             shards,

@@ -329,9 +329,9 @@ pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
     }
 }
 
-/// The gauge of invalidations at its bound of 64, and at none.
+/// `fault` represents a full backlog of 4,096 invalidations; `clean` represents an empty backlog.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
-    let bound = 64;
+    let bound = 4096;
     Twin {
         fault: Gauge::known(bound, bound),
         clean: Gauge::known(0, bound),
@@ -1389,7 +1389,8 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_lost_unfenced", |row, f| {
             let unfenced = owner_lost_unfenced().pick(f);
             zones(span(row), |_, z| {
-                z.flags.instances = true;
+                (z.flags.instances, z.flags.volumes) = (true, true);
+                z.classes[slot(CLASSES, Class::Fresh)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),
