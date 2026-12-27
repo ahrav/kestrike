@@ -146,11 +146,7 @@ use std::process::{Child, Command, Stdio};
 mod metadata;
 #[path = "native/select.rs"]
 mod select;
-// `hex` takes the digests of the commit's patch set. `is_hex` is dead code here: `native/select.rs`
-// holds the form of an install's digest by a rule of its own, since the library's cases compile
-// that file with no `sha256` module beside it.
-#[expect(dead_code)]
-#[path = "../kestrike-tools/src/measure/sha256.rs"]
+#[path = "native/sha256.rs"]
 mod sha256;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";

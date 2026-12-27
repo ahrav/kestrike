@@ -1338,6 +1338,24 @@ fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
     );
 }
 
+/// The build script's own SHA-256 gives the digest `sha256sum` gives for every length from no
+/// byte to two blocks and a byte. The lengths hold each count of bytes that the last block can
+/// be left with, behind no whole block and behind one, so both ends of the padding's two forms
+/// are read: a tail of 55 bytes, the last that takes the length in its own block, and one of 56,
+/// the first that takes a second block for it. An implementation that kept the length in the
+/// tail's block for a tail of 56 to 63 bytes, wrote the length in another byte order, or passed
+/// over a whole block, fails here.
+#[test]
+fn the_build_s_digest_is_sha256sum_s_for_every_length_through_two_blocks_and_a_byte() {
+    let tree = Tree::new("digest-lengths");
+    let file = tree.0.join("bytes");
+    for length in 0..=129_usize {
+        let bytes: Vec<u8> = (0..length).map(|at| (at * 131 + 7) as u8).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(crate::sha256::hex(&bytes), sha256(&file), "{length} bytes");
+    }
+}
+
 /// The build takes the commit's patch set by the rule of the word `patches` of the tool
 /// `native-install` on every name. Over one scratch crate directory, the compiled build script,
 /// run as a bindings-only build, and the word, started through the checkout's launcher, each

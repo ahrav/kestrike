@@ -1663,8 +1663,10 @@ names a watched directory and no entry of it, so an untracked file below a recor
 not refused by this rule; the build script of `crates/spdk-sys` asks Cargo to watch each patch it
 reads beside the patch directory, so an untracked patch is refused by its own name. A tracked
 file at or below a path outside the three packages is scanned and bound as a file of the packages
-is: the build script of `crates/spdk-sys` takes `crates/kestrike-tools/src/measure/sha256.rs` by
-`#[path]`, and the record names it. A tracked symbolic link at or below a path the record names
+is. A file that a build script takes by `#[path]` from another crate's directory is one, and the
+record names it. The build script of `crates/spdk-sys` takes none: its SHA-256 stands in
+`crates/spdk-sys/native/sha256.rs`, inside its package, so that the package builds apart from
+the repository's tree. A tracked symbolic link at or below a path the record names
 is refused, inside the packages and outside them, and so is a file the record brings in at the
 checkout's top under a name a receipt gives an evidence file, such as `Cargo.lock`. A file the
 record names itself is scanned whatever its extension, since the record does not say which inputs

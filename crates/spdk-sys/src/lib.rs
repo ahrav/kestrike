@@ -386,6 +386,10 @@ mod select;
 mod select_tests;
 
 #[cfg(test)]
+#[path = "../native/sha256.rs"]
+mod sha256;
+
+#[cfg(test)]
 mod shim_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
