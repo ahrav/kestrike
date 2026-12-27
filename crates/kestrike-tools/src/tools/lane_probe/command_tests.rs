@@ -149,27 +149,38 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
     );
 }
 
+/// A failed read ends the relay with what it read ahead of it: the read's error and no write's,
+/// the copy of the pieces ahead, the answer of that copy's end, for a copy that ends at a line
+/// feed and for one that ends inside a line, and the reader's line. The piece behind the failed
+/// read stays unread.
 #[test]
 fn the_relay_ends_at_a_failed_read_with_what_it_read_ahead_of_it() {
-    let stream = Pieces(vec![
-        piece("lab\n"),
-        Err(io::Error::from_raw_os_error(libc::EIO)),
-        piece("unread\n"),
-    ]);
-    let mut copy = Copy {
-        kept: Vec::new(),
-        left: usize::MAX,
-    };
-    let mut first = First::new(b"", Wanted::Line(b"lab"));
-    let (unread, unwritten, open) = relay(stream, &mut copy, &mut first);
-    assert_eq!(
-        unread.and_then(|error| error.raw_os_error()),
-        Some(libc::EIO)
-    );
-    assert!(unwritten.is_none());
-    assert_eq!(copy.kept, b"lab\n");
-    assert!(!open, "the copy ends at a line feed");
-    assert_eq!(first.end(), Found::Line);
+    for (ahead, inside) in [("lab\n", false), ("lab", true)] {
+        let mut stream = Pieces(vec![
+            piece(ahead),
+            Err(io::Error::from_raw_os_error(libc::EIO)),
+            piece("unread\n"),
+        ]);
+        let mut copy = Copy {
+            kept: Vec::new(),
+            left: usize::MAX,
+        };
+        let mut first = First::new(b"", Wanted::Line(b"lab"));
+        let (unread, unwritten, open) = relay(&mut stream, &mut copy, &mut first);
+        assert_eq!(
+            unread.and_then(|error| error.raw_os_error()),
+            Some(libc::EIO),
+            "{ahead:?}"
+        );
+        assert!(unwritten.is_none(), "{ahead:?}");
+        assert_eq!(
+            (copy.kept.as_slice(), open),
+            (ahead.as_bytes(), inside),
+            "{ahead:?}"
+        );
+        assert_eq!(stream.0.len(), 1, "{ahead:?}: one piece stays unread");
+        assert_eq!(first.end(), Found::Line, "{ahead:?}");
+    }
 }
 
 /// The relay's third answer is whether its copy ends inside a line. It is of the last byte the
