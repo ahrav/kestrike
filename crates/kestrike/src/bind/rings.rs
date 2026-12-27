@@ -993,20 +993,21 @@ enum At {
 
 /// Reads a ring's `fdinfo` piece by piece and hands over the last path
 /// component of every slot-shaped line it holds behind its `UserFiles`
-/// count. A slot-shaped line is blank text, digits, a colon and a space,
-/// then the slot's text, which a line feed alone ends: a carriage return
-/// ahead of it is a byte of the text. Where the text held a `/`, as a
-/// kernel that prints paths prints a file, the scan hands the component
-/// over without the [`DELETED`] suffix of an unlinked file, which the ring
-/// still holds open. A text with no `/` is a name as it stands, the
-/// suffix's text in it. The scan keeps no line: between two pieces it
-/// holds its place in the line and, in the carry, the count's text or the
-/// bytes of a slot's text behind its last `/`, all of them where it holds
-/// none. A path component that passes [`CARRY`] bytes is read past with
-/// none of its bytes kept: behind its `/` the scan takes up the next
-/// component, and for a line that ends in it the scan hands over no name
-/// and reads on, since it hands over a slot's last component whole or not
-/// at all. Such a line is a slot-shaped line as any other.
+/// count, where that component is at most [`CARRY`] bytes as the kernel
+/// prints it. A slot-shaped line is blank text, digits, a colon and a
+/// space, then the slot's text, which a line feed alone ends: a carriage
+/// return ahead of it is a byte of the text. Where the text held a `/`,
+/// as a kernel that prints paths prints a file, the scan hands the
+/// component over without the [`DELETED`] suffix of an unlinked file,
+/// which the ring still holds open. A text with no `/` is a name as it
+/// stands, the suffix's text in it. The scan keeps no line: between two
+/// pieces it holds its place in the line and, in the carry, the count's
+/// text or the bytes of a slot's text behind its last `/`, all of them
+/// where it holds none. A path component that passes [`CARRY`] bytes is
+/// read past with none of its bytes kept: behind its `/` the scan takes
+/// up the next component, and for a line that ends in it the scan hands
+/// over no name and reads on, since it hands over a slot's last component
+/// whole or not at all. Such a line is a slot-shaped line as any other.
 ///
 /// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
 /// and no more, shows no last component, and its file can be any, a
@@ -1036,10 +1037,10 @@ enum At {
 /// break can supply slot-shaped lines of its own and any line that would
 /// end the table. No line therefore ends the read: each slot's own line
 /// starts a line of the record, and the scan takes every such line to the
-/// end of the record. The names handed over are the table's and can be
-/// more: the tail of a name after a line break, and the length of each
-/// registered buffer, which the kernel lists in the same shape under
-/// `UserBufs`.
+/// end of the record. The names handed over are the table's, but for a
+/// last component above [`CARRY`] bytes, and can be more: the tail of a
+/// name after a line break, and the length of each registered buffer,
+/// which the kernel lists in the same shape under `UserBufs`.
 struct Scan<'c> {
     at: At,
     counted_under_lock: bool,
