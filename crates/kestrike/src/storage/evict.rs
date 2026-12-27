@@ -215,10 +215,13 @@ pub(crate) struct EvictReport {
     pub blocked_by_readers_or_io: bool,
     /// Selection stopped because its allowance ended.
     pub budget_exhausted: bool,
-    /// The step found candidates during one pass over the domain's members,
-    /// and each candidate's charge exceeded the room the retired allowance
-    /// `T` leaves. `commit` is `None` and the hand rests on the first such
-    /// candidate.
+    /// Selection chose no victim because of the retired allowance `T`.
+    /// Either the round over the domain's members, which can span steps,
+    /// ended with no candidate whose charge fits the room `T` leaves, or the
+    /// first candidate's charge exceeds that room and the step visits no
+    /// further member: the room is zero, units in flight will return enough,
+    /// or the last round found no candidate that fits and no member joined
+    /// since. `commit` is `None`.
     pub beyond_allowance: bool,
     /// Candidates whose charge exceeded the room the retired allowance
     /// leaves in this step. Each keeps its place in the queue and its clear
@@ -719,11 +722,12 @@ fn select(
 /// [`select`] for a discretionary victim, whose whole charge fits the
 /// retired allowance beside the units already retired. A candidate whose
 /// charge exceeds that room keeps its place and its clear visited bit, and
-/// selection continues behind it within `visits`, visiting each other member
-/// at most once. The first candidate that fits is the victim, and the hand
-/// then rests on the first refused candidate. When the pass ends with every
-/// candidate refused, the hand rests there as well and the step reports
-/// `beyond_allowance`.
+/// [`pass_behind`] prices the other members within the steps `visits` and
+/// `spare` leave. The victim is the first candidate that fits, else the
+/// first fitting member with a set visited bit. Where the steps end first,
+/// `round` keeps the members left, and a later step under a room no larger
+/// goes on from the hand. [`EvictReport::beyond_allowance`] states when the
+/// step reports `beyond_allowance`.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,

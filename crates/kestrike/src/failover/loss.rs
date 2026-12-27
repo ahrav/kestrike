@@ -18,7 +18,7 @@
 //!   another impaired or lost volume of the AZ unless the receipt is released. A loss observed alone provisions at
 //!   once; the count of other impaired volumes is one observation. `Reconciler::create_replacement` latches the hold
 //!   itself when it is passed another impaired or lost volume over an unreleased receipt. `Reconciler::add_spare` and
-//!   `Reconciler::flip` refuse while the receipt holds the volume they name or activate; a hold that latches after
+//!   `Reconciler::flip_to` refuse while the receipt holds the volume they name or activate; a hold that latches after
 //!   their receipt read does not stop the write that follows it. A decision for a later generation starts that
 //!   generation's receipt from its own evidence.
 //! - CREATE-AFTER-ISSUE: `Reconciler::create_replacement` reads the receipt, refuses a layout below the floor and an
