@@ -35,6 +35,8 @@ use super::super::record::Crc32c;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 
+const HOLD_WRITES: u32 = 6;
+
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WriteSet {
@@ -480,7 +482,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if !self.open_runs.is_empty() {
                 self.armed.set(true);
                 let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-                self.flush_runs();
+                self.flush_open_runs(false);
                 withdrawal.returned();
                 self.armed.set(false);
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
@@ -742,27 +744,39 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// `flush_runs` seals every open run even when nonempty `scratch` defers processing. Volume loss bypasses that deferral.
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// Behind each refused submission `flush_runs` asks the driver for a loss. A `busy` refusal on a device the driver reads live ends the pass with the run first in line for retry; a `busy` refusal with a loss read, and every other submission refusal, fails the run.
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
+    /// `flush_runs` applies the usual refusal checks and [`cut_refused`](Self::cut_refused) to the run `held_run` returns. If the run survives, `flush_runs` leaves it open and last in `open_runs`.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
     #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
         if self.open_runs.is_empty() {
             return (0, false);
         }
-        self.flush_open_runs()
+        self.flush_open_runs(true)
+    }
+
+    /// At flush start, `held_run` returns the newest run when its state is `Open`, it holds fewer than `write_join` bytes, and at least [`HOLD_WRITES`] write commands are outstanding at the device. `write_held` less the length of `open_runs` counts those commands.
+    fn held_run(&self) -> Option<u32> {
+        let &index = self.open_runs.back()?;
+        let run = &self.runs[index as usize];
+        let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
+        (run.state == RunState::Open && run.len < self.write_join && at_device >= HOLD_WRITES)
+            .then_some(index)
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
     /// `flush_open_runs` stays out of line, so a poll with no open run builds no stack frame for the pass.
     #[inline(never)]
-    fn flush_open_runs(&mut self) -> (u32, bool) {
+    fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
         let mut submitted = 0;
+        let held = if hold { self.held_run() } else { None };
         for &index in &self.open_runs {
-            self.runs[index as usize].state = RunState::Sealed;
+            if held != Some(index) {
+                self.runs[index as usize].state = RunState::Sealed;
+            }
         }
         if !self.scratch.is_empty() && !self.observe_recorded_loss() {
             return (submitted, false);
@@ -779,6 +793,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.open_runs.pop_front();
                 self.end_run(index, Ending::Refused);
                 continue;
+            }
+            // JOIN-HOLD: the kept run is last in `open_runs`, so the pass ends here and the run stays open for later segments.
+            if held == Some(index) {
+                return (submitted, false);
             }
             // The owner turn's allowance is spent: this run and the runs behind it wait, sealed, for the next turn.
             if self.turn_writes == Some(0) {
