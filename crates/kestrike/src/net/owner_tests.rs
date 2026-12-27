@@ -199,6 +199,9 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Makes the next [`Mux`] reclaim on this thread unwind.
     pub(crate) static RECLAIM_UNWINDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes the next [`Mux`] reclaim on this thread read as one that recovered its device and left it open
+    /// ([`Datagrams::recovered`]), until the reclaim behind it.
+    pub(crate) static RECLAIM_RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// While a swallow is pending, the next [`Mux`] receive that fills a slot
@@ -222,6 +225,8 @@ pub(crate) struct Mux<'a> {
     pub(super) receives_after_reclaim: u64,
     pub(super) egress_reads: u64,
     reclaimed: bool,
+    /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
+    recovered: bool,
     swallow: Swallow,
 }
 
@@ -238,6 +243,7 @@ impl<'a> Mux<'a> {
             receives_after_reclaim: 0,
             egress_reads: 0,
             reclaimed: false,
+            recovered: false,
             swallow: Swallow::Unset,
         }
     }
@@ -342,10 +348,15 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         );
         self.reclaims += 1;
         self.reclaimed = true;
+        self.recovered = RECLAIM_RECOVERS.replace(false);
         self.ends
             .iter_mut()
             .chain(&mut self.strangers)
             .for_each(Datagrams::reclaim);
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn egress_exceeded(&mut self) -> Option<u64> {
@@ -5675,6 +5686,10 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
 
     fn reclaim(&mut self) {
         self.0.reclaim();
+    }
+
+    fn recovered(&self) -> bool {
+        self.0.recovered()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
