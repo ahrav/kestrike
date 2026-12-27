@@ -209,7 +209,10 @@
 //!   target; `Reconciler::designate` rereads the census after the shard record and requires the host's enrolled
 //!   pair. Each check holds for the records at its read; a write that commits later is the next tick's to read.
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
-//!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
+//!   names the host standby. An enrolled slot host whose shard record names another host standby is the exception
+//!   (`displaces` in `ZoneLoop::attach`): the step applies the LISTED-STANDBY checks to the slot host's enrolled entry
+//!   and sends its request on a volume listing that omits the host's instance. The binding check compares
+//!   the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
 //!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`. That
 //!   refusal precedes every store write of the step, so the step returns its write to the tick's budget.
@@ -221,7 +224,8 @@
 //!   the entry's host standby and the volume listing it read omits that host's instance. The step applies every
 //!   other check of STANDBY-WRITE-ORDER to that entry. The census slot is optional for this request, because the
 //!   shard record names the host. `Zone::omitted` in `zone_loop::plan` plans the step. The request restores the
-//!   attachment recorded in the volume record.
+//!   attachment recorded in the volume record. The step sends the same request for the enrolled entry of a slot host
+//!   whose shard record names another host standby.
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
@@ -656,7 +660,8 @@ impl Unrequestable {
 /// accepts census reservations of `shard`, the shard the step acts for, so it names no other shard
 /// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live, unenrolled entry bound to `instance`, the
 /// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. When `named` is true,
-/// the shard record names `host` standby and an enrolled entry passes (LISTED-STANDBY). Returns the entry's
+/// an enrolled entry passes: the shard record names `host` standby (LISTED-STANDBY), or `host` holds the census slot
+/// while the record names another host standby (`displaces` in `ZoneLoop::attach`). Returns the entry's
 /// sequence number, or the first refusal in the order of [`Unrequestable`].
 pub(super) fn requestable(
     held: &VolumeRecord,
@@ -1063,7 +1068,22 @@ impl Tick<'_> {
             surveyed.live(host) == volume.live(host)
                 && surveyed.enrolled(host) == volume.enrolled(host)
         });
-        let timed = !(named && paired) && stands && self.failed.contains(&(shard, host));
+        // LISTED-STANDBY: beside a live owner, a whole listing of the volume omits the instance of the enrolled
+        // named standby.
+        let row = self.view.directory.host(host);
+        let ids = listing(self.view, volume.volume);
+        let shows = |ids: &[String]| {
+            row.is_some_and(|row| ids.iter().any(|id| id == row.instance.as_str()))
+        };
+        let owner = self
+            .view
+            .hosts
+            .iter()
+            .find(|held| held.entry.host == record.owner);
+        let live = owner.is_some_and(|held| held.verdict == HostEvidence::Live);
+        let unlisted = live && ids.is_some_and(|ids| !shows(ids));
+        let slot = !(named && paired) || unlisted;
+        let timed = slot && stands && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some() && refuses(report(self.view, host), record);
         let failed = yields || silent || timed || unhealthy || refuses;
@@ -1283,6 +1303,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if let Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. } = step
             {
                 self.survey.slots.stepped(shard, host, verdict);
+            }
+            // LISTED-STANDBY: the step's own read of the volume shows the instance attached, so the slot's clock
+            // counts no absence that the zone's listing alone states.
+            if let Step::Attach { shard, host, .. } = step
+                && verdict == Verdict::Advance
+                && reply.is_none()
+            {
+                self.survey.slots.attached(shard, host, now_us);
             }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)
@@ -2382,6 +2410,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         match self.reconciler.standby_ready(shard, volume, host) {
             Ok(Readiness::Ready) if self.survey.slots.unready(shard, host) => {
+                self.survey.slots.owner_ready(shard, host);
                 return (Verdict::Wait(Reason::Budget), false);
             }
             Ok(Readiness::Ready) => {}
