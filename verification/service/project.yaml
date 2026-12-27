@@ -20,13 +20,13 @@ trusted_base:
   - the validator compares a row's receipts with each other and with the tree and does not authenticate who ran a lane
   - the ledger verification/service/ledger.json and the claim verification/service/CLAIM.md, which the credit change writes
   - the lanes' shared registries, namely the obligation catalog verification/obligations.json, the expected-outcome file verification/quint/expected.json and the test inventory scripts/test-inventory.json, which the row judge reads as the judged commit holds them; an edit of the inventory alone reopens no row
-  - the lanes' own judges and pinned tools, namely the workspace lane of scripts/rust-lane.sh with its summary and its receipt step, and the Quint lane with judge-quint and the tools that verification/quint/expected.json pins
+  - the lanes' own judges and pinned tools, namely the workspace lane of scripts/rust-lane.sh with its summary and its receipt step, and the Quint lane with judge-quint and the tools that verification/quint/expected.json pins, with the operating system and the processor under them
   - the judge's tool root crates/kestrike-tools/src/tools/verify_receipts.rs, the tools crate's build script, which computes the digest of the verifier's sources that a row receipt's key holds, its manifest and its other modules outside crates/kestrike-tools/src/verify_receipts/
   - the toolchain pin, the STABLE line of .github/workflows/agent-checks.yml that scripts/tool.sh reads
   - Cargo.lock and .cargo/, which the lanes' locked builds bind, each made at the one commit that a row's receipts name
-  - the two committed traces under crates/kestrike/src/bind/replay_fixtures/, which hold the schedules and the oracle of the row e-release-replay-follows-the-binder-model, the fixture's fake kernel and the other sources of the bind module, all of which stay editable outside frozen_paths
-  - the statement texts and the model they are written against, namely the instance text of crates/kestrike-tools/src/quint_check/binder.rs over the hand-written model quint/binder.qnt, and the replay's test in crates/kestrike/src/bind/replay_tests.rs
-  - outside the trusted base and with no claim, a device, a deployed host, power loss and the relation between the built bind tool and its source
+  - the fixture's fake kernel and every source of the kestrike crate outside frozen_paths that the replay reads, and the two committed traces under crates/kestrike/src/bind/replay_fixtures/, which hold the replay's schedules and its oracle; all of these stay editable
+  - each row's statement text, and the hand-written model that a model row's text is written against
+  - the claim covers neither the relation between the built bind tool and its source nor a real device, the rows being about the model and about source over a fixture
 frozen_paths:
   - scripts/tool.sh
   - crates/kestrike-tools/src/verify_receipts/
