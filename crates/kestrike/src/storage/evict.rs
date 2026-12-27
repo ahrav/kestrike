@@ -104,6 +104,7 @@ use super::recovery::{epoch_of, reusable};
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
+use super::window::{PASS, Stepped};
 use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};
 use crate::index::HASH_CHARGE;
 
@@ -230,6 +231,15 @@ pub(crate) struct EvictReport {
     /// Units the chosen candidate's extents hold, read under the selection
     /// hold; zero when selection chose none.
     pub units: usize,
+    pub scanned: usize,
+    pub window: Option<Stepped>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admit {
+    Rest,
+    Policy,
+    Place(u32),
 }
 
 /// What one visit decided.
@@ -286,10 +296,28 @@ impl<P: Platform> Storage<P> {
     /// # Errors
     ///
     /// [`EvictError`]; only the pool-gate attempt is debited on `Gate`.
+    #[cfg(test)]
     pub(crate) fn evict_step(
         &self,
         budget: &mut WorkBudget,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
+    ) -> Result<EvictReport, EvictError> {
+        self.removal_step(budget, |tables, budget| match admit(tables, budget) {
+            true => Admit::Policy,
+            false => Admit::Rest,
+        })
+    }
+
+    /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` to request policy selection, or
+    /// `Admit::Place(units)` to request one window step with `units`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`evict_step`](Self::evict_step).
+    pub(crate) fn removal_step(
+        &self,
+        budget: &mut WorkBudget,
+        admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Admit,
     ) -> Result<EvictReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
         let reserve = self.commit_bundle();
@@ -299,13 +327,24 @@ impl<P: Platform> Storage<P> {
         let mut behind_refused = None;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
-            if !admit(tables, budget) {
-                return None;
-            }
+            let place = match admit(tables, budget) {
+                Admit::Rest => return None,
+                Admit::Policy => None,
+                Admit::Place(units) => Some(units),
+            };
             let Some(steps) = budget.remaining().checked_sub(reserve) else {
                 report.budget_exhausted = true;
                 return None;
             };
+            if let Some(units) = place {
+                let mut window = self.maintain.window();
+                let (stepped, scanned, named) = window.step(tables, live, units, PASS);
+                (report.scanned, report.window) = (scanned, Some(stepped));
+                let (victim, units) = named?;
+                report.units = units as usize;
+                prefetch_retirement_lines(tables, live, victim.id.slot().0);
+                return Some(victim);
+            }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
             let chosen = select_within_allowance(
@@ -324,9 +363,10 @@ impl<P: Platform> Storage<P> {
             }
             chosen
         })?;
-        if framed
-            .commit
-            .is_some_and(|commit| !matches!(commit, Commit::Evicted { .. }))
+        if report.window.is_none()
+            && framed
+                .commit
+                .is_some_and(|commit| !matches!(commit, Commit::Evicted { .. }))
         {
             self.maintain.allowance.end();
         }
@@ -911,7 +951,7 @@ fn pass_behind(
     pass
 }
 
-fn room_beside(limit: u64, retired: u64) -> Option<u64> {
+pub(super) fn room_beside(limit: u64, retired: u64) -> Option<u64> {
     let spare = u64::from(retired > 0);
     limit
         .checked_sub(retired)
