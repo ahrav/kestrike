@@ -6,7 +6,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - A request's manifest comes from its read's verified information; DATA fragment `i` carries payload bytes `[i * 8192, min((i + 1) * 8192, total))` from at most two retained chunks, and COMPLETE is sent only after the read completed: early, once, behind the first send of the last fragment while a receipt is still owed, and otherwise once the cumulative receipt base reached the fragment count.
+//! - A request's manifest comes from its read's verified information; DATA fragment `i` carries payload bytes `[i * 8192, min((i + 1) * 8192, total))` from at most two retained chunks, and COMPLETE is sent only after the read completed: early, behind the first send of the last fragment while a receipt is still owed and again behind each round that restarts from the receipt base, and otherwise once the cumulative receipt base reached the fragment count.
 //! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
 //! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so once the pass over ready requests of at most one fragment has staged the [`SHORT_AHEAD`] frames it may, the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
@@ -357,6 +357,8 @@ pub struct Serve<C> {
     complete_due: bool,
     /// The request's early COMPLETE counts as sent: the one frame of that kind that ends nothing here, staged behind the first send of the last fragment of a read that completed.
     early_sent: bool,
+    /// A round that restarted from the receipt base, a retry's or a duplicate GET's, sends the early COMPLETE again behind its last fragment.
+    early_again: bool,
     error_due: Option<Status>,
     progress_us: u64,
     /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
@@ -569,8 +571,11 @@ enum Source {
     Reply(u32),
     Start(RequestId),
     Complete(RequestId),
-    /// The early COMPLETE of a request, whose staging set the request's `early_sent` and ends nothing.
-    Early(RequestId),
+    /// The early COMPLETE of a request, whose staging set the request's `early_sent`, cleared its `early_again` and ends nothing; `again` holds whether it was sent before.
+    Early {
+        id: RequestId,
+        again: bool,
+    },
     Error(RequestId, Status),
     Data {
         id: RequestId,
@@ -1106,6 +1111,7 @@ impl ServeCore {
                 start_due: false,
                 complete_due: false,
                 early_sent: false,
+                early_again: false,
                 error_due: None,
                 progress_us: now_us,
                 answered_us: 0,
@@ -1194,6 +1200,7 @@ impl ServeCore {
             }
             serve.start_due |= !serve.start_acked && serve.manifest.is_some();
             serve.resend = serve.base;
+            serve.early_again = serve.early_sent;
             let deadline_us = serve.deadline_us;
             self.arm(table, deadline_us);
             self.mark(table);
@@ -2006,6 +2013,7 @@ impl ServeCore {
                 serve.progress_us = now_us;
                 serve.start_due |= !serve.start_acked;
                 serve.resend = serve.base;
+                serve.early_again = serve.early_sent;
                 serve.holes = 0;
                 self.report.retries += 1;
             }
@@ -2388,7 +2396,7 @@ impl ServeCore {
                 Source::Reply(_) => self.reply_cursor = frame.peer.0,
                 Source::Start(id)
                 | Source::Complete(id)
-                | Source::Early(id)
+                | Source::Early { id, .. }
                 | Source::Error(id, _)
                 | Source::Data { id, .. } => {
                     let slot = u32::from(id.slot());
@@ -2416,9 +2424,9 @@ impl ServeCore {
                         serve.complete_due = true;
                     }
                 }
-                Source::Early(id) => {
+                Source::Early { id, again } => {
                     if let Some(serve) = requests.serve_mut(id) {
-                        serve.early_sent = false;
+                        (serve.early_sent, serve.early_again) = (again, again);
                     }
                 }
                 Source::Error(id, status) => {
@@ -2571,8 +2579,9 @@ impl ServeCore {
                 Source::Complete(id)
             }
             Next::Early => {
-                serve.early_sent = true;
-                Source::Early(id)
+                let again = serve.early_sent;
+                (serve.early_sent, serve.early_again) = (true, false);
+                Source::Early { id, again }
             }
             Next::Data {
                 index,
@@ -3118,7 +3127,7 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
             );
             (header, empty, 0, None)
         }
-        Source::Complete(id) | Source::Early(id) => {
+        Source::Complete(id) | Source::Early { id, .. } => {
             let header = bound(id).map_or_else(
                 || header(Kind::Complete, 0, [0; 32]),
                 |(serve, manifest)| Header {
@@ -3274,7 +3283,7 @@ fn unbind_sent<C, F>(requests: &mut Requests<C, F>, id: RequestId) {
     }
 }
 
-/// The frame request `serve` sends next: an ERROR, then START, then COMPLETE, then the next DATA fragment: the lowest queued hole, else the retransmission round's next, else the first send the grant admits; and with no fragment to send, the early COMPLETE of a completed read whose every fragment had its first send, once, while a receipt is owed. The caller stages a DATA fragment only once [`cover`] finds its bytes retained.
+/// The frame request `serve` sends next: an ERROR, then START, then COMPLETE, then the next DATA fragment: the lowest queued hole, else the retransmission round's next, else the first send the grant admits; and with no fragment to send, the early COMPLETE of a completed read whose every fragment had its first send, while a receipt is owed: once, and once more behind each round that restarted from the receipt base. The caller stages a DATA fragment only once [`cover`] finds its bytes retained.
 #[inline(always)]
 fn candidate_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
     if let Some(status) = serve.error_due {
@@ -3299,9 +3308,9 @@ fn candidate_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
         serve.next
     };
     if index >= manifest.count() || (index == serve.next && index >= serve.granted) {
-        // With nothing else to send, a completed read whose every fragment had its first send tells the client so once, ahead of the last receipt.
+        // With nothing else to send, a completed read whose every fragment had its first send tells the client so ahead of the last receipt: once, and once more behind each round that restarted from the receipt base.
         let early = serve.read_complete
-            && !serve.early_sent
+            && (!serve.early_sent || serve.early_again)
             && serve.next == manifest.count()
             && (!serve.start_acked || serve.base < manifest.count());
         return early.then_some(Next::Early);

@@ -1,6 +1,6 @@
 //! A get's early COMPLETE: the owner sends COMPLETE behind the first send of the last fragment of a read that completed, ahead of the last receipt, so the reader's success waits on no round trip behind its last fragment.
 //!
-//! The reader's rule keeps its three parts, START, every fragment and COMPLETE, in any order of the last two. The last receipt still goes out, and the owner ends the get at that receipt with no second COMPLETE, at its client's next GET on the wire slot, or at the CANCEL that its resend of an unreceipted fragment draws. A client that missed the early COMPLETE sends its last ACK again and draws the owner's cached terminal.
+//! The reader's rule keeps its three parts, START, every fragment and COMPLETE, in any order of the last two. The last receipt still goes out, and the owner ends the get at that receipt with no second COMPLETE, at its client's next GET on the wire slot, or at the CANCEL that its resend of an unreceipted fragment draws. A round of the owner's that restarts from the receipt base, a retry's or a repeated GET's, sends the early COMPLETE again behind its last fragment, and a client that missed the early COMPLETE and holds every fragment sends its last ACK again and draws the owner's cached terminal.
 //!
 //! Each case names the wrong implementation it rejects.
 
@@ -45,11 +45,20 @@ fn owner_idle(scene: &mut Scene<'_, '_>, rounds: u64) -> u64 {
     panic!("the owner's get ends within {rounds} rounds");
 }
 
+/// A rule that drops the datagrams every selector of `selectors` matches, the `take` of them behind the first `skip`.
+fn dropped(selectors: Vec<Selector>, skip: u32, take: u32) -> Rule {
+    Rule::new(Selector::All(selectors), Effect::Drop).window(skip, take)
+}
+
+/// The link decides by `rules`.
+fn ruled(scene: &Scene<'_, '_>, rules: Vec<Rule>) {
+    let chain = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
+    scene.net.borrow_mut().set_rules(chain);
+}
+
 /// The link drops the first `take` datagrams that every selector of `selectors` matches.
 fn drop_first(scene: &Scene<'_, '_>, selectors: Vec<Selector>, take: u32) {
-    let rule = Rule::new(Selector::All(selectors), Effect::Drop).window(0, take);
-    let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
-    scene.net.borrow_mut().set_rules(chain);
+    ruled(scene, vec![dropped(selectors, 0, take)]);
 }
 
 fn complete_with(terminal: &Terminal, bytes: &[u8], what: &str) {
@@ -228,24 +237,25 @@ fn the_owner_s_resend_behind_a_lost_last_receipt_draws_a_cancel_that_ends_its_ge
     });
 }
 
-/// The link drops the first send of the last fragment, so the COMPLETE reaches the reader ahead of it. The get ends only once the owner's resend filled the fragment, with the object's exact bytes, and takes no second COMPLETE. Rejects a reader that succeeds at a COMPLETE with a fragment missing, whose bytes differ, and one that forgets a COMPLETE that came ahead of the last fragment, which then needs the owner's replay.
+/// The link drops the first send of the last fragment, so the COMPLETE reaches the reader ahead of it, and it drops the COMPLETE of the owner's restarted round, so the reader is sent no second one. The get ends in the turn that receives the resent fragment, with the object's exact bytes, on the COMPLETE it kept. Rejects a reader that succeeds at a COMPLETE with a fragment missing, whose bytes differ, and one that forgets a COMPLETE that came ahead of the last fragment, which then needs the owner's replay.
 #[test]
 fn a_complete_ahead_of_the_last_fragment_decides_the_get_once_the_fragment_arrives() {
     let bytes = payload(TOTAL, 0xEA05);
     let published = [(key(1), 40, bytes.as_slice())];
     scene_sized(0xEA05, slot_zero, &published, SIZES, |mut scene| {
         scene.open(1);
-        drop_first(
+        let last = vec![
+            Selector::Toward(0),
+            Selector::Kind(Kind::Data),
+            Selector::Fragments {
+                first: COUNT - 1,
+                last: COUNT - 1,
+            },
+        ];
+        let complete = vec![Selector::Toward(0), Selector::Kind(Kind::Complete)];
+        ruled(
             &scene,
-            vec![
-                Selector::Toward(0),
-                Selector::Kind(Kind::Data),
-                Selector::Fragments {
-                    first: COUNT - 1,
-                    last: COUNT - 1,
-                },
-            ],
-            1,
+            vec![dropped(last, 0, 1), dropped(complete, 1, u32::MAX)],
         );
         let id = scene.submit(key(1), Request::Get, &[], 400_000);
         let (terminal, stood) = noted(&mut scene, id, 4_000);
@@ -277,7 +287,46 @@ fn a_complete_ahead_of_the_last_fragment_decides_the_get_once_the_fragment_arriv
         assert_eq!(
             (completes, report.completed, report.replays),
             (1, 1, 0),
-            "one COMPLETE decided the get and the owner replayed none"
+            "the one COMPLETE that reached the reader decided the get and the owner replayed none"
+        );
+        scene.drain();
+    });
+}
+
+/// The link drops the START, so the early COMPLETE reaches a reader that has bound no manifest and takes nothing from it. The owner's next round from the receipt base sends START, the fragments and the COMPLETE again, and the get ends on that COMPLETE, with no replay of a cached terminal. Rejects an owner that sends its early COMPLETE once only, under which this get waits for the reader's repeated last ACK and the owner's replay.
+#[test]
+fn a_round_that_restarts_from_the_receipt_base_sends_the_early_complete_again() {
+    let bytes = payload(TOTAL, 0xEA06);
+    let published = [(key(1), 40, bytes.as_slice())];
+    scene_sized(0xEA06, slot_zero, &published, SIZES, |mut scene| {
+        scene.open(1);
+        drop_first(
+            &scene,
+            vec![Selector::Toward(0), Selector::Kind(Kind::Start)],
+            1,
+        );
+        let id = scene.submit(key(1), Request::Get, &[], 400_000);
+        let (terminal, stood) = noted(&mut scene, id, 4_000);
+        complete_with(&terminal, &bytes, "a get whose START was lost once");
+        let completes = (stood.iter().flatten())
+            .filter(|h| h.kind == Kind::Complete)
+            .count();
+        assert!(
+            completes >= 2,
+            "the early COMPLETE left with the first sends and again with the restarted round: {completes}"
+        );
+        assert!(
+            (stood.last().expect("a round ran").iter()).any(|h| h.kind == Kind::Complete),
+            "the turn that wrote the terminal received a COMPLETE"
+        );
+        owner_idle(&mut scene, 40);
+        let report = (scene.owner.as_ref())
+            .expect("an owner stands")
+            .serve_report();
+        assert_eq!(
+            (report.completed, report.replays),
+            (1, 0),
+            "the owner completed the get once and replayed no terminal"
         );
         scene.drain();
     });
