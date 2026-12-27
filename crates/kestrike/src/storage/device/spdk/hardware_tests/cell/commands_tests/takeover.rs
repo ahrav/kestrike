@@ -384,6 +384,23 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
 }
 
 #[test]
+fn a_boundary_with_a_reply_that_its_operation_does_not_produce_is_refused_ahead_of_any_connect() {
+    for unproduced in [
+        (Op::Get, Outcome::Acked),
+        (Op::Fill, Outcome::Hit),
+        (Op::Fill, Outcome::Miss),
+        (Op::Fill, Outcome::Mismatched),
+    ] {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let mut replies = ANSWERED;
+        replies[usize::from(unproduced.0 == Op::Get)] = unproduced;
+        let record = probed(&cell, &replies);
+        given(&mut cell, &record);
+        refused(&cell, &mut mem, &format!("{unproduced:?}"));
+    }
+}
+
+#[test]
 fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_words() {
     let (mut cell, _) = taken_over(Opened::Warm, true);
     let mut record = probed(&cell, &ANSWERED);
