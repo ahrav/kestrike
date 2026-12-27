@@ -6,7 +6,7 @@ use crate::storage::store_tests::record;
 
 /// Every kind of rerun, kept by hand: a new kind enters the list by its author's hand. The case below and the
 /// gated owner's case of a rerun's code walk it.
-pub(crate) const RERUNS: [Rerun; 14] = [
+pub(crate) const RERUNS: [Rerun; 15] = [
     Rerun::ControllerEvent,
     Rerun::Metadata,
     Rerun::PortClosed,
@@ -21,6 +21,7 @@ pub(crate) const RERUNS: [Rerun; 14] = [
     Rerun::Withdrawn,
     Rerun::Planned,
     Rerun::TimeNamespace,
+    Rerun::Cleared,
 ];
 
 /// HOST-LOSS-KEEPS-VOLUME: a retirement request, a refusal and a retired volume park the process, so its supervisor
@@ -74,7 +75,8 @@ fn each_kind_of_rerun_reports_its_label() {
             | Rerun::Unactivated
             | Rerun::Withdrawn
             | Rerun::Planned
-            | Rerun::TimeNamespace => Ended::Rerun,
+            | Rerun::TimeNamespace
+            | Rerun::Cleared => Ended::Rerun,
         };
         assert_eq!(Ended::from(&Exit::Rerun(cause)), label, "{cause:?}");
     }

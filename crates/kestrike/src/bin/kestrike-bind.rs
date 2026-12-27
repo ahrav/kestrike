@@ -911,8 +911,9 @@ fn unverifiable(what: &str) -> Option<String> {
         }
         "tables" => {
             "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
-             IPv6 address, show no route with no encapsulation that lists a table, as where \
-             the host's table names file names a table all"
+             IPv6 address, or that holds none while the kernel's own listing of its IPv6 \
+             routes holds a route or could not be read, show no route with no encapsulation \
+             that lists a table, as where the host's table names file names a table all"
         }
         "network" => {
             "the tool could not show, from the mount table and the namespace files of /proc, \
@@ -5431,7 +5432,8 @@ mod tests {
             ("text", "opens with no index"),
             (
                 "tables",
-                "no route with no encapsulation that lists a table",
+                "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
+                 could not be read, show no route with no encapsulation that lists a table",
             ),
             (
                 "network",

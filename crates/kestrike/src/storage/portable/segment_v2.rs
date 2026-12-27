@@ -22,7 +22,8 @@ use super::super::os::order_loads;
 use super::clock::{
     ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
 };
-use super::clock_writer::{ClockWriter, LinuxFacts, Writer, file_id, open_input};
+use super::clock_writer::{ClockWriter, FileId, LinuxFacts, Writer, file_id, open_input};
+use super::contract::ClockContract;
 use super::expiry::NANOS_PER_SECOND;
 
 /// The segment's default path.
@@ -35,6 +36,7 @@ pub const DEFAULT_MARKER: &str = "/dev/vmclock0";
 /// The AArch64 reader uses this record to identify the running clock daemon for writer admission.
 pub const DEFAULT_WRITER_RECORD: &str = "/run/kestrike-clock-writer";
 pub const START_WAIT: Duration = Duration::from_secs(30);
+pub const READ_ATTEMPTS_MAX: u32 = 16;
 const START_PAUSE: Duration = Duration::from_millis(10);
 /// [`opened_waiting`] ends when either idle timer reaches `START_IDLE_NS`. A new snapshot generation resets one timer; observing `ClockWriter::Target` or `ClockWriter::Admitted` resets the other.
 const START_IDLE_NS: u64 = NANOS_PER_SECOND;
@@ -75,7 +77,6 @@ pub(crate) trait Host {
     fn admits_none(&self) -> bool;
     fn opened(&self) -> bool;
     fn awaits(&self) -> bool;
-    /// `renamed` returns `true` if either configured path yields a different `Option<FileId>` than its held handle. A failed open, missing handle, or failed ID lookup yields `None`. A host without configured paths returns `false`.
     fn renamed(&mut self) -> bool;
 }
 
@@ -195,6 +196,7 @@ pub enum SegmentV2Error {
     /// Returned on a 64-bit Linux architecture other than x86-64 and AArch64.
     UnsupportedTarget,
     ZeroReadAttempts,
+    ReadAttemptsAboveMax,
     ZeroBracketLimit,
 }
 
@@ -516,6 +518,9 @@ fn admitted_settings(attempts: u32, bracket_limit_ns: u64) -> Result<(), Segment
     if attempts == 0 {
         return Err(SegmentV2Error::ZeroReadAttempts);
     }
+    if attempts > READ_ATTEMPTS_MAX {
+        return Err(SegmentV2Error::ReadAttemptsAboveMax);
+    }
     if bracket_limit_ns == 0 {
         return Err(SegmentV2Error::ZeroBracketLimit);
     }
@@ -603,19 +608,17 @@ pub(crate) fn opened_waiting<H: Host>(
 pub(crate) struct Awaited<H> {
     reader: Reader<H>,
     wait: Wait,
-    readied: bool,
     read_at: Option<u64>,
     met: bool,
 }
 
 impl<H: Host> Awaited<H> {
-    pub(crate) fn new(mut reader: Reader<H>, bound: Duration, width_ns: u64) -> Self {
-        let wait = Wait::begin(&mut reader, bound, width_ns);
+    pub(crate) fn new(mut reader: Reader<H>, bound: Duration, contract: &ClockContract) -> Self {
+        let wait = Wait::begin(&mut reader, bound, contract.max_uncertainty_ns);
         Self {
             reader,
             read_at: wait.began,
             wait,
-            readied: false,
             met: false,
         }
     }
@@ -624,7 +627,6 @@ impl<H: Host> Awaited<H> {
         let sample = self.reader.host.clock(ClockId::Monotonic);
         let (reading, waits) = self.wait.round(&mut self.reader);
         (self.read_at, self.met) = (sample, self.wait.meets(&reading));
-        self.readied |= self.met;
         StartReading {
             sample,
             reading,
@@ -674,13 +676,15 @@ impl<H: Host, O: FnMut() -> Option<Awaited<H>>> Reopened<H, O> {
             self.held = None;
         }
         if let Some(held) = self.held.as_mut() {
+            let met = held.met;
             let read = held.read();
-            if held.keeps(&read) {
+            let turned = met && !held.met;
+            if held.keeps(&read) && !turned {
                 return read;
             }
-            let readied = held.readied;
+            let met = met || held.met;
             self.held = None;
-            if !readied {
+            if !met {
                 return read;
             }
         }
@@ -708,6 +712,14 @@ fn open_segment(segment: &Path) -> Option<File> {
     open_input(segment, libc::O_NOATIME, false)
         .or_else(|_| open_input(segment, 0, false))
         .ok()
+}
+
+pub(crate) fn replaced(held: Option<Option<FileId>>, named: Option<Option<FileId>>) -> bool {
+    match (held, named) {
+        (None, None) => false,
+        (Some(Some(held)), Some(Some(named))) => held != named,
+        _ => true,
+    }
 }
 
 pub(crate) struct LinuxHost {
@@ -798,7 +810,7 @@ impl Host for LinuxHost {
             return false;
         };
         let differs = |held: &Option<File>, named: Option<File>| {
-            held.as_ref().and_then(file_id) != named.as_ref().and_then(file_id)
+            replaced(held.as_ref().map(file_id), named.as_ref().map(file_id))
         };
         differs(&self.segment, open_segment(segment))
             || differs(&self.marker, open_input(marker, 0, true).ok())
@@ -955,18 +967,18 @@ impl StartClock {
     pub fn new(
         segment: &Path,
         marker: &Path,
-        scale: ClockScale,
+        contract: &ClockContract,
         read_attempts: u32,
         bracket_limit_ns: u64,
         bound: Duration,
-        width_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
         admitted_settings(read_attempts, bracket_limit_ns)?;
         let (segment, marker) = (segment.to_path_buf(), marker.to_path_buf());
+        let (scale, contract) = (contract.scale, *contract);
         let open: Opens = Box::new(move || {
             let reader =
                 SegmentV2::open(&segment, &marker, scale, read_attempts, bracket_limit_ns).ok()?;
-            Some(Awaited::new(reader.0, bound, width_ns))
+            Some(Awaited::new(reader.0, bound, &contract))
         });
         Ok(Self {
             scale,

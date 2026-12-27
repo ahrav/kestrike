@@ -92,6 +92,29 @@ fn lost_replies(writes: u64) -> (Alarm, Tally) {
     (writer.alarm(), writer.outcomes())
 }
 
+fn unsent_writes(writes: u64) -> Tally {
+    let store = seeded();
+    let mut writer = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..writes {
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        store.schedule(Arm::Unsent);
+        assert!(writer.bump(&read).is_err());
+    }
+    writer.outcomes()
+}
+
+fn failed_reads(reads: u64) -> Tally {
+    let store = seeded();
+    let mut reader = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..reads {
+        store.schedule(Arm::Unavailable);
+        assert!(reader.read::<ShardRecord>(key).is_err());
+    }
+    reader.outcomes()
+}
+
 /// `store-regression` and `store-instance-change`: a record the store double returns below the client's mark, and
 /// a record of another store instance, raise the client alarms the entry's watermark reads; a clean read of the
 /// same record reads `clear`.
@@ -689,6 +712,36 @@ fn lost_write_replies_give_the_unknown_rate() {
     }
 }
 
+#[test]
+fn unsent_writes_and_failed_reads_give_the_refused_and_unavailable_rates() {
+    let catalog = super::catalog();
+    let refused = |writes| StoreOutcomes::from(unsent_writes(writes)).refused;
+    let unavailable = |reads| StoreOutcomes::from(failed_reads(reads)).unavailable;
+    for (id, name) in [
+        ("store-refused-rate", "store_refused_rate"),
+        ("store-unavailable-rate", "store_unavailable_rate"),
+    ] {
+        let row = super::row(&catalog, id);
+        let count = row["condition"]["at_least"].as_u64().unwrap();
+        for (fault, requests) in [(true, count), (false, count - 1)] {
+            let name = if fault {
+                name.to_owned()
+            } else {
+                format!("{name}.clean")
+            };
+            let history = controls::history(&row, &name);
+            let controls::Step::Report { entries, .. } = history.last().unwrap() else {
+                panic!("a report row")
+            };
+            let (held, given) = match id {
+                "store-refused-rate" => (entries[0].store.refused, refused(requests)),
+                _ => (entries[0].store.unavailable, unavailable(requests)),
+            };
+            assert_eq!(held, given, "{id}, fault {fault}");
+        }
+    }
+}
+
 /// `suffix-backlog-full`, `self-suspect-host` and `producer-missing`: a suffix backlog at its queue bound, a
 /// detector tick that returned a repair demand, and one of two assigned volumes without a fresh entry give the
 /// control values; a short backlog, a tick with no repair demand and every assigned volume fresh give the clean.
@@ -869,6 +922,7 @@ mod survey {
             entries: Vec::new(),
             held: false,
             unsent: false,
+            unformatted: false,
             judgement: VolumeJudgement {
                 health: Some(Health::Available),
                 others: 0,
@@ -1760,5 +1814,50 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
     assert_eq!(
         twin(metadata(&refused), metadata(&MetadataOutcome::Open)),
         controls::metadata_unsupported()
+    );
+}
+
+#[test]
+fn the_recovery_report_gives_the_two_disputed_rows() {
+    use crate::storage::checkpoint::UnitDamage;
+    let mut report = RecoveryReport {
+        held_units: 48,
+        ..RecoveryReport::default()
+    };
+    report.warm.installed = 12;
+    let mut unit = report;
+    unit.warm.unread_units = 1;
+    unit.warm.first_damage = Some(UnitDamage::Unread { unit: 3 });
+    let failed = Retention::of(&unit);
+    unit.warm.disputed_units = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&unit)), Some(failed)),
+        controls::unit_disputed()
+    );
+    let mut block = report;
+    block.warm.suffix_unread = 1;
+    let failed = Retention::of(&block);
+    block.warm.disputed_blocks = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&block)), Some(failed)),
+        controls::block_disputed()
+    );
+}
+
+#[test]
+fn the_owner_s_drops_under_version_give_the_frames_row() {
+    use crate::net::{DropReason, OwnerReport};
+    let counted = |lone: u64, packed: u64| {
+        let mut report = OwnerReport::default();
+        report.dropped_by[DropReason::Version as usize] = lone;
+        report.packed_dropped_by[DropReason::Version as usize] = packed;
+        report.other_version_frames()
+    };
+    assert_eq!(
+        twin(
+            [counted(2, 1), counted(2, 2)],
+            [counted(2, 1), counted(2, 1)]
+        ),
+        controls::frames_other_version()
     );
 }

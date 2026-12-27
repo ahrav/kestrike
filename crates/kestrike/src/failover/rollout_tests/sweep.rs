@@ -78,7 +78,7 @@ impl Seat {
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         if let Some(report) = out.report {
             let report = Reader::default().accept(&report, reader_key).unwrap();
-            assert_eq!(report.schema, 10);
+            assert_eq!(report.schema, crate::failover::report::SCHEMA);
             let at = self.sealed.len();
             self.sealed.push((report.host, report.entries.clone()));
             if self.lost != Some(at) {
