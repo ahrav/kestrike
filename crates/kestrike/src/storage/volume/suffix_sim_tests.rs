@@ -3447,7 +3447,9 @@ fn later_load(
 /// checkpoint and which no replay reads again. The property is CHECK-BEFORE-APPLY of
 /// `storage::recovery::delta_replay` with row `block-header` of the corruption classes of `storage::recovery`: a
 /// block applies only behind its identity check, and a unit that holds a block of another session and LSN is a
-/// hole of the suffix that is read there.
+/// hole of the suffix that is read there. By row `suffix-damage` such a hole reads as the suffix's tail where it
+/// stands at or above the suffix's certified end with no checked block of the suffix behind it, as it does here;
+/// below a certified end it is damage, which the attach refuses.
 ///
 /// 1. A tenure over an open suffix of the region's length turns its device's recording of write attempts on and
 ///    publishes the member, whose INSERT seals and lands as the block of LSN 0: a recorded attempt, which the
@@ -3455,7 +3457,8 @@ fn later_load(
 ///    checkpoint of the four through the store double, whose cut lies above every block it wrote.
 /// 2. The tenure is lost. The standby takes the volume over, loads warm, records its own suffix, which starts at
 ///    the first tenure's reserved end, and fills a key of its own. The INSERT lands as the first block of the
-///    successor's suffix, on the unit the first tenure's block of LSN 0 held.
+///    successor's suffix, on the unit the first tenure's block of LSN 0 held. No store step certifies that block
+///    ahead of the successor's loss, which the history asserts on the store's record.
 /// 3. With `lands`, the first tenure's recorded attempt lands again on that unit of the shared media.
 /// 4. The successor is lost, and a fresh host takes the volume over and loads warm.
 ///
@@ -3540,6 +3543,12 @@ fn reused_block(lands: bool) -> LaterLoad {
                 "premise: the successor's suffix starts on the unit of the first tenure's block of LSN 0"
             );
             successor_fill(storage, (&mut *volume, control), (&media, start));
+            let chain = restart_tests::shard_now(&records).ancestry;
+            assert!(
+                matches!(chain.as_slice().last(), Some(last) if last.start == start && last.certified == start),
+                "premise: the successor is lost before a store step certifies its block, so the block stands \
+                 at its suffix's certified end: {chain:?}"
+            );
 
             // Step 3.
             if lands {
@@ -3561,8 +3570,9 @@ fn reused_block(lands: bool) -> LaterLoad {
 /// suffix has written since gives a later load no record of the earlier tenure: the third tenure's load is
 /// installable, the member serves its replacement, which the first tenure's checkpoint holds, and never the bytes
 /// of the first publication the landed block's INSERT names, and the bystander serves its own bytes. The landed
-/// unit is no block of the successor's suffix, so the load reads that suffix as ending there and the successor's
-/// own key misses. The sibling with no landing restores the successor's key from its block.
+/// unit is no block of the successor's suffix and stands at that suffix's certified end, so the load reads the
+/// suffix as ending there and the successor's own key misses. The sibling with no landing restores the successor's
+/// key from its block.
 #[test]
 fn an_earlier_tenures_block_that_lands_over_a_block_of_the_next_tenures_suffix_is_not_applied_by_a_later_load()
  {
