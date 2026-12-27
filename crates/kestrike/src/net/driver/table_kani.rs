@@ -439,7 +439,8 @@ mod verification {
         /// An admission under the key of entry `at`. The table takes it exactly while the entry owes its terminal, which is while the polling side holds a start of it whose terminal it has not published.
         fn admitted(&mut self, at: u32, now_us: u64) {
             let applied = self.table.admitted(self.key(at), now_us);
-            let owing = (self.entries.get(at as usize)).is_some_and(|entry| entry.started.is_some());
+            let owing =
+                (self.entries.get(at as usize)).is_some_and(|entry| entry.started.is_some());
             assert!(
                 applied == owing,
                 "an admission applies exactly for an entry whose start the polling side holds unpublished"
