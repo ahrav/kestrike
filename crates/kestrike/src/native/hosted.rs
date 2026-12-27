@@ -1703,6 +1703,10 @@ struct Hand {
     /// supervisor's drop. The lock is held for a read or a change of the
     /// request alone, never across a write or a wait.
     asked: Mutex<Asked>,
+    /// Set by the helper where it stands at its wait, with its thread's
+    /// start behind it: the supervisor is built only behind this, so what
+    /// a thread's start allocates is allocated ahead of every request.
+    ready: AtomicBool,
     /// Set by the helper once it has let its stream go behind a request
     /// to write: from then on the helper stands outside every write and
     /// every flush, and a join of it waits for its exit alone.
@@ -1726,20 +1730,24 @@ enum Asked {
 impl Logged {
     /// The supervisor over `kept`, the slot the start's stages fill, and
     /// `err`, a handle of the error stream no other writer of the start
-    /// holds. The helper of the log starts here and takes both with it;
-    /// where its thread cannot start, the supervisor parks with no line
+    /// holds. The helper of the log starts here and takes both with it,
+    /// and this returns once the helper stands at its wait: a thread's
+    /// start allocates on the new thread, and none of that may fall
+    /// behind a request to contain. Where the helper's thread cannot
+    /// start, the supervisor parks with no line
     /// written, and `err` is dropped here.
     pub(crate) fn over(kept: KeptLog, err: Stream) -> Self {
         let hand = Arc::new(Hand::default());
         let helper = {
-            let hand = Arc::clone(&hand);
+            let (hand, maker) = (Arc::clone(&hand), std::thread::current());
             let helper = std::thread::Builder::new().name(format!("{PROGRAM}-log"));
-            helper.spawn(move || write_when_asked(&hand, &kept, err))
+            helper.spawn(move || write_when_asked(&hand, &kept, err, &maker))
         };
-        Self {
-            hand,
-            helper: helper.ok(),
+        let helper = helper.ok();
+        while helper.is_some() && !hand.ready.load(Ordering::Acquire) {
+            std::thread::park();
         }
+        Self { hand, helper }
     }
 
     /// SIGNAL: the write ahead of the park, a function of its own beside
@@ -1803,7 +1811,9 @@ impl Logged {
 
 /// The helper of a supervisor's log, on a thread of its own from the
 /// supervisor's making on. It blocks SIGXFSZ, SIGPIPE and SIGTTOU on
-/// itself, as each helper of a start's lines does ([`within`]), and waits,
+/// itself, as each helper of a start's lines does ([`within`]), tells
+/// `maker`, the thread that builds its supervisor, that it stands ready,
+/// and waits,
 /// parked, for the one request `hand` gives it. Asked to end, it returns
 /// with no line written. Asked to write, it takes the kept log out of
 /// `kept` and writes it through `err` as [`Logged::write_log`] states,
@@ -1811,8 +1821,10 @@ impl Logged {
 /// helper that could not block the three signals writes no line and does
 /// the rest. It allocates nothing behind the request: the log leaves its
 /// slot whole, and each line is written from the log itself.
-fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream) {
+fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread) {
     let blocked = write_signals_blocked();
+    hand.ready.store(true, Ordering::Release);
+    maker.unpark();
     let (until, asker) = loop {
         match &*shared(&hand.asked) {
             Asked::Nothing => {}
