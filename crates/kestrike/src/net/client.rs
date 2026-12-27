@@ -822,7 +822,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.receive_batch(now_us, report);
         self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
-        self.upload.tick(&mut self.requests, now_us);
+        self.upload
+            .tick(&mut self.requests, now_us, &report.accepted);
         self.bootstrap_tick(now_us);
         // A send sequence that ran out during the turn's sends deleted its session from the session table, so the session's requests end as a replaced session's do.
         if let Some(epoch) = self.send_batch(now_us, report) {
@@ -1089,48 +1090,54 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let mut block = 0..0;
         if fetch.marked() {
             let mut get_staged = false;
-            fetch.poll(requests, now_us, fetch_budget, |ask| {
-                let live = of_session(sessions, *session_wires, ask.epoch, ask.header.request);
-                // A frame whose session ended goes unsent; its request ended with it.
-                let Some((owner_nonce, client_nonce)) = live else {
-                    report.dropped += 1;
-                    return true;
-                };
-                // A frame whose send sequence ran out goes unsent; the poll ends its session's requests after the sends.
-                let Ok(sequence) = sessions.next_sequence(OWNER) else {
-                    report.dropped += 1;
-                    spent = Some(ask.epoch);
-                    return true;
-                };
-                let header = Header {
-                    principal: config.principal,
-                    key_epoch: ring.epoch(),
-                    owner_nonce,
-                    client_nonce,
-                    sequence,
-                    epoch: ask.epoch,
-                    ..ask.header
-                };
-                // The fetch core hands out at most `fetch_budget` frames, so a box is left for each.
-                let Some(encoded) = frames.get_mut(asked.len()) else {
-                    return false;
-                };
-                if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
-                    if ask.header.kind == Kind::Get {
-                        // The fetch core hands out a poll's GET frames with no other frame between them, so each staged GET extends the block by one frame.
-                        if !get_staged {
-                            get_staged = true;
-                            block = asked.len()..asked.len();
+            fetch.poll(
+                requests,
+                now_us,
+                fetch_budget,
+                #[inline(always)]
+                |ask| {
+                    let live = of_session(sessions, *session_wires, ask.epoch, ask.header.request);
+                    // A frame whose session ended goes unsent; its request ended with it.
+                    let Some((owner_nonce, client_nonce)) = live else {
+                        report.dropped += 1;
+                        return true;
+                    };
+                    // A frame whose send sequence ran out goes unsent; the poll ends its session's requests after the sends.
+                    let Ok(sequence) = sessions.next_sequence(OWNER) else {
+                        report.dropped += 1;
+                        spent = Some(ask.epoch);
+                        return true;
+                    };
+                    let header = Header {
+                        principal: config.principal,
+                        key_epoch: ring.epoch(),
+                        owner_nonce,
+                        client_nonce,
+                        sequence,
+                        epoch: ask.epoch,
+                        ..ask.header
+                    };
+                    // The fetch core hands out at most `fetch_budget` frames, so a box is left for each.
+                    let Some(encoded) = frames.get_mut(asked.len()) else {
+                        return false;
+                    };
+                    if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
+                        if ask.header.kind == Kind::Get {
+                            // The fetch core hands out a poll's GET frames with no other frame between them, so each staged GET extends the block by one frame.
+                            if !get_staged {
+                                get_staged = true;
+                                block = asked.len()..asked.len();
+                            }
+                            debug_assert_eq!(block.end, asked.len());
+                            block.end += 1;
                         }
-                        debug_assert_eq!(block.end, asked.len());
-                        block.end += 1;
+                        asked.push(Asked::from(&ask));
+                    } else {
+                        Sent::Failed(None).record(report);
                     }
-                    asked.push(Asked::from(&ask));
-                } else {
-                    Sent::Failed(None).record(report);
-                }
-                true
-            });
+                    true
+                },
+            );
         }
         staged.clear();
         // `frames` holds, in wire order: the fetch frames handed out ahead of the first GET, the GET block at `block`,
@@ -1302,7 +1309,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         // Only a refusal during this close stops the drain; an earlier poll's refusal has no bearing on it.
         self.refused_retry_us = None;
         let mut report = PollReport::default();
-        // Each turn sends or drops at least one due CANCEL unless the transport refuses, so the loop ends within one turn per live request.
         while self.fetch.due(&self.requests) && self.refused_retry_us.is_none() {
             self.send_batch(now_us, &mut report);
         }
