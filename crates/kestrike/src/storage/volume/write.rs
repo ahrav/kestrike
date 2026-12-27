@@ -36,7 +36,7 @@ use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 
 /// The write commands at the device from which on a joined run stays open for more segments.
-const HOLD_WRITES: u32 = 8;
+const HOLD_WRITES: u32 = 2;
 
 /// A trial's count of the runs sent, by sixteenths of 256 KiB, told each 20,000 runs.
 fn lengths(len: u32) {
