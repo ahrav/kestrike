@@ -812,6 +812,41 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
     }
 }
 
+#[test]
+fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_pages_beside_it() {
+    let mut rng = SplitMix64::new(0xC30);
+    let keys = [0, 1, 2].map(|at| key(&mut rng, at));
+    let page = |fence, at: usize, low| CoveragePage {
+        fence,
+        saturated: false,
+        entries: encode_entries(&[(keys[at], interval(low, 6))]),
+    };
+    let shard = ShardRecord {
+        pages: NonZeroU16::new(3).unwrap(),
+        ..record()
+    };
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(shard).unwrap();
+    let held = [0, 1, 2].map(|at| {
+        let empty = host.read::<CoveragePage>(Key::Page(shard.shard, at as u16));
+        host.replace(&empty.unwrap(), page(2, at, 2)).unwrap()
+    });
+    let next = [page(3, 0, 1), page(3, 1, 3), page(3, 2, 2)];
+    let asked = store.0.borrow().asked();
+    let written = host.replace_all(held.iter().zip(next.clone()));
+    let written: Vec<_> = (written.into_iter())
+        .map(|result| result.map(Read::into_value))
+        .collect();
+    let refused = Err(StoreError::Successor(SuccessorRule::Blocked));
+    let [first, _, last] = next.clone();
+    assert_eq!(written, [Ok(first), refused, Ok(last)]);
+    assert_eq!(store.0.borrow().asked() - asked, 2, "two pages were sent");
+    let stands = [0, 1, 2].map(|at| self::page(&store, at));
+    let [first, _, last] = next;
+    assert_eq!(stands, [first, held[1].value().clone(), last]);
+}
+
 /// `merge_each` gives the page and the changes of one merge per entry that reads the whole page, in order, whether
 /// or not a key that nothing holds is stated fresh. The batches mix keys the page holds, keys an earlier entry of
 /// the batch holds, keys nothing holds, and keys that share their first eight bytes with another key, on pages near
