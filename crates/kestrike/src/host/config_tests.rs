@@ -1217,8 +1217,11 @@ fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
 /// reads as the overflow user ID: a caller of that ID is refused, whichever number the host sets it to, and
 /// every caller where that ID is root's, which the file rules admit as an owner. The loader applies the rule
 /// to the setting it reads and returns the rule's refusal: from a stand-in for the setting's file, it admits
-/// this thread's user beside another nonzero ID and refuses that user beside its own. Neither judgment reads
-/// the host's own setting, and the stand-ins stand in a directory that no rule of the loader judges.
+/// this thread's user beside another nonzero ID and refuses that user beside its own. `user` returns `Owner`
+/// for the rule's refusal and for a setting it cannot read alike, so each stand-in is read back as its number
+/// ahead of the judgment, and the unread setting has a judgment of its own: beside a stand-in that names no
+/// file the loader refuses the caller and puts no number in the setting's place. No judgment reads the host's
+/// own setting, and the stand-ins stand in a directory that no rule of the loader judges.
 #[test]
 fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
     const USER: u32 = 1000;
@@ -1242,11 +1245,20 @@ fn a_caller_that_reads_as_an_unmapped_user_is_refused_as_no_owner() {
     fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
     // An ID that is neither root's nor this thread's own, whichever user runs the case.
     let other = if own == 1 { 2 } else { 1 };
-    for (overflow, judged) in [(other, Ok(own)), (own, Err(FileError::Owner))] {
-        // One guard a judgment: a thread reads one stand-in at a time, and the guard's drop removes its file.
-        let _overflow = StandInOverflow::holding(&scratch.0, &format!("{overflow}\n"));
+    for (name, overflow, judged) in [
+        ("other", other, Ok(own)),
+        ("own", own, Err(FileError::Owner)),
+    ] {
+        // The stand-in is a file of exactly mode 0600, whatever the umask, so the loader can read it.
+        let path = scratch.file(name, format!("{overflow}\n").as_bytes(), 0o600);
+        // One guard a judgment: a thread reads one stand-in at a time.
+        let _overflow = StandInOverflow::reading(&path);
+        assert_eq!(crate::bind::overflow_uid().ok(), Some(overflow), "{name}");
         assert_eq!(user(), judged, "beside an overflow user ID of {overflow}");
     }
+    let _unread = StandInOverflow::reading(&scratch.path("absent"));
+    assert!(crate::bind::overflow_uid().is_err());
+    assert_eq!(user(), Err(FileError::Owner), "beside an unread setting");
 }
 
 /// How many lines of `source` hold `text` in their code, the part of a line ahead of a line comment.
