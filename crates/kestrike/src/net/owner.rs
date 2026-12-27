@@ -6421,7 +6421,10 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let (mut pulled, mut more) = (0, true);
         for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
-            let next = frames.next();
+            let next = {
+                let _p = crate::probe::scope(crate::probe::SEND_PULL);
+                frames.next()
+            };
             let Some(frame) = next.as_ref() else {
                 more = false;
                 break;
@@ -6446,7 +6449,11 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 continue;
             }
             let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
-            if encode_with_body_crc(crc, &header, payload, frame.body_crc, encoded).is_err() {
+            let encoding = {
+                let _p = crate::probe::scope(crate::probe::SEND_ENCODE);
+                encode_with_body_crc(crc, &header, payload, frame.body_crc, encoded)
+            };
+            if encoding.is_err() {
                 sessions.give_back(frame.peer, header.sequence);
                 report.failed += 1;
                 continue;
@@ -6461,6 +6468,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             return (0, true);
         }
         // Tags go two frames at a time through the group path's two chains; an odd last frame is tagged alone.
+        let tag_scope = crate::probe::scope(crate::probe::SEND_TAG);
         let mut waiting: Option<usize> = None;
         for at in 0..N.min(headers.len()) {
             if staged[at].is_none() {
@@ -6504,6 +6512,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         {
             hold_untagged(&mut marks, at, report);
         }
+        drop(tag_scope);
         let mut restaged = lost;
         let mut accepted = 0;
         loop {

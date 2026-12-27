@@ -1081,7 +1081,11 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, buffer_bytes),
+        pool(
+            PoolKind::ReadResponse,
+            crate::probe::read_buffers_or(64),
+            buffer_bytes,
+        ),
         pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
         pool(
             PoolKind::Maintenance,

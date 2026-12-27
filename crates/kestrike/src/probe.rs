@@ -3,7 +3,7 @@
 
 use core::cell::Cell;
 
-pub const N: usize = 42;
+pub const N: usize = 45;
 
 pub const OUT: u8 = 0;
 pub const TURN: u8 = 1;
@@ -47,6 +47,9 @@ pub const CL_LINK: u8 = 38;
 pub const RX_PREP: u8 = 39;
 pub const RX_STAGE: u8 = 40;
 pub const RX_AUTH: u8 = 41;
+pub const SEND_PULL: u8 = 42;
+pub const SEND_ENCODE: u8 = 43;
+pub const SEND_TAG: u8 = 44;
 
 pub const NAMES: [&str; N] = [
     "out",
@@ -91,6 +94,9 @@ pub const NAMES: [&str; N] = [
     "rx_prep",
     "rx_stage",
     "rx_auth",
+    "send_pull",
+    "send_encode",
+    "send_tag",
 ];
 
 struct State {
@@ -1720,4 +1726,10 @@ pub fn bind_at_data() -> bool {
 pub fn terminal_ack() -> bool {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     flag(&SET, "HB_TERMINAL_ACK")
+}
+
+/// The read-response buffers of the plan's arena, or the plan's own.
+pub fn read_buffers_or(own: u32) -> u32 {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    env_or(&SET, "HB_READ_BUFFERS", u64::from(own)) as u32
 }

@@ -19,6 +19,8 @@
 //! On the `metric=span` line, `own_per_hit` reports owner-turn nanoseconds minus time in the doubles, divided by completed measured hits. `HB_MASK=274903073056` selects `link_double`, `device_double`, `helper_job`, `lane_job`, and `cl_link`. `HB_MASK=18446744073709551615` selects all categories in [`probe::NAMES`]; each `metric=piece_hit_<name>` line reports exclusive nanoseconds and probe intervals per hit.
 //!
 //! `HB_K` sets GET concurrency, `HB_SIZE` sets body size in bytes, and `HB_HITS` sets the number of measured hits after `HB_WARM` warm-up hits.
+//!
+//! For the same workload, estimate nanoseconds per probe interval as (`own_per_hit` with all probes − baseline `own_per_hit`) / probe intervals per hit with all probes.
 
 use std::sync::atomic::Ordering;
 
@@ -27,7 +29,7 @@ use crate::net::SessionState;
 use crate::net::owner_tests::collect;
 use crate::probe;
 
-const CAP: usize = 32;
+const CAP: usize = 128;
 fn per() -> usize {
     static PER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PER.get_or_init(|| env("HB_SESSION_SLOTS", 4).max(1) as usize)
