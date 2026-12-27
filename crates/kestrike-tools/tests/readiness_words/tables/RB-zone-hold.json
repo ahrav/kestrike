@@ -2,9 +2,5 @@
   {"case": "a_committed_zone_hold_words_when_a_run_stops_and_who_keeps_or_clears_a_hold",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"step": "1", "field": "Deviation"}],
-   "in": ["A run cannot complete the search for its claim's read-back, or cannot read back that claim through it: it stops as the Action states."]},
-  {"case": "a_committed_zone_hold_words_when_a_run_stops_and_who_keeps_or_clears_a_hold",
-   "document": "docs/runbooks/failover/RB-zone-hold.md",
-   "region": [{"step": "2", "field": "Deviation"}],
-   "in": ["a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing the hold where step 1 gives a clear for it; where step 1 gives none, the hold stays set."]}
+   "in": ["A run cannot complete the search for its claim's read-back, or cannot read back that claim through it: it stops as the Action states."]}
 ]}

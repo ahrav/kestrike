@@ -2,8 +2,8 @@
 //! directory for `kestrike-bind --move-kept`.
 //!
 //! [`staging_names`] lists staging names for the owner lock's records, a hosted client's `ready` and `end`,
-//! and an owner's `host.key` and `assignment` in the state directory, plus store records and the watermark in
-//! `soak-store`.
+//! and an owner's `host.key` and `assignment` in the state directory, plus the keyed records, the label record
+//! and the watermark in `soak-store`.
 //!
 //! - HELD-FROM-READ-TO-SYNC: a run acquires the state directory's owner lock before its first listing and
 //!   holds it through its last directory sync, with the store directory's lock beside it where `soak-store`
