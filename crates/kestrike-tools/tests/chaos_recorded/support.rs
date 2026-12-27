@@ -1109,6 +1109,16 @@ pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<
     Ok(recorded)
 }
 
+const UNCOMPARED: &str = "claim: claim-not-compared: another finding stands, so the claim was not \
+                          compared with what this contract renders\n";
+
+pub fn uncompared(row: &Object, part: Part<'_>, recorded: String) -> String {
+    match (part, rules(row, &["claim-not-compared"]).as_slice()) {
+        (Part::Stdout, [_]) => recorded + UNCOMPARED,
+        _ => recorded,
+    }
+}
+
 /// The identity line owed under a login whose token lacks the scope `workflow`, as each recorded
 /// stand-in's does.
 const IDENTITY: &str = "unix user <user>; aws role <role>; github login, reduced: it may not write \
