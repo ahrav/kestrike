@@ -2079,7 +2079,36 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
     );
 }
 
-/// `NOARP`, proxy, malformed and unknown entries, and reachable or
+/// A table of the fixture that stands and is no text fails the listing
+/// that prints it, which refuses the read with nothing solicited and the
+/// table's bytes as they were. A table no test wrote lists nothing, as
+/// the proxy tables of every other case do.
+#[test]
+fn a_fixture_table_that_is_no_text_fails_its_listing() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    let entries = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+    for table in [
+        "proxy/ens6",
+        "proxy/ens7",
+        PROXIES_OF_NO_DEVICE,
+        "neigh/ens6",
+    ] {
+        let (fixture, kernel, eni) = resolving(&entries);
+        fs::create_dir_all(fixture.root.join("proxy")).unwrap();
+        fs::write(fixture.root.join(table), b"\xff\n").unwrap();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            Err(EniError::Unverifiable("neighbors")),
+            "{table}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{table}");
+        assert_eq!(fs::read(fixture.root.join(table)).unwrap(), b"\xff\n");
+    }
+}
+
+/// `NOARP` entries, entries with the member `proxy`, with a hardware
+/// address that is no MAC, with an unknown state or with two, reachable
+/// entries with no hardware address, and reachable or
 /// permanent entries whose MAC is zero, multicast or broadcast, refuse as
 /// `Neighbor` with the entry left in place and nothing solicited.
 #[test]

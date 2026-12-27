@@ -820,7 +820,7 @@ impl Fixture {
     /// object and a newline, as [`neighbor_entry`] renders it.
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("{table}{line}")).unwrap();
     }
@@ -1569,6 +1569,18 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
     }
 }
 
+/// The text of the fixture's neighbor table at `path`, and no text for a
+/// table no test wrote. A table that stands and cannot be read as text is
+/// an error, which a listing of it fails with and a writer of it panics
+/// on with the table's bytes as they were.
+#[cfg(test)]
+fn neighbor_table(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        table => table,
+    }
+}
+
 /// One line of a fixture's neighbor table: the entry's JSON object as
 /// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. The
 /// state `NONE` is the kernel's state zero, for which `ip` prints no
@@ -1871,23 +1883,22 @@ impl FakeKernel {
         }
         let root = &self.host.root;
         let listed = |table: &str, netdev: &str| {
-            let table = fs::read_to_string(root.join(table).join(netdev));
-            Some(Ok(fake_neighbors::json(&table.unwrap_or_default())))
+            let table = neighbor_table(&root.join(table).join(netdev));
+            Some(table.map(|table| fake_neighbors::json(&table)))
         };
-        let proxies = || {
+        let proxies = || -> io::Result<String> {
             let tables = fs::read_dir(root.join("proxy")).into_iter().flatten();
             let mut tables: Vec<PathBuf> = tables.map(|table| table.unwrap().path()).collect();
             tables.sort();
             let mut entries = String::new();
             for table in tables {
                 let device = table.file_name().unwrap().to_str().unwrap();
-                for entry in fs::read_to_string(&table).unwrap().lines() {
+                for entry in neighbor_table(&table)?.lines() {
                     entries += &fake_neighbors::of_device(entry, device);
                 }
             }
-            let unbound = fs::read_to_string(root.join(fake_neighbors::PROXIES_OF_NO_DEVICE));
-            entries += &unbound.unwrap_or_default();
-            Some(Ok(fake_neighbors::json(&entries)))
+            entries += &neighbor_table(&root.join(fake_neighbors::PROXIES_OF_NO_DEVICE))?;
+            Ok(fake_neighbors::json(&entries))
         };
         match words[..] {
             [
@@ -1902,7 +1913,7 @@ impl FakeKernel {
                 "nud",
                 "all",
             ] => listed("neigh", netdev),
-            ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => proxies(),
+            ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => Some(proxies()),
             [
                 "ip",
                 "-4",
@@ -1925,7 +1936,7 @@ impl FakeKernel {
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
     fn remove_neighbor(&self, netdev: &str, hop: Ipv4Addr) -> bool {
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path).unwrap();
         // Each line is one entry's object, which opens with its address.
         let own = format!("{{\"dst\":\"{hop}\"");
         let kept: String = table
@@ -2086,7 +2097,7 @@ impl Kernel for FakeKernel {
         };
         self.remove_neighbor(netdev, hop);
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path)?;
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, format!("{table}{entry}"))?;
         if self.solicit_fails.get() {
