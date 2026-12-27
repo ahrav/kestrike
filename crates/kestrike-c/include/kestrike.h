@@ -28,10 +28,15 @@
  * from a start or a stop that does not return. The storage a call writes
  * into stays writable until the call returns, and no other call and no other
  * thread uses it meanwhile: the library's lock guards its tokens, not a
- * caller's memory. The library writes to the process's error stream from its
- * polling thread (the native log of the port driver's re-initialization, in
- * a port's recovery; the start does not replay the log it captured of the
- * environment's initialization, which is no promise of silence there: the
+ * caller's memory. The library writes to the process's error stream from a
+ * thread of its own (the native libraries' log lines, which it takes from a
+ * bounded queue, the native log of the port driver's re-initialization, in
+ * a port's recovery, among them; a start replays the log it captured of the
+ * environment's initialization only where it returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT, through that queue and ahead of that
+ * return, so that a host reads there why its environment did not start,
+ * and elsewhere replays none of it, which is no promise of silence there:
+ * the
  * capture takes the environment's log stream and no other sink, and where
  * it cannot be set up the initialization runs with that stream as it stood)
  * and from the thread of a call that panics (the panic's report, ahead of
@@ -49,16 +54,18 @@
  * a host gives the library an error stream that cannot reach that limit, or
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
  * signals bind every write of the library to the error stream but the line
- * of a refused load, the writes of the polling thread, the native log of a
- * port's recovery first among them, and the notices written through the
- * hold: of the writes this comment names, they bind the report of a panic
- * on the calling thread alone. The polling thread blocks both on itself as
- * the first act of its body, and SIGTTOU with them, so it writes its log,
- * and the report of a panic of its own, with the three blocked: a write of
- * that thread that one of the two would answer fails as a write, and its
- * line of a process in the background of a terminal that has TOSTOP set
- * goes to that terminal and stops no thread. The thread of a notice written
- * through the hold first blocks both, and
+ * of a refused load, the native libraries' log lines, the report of a panic
+ * of the polling thread, and the notices written through the hold: of the
+ * writes this comment names, they bind the report of a panic on the calling
+ * thread alone. The thread that writes the native libraries' log lines
+ * blocks both on itself ahead of its first write, and SIGTTOU with them,
+ * and the polling thread blocks the three on itself as the first act of its
+ * body, so the native log, and the report of a panic of the polling thread,
+ * are written with the three blocked: a write of either thread that one of
+ * the two would answer fails as a write, and a line of a process in the
+ * background of a terminal that has TOSTOP set goes to that terminal and
+ * stops no thread. The thread of a notice written through the hold first
+ * blocks both, and
  * SIGTTOU with them, so that a notice of a process in the background of a
  * terminal that has TOSTOP set goes to that terminal and stops no thread:
  * the notice of a start that holds, and the notice of a containment, which
@@ -72,9 +79,17 @@
  * program set. From then on none of the three ends the process and no
  * handler of the program runs for them; SIGTERM keeps the action the program
  * gave it. The polling thread writes
- * under the C library's lock of the stream, and a stop waits for that
- * thread: a host holds no lock of its error stream across a call of the
- * library, and keeps that stream drained. The guide
+ * none of the native libraries' lines: the queue takes a line without a
+ * wait or drops and counts it, and a stop waits for that thread and, for at
+ * most two seconds, for the queue's; a start that returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT has waited for the queue's thread twice,
+ * for at most two seconds each. The queue's thread writes to the file that
+ * descriptor 2 named at the start's environment stage, whatever that
+ * descriptor names later. A start whose descriptor 2 is closed at that
+ * stage is refused with KESTRIKE_START_STAGE_ENVIRONMENT, so a host keeps
+ * descriptor 2 open across kestrike_start. A host holds no lock of its error
+ * stream across a call of the library, and keeps that stream drained. The
+ * guide
  * `docs/agents/c-interface.md` states the rest of what a caller relies on.
  */
 

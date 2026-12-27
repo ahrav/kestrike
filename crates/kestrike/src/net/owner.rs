@@ -2568,9 +2568,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// The host report's entry for the owner's volume at `now_us`, from the owner's own state and the driver's
     /// `observed` part, or `None` before a shard view observation names the volume. `now_us` is the turn clock that
-    /// [`Self::observe_shard_view`] receives, which the checkpoint age counts on; the writer's seal stamp is a
-    /// separate wall-clock reading. The entry holds the values at this call, and sealing refreshes none. `now_us` also
-    /// dates the recovery part's age and selects the recovery I/O share's window that `full` reads.
+    /// [`Self::observe_shard_view`] and [`Self::checkpoint_current`] receive, which the checkpoint age counts on;
+    /// the writer's seal stamp is a separate wall-clock reading. The entry holds the values at this call, and sealing
+    /// refreshes none. `now_us` also dates the recovery part's age and selects the recovery I/O share's window that
+    /// `full` reads.
     ///
     /// The last observed records give the role, the volume state, the checkpoint and its age, `named`, and the
     /// history pressure, which reads the last accepted shard record over the layout of the last own-volume read
@@ -5330,6 +5331,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn replacing(&self) -> bool {
         self.volume.replacing()
+    }
+
+    /// The capture duty found `named` current on the turn at `now_us` and deferred a start. Where the last accepted
+    /// shard read names that checkpoint, the checkpoint age of [`Self::report_entry`] counts from `now_us`. While
+    /// the duty reaches its deferrals, the age of a tenure with nothing to publish stays below one deferral's
+    /// distance and the age of a tenure whose pass waits keeps counting. While the duty reaches none, because it is
+    /// not ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
+    /// unchanged tenure keeps counting too.
+    pub(crate) fn checkpoint_current(
+        &mut self,
+        named: crate::failover::records::NamedCheckpoint,
+        now_us: u64,
+    ) {
+        self.ownership_view.current(named, now_us);
     }
 
     pub(crate) fn replaced(&mut self) {
