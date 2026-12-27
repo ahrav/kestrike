@@ -17,7 +17,7 @@ use super::{Duties, Linked};
 use crate::failover::planned::Kind;
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
 use crate::failover::report::{
-    Ended, ExitStatus, Metadata, Phase, RecoveryStatus, Resume, VolumeEntry,
+    Ended, ExitStatus, Gauge, Metadata, Phase, RecoveryStatus, Resume, VolumeEntry,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
@@ -1735,6 +1735,7 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
                 assert_eq!(due, (Some(true), Some(true)), "{row}");
                 assert_eq!(last.captures.abandoned, Some(2), "{row}");
                 assert!(last.captures.refused > Some(0), "{row}");
+                assert_eq!(last.suffix.blocks, Gauge::Unavailable, "{row}");
                 let stands = (Some(Metadata::Open), Some(Readiness::Live));
                 assert_eq!((last.metadata, last.readiness), stands, "{row}");
             }
