@@ -2,7 +2,7 @@
 //!
 //! - ONE-WORKLOAD: both tools are handed one sealed copy of the workload's bytes, so what is written and what is judged follow from the bytes the admission read.
 //! - JUDGED-AS-STATED: the output and the receipt are read once behind `fio-run` and sealed, and the judge is handed those copies, so its lines are of the bytes whose digests the run states.
-//! - WRITER-KNOWN: an end says what is known of the processes that write the volume. It is [`Writer::Ended`] only where no tool started, or where `fio-run` exited 0 and left no process that runs.
+//! - WRITER-KNOWN: an end says what is known of the processes that write the volume. It is [`Writer::Ended`] only where no tool started, or where `fio-run` exited 0 and the wait of `left.rs` found no process that it left, within the bounds which that file states.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ pub(super) struct Raw<'r> {
     pub(super) rdev: u64,
     /// The admission's check of the node, made again behind `fio-run`.
     pub(super) node: &'r dyn Fn() -> Result<u64, String>,
-    /// The wait behind an exit 0 of `fio-run` for each process that it left. An `Err` says that one can live on.
+    /// The wait behind an exit 0 of `fio-run` for each process that it left. An `Err` says that one can live on. An `Ok` stands for the writers' end only in a process that adopted what is left ahead of the run.
     pub(super) childless: &'r dyn Fn(Clock<'_>) -> Result<(), String>,
     /// The host's boot id, which the run's mark holds.
     pub(super) boot: &'r str,
@@ -142,7 +142,7 @@ impl Raw<'_> {
         }
     }
 
-    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: no process that it left runs; the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path and the three files unchanged until the command has returned and every fio of the run has exited.
+    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: no process that it left runs; the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path, the three files and the `.part` file beside the receipt unchanged until the command has returned and every fio of the run has exited.
     pub(super) fn collected(
         &self,
         clock: &mut dyn FnMut() -> Option<u64>,

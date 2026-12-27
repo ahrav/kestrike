@@ -8,6 +8,7 @@
 
 mod admission;
 mod admission_tests;
+mod alone;
 mod cell_form;
 pub(super) mod conversion;
 pub(super) mod driver;

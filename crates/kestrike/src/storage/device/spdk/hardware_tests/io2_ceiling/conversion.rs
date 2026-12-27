@@ -59,11 +59,26 @@ fn rate_figures(rest: &str) -> Option<[u64; 3]> {
     Some([whole(value)?, whole(low)?, whole(high)?])
 }
 
+/// Whether a time line's members `rest` hold one figure of three decimals as the value, the low and the high, as the raw judge prints a time, and nothing else.
+fn one_time(rest: &str) -> bool {
+    let value = rest
+        .strip_prefix("\"value\": ")
+        .and_then(|rest| rest.split_once(','));
+    value.is_some_and(|(value, _)| {
+        let digits =
+            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let parts = value.split_once('.');
+        let formed =
+            parts.is_some_and(|(whole, part)| digits(whole) && digits(part) && part.len() == 3);
+        formed && rest == format!("\"value\": {value}, \"low\": {value}, \"high\": {value}}}")
+    })
+}
+
 /// The line of each row of `table` from `raw`, the judge's lines of `kind`, with what `RECORD` states of the rates that the table names. A time stands as the judge printed it. A rate is brought from fio's whole-block bytes to body bytes a second by `sums`, each figure rounded down, and the second value holds both forms. A raw line that no row names is dropped.
 ///
 /// # Errors
 ///
-/// The first raw figure that the judge did not print, or a rate in another form than three whole numbers. Either refuses every line.
+/// The first raw figure that the judge did not print, a rate in another form than three whole numbers, or a time in another form than one figure of three decimals. Each refuses every line.
 pub(super) fn under_targets(
     table: Table,
     raw: &[String],
@@ -82,7 +97,12 @@ pub(super) fn under_targets(
     for &(measure, counterpart) in table {
         let rest = members(counterpart)?;
         let stated = match RATES.contains(&counterpart) {
-            false => rest.to_owned(),
+            false if one_time(rest) => rest.to_owned(),
+            false => {
+                return Err(format!(
+                    "measure-judge printed {counterpart} in another form"
+                ));
+            }
             true => {
                 let fio = rate_figures(rest).ok_or_else(|| {
                     format!("measure-judge printed {counterpart} in another form")

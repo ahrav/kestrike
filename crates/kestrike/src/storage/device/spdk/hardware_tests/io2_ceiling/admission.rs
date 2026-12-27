@@ -13,10 +13,11 @@ use super::super::cell::measure::{Checked, Reads, checked, clock_us, device, reg
 use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_errors};
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
+use super::alone::held_alone;
 use super::cell_form;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted, unmarked};
-use super::node::{node_of, node_opened, serial_admitted, volume_admitted};
+use super::node::{UNNAMED, node_of, node_opened, serial_admitted, volume_admitted};
 use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
 use super::sums::Sums;
 
@@ -125,6 +126,10 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     if let Some(refusal) = stepped(var) {
         return Err(refusal.to_owned());
     }
+    // The input check seals a copy of the tools, which a run starts as root, so their path is held ahead of it: behind this read no other account can change what the seal takes.
+    if let Some(tools) = var("KESTRIKE_CELL_TOOLS") {
+        held_alone("TOOLS", Path::new(&tools))?;
+    }
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,
@@ -134,12 +139,12 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         tools,
         ..
     } = checked(var)?;
-    cell_form::tools_supplied(&inputs.tools, &tools)?;
     class_admitted(&inputs.class)?;
     if let Some(name) = reserved_input(var, &inputs) {
         return Err(name.to_owned());
     }
     fio_named(var)?;
+    let named = cell_form::serial_named(var, &inputs).ok_or(UNNAMED)?;
     let spans = (plan.steady_s, plan.saturation_s);
     limit_admitted(inputs.limit_s, spans)?;
     let sums = Sums::of_workload(&workload).ok_or(
@@ -184,8 +189,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     // The probe is asked with no serial of the caller's, so the volume it read is held to that serial here, ahead of all that a run does to it.
-    let named = cell_form::serial_named(var, &inputs);
-    serial_admitted(named.as_deref(), &device.serial)?;
+    serial_admitted(&named, &device.serial)?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;

@@ -16,7 +16,8 @@ use super::super::cell::tools::Tools;
 use super::super::io2::relay::clipped;
 use super::conversion::under_targets;
 use super::notes::{
-    FIO_LEFT_NOTE, LIMIT_NOTE, MOVED_NOTE, UNOWNED_NOTE, UNPROVEN, UNSTOPPED_NOTE, UNWRITTEN_NOTE,
+    FIO_LEFT_NOTE, LIMIT_NOTE, MOVED_NOTE, UNNAMED_NOTE, UNOWNED_NOTE, UNPROVEN, UNSTOPPED_NOTE,
+    UNWRITTEN_NOTE,
 };
 use super::raw::{Collected, Raw, Stopped, Writer};
 
@@ -71,7 +72,7 @@ impl Raw<'_> {
     ///
     /// # Errors
     ///
-    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot, one that holds no boot's id, which is refused in every boot, or one that cannot be read; an entry at one of the four names that `fio-run` makes; and a mark that could not be installed, which the refusal says stays where its removal did not complete either, though it may or may not stand then. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
+    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot, one that holds no boot's id, which is refused in every boot, or one that cannot be read; an entry at one of the four names that `fio-run` makes, or at the name that the mark's removal takes; and a mark that could not be installed, which the refusal says stays where its removal did not complete either, though it may or may not stand then. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
     pub(super) fn run(
         &self,
         stated: &Stated<'_>,
@@ -90,6 +91,7 @@ impl Raw<'_> {
             };
             return Err(format!("KESTRIKE_CELL_CYCLE: {name}: {stands}"));
         }
+        self.aside_free()?;
         custody_begun(&self.held(), self.boot, true)
             .map_err(|refused| format!("KESTRIKE_CELL_DEVICE: {}", refused.why()))?;
         let collected = self.collected(clock);
@@ -102,31 +104,46 @@ impl Raw<'_> {
         ))
     }
 
+    /// Refuses an entry at the name that the cell's removal of the mark renames it to, which replaces none: a run over one would write the volume and then keep its mark and print no line. The entry stays, since it can be a mark that another process took aside.
+    fn aside_free(&self) -> Result<(), String> {
+        let aside = format!("{MARK}.{}.aside", std::process::id());
+        let stands = match std::fs::symlink_metadata(self.held().join(&aside)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => format!("{:?}", error.kind()),
+            Ok(_) => "it stands in the state directory, and the removal of the run's mark takes that name".to_owned(),
+        };
+        Err(format!("KESTRIKE_CELL_STATE: {aside}: {stands}"))
+    }
+
     /// Writes the mark again behind each `pause` until one of this boot stands. It does not return while the mark cannot be written, whatever the command's limit: the caller's lock is what keeps a bind off the volume until then.
     pub(super) fn mark_held(&self, pause: &mut dyn FnMut()) {
         let boot = self.boot;
         mark_written(&self.held(), || Some(boot.to_owned()), pause);
     }
 
-    /// Lifts the mark at a proven end and writes it again at every other, as a [`Lift`] answers. The removal by hand is offered only for an entry that reads as the file this run lodged, and only while the state path names the directory that holds it.
+    /// Lifts the mark at a proven end and writes it again at every other, as a [`Lift`] answers. The removal by hand is offered only for an entry that reads as the file this run lodged, and only where the state path is read to name the directory that holds it. Each is one look behind the mark's write.
     fn lifted(&self, collected: &Result<Collected, Stopped>) -> Result<Option<String>, String> {
         let stop = match proven(collected) {
             true => Custody::Clean,
             false => Custody::Unproven(UNPROVEN.to_owned()),
         };
-        match custody_ended(&self.held(), self.boot, true, Ok(((), stop))) {
+        let ended = custody_ended(&self.held(), self.boot, true, Ok(((), stop)));
+        let named = binding::state_held(self.sealing, &self.inputs.state).is_ok();
+        match ended {
             Ok(((), Custody::Clean)) => Ok(None),
             Ok(((), Custody::Unproven(what))) if what == UNPROVEN => {
                 let own = matches!(state::own(&self.held(), MARK), Ok(true));
-                let named = binding::state_held(self.sealing, &self.inputs.state).is_ok();
-                let note = match own {
-                    true if !named => MOVED_NOTE,
-                    true => UNSTOPPED_NOTE,
-                    false => UNOWNED_NOTE,
+                let note = match (own, named) {
+                    (_, false) => MOVED_NOTE,
+                    (true, true) => UNSTOPPED_NOTE,
+                    (false, true) => UNOWNED_NOTE,
                 };
                 Ok(Some(note.to_owned()))
             }
-            Ok(((), Custody::Unproven(what))) => Ok(Some(format!("{what}: {UNWRITTEN_NOTE}"))),
+            Ok(((), Custody::Unproven(what))) => {
+                let path = if named { "" } else { UNNAMED_NOTE };
+                Ok(Some(format!("{what}: {UNWRITTEN_NOTE}{path}")))
+            }
             Ok(((), Custody::Unfinished(what))) => Err(what),
             // The cell refuses only an end it is handed as a refusal, and this run hands it none.
             Err(refused) => Ok(Some(format!(

@@ -11,13 +11,14 @@ use super::super::cell::tools::{Clock, Pinned, Tools, children_awaited, sha256_o
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission_tests::variables;
 use super::conversion::{Table, table_admitted};
-use super::driver::printed;
+use super::driver::lines_written;
 use super::end::Stated;
 use super::raw::Raw;
 use super::sums::Sums;
 
 /// An output of fio 3.32 and the seven lines that `measure-judge fio` prints for it, of the kind `made`. The stand-in prints another 90th percentile of the reads, which the recording holds equal to the 99th.
-const OUTPUT: &str = include_str!("../../../../../../../kestrike-tools/tests/measure/fio.json");
+pub(super) const OUTPUT: &str =
+    include_str!("../../../../../../../kestrike-tools/tests/measure/fio.json");
 pub(super) const LINES: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/raw-measures.txt");
 
@@ -51,10 +52,13 @@ pub(in super::super) struct Ran {
     pub(in super::super) printed: String,
     /// The words of each tool that started, in order, with the run's state directory written as `@STATE@` and the scratch directory above it as `@ROOT@`.
     pub(in super::super) words: Vec<Vec<String>>,
+    /// The receipt that `fio-run` wrote, or nothing where it wrote none.
+    pub(super) receipt: Option<String>,
     /// Whether the end of the writers is proven.
     pub(super) proven: bool,
-    /// The run's mark as it stood when `fio-run` started.
+    /// The run's mark as it stood when `fio-run` started, and as it stands in the locked directory behind the run.
     pub(super) marked: Option<String>,
+    pub(super) kept: Option<String>,
     /// The names that stand in the locked directory behind the run.
     pub(super) left: Vec<String>,
 }
@@ -140,10 +144,20 @@ esac
     /// One run of the driver over the stand-in, under `table`, in a state directory of its own whose owner lock the run holds. Its limit lies ten minutes ahead.
     pub(in super::super) fn ran(self, table: Table) -> Ran {
         assert_eq!(table_admitted(table), Ok(()));
+        self.entered(table, |_| ()).expect("a run")
+    }
+
+    /// [`ran`](Self::ran) with `ahead` done in the state directory behind the lock's acquisition, or the refusal of the run with the names that it leaves there.
+    pub(super) fn entered(
+        self,
+        table: Table,
+        ahead: impl FnOnce(&Path),
+    ) -> Result<Ran, (String, Vec<String>)> {
         let dir = Dir::new();
         let (inputs, tools) = self.written(dir.path());
         let workload = std::fs::read(&inputs.workload).unwrap();
         let lock = OwnerLock::acquire(&inputs.state).expect("the owner lock");
+        ahead(&inputs.state);
         let raw = Raw {
             table,
             inputs: &inputs,
@@ -168,27 +182,36 @@ esac
             rate: 1200,
             load_start: None,
         };
-        let (ended, proven) = raw.run(&stated, &mut clock_us, &|| None).expect("a run");
+        let ran = raw.run(&stated, &mut clock_us, &|| None);
+        let (ended, proven) = ran.map_err(|refused| (refused, names(&inputs.state)))?;
         let mut out = Vec::new();
-        let exit = printed(&ended, &mut out);
+        lines_written(&ended, &mut out).expect("a print");
         let [state, root] = [&inputs.state, dir.path()].map(|path| path.to_str().expect("UTF-8"));
         let words = std::fs::read_to_string(dir.path().join("words")).expect("the tools' words");
         let words = words.replace(state, "@STATE@").replace(root, "@ROOT@");
         let calls = words.split_terminator("\n\n");
         let held = binding::held_state(&lock);
         let left = names(&held);
-        // The cell keeps the file of a mark that stands open for its process, which outlives this run.
-        state::remove_own(&held, "cell-unstopped").expect("the run's mark");
-        Ran {
-            exit,
+        let text = |path: &Path| match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
+        let kept = text(&held.join("cell-unstopped"));
+        // The cell keeps the file of a mark that stands open for its process, which outlives this run. The call lets go of it, also where it refuses the removal of another writer's file.
+        drop(state::remove_own(&held, "cell-unstopped"));
+        Ok(Ran {
+            exit: ended.exit,
             printed: String::from_utf8(out).expect("a print in UTF-8"),
             words: calls
                 .map(|call| call.lines().map(str::to_owned).collect())
                 .collect(),
             proven,
-            marked: std::fs::read_to_string(dir.path().join("marked")).ok(),
+            marked: text(&dir.path().join("marked")),
+            receipt: text(&dir.path().join("receipt")),
+            kept,
             left,
-        }
+        })
     }
 }
 

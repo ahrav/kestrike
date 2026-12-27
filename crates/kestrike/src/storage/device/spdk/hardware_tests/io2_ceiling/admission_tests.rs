@@ -12,11 +12,13 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
+use super::alone::held_alone_by;
 use super::cell_form::{refused, serial_named, supplied};
 use super::driver::characterized;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, unmarked};
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
+use super::pinned::regular_opened;
 use super::reserved::unlocked;
 use crate::storage::CpuSet;
 
@@ -73,7 +75,7 @@ fn on_low_cpus(run: impl FnOnce() + Send) {
     });
 }
 
-/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes and ahead of fio's refusal with none. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. The driver's entry gives a refusal of its admission the exit 2. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
+/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes and ahead of fio's refusal with none. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. With that program and no serial named the next refusal is the serial's. The driver's entry gives a refusal of its admission the exit 2. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
 #[test]
 fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory() {
     let id = concat!(
@@ -92,6 +94,11 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
             ("noise", true, class),
             ("noise", false, class),
             ("characterization", false, fio),
+            (
+                "characterization",
+                true,
+                "KESTRIKE_CELL_ADMITTED_SERIAL: this entry writes the volume, so it takes none whose serial the caller does not name",
+            ),
         ] {
             let dir = Dir::new();
             let mut variables = variables(dir.path(), given);
@@ -115,28 +122,35 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
     crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));
 }
 
-/// The admission refuses a tools file that its group or others can write, by the tools' variable, and with neither right the next refusal is fio's. This tree's cell gives the refusal itself, and over the start commit's cell, which reads no such right, `cell_form` gives it.
+/// The admission refuses a tools file that its group or others can write, or that stands in a directory they can write, by the tools' variable and ahead of the seal. With neither right the next refusal is fio's.
 #[test]
-fn a_tools_file_that_others_can_write_is_refused_by_the_tools_variable() {
+fn a_tools_file_that_others_can_change_is_refused_by_the_tools_variable() {
     use std::os::unix::fs::PermissionsExt;
     let id = concat!(
         "storage::device::spdk::hardware_tests::io2_ceiling::admission_tests::",
-        "a_tools_file_that_others_can_write_is_refused_by_the_tools_variable",
+        "a_tools_file_that_others_can_change_is_refused_by_the_tools_variable",
     );
     assert_eq!(children_awaited(), Ok(()));
     let refusals = || {
         let dir = Dir::new();
-        let variables = variables(dir.path(), "characterization");
-        for (mode, refusal) in [
-            (0o775, "KESTRIKE_CELL_TOOLS: "),
-            (0o757, "KESTRIKE_CELL_TOOLS: "),
-            (0o755, "KESTRIKE_CELL_FIO"),
+        let mut variables = variables(dir.path(), "characterization");
+        let above = dir.path().join("above");
+        std::fs::create_dir(&above).unwrap();
+        let tools = above.join("tools");
+        std::fs::rename(dir.path().join("tools"), &tools).unwrap();
+        variables.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools.clone().into());
+        for (directory, file, refusal) in [
+            (0o755, 0o775, "KESTRIKE_CELL_TOOLS: "),
+            (0o755, 0o757, "KESTRIKE_CELL_TOOLS: "),
+            (0o775, 0o755, "KESTRIKE_CELL_TOOLS: "),
+            (0o755, 0o755, "KESTRIKE_CELL_FIO"),
         ] {
-            let tools = dir.path().join("tools");
-            std::fs::set_permissions(tools, PermissionsExt::from_mode(mode)).unwrap();
+            for (path, mode) in [(&above, directory), (&tools, file)] {
+                std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+            }
             let refused = admission(&|name| variables.get(name).cloned()).map(drop);
             let refused = refused.expect_err("a run with no fio");
-            assert!(refused.starts_with(refusal), "{mode:o}: {refused}");
+            assert!(refused.starts_with(refusal), "{directory:o}: {refused}");
         }
     };
     crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));
@@ -165,17 +179,15 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     }
 }
 
-/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable, and a caller that names none by the serial's own: the run writes the volume. The named volume is taken. The serial is the one that the variable gave first: a second answer of none drops nothing.
+/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken. The serial is the one that the variable gave first: a second answer of none drops nothing.
 #[test]
 fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
     let probed = "vol0123456789abcdef";
-    let named = |serial: Option<&str>| serial_admitted(serial.map(OsStr::new), probed);
-    let unnamed = "KESTRIKE_CELL_ADMITTED_SERIAL: this entry writes the volume, so it takes none whose serial the caller does not name";
-    assert_eq!(named(None), Err(unnamed.to_owned()));
-    assert_eq!(named(Some(probed)), Ok(()));
+    let named = |serial: &str| serial_admitted(OsStr::new(serial), probed);
+    assert_eq!(named(probed), Ok(()));
     let refusal = r#"KESTRIKE_CELL_DEVICE: the volume's serial reads "vol0123456789abcdef", and KESTRIKE_CELL_ADMITTED_SERIAL names another"#;
     for other in ["vol0123456789abcde0", "vol0123456789abcdef0", ""] {
-        assert_eq!(named(Some(other)), Err(refusal.to_owned()), "{other:?}");
+        assert_eq!(named(other), Err(refusal.to_owned()), "{other:?}");
     }
     let dir = Dir::new();
     let variables = variables(dir.path(), "characterization");
@@ -187,8 +199,8 @@ fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
         _ => variables.get(name).cloned(),
     };
     let inputs = Inputs::read(&once).unwrap();
-    let kept = serial_named(&once, &inputs);
-    let refused = serial_admitted(kept.as_deref(), probed);
+    let kept = serial_named(&once, &inputs).expect("the first answer");
+    let refused = serial_admitted(&kept, probed);
     assert_eq!(refused, Err(refusal.to_owned()), "the first answer");
 }
 
@@ -355,6 +367,7 @@ fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
     let dir = Dir::new();
     let (other, file) = (dir.path().join("other"), dir.path().join("fio"));
     std::fs::create_dir(&other).unwrap();
+    std::fs::set_permissions(&other, PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::write(&file, b"\x7fELF").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
     let mut pinning = std::fs::OpenOptions::new();
@@ -373,64 +386,127 @@ fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
     assert!(opened && read.is_some_and(|read| read.is_ok()), "premise");
 }
 
-/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it and neither its group nor others can write it, and is refused by fio's variable otherwise. A link to a program is taken under its own name. No case makes a file of another account, so the owners are asked of the rule itself.
+/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it, neither its group nor others can write it and it has an execute bit, and is refused by fio's variable otherwise. No case makes a file of another account, so the owners are asked of the rule itself.
 #[test]
 fn a_program_that_another_account_can_supply_is_refused_as_fio_s() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let (file, link) = (dir.path().join("fio"), dir.path().join("link"));
+    let file = dir.path().join("fio");
     std::fs::write(&file, b"\x7fELF").unwrap();
-    std::os::unix::fs::symlink(&file, &link).unwrap();
     // The SHA-256 of the four bytes.
     let digest = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
-    for (mode, taken) in [(0o755, true), (0o775, false), (0o757, false)] {
+    for (mode, broken) in [
+        (0o755, None),
+        (0o775, Some(ALONE)),
+        (0o757, Some(ALONE)),
+        (0o644, Some(PROGRAM)),
+    ] {
         std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
-        for path in [&file, &link] {
-            let expected = match taken {
-                true => Ok((path.clone(), digest.to_owned())),
-                false => Err(refused("FIO", &path.display().to_string(), PROGRAM)),
-            };
-            assert_eq!(program(path), expected, "{mode:o}");
-        }
+        let expected = match broken {
+            None => Ok((file.clone(), digest.to_owned())),
+            Some(rule) => Err(refused("FIO", &file.display().to_string(), rule)),
+        };
+        assert_eq!(program(&file), expected, "{mode:o}");
     }
     let (root, caller, other) = (0, 1000, 1001);
     assert!(supplied(root, 0o755, caller) && supplied(caller, 0o755, caller));
     assert!(!supplied(other, 0o755, caller) && !supplied(other, 0o755, root));
 }
 
-/// `fio-run` opens the path of fio's program again, so a path is taken only where root and the command's user alone can put another entry on it. A directory that its group or others can write refuses each path that leads through it, by a link of a directory of the user's own as well, and one with the sticky bit does not while the user owns the entry. No case makes an entry of another account.
+/// The rule that the path of a program breaks where another account can change what it leads to.
+const ALONE: &str = "a path in its resolved form on which root and the command's user alone can put another entry or change the program, each level on a local file system under no ID mapping";
+
+/// `fio-run` opens the path of fio's program again, so a path is taken only where root and the command's user alone can put another entry on it. A directory that its group or others can write refuses the paths below it, at the level above the program and at a higher one, and one with the sticky bit does not while the user owns the entry. A path through a link or a `..` is refused whatever it leads to. No case makes an entry of another account.
 #[test]
 fn a_path_on_which_another_account_can_put_a_program_is_refused_as_fio_s() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let [shared, own] = ["shared", "own"].map(|name| dir.path().join(name));
-    std::fs::create_dir(&shared).unwrap();
-    std::fs::create_dir(&own).unwrap();
-    // The mode that `create_dir` gives follows the process's umask, which can leave the group its write.
-    std::fs::set_permissions(&own, PermissionsExt::from_mode(0o755)).unwrap();
-    let (file, link) = (shared.join("fio"), own.join("link"));
-    std::fs::write(&file, b"\x7fELF").unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink("../shared/fio", &link).unwrap();
-    let rule = "a path on which root and the command's user alone can put another entry";
-    for (mode, taken) in [
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    let shared = dir.path().join("shared");
+    let inner = shared.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    mode(&inner, 0o755);
+    let (near, far) = (shared.join("fio"), inner.join("fio"));
+    for path in [&near, &far] {
+        std::fs::write(path, b"\x7fELF").unwrap();
+        mode(path, 0o755);
+    }
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink("shared/fio", &link).unwrap();
+    let up = inner.join("../fio");
+    for (bits, safe) in [
         (0o755, true),
         (0o775, false),
         (0o757, false),
         (0o1777, true),
     ] {
-        std::fs::set_permissions(&shared, PermissionsExt::from_mode(mode)).unwrap();
-        for path in [&file, &link] {
-            let refused = refused("FIO", &path.display().to_string(), rule);
-            let given = program(path).map(|(path, _)| path);
-            let expected = if taken {
-                Ok(path.clone())
-            } else {
-                Err(refused)
+        mode(&shared, bits);
+        for (path, plain) in [(&near, true), (&far, true), (&link, false), (&up, false)] {
+            let expected = match safe && plain {
+                true => Ok(path.clone()),
+                false => Err(refused("FIO", &path.display().to_string(), ALONE)),
             };
-            assert_eq!(given, expected, "{mode:o}");
+            let given = program(path).map(|(path, _)| path);
+            assert_eq!(given, expected, "{bits:o}");
         }
     }
+}
+
+/// An owner and a mode count only on a mount whose owners are the kernel's: a path is refused where the mount list names a served file system or an ID mapping for its levels, or no row, and where the list is not read. The same path passes under the list as it stands, whose rows the case changes one field at a time.
+#[test]
+fn a_path_on_a_mount_that_states_other_owners_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let file = dir.path().join("fio");
+    std::fs::write(&file, b"\x7fELF").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let list = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let held = |list: &str| held_alone_by("TOOLS", &file, Ok(list.as_bytes().to_vec()));
+    assert_eq!(held(&list), Ok(()));
+    let changed = |change: &dyn Fn(&str, &str) -> String| -> String {
+        let rows = list.lines().map(|row| {
+            let (ahead, behind) = row.split_once(" - ").expect("a row");
+            change(ahead, behind) + "\n"
+        });
+        rows.collect()
+    };
+    let served = changed(&|ahead, behind| {
+        let (_, rest) = behind.split_once(' ').expect("a type");
+        format!("{ahead} - fuse.made {rest}")
+    });
+    let mapped = changed(&|ahead, behind| {
+        let mut fields: Vec<String> = ahead.split(' ').map(str::to_owned).collect();
+        fields[5].push_str(",idmapped");
+        format!("{} - {behind}", fields.join(" "))
+    });
+    let refusal = refused("TOOLS", &file.display().to_string(), ALONE);
+    for given in [served.as_str(), &mapped, ""] {
+        assert_eq!(held(given), Err(refusal.clone()));
+    }
+    let unread = held_alone_by(
+        "TOOLS",
+        &file,
+        Err(std::io::ErrorKind::PermissionDenied.into()),
+    );
+    let rule = "a path whose levels and mounts the command reads: the read gave PermissionDenied";
+    let refusal = refused("TOOLS", &file.display().to_string(), rule);
+    assert_eq!(unread, Err(refusal));
+}
+
+/// A file is read through the pin that its type was read on, so an entry that takes the name behind that read is not the one that is opened.
+#[test]
+fn a_file_is_opened_through_its_pin_and_not_by_its_name() {
+    let dir = Dir::new();
+    let (path, other) = (dir.path().join("file"), dir.path().join("other"));
+    std::fs::write(&path, "pinned").unwrap();
+    std::fs::write(&other, "behind").unwrap();
+    let file = regular_opened(&path, 0, |_| std::fs::rename(&other, &path).is_ok());
+    let read = std::io::read_to_string(file.expect("the pinned file")).unwrap();
+    assert_eq!(read, "pinned");
+    let behind = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(behind, "behind", "premise: the name leads elsewhere");
 }
 
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.

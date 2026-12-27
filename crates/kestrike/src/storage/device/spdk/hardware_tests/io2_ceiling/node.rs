@@ -29,19 +29,18 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
     cell_form::fitted(bytes, size)
 }
 
-/// Holds the volume that the cell's probe read to `named`, the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none is refused, since a run writes the volume and nothing else ties the node to the one that is meant.
-pub(super) fn serial_admitted(named: Option<&OsStr>, serial: &str) -> Result<(), String> {
-    match named {
-        Some(admitted) if admitted == serial => Ok(()),
-        Some(_) => Err(format!(
+/// Holds the volume that the cell's probe read to `named`, the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`.
+pub(super) fn serial_admitted(named: &OsStr, serial: &str) -> Result<(), String> {
+    match named == serial {
+        true => Ok(()),
+        false => Err(format!(
             "KESTRIKE_CELL_DEVICE: the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
         )),
-        None => Err(
-            "KESTRIKE_CELL_ADMITTED_SERIAL: this entry writes the volume, so it takes none whose serial the caller does not name"
-                .to_owned(),
-        ),
     }
 }
+
+/// The refusal of a caller that names no serial: nothing else ties the node to the volume that is meant.
+pub(super) const UNNAMED: &str = "KESTRIKE_CELL_ADMITTED_SERIAL: this entry writes the volume, so it takes none whose serial the caller does not name";
 
 /// A node's device number, and whether it is a block device.
 type Node = (u64, bool);

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{collides, inside, regular};
 use super::super::cell::tools::{Clock, Hashed, sha256_within};
+use super::alone::held_alone;
 use super::cell_form;
 use super::pinned::regular_opened;
 use super::reserved::reserved;
@@ -37,7 +38,7 @@ pub(super) fn fio_of(
 ) -> Result<(PathBuf, String), String> {
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
-    held_alone(&path)?;
+    held_alone("FIO", &path)?;
     let refused = |rule: &str| cell_form::refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
@@ -71,53 +72,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-/// Refuses the absolute `path` unless root and the command's user alone can put another entry on it, at each level of the path and of a link's target. The directory that holds the entry is one that [`cell_form::supplied`] takes, or one of theirs with the sticky bit whose entry one of the two owns, which no other account can then replace. A level that cannot be read and the 41st link refuse the path.
-fn held_alone(path: &Path) -> Result<(), String> {
-    // SAFETY: `geteuid` has no precondition.
-    let caller = unsafe { libc::geteuid() };
-    let kept = |holder: &std::fs::Metadata, entry: &std::fs::Metadata| {
-        let sticky = holder.mode() & 0o1000 != 0 && cell_form::supplied(entry.uid(), 0, caller);
-        let mode = if sticky { 0 } else { holder.mode() };
-        cell_form::supplied(holder.uid(), mode, caller)
-    };
-    let parts = |path: &Path| -> Vec<OsString> {
-        let parts = path.components().rev();
-        parts.map(|part| part.as_os_str().to_owned()).collect()
-    };
-    let walked = || -> std::io::Result<bool> {
-        let (mut pending, mut at, mut links) = (parts(path), PathBuf::from("/"), 0);
-        while let Some(part) = pending.pop() {
-            let holder = std::fs::symlink_metadata(&at)?;
-            match part.to_str() {
-                Some("/") => at = PathBuf::from("/"),
-                Some("..") => drop(at.pop()),
-                _ => {
-                    at.push(&part);
-                    let entry = std::fs::symlink_metadata(&at)?;
-                    if !kept(&holder, &entry) || (entry.is_symlink() && links == 40) {
-                        return Ok(false);
-                    }
-                    if entry.is_symlink() {
-                        links += 1;
-                        pending.extend(parts(&std::fs::read_link(&at)?));
-                        at.pop();
-                    }
-                }
-            }
-        }
-        Ok(true)
-    };
-    match walked() {
-        Ok(true) => Ok(()),
-        _ => Err(cell_form::refused(
-            "FIO",
-            &path.display().to_string(),
-            "a path on which root and the command's user alone can put another entry",
-        )),
-    }
-}
-
-const MOUNTS: &str = "/proc/self/mountinfo";
+pub(super) const MOUNTS: &str = "/proc/self/mountinfo";
 
 /// The device number of each mount of type `proc` in `list`, the text of a mount list. A row in another form gives none, so a device that is absent here is not shown to be outside procfs.
 fn procfs_devices(list: &[u8]) -> Vec<u64> {
