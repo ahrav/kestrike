@@ -293,6 +293,47 @@ fn a_route_outside_its_row_refuses_the_capture() {
     assert_eq!(scripted(1, &behind(&whole)), Ok(alone()));
 }
 
+/// The tunnel encapsulation of a route as iproute2 6.2.0 prints it and as
+/// 6.3.0 and newer print it. At 6.2.0 the member `encap` is a string and
+/// the encapsulation's members stand among the route's own: another
+/// device's route with a `seg6local` encapsulation refuses the capture
+/// with `routes`, and one with an `mpls` encapsulation, whose label
+/// stands as a second `dst` of the route's object, is outside the form
+/// and refuses with `ip`. From 6.3.0 on the member is an object that
+/// holds the encapsulation's members, and the same two routes leave the
+/// capture as it is.
+#[test]
+fn an_encapsulation_as_iproute2_6_2_0_prints_it_refuses_the_capture_and_the_object_of_6_3_0_is_taken()
+ {
+    let route = |encap: &str| {
+        format!(
+            "{{\"type\":\"1\",\"dst\":\"2001:db8:9::/64\",{encap},\"dev\":\"ens5\",\
+             \"table\":\"254\",\"protocol\":\"3\",\"scope\":\"0\",\"metric\":1024,\"flags\":[],\
+             \"pref\":\"medium\"}}"
+        )
+    };
+    let own = fake_routes::json(&own6());
+    let behind = |route: &str| own.replace("}]\n", &format!("}},{route}]\n"));
+    let rows = [
+        (
+            "\"encap\":\"seg6local\",\"action\":\"End.DX6\",\"nh6\":\"fc00::1\"",
+            ROUTES,
+        ),
+        ("\"encap\":\"mpls\",\"dst\":\"100\"", IP),
+        (
+            "\"encap\":{\"encap_type\":\"seg6local\",\"action\":\"End.DX6\",\"nh6\":\"fc00::1\"}",
+            Ok(alone()),
+        ),
+        (
+            "\"encap\":{\"encap_type\":\"mpls\",\"dst\":\"100\"}",
+            Ok(alone()),
+        ),
+    ];
+    for (encap, answer) in rows {
+        assert_eq!(scripted(1, &behind(&route(encap))), answer, "{encap}");
+    }
+}
+
 /// A route's device is the one link of its name in the link listing the
 /// same process printed ahead of the routes, and that link's interface
 /// index decides whose route it is. Here the listing shows the ENI's
