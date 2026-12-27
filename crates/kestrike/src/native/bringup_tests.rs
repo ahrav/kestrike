@@ -1515,8 +1515,10 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
 }
 
 /// Runs `body`, then runs test `id` again in a fresh child. The child's mode-0777 `TMPDIR` triggers the scratch-base fallback under `HOME`. Tests that compare a fixture root's parent with the checked base can therefore detect a root created under `TMPDIR`.
+///
+/// The helper removes the child's two directories once the child is reaped, whatever its outcome. Where `ExactChild::spawn` fails or `finish` returns `Outcome::Unreaped`, a process may still use them: the helper keeps both and names their root in the panic message.
 pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOnce()) {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
     use crate::scratch::{HOME_BASE, checked, own_dir};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let caller = std::thread::current();
@@ -1544,8 +1546,13 @@ pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOn
     let refused = checked(&open, user);
     let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
     let within = Duration::from_secs(60);
-    let spawned = ExactChild::spawn(id, &env);
-    let outcome = spawned.map(|child| child.finish(std::time::Instant::now() + within));
+    let kept = || format!("its directories are kept at {}", root.display());
+    let started = ExactChild::spawn(id, &env);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + within);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
     let left = std::fs::read_dir(&open).map(Iterator::count);
     let removed = std::fs::remove_dir_all(&root);
     assert_eq!(
@@ -1553,7 +1560,6 @@ pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOn
         Err(open),
         "premise: the check refuses the child's temporary directory"
     );
-    let outcome = outcome.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
     assert_eq!(
         left.ok(),
