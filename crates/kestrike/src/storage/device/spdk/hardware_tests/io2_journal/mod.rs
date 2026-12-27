@@ -8,6 +8,7 @@ pub(super) mod layout;
 mod layout_tests;
 pub(super) mod ops;
 mod ops_tests;
+mod outside_seek_tests;
 mod sealed_tests;
 pub(super) mod tenure;
 mod tenure_tests;
