@@ -9541,50 +9541,62 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
 
 /// The names of a base are walked for the second judgment as for the first. Under a table that names the base's
 /// mount at another spelling than the base's canonical name, a `tmpfs` at that spelling that holds a link on the
-/// way to the base covers the boot ID, and the same links read with no record for it.
+/// way to the base covers the boot ID, and the same links read with no record for it. The link stands under the
+/// base's canonical name in one layout and under the table's spelling in the other: the fixture folds no case, so
+/// the two spellings are two directories, and the second judgment counts a place of the base's walk under
+/// either.
 #[test]
 fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_mount_at() {
-    let fixture = respelled();
-    let host = &fixture.host;
-    let held = fixture.root.join("host/PROC");
-    fs::create_dir(held.join("fs")).unwrap();
-    symlink(&held, held.join("fs/base")).unwrap();
-    fs::remove_file(&host.proc).unwrap();
-    symlink(held.join("fs/base"), &host.proc).unwrap();
-    fs::write(held.join(super::identity::PLANTED_BASE), "22\n").unwrap();
-    let boot = host.proc.join("sys/kernel/random/boot_id");
-    for (rows, read, layout) in [
-        (
-            "24 22 0:40 / /host/proc/fs rw - tmpfs tmpfs rw\n",
-            None,
-            "a mount that holds a link of the base",
-        ),
-        ("", Some(BOOT), "no mount on the base's way"),
+    for (spelling, place) in [
+        ("host/PROC", "under the canonical name"),
+        ("host/proc", "under the table's spelling"),
     ] {
-        fixture.table(&format!(
-            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
-        ));
-        let text = host.mount_table().unwrap();
-        let checked = super::identity::Mounts::of(&text, host).is_ok();
-        assert!(checked, "premise: the table's check passes {rows:?}");
-        assert_eq!(
-            host.kernel_text(&boot).as_deref(),
-            read,
-            "the boot ID below a base whose mount the table names at another spelling, with {layout}"
-        );
+        let fixture = respelled();
+        let host = &fixture.host;
+        let held = fixture.root.join("host/PROC");
+        let link = fixture.root.join(spelling).join("fs/base");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&held, &link).unwrap();
+        fs::remove_file(&host.proc).unwrap();
+        symlink(&link, &host.proc).unwrap();
+        fs::write(held.join(super::identity::PLANTED_BASE), "22\n").unwrap();
+        let boot = host.proc.join("sys/kernel/random/boot_id");
+        for (rows, read, layout) in [
+            (
+                "24 22 0:40 / /host/proc/fs rw - tmpfs tmpfs rw\n",
+                None,
+                "a mount that holds a link of the base",
+            ),
+            ("", Some(BOOT), "no mount on the base's way"),
+        ] {
+            fixture.table(&format!(
+                "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+            ));
+            let text = host.mount_table().unwrap();
+            let checked = super::identity::Mounts::of(&text, host).is_ok();
+            assert!(checked, "premise: the table's check passes {rows:?}");
+            assert_eq!(
+                host.kernel_text(&boot).as_deref(),
+                read,
+                "the boot ID below a base whose mount the table names at another spelling, with {layout}, \
+                 the link {place}"
+            );
+        }
     }
 }
 
-/// The walk of a base's own names hands on the places at or below the base's canonical name, each with what it
-/// saw there, and nothing where it does not reach the base's end. A plain base gives its own place, and a base
-/// spelled through a directory beside it gives that place alone: the directory beside it is no place of the
+/// The walk of a base's own names hands on each place below the root, with what it saw there, and nothing where
+/// it does not reach the base's end. A plain base gives its own place, and a base spelled through a directory
+/// beside it gives that directory and then its own place: the rule leaves out a place under no name of the
 /// base. A base that is a link below the canonical name gives the link and then the place it leads to. A base
 /// whose spelling names an absent directory gives nothing. A base that is not absolute is walked from the working
 /// directory: spelled from a directory beside the base it gives the base's place, and nothing once that
-/// directory is gone. The walk follows 40 links, as the kernel does on the fixture's own links, where a chain of
-/// 40 resolves and a chain of 41 fails as a loop: it gives the base's place behind 40 links and nothing behind
-/// 41. The rule counts an entry as covered where this walk gives nothing; no fixture reaches that arm through
-/// the rule, since the base's canonical name fails first on the same inputs.
+/// directory is gone or where the kernel reports no mount ID or no inode, by which the walk holds the
+/// directory's printed name to the directory the thread holds. The walk follows 40 links, as the kernel does on
+/// the fixture's own links, where a chain of
+/// 40 resolves and a chain of 41 fails as a loop: it gives the 40 links and the base's place behind them, and
+/// nothing behind 41. The rule counts an entry as covered where this walk gives nothing; no fixture reaches that
+/// arm through the rule, since the base's canonical name fails first on the same inputs.
 #[test]
 fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_end() {
     super::fixture::in_own_working_directory(|| {
@@ -9593,7 +9605,7 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
         let root = fs::canonicalize(&fixture.root).unwrap();
         let real = root.join("proc");
         let kept = |base: &Path| {
-            let places = super::identity::base_lookups(&root, &real, base)?;
+            let places = super::identity::base_lookups(&root, base)?;
             let seen = |seen: &Seen| match seen {
                 Seen::Name => "a name",
                 Seen::Link => "a link",
@@ -9610,7 +9622,10 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
         assert_eq!(kept(&real), own, "a plain base");
         assert_eq!(
             kept(&root.join("sys/../proc")),
-            own,
+            Some(vec![
+                ("a name", PathBuf::from("sys")),
+                ("a name", PathBuf::from("proc")),
+            ]),
             "a base spelled through a directory beside it"
         );
         assert_eq!(
@@ -9635,6 +9650,16 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
             own,
             "a base that is not absolute, spelled from a working directory beside it"
         );
+        for (withheld, what) in [(libc::STATX_MNT_ID, "mount ID"), (libc::STATX_INO, "inode")] {
+            super::held_directory::UNREPORTED.set(withheld);
+            let unreported = kept(Path::new("../proc"));
+            super::held_directory::UNREPORTED.set(0);
+            assert_eq!(
+                unreported, None,
+                "a base that is not absolute, where the kernel reports no {what} to hold the working \
+                 directory's printed name to the held directory"
+            );
+        }
         fs::remove_dir(&beside).unwrap();
         assert_eq!(
             kept(Path::new("../proc")),
@@ -9656,7 +9681,11 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
             Some(Some(libc::ELOOP)),
             "premise: the kernel refuses a chain of 41 links as a loop"
         );
-        assert_eq!(kept(&link(1)), own, "a base behind 40 links");
+        let behind_40: Vec<(&str, PathBuf)> = (1..=40)
+            .map(|number| ("a link", PathBuf::from(format!("link{number}"))))
+            .chain([("a name", PathBuf::from("proc"))])
+            .collect();
+        assert_eq!(kept(&link(1)), Some(behind_40), "a base behind 40 links");
         assert_eq!(kept(&link(0)), None, "a base behind 41 links");
     });
 }
