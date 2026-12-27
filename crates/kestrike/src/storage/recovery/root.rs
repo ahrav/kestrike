@@ -367,6 +367,8 @@ pub(crate) fn elsewhere(
 ///
 /// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
 pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bool) -> Probe {
+    #[cfg(test)]
+    PROBES.set(PROBES.get() + 1);
     let sealed = area.block_write() == BlockWrite::Sealed;
     if wide
         && sealed
@@ -577,6 +579,7 @@ pub(crate) enum Plant {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+    pub(crate) static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
