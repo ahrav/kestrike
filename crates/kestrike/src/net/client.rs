@@ -40,7 +40,7 @@ use super::frame::{
     DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
     OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
-use super::ownership::{OwnershipBody, Shard, Tenure};
+use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
@@ -215,7 +215,7 @@ pub enum PutRefused {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PollReport {
     pub received: u32,
-    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame (HOLDER, WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
+    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame of the other three kinds (WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A HOLDER the shard routes take counts in `holders` alone. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
     pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
@@ -229,6 +229,8 @@ pub struct PollReport {
     pub failed: Option<Option<i32>>,
     /// `other_version` records the wire versions from the last `FrameError::Version` for an owner datagram in this poll: `found` comes from the datagram and `spoken` is `VERSION`. The datagram also counts in `dropped`.
     pub other_version: Option<OtherVersion>,
+    /// The poll counts each HOLDER frame a shard route takes only in `holders`.
+    pub holders: u32,
     /// GETs this poll decided, whose terminal observations [`Client::terminal`] then gives. A GET that
     /// [`Client::cancel`] or [`Client::close`] ends counts in the fetch report's outcomes alone.
     /// The close consumes the client with that report, so callers read [`Client::fetch_report`] before closing.
@@ -515,6 +517,49 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.state = SessionState::Failed;
         // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either. At the table's last bootstrap sequence the draw itself retires the peer, which ends the active session too, as the next opening's own draw would.
         let _unsent = self.sessions.hello(OWNER);
+    }
+
+    /// Transmission requires an active session, its nonces, and a shard. The WHO HOLDS frame names the shard and session tenure, carries the session's nonces and epoch, and uses sequence 0 to preserve the session's send sequence. `who_holds` returns `true` exactly when the transport takes the frame.
+    pub fn who_holds(&mut self) -> bool {
+        let nonces = self.sessions.nonces(OWNER);
+        let (Some(active), Some((owner_nonce, client_nonce)), Some(shard), Ok(validity)) = (
+            self.sessions.active(OWNER),
+            nonces,
+            self.shard,
+            Validity::new(0),
+        ) else {
+            return false;
+        };
+        let question = OwnershipBody {
+            shard,
+            volume: None,
+            tenure: self.sessions.tenure(OWNER),
+            report_age_us: 0,
+            responder: None,
+            validity,
+        };
+        let mut body = [0; OwnershipBody::FIXED_LEN];
+        if question.encode(Kind::WhoHolds, &mut body).is_err() {
+            return false;
+        }
+        let header = Header {
+            principal: self.config.principal,
+            key_epoch: self.ring.epoch(),
+            owner_nonce,
+            client_nonce,
+            epoch: active.epoch,
+            datagram_len: body.len() as u32,
+            ..header(Kind::WhoHolds, 0, [0; 32])
+        };
+        let (crc, endpoint) = (self.crc, self.config.endpoint);
+        transmit(
+            crc,
+            &self.ring,
+            &mut self.transport,
+            endpoint,
+            &header,
+            &body,
+        ) == Sent::Taken
     }
 
     /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`.
@@ -817,6 +862,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.first_taken(&self.requests, id)
     }
 
+    /// The transport's first take of a GET frame for `id` records the poll's `now_us`.
+    pub(crate) fn first_taken_us(&self, id: RequestId) -> Option<u64> {
+        self.fetch.first_taken_us(&self.requests, id)
+    }
+
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
     pub fn cancel(&mut self, id: RequestId) {
         self.fetch.cancel(&mut self.requests, id);
@@ -944,6 +994,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             withheld,
             session_wires,
             unrouted: 0,
+            holders: 0,
             other_version: None,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
@@ -1016,6 +1067,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
+        report.holders += inbox.holders;
+        report.accepted -= inbox.holders;
         if let Some(found) = inbox.other_version {
             report.other_version = Some(OtherVersion {
                 found,
@@ -1431,6 +1484,7 @@ struct Inbox<'c, 'm> {
     withheld: &'c mut bool,
     session_wires: &'c mut u64,
     unrouted: u32,
+    holders: u32,
     other_version: Option<u16>,
 }
 
@@ -1612,6 +1666,7 @@ impl<'m> Inbox<'_, 'm> {
                     (None, _) => Receiver::Unbound,
                 };
                 if self.routes.reply(&body, receiver).is_some() {
+                    self.holders += u32::from(header.kind == Kind::Holder);
                     Taken::Accepted
                 } else {
                     self.unrouted += 1;

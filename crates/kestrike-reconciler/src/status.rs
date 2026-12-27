@@ -50,7 +50,7 @@ use crate::directory::DirectoryError;
 use crate::file::{self, Access, FileError};
 use crate::part;
 
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
@@ -444,6 +444,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
     let holders = (status.holders.as_ref()).map(|held| held.iter().map(holder).collect::<Vec<_>>());
     json!({
         "format": FORMAT,
+        "status_schema": SCHEMA,
         "zone": context.zone,
         "tick": status.tick,
         "started_us": status.started_us,

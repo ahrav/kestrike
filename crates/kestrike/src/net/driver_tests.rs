@@ -30,6 +30,7 @@ use super::frame::{Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
+use super::owner_tenure_tests::{drop_session_of, install_retired_view_of, install_view_of};
 use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload, pool,
     sourced_client,
@@ -41,16 +42,21 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod crowd;
 mod ended;
 mod full_volume;
 mod hardware_transport;
 mod invalidates;
+mod linked_owners;
 mod occupied;
 mod offers;
 mod owners;
+mod questions;
 mod session_limits;
 mod sessions;
 mod waits;
+
+pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {
@@ -147,6 +153,11 @@ pub(super) enum Plant {
     SessionlessHolds,
     /// A poll that can have written a member of its endpoint's row sets no word.
     PollUnmarked,
+    /// The driver suppresses WHO HOLDS transmissions.
+    NoQuestion,
+    HolderHeard,
+    /// The manifest a get's fragment lease gives the driver names allocation zero, as an authenticated START, DATA and COMPLETE can carry it.
+    ZeroAllocation,
 }
 
 thread_local! {
@@ -569,8 +580,9 @@ impl OwnerSide<'_, '_> {
         let home = self.spares.pop().expect("a spare storage");
         let nonce = 0xA0 + self.launched;
         self.launched += 1;
+        let tenured = ((number, 1, 0), crate::storage::gate_fixture::own());
         let (owner, control, coverage) =
-            owners::launched(home, (number, 1, 0), self.receive, &self.address, nonce);
+            owners::launched(home, tenured, self.receive, &self.address, nonce);
         (self.owner, self.control, self.coverage) = (Some(owner), control, coverage);
     }
 
@@ -582,11 +594,15 @@ impl OwnerSide<'_, '_> {
 
 /// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key, beside the tenure it names: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
 pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
+    let shard = super::ownership::Shard::new(number).expect("a nonzero shard number");
+    let tenure = super::client::route::tests::tenure(1, 1, 1);
+    (sealed_holder_of(shard, tenure), tenure)
+}
+
+pub(crate) fn sealed_holder_of(shard: super::ownership::Shard, tenure: Tenure) -> Vec<u8> {
     use super::client_route_full_table_tests::serving_reply;
     use super::datagram::HEADER_LEN;
     use super::frame::{Direction, Header, encode, seal};
-    let shard = super::ownership::Shard::new(number).expect("a nonzero shard number");
-    let tenure = super::client::route::tests::tenure(1, 1, 1);
     let reply = serving_reply(shard, tenure);
     let mut body = vec![0; reply.encoded_len()];
     reply.encode(Kind::Holder, &mut body).expect("a body");
@@ -612,7 +628,7 @@ pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
         .expect("the tag's input");
     let tag = ring.tag(PeerId(0), &input).expect("a tag");
     seal(&mut encoded, tag);
-    ([&encoded[..], &body].concat(), tenure)
+    [&encoded[..], &body].concat()
 }
 
 /// An INVALIDATED as one datagram toward the client of the fixtures' first principal, sealed under that principal's key by the fixtures' sealer: it names `request`, `key` and the versions `low..=high`, and bears the owner's boot nonce, the client's boot nonce and the epoch of `session` at the send sequence `sequence`. A client's session table admits it where those three are its active session's and that session has not seen the sequence.
@@ -1019,6 +1035,28 @@ impl<'m> Scene<'_, 'm> {
     fn fence(&mut self) {
         let owner = self.owner.as_mut().expect("an owner stands");
         self.coverage = Some(fenced(owner));
+    }
+
+    /// The standing owner observes its own shard and volume records under its serving tenure at `self.now()` ([`install_view_of`]).
+    fn observe(&mut self) {
+        let now = self.now();
+        install_view_of(self.owner.as_mut().expect("an owner stands"), now);
+    }
+
+    /// `cut` models host power loss by dropping the standing owner with any active sessions and pending requests.
+    fn cut(&mut self) {
+        self.coverage = None;
+        drop(self.owner.take().expect("an owner stands"));
+    }
+
+    fn drop_session(&mut self) {
+        let now = self.now();
+        drop_session_of(self.owner.as_mut().expect("an owner stands"), now);
+    }
+
+    fn retire(&mut self) {
+        let now = self.now();
+        install_retired_view_of(self.owner.as_mut().expect("an owner stands"), now);
     }
 
     /// Drops every datagram toward the driver but the handshake's CHALLENGE and READY, so a request stays in flight while a session can still open.
@@ -3405,6 +3443,59 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
         assert!(object.allocation.is_some(), "a lease gave the allocation");
         scene.drain();
     });
+}
+
+/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on START, DATA and COMPLETE and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
+#[test]
+fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_carried_exactly() {
+    let stored = payload(100, 5);
+    scene_with(
+        0xA110C,
+        slot_zero,
+        &[(key(2), 0, stored.as_slice())],
+        |mut scene| {
+            scene.open(1);
+            let id = scene.submit(key(2), Request::Get, &[], 40_000);
+            let mut seen = Vec::new();
+            let full = end_noting(&mut scene, id, 100, &mut seen);
+            let data =
+                |frame: &&super::frame::Header| frame.kind == Kind::Data && frame.key == key(2);
+            let sent = seen.iter().find(data).map(|frame| frame.allocation);
+            assert!(
+                sent.is_some_and(|allocation| allocation != 0),
+                "the premise: the owner's DATA frame names a positive allocation"
+            );
+            assert_eq!(
+                (
+                    full.outcome,
+                    full.object.and_then(|object| object.allocation)
+                ),
+                (Outcome::Complete, sent),
+                "a positive allocation is carried exactly"
+            );
+
+            let _zero = plant(Plant::ZeroAllocation);
+            let id = scene.submit(key(2), Request::Get, &[], 40_000);
+            let failed = scene.end(id, 100);
+            assert_eq!(
+                (failed.outcome, failed.status, failed.endpoint),
+                (Outcome::Failed, Some(Status::IntegrityError), Some(0)),
+                "a manifest that allocates zero fails its get"
+            );
+            assert_eq!((failed.object, failed.bytes()), (None, &[][..]));
+            let buffer = failed.into_buffer();
+            assert_eq!(
+                buffer.len(),
+                (LIMITS.metadata_cap + LIMITS.body_cap) as usize,
+                "the get's buffer comes back whole"
+            );
+            assert!(
+                buffer.iter().all(|byte| *byte == 0),
+                "the fragment the get copied is cleared"
+            );
+            scene.drain();
+        },
+    );
 }
 
 /// A turn returns the next time it has work: nothing while the driver is idle; the turn's own time while a cancelled get's request waits behind a transport that refuses its frames to retire; the turn's time plus the interval of the engine's client while an INVALIDATE alone waits for that transport; and the operation's deadline once the INVALIDATE was sent and only the deadline can end it. The INVALIDATED of an owner that answers after that deadline names no pending invalidate and is counted.

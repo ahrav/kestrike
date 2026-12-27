@@ -1029,6 +1029,7 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
         "storage::device::spdk::hardware_tests::gated::clock_tests::the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_another_clock_s_directory",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let caller = (own_euid(), (0, &host));
             let ran = |cycle: &Cycle| {
                 let log = custody::Log::default();

@@ -43,7 +43,7 @@ pub(super) fn waiting(world: &World, ended: Option<EndedExit>) -> VolumeEntry {
 pub(super) fn leave(world: &mut World, entry: VolumeEntry) {
     assert_eq!(
         entry
-            .encode_as::<{ crate::failover::report::ENTRY_10 }>()
+            .encode_as::<{ crate::failover::report::ENTRY_LEN }>()
             .err(),
         None
     );
@@ -79,7 +79,7 @@ type Row = (&'static str, fn(&Action) -> EndedExit, u16, usize);
 #[test]
 fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_operation() {
     let other = ExitOperation::new([9; 16]).unwrap();
-    let rows: [Row; 9] = [
+    let rows: [Row; 10] = [
         (
             "exited at the admitted tenure",
             |a| kept(a, ExitStatus::Exited, 0),
@@ -91,6 +91,20 @@ fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_oper
         (
             "one attempt above",
             |a| kept(a, ExitStatus::Exited, 1),
+            10,
+            1,
+        ),
+        (
+            "the next generation at the admitted attempts",
+            |a| {
+                let kept = kept(a, ExitStatus::Exited, 0);
+                let (generation, epoch) = kept.tenure;
+                let next = crate::net::ownership::ShardGeneration::new(generation.get() + 1);
+                EndedExit {
+                    tenure: (next.unwrap(), epoch),
+                    ..kept
+                }
+            },
             10,
             1,
         ),
@@ -274,6 +288,28 @@ fn a_refused_transfer_is_read_from_the_ended_exit_of_the_admitted_tenure() {
         world.later(20);
         serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
         assert_eq!(read(&mut gate, &mut world), (halt, 1), "{above}");
+    }
+}
+
+#[test]
+fn a_refused_handoff_whose_target_reports_a_takeover_halts_takeover_behind_each_resume() {
+    let (mut world, mut gate, action) = admitted();
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    let mut owned = world.entries[&shard(1)];
+    owned.ended_exit = Some(kept(&action, refused, 0));
+    world.entries.insert(shard(1), owned);
+    assert_eq!(read(&mut gate, &mut world), (None, 1));
+    world.later(20);
+    serve_at(&mut world, action.shard.2 + 1, RecoveryKind::Takeover, None);
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+    for (later, bound) in [(1, "inside the progress bound"), (10_001, "past it")] {
+        world.later(later);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (resumed.decisions, gate.halt(), gate.unreleased().count()),
+            (vec![Decision::Accepted], Some(Reason::Takeover), 1),
+            "{bound}: the grade is read ahead of the age"
+        );
     }
 }
 

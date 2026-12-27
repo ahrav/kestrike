@@ -399,35 +399,47 @@ fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fa
 
 /// One row for each coverage case of `added_cases.json`, in that document's order: the case, a
 /// recorded case with the same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
-const ADDED: [[&str; 4]; 5] = [
+const ADDED: [[&str; 4]; 7] = [
     [
         "coverage-run-repeatRestsOnAcknowledgedWrite",
         "coverage-run-fencedBeforeFirstFill",
-        "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d",
+        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
         "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
     ],
     [
         "coverage-mutant-repeat-from-coverage",
         "coverage-mutant-ack-on-failed-reply",
-        "e55387332046105fa37a396ca8240ccb4f7973c80de2263d9167933f8a491ee1",
+        "4a95180ab9f926d27b167587be04526f7823fffe008dcd8a6a6355661abe8a20",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-mutant-repeat-on-committed-timeout",
         "coverage-mutant-ack-on-failed-reply",
-        "e984db9bdf5a6540e136b9b8225425d3886474016474c0f3275d962b7ccb69ad",
+        "ee30d06f818e46f4ca361c6473ff3e79d3c2de35729d0fa133ded72bd8733cd9",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-run-repeatBesideSuccessorsFences",
         "coverage-run-fencedBeforeFirstFill",
-        "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d",
+        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
         "3fc97247ec5aa791f083fa7eaa55a784361fca593669524db1d68ffd69c431ad",
     ],
     [
         "coverage-mutant-repeat-without-acknowledged-write",
         "coverage-mutant-ack-on-failed-reply",
-        "efcf441a585b327d71fa0298214dd5ad70c663a2eccd7d4aa56785327179252e",
+        "2461ce3e78ed2093d38d9038a53bc6d226543c31b021ce43fc49d43373612ef2",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-repeatRestsOnSuccessorsFenceWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "866e762dfcab3f5c6eba6be362983bb088978b1af8f77e14dcca760bad162c8c",
+    ],
+    [
+        "coverage-mutant-repeat-before-fenced",
+        "coverage-mutant-ack-on-failed-reply",
+        "d7052b687dec7fe9d74062dbc4515dfe6b87057f867d958b0c47acf59619a3b2",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
 ];

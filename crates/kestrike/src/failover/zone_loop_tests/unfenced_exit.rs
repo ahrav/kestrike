@@ -884,6 +884,33 @@ fn a_failed_read_of_page_0_keeps_the_shard_s_records_and_another_shard_s_loss_co
 }
 
 #[test]
+fn page_0_lost_once_answers_at_its_second_send_and_the_tick_reads_the_store_whole() {
+    let _open = open();
+    let (mut cell, _) = unfenced_zone(released());
+    let mut read_page = 0;
+    for _ in 0..FLIP_TICKS {
+        cell.faults.borrow_mut().lost = Some(Key::Page(shard(1), 0));
+        let tick = super::unfenced::surveyed(&mut cell);
+        let sent = cell.faults.borrow_mut().lost.take().is_none();
+        let page = read(&tick, 1).page_zero;
+        assert_eq!(sent, page.is_some(), "the survey's read of page 0");
+        if sent {
+            assert_eq!(page, Some(Ok(PageZero::Unfenced)));
+            assert!(tick.survey.observation().complete.store);
+            assert_eq!(tick.resent, 1);
+            read_page += 1;
+        }
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        if pending(&cell, 1).is_some() {
+            break;
+        }
+    }
+    assert!(read_page > 0, "the survey asked for page 0");
+    assert!(pending(&cell, 1).is_some(), "the exit starts");
+}
+
+#[test]
 fn a_loop_restarted_behind_the_spare_s_retirement_ends_the_fenced_out_exit() {
     let _open = open();
     let (mut cell, named) = unfenced_zone(released());
@@ -1070,5 +1097,52 @@ fn an_exit_s_attach_its_naming_and_its_flip_designate_and_its_seal_does_not() {
             (true, true, false, true),
             "unlisted {unlisted}: {seen:?}"
         );
+    }
+}
+
+/// LOST-VOLUME-LAYOUT and ADMIT-BEFORE-RECEIPT on the unfenced exit: a directory that states another layout than
+/// the active volume's record, and a provider that refuses the record's layout, each stop the exit ahead of its
+/// receipt. Once the cause is put right the receipt holds the record's layout. An exit that takes the directory's
+/// layout and passes neither stop writes its receipt at each stop.
+#[test]
+fn an_exit_at_a_layout_stop_writes_no_receipt_and_takes_the_record_s_layout_behind_it() {
+    let _open = open();
+    for refusing in [false, true] {
+        let (mut cell, named) = replaced_zone(released());
+        let held = record_of(&cell, named.active).layout;
+        if refusing {
+            cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout.units = 2 * held.units;
+        }
+        cell.lose(named.owner.get());
+        let made = creates(&cell);
+        let mut stopped = 0;
+        for _ in 0..30 {
+            let (_, outcomes) = round(&mut cell);
+            let layout = |outcome: &&Outcome| {
+                let refused = |reason| matches!(reason, Reason::Step(ReconcileError::Layout(_)));
+                matches!(outcome.verdict, Verdict::Alarm(reason) if refused(reason))
+            };
+            stopped += outcomes.iter().filter(layout).count();
+            assert!(pending(&cell, 1).is_none(), "refusing {refusing}");
+        }
+        assert!(
+            stopped > 0,
+            "refusing {refusing}: the exit reached its stop"
+        );
+        assert_eq!(creates(&cell), made, "refusing {refusing}");
+        if refusing {
+            cell.fixture.world.provider.volume_units = None;
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout = held;
+        }
+        until(&mut cell, Replaced::Created(Ok(())));
+        let kept = pending(&cell, 1).expect("the exit's receipt");
+        assert_eq!(kept.layout, held, "refusing {refusing}");
     }
 }
