@@ -1,12 +1,15 @@
 //! Cases of the RAM tier over the simulated device in `Direct` mode, which moves real bytes between the media and a command's memory.
 //! The oracles are the test's own: the patterns it wrote to the media and to its buffers, the device's count of the reads it accepted, and the tokens and statuses each pick delivers.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use super::super::ledger::EngineBudget;
 use super::loss_pairing::{self, Subject};
 use super::read_tier::{ReadTier, ReadTierConfig, ReadTierCounts, ReadTierError};
-use super::sim::{Fault, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, sim};
+use super::sim::{
+    Fault, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
+};
 use super::sim_tests::{LEN, arena, block, config, token};
 use super::{
     Buffer, Completion, CompletionSink, DeviceRange, DeviceStatus, Disk, Operation, PoolKind,
@@ -146,7 +149,7 @@ fn a_range_asked_for_again_outside_its_interval_is_not_kept() {
     for (gap, third_reaches_the_device) in [(GAP, true), (4 * GAP, false)] {
         let arena = arena();
         let (mut disk, control) = tier(2, 8, table(2, gap));
-        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
         through(&mut disk, &control, 1, block(0), &buffer);
         through(&mut disk, &control, 2, block(1), &buffer);
         through(&mut disk, &control, 3, block(1), &buffer);
@@ -156,6 +159,7 @@ fn a_range_asked_for_again_outside_its_interval_is_not_kept() {
         }
         assert_eq!(control.accepted(Operation::Read), 3, "gap {gap}");
         through(&mut disk, &control, 7, block(0), &buffer);
+        buffer.bytes_mut().fill(0x11);
         assert_eq!(read(&mut disk, 8, block(0), &buffer), Ok(()));
         let reached = control.accepted(Operation::Read) == 5;
         assert_eq!(reached, third_reaches_the_device, "gap {gap}");
@@ -167,43 +171,61 @@ fn a_range_asked_for_again_outside_its_interval_is_not_kept() {
     }
 }
 
-/// A write through the tier drops the entry it overlaps, whole or by its last unit alone, and no other: the next read of the written block reaches the device and holds the written bytes, and a kept block the write does not touch still takes no command. A tier that kept the entry would answer with the bytes read ahead of the write, one that dropped by equal ranges alone would miss the write of one unit, and one that emptied the table would send the untouched block to the device.
+/// A write through the tier drops each entry it overlaps, whole, by the entry's last unit alone, or from a start below the entry's, and no other: the next read of each written block reaches the device and holds the written bytes, and a kept block no write touches still takes no command. A tier that kept an entry would answer with the bytes read ahead of the write, one that dropped by equal ranges or looked no further than the write's own start would miss the two partial writes, and one that emptied the table would send the untouched block to the device.
 #[test]
 fn a_write_drops_the_entries_it_overlaps_and_no_other() {
     let arena = arena();
     let (mut disk, control) = tier(3, 8, table(64, GAP));
     let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let mut source = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    for (raw, index) in [(1, 2), (2, 2), (3, 4), (4, 4), (5, 5), (6, 5)] {
+    let mut sources: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    for (raw, index) in [(1, 2), (3, 4), (5, 6), (7, 3)] {
         through(&mut disk, &control, raw, block(index), &buffer);
+        through(&mut disk, &control, raw + 1, block(index), &buffer);
     }
-    source.bytes_mut().copy_from_slice(&pattern(9));
-    assert_eq!(write(&mut disk, 7, block(2), &source), Ok(()));
-    // The last 4 KiB unit of block 4 takes the first unit of the source.
+    let written = pattern(9);
+    for source in &mut sources {
+        source.bytes_mut().copy_from_slice(&written);
+    }
+    assert_eq!(write(&mut disk, 9, block(2), &sources[0]), Ok(()));
+    // The last 4 KiB unit of block 4 takes the first unit of its source.
     let tail = DeviceRange::new(4 * u64::from(LEN) + 3 * 4096, 4096).unwrap();
-    assert_eq!(write(&mut disk, 8, tail, &source), Ok(()));
+    assert_eq!(write(&mut disk, 10, tail, &sources[1]), Ok(()));
+    // The last unit of block 5 and the first of block 6 take the first two units of their source.
+    let across = DeviceRange::new(5 * u64::from(LEN) + 3 * 4096, 8192).unwrap();
+    assert_eq!(write(&mut disk, 11, across, &sources[2]), Ok(()));
     control.tick(8);
     let mut ended = pick(&mut disk, 4);
     ended.sort_by_key(|completion| completion.token.raw());
-    assert_eq!(ended, [done(7, WHOLE), done(8, DeviceStatus::Kernel(4096))]);
-    assert_eq!(disk.counts().dropped, 2);
+    let parts = [DeviceStatus::Kernel(4096), DeviceStatus::Kernel(8192)];
+    assert_eq!(
+        ended,
+        [done(9, WHOLE), done(10, parts[0]), done(11, parts[1])]
+    );
+    assert_eq!(disk.counts().dropped, 3);
     buffer.bytes_mut().fill(0x11);
-    through(&mut disk, &control, 9, block(2), &buffer);
-    assert_eq!(buffer.bytes(), pattern(9));
-    through(&mut disk, &control, 10, block(4), &buffer);
+    through(&mut disk, &control, 12, block(2), &buffer);
+    assert_eq!(buffer.bytes(), written);
+    through(&mut disk, &control, 13, block(4), &buffer);
     let mut patched = pattern(4);
-    patched[3 * 4096..].copy_from_slice(&pattern(9)[..4096]);
+    patched[3 * 4096..].copy_from_slice(&written[..4096]);
     assert_eq!(buffer.bytes(), patched);
+    through(&mut disk, &control, 14, block(6), &buffer);
+    let mut patched = pattern(6);
+    patched[..4096].copy_from_slice(&written[4096..8192]);
+    assert_eq!(buffer.bytes(), patched);
+    buffer.bytes_mut().fill(0x11);
     let reads = control.accepted(Operation::Read);
-    assert_eq!(read(&mut disk, 11, block(5), &buffer), Ok(()));
+    assert_eq!(read(&mut disk, 15, block(3), &buffer), Ok(()));
     assert_eq!(control.accepted(Operation::Read), reads);
-    assert_eq!(pick(&mut disk, 4), [done(11, WHOLE)]);
-    assert_eq!(buffer.bytes(), pattern(5));
-    drop((buffer, source));
+    assert_eq!(pick(&mut disk, 4), [done(15, WHOLE)]);
+    assert_eq!(buffer.bytes(), pattern(3));
+    drop((buffer, sources));
     assert!(arena.release().is_ok());
 }
 
-/// A due read that a write crosses is not kept, whichever was submitted first: the read after each pair reaches the device and holds the written bytes. A tier that kept a read outstanding at the write's submit would answer with the bytes the device held ahead of the write, and one that kept a read submitted under an outstanding write would answer the next read with no command.
+/// A due read that a write of one unit of its block crosses is not kept, whichever was submitted first: the read after each pair reaches the device and holds the written unit. A tier that kept a read outstanding at the write's submit would answer with the bytes the device held ahead of the write, one that kept a read submitted under an outstanding write would answer the next read with no command, and one that compared whole ranges would do both.
 #[test]
 fn a_read_outstanding_with_a_write_of_its_range_is_not_kept() {
     let arena = arena();
@@ -211,28 +233,36 @@ fn a_read_outstanding_with_a_write_of_its_range_is_not_kept() {
     let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     let scratch = arena.acquire(PoolKind::ReadResponse).unwrap();
     let mut source = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    let both = |disk: &mut ReadTier<SimDisk>, first: u64| {
+    // The last 4 KiB unit of block 1, which takes the first unit of the source.
+    let last = DeviceRange::new(u64::from(LEN) + 3 * 4096, 4096).unwrap();
+    let part = DeviceStatus::Kernel(4096);
+    let patched = |seed: u8| {
+        let mut bytes = pattern(1);
+        bytes[3 * 4096..].copy_from_slice(&pattern(seed)[..4096]);
+        bytes
+    };
+    let both = |disk: &mut ReadTier<SimDisk>, ended: [Completion; 2]| {
         control.tick(8);
-        let mut ended = pick(disk, 4);
-        ended.sort_by_key(|completion| completion.token.raw());
-        assert_eq!(ended, [done(first, WHOLE), done(first + 1, WHOLE)]);
+        let mut picked = pick(disk, 4);
+        picked.sort_by_key(|completion| completion.token.raw());
+        assert_eq!(picked, ended);
     };
     through(&mut disk, &control, 1, block(1), &buffer);
     source.bytes_mut().copy_from_slice(&pattern(9));
     assert_eq!(read(&mut disk, 2, block(1), &scratch), Ok(()));
-    assert_eq!(write(&mut disk, 3, block(1), &source), Ok(()));
-    both(&mut disk, 2);
+    assert_eq!(write(&mut disk, 3, last, &source), Ok(()));
+    both(&mut disk, [done(2, WHOLE), done(3, part)]);
     buffer.bytes_mut().fill(0x11);
     through(&mut disk, &control, 4, block(1), &buffer);
-    assert_eq!(buffer.bytes(), pattern(9));
+    assert_eq!(buffer.bytes(), patched(9));
     assert_eq!(disk.counts().kept, 1, "the read behind the write is kept");
     source.bytes_mut().copy_from_slice(&pattern(10));
-    assert_eq!(write(&mut disk, 5, block(1), &source), Ok(()));
+    assert_eq!(write(&mut disk, 5, last, &source), Ok(()));
     assert_eq!(read(&mut disk, 6, block(1), &scratch), Ok(()));
-    both(&mut disk, 5);
+    both(&mut disk, [done(5, part), done(6, WHOLE)]);
     buffer.bytes_mut().fill(0x11);
     through(&mut disk, &control, 7, block(1), &buffer);
-    assert_eq!(buffer.bytes(), pattern(10));
+    assert_eq!(buffer.bytes(), patched(10));
     let counts = ReadTierCounts {
         asked: 5,
         answered: 0,
@@ -326,7 +356,7 @@ fn a_proven_stop_ends_an_answered_read_unreported_and_empties_the_table() {
 #[test]
 fn a_read_outside_the_area_or_longer_than_an_entry_is_never_kept() {
     let arena = arena();
-    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     let counts = ReadTierCounts {
         asked: 3,
         answered: 1,
@@ -365,10 +395,12 @@ fn a_read_outside_the_area_or_longer_than_an_entry_is_never_kept() {
         control.tick(8);
         assert_eq!(pick(&mut disk, 4), [done(raw, whole)]);
     }
+    buffer.bytes_mut().fill(0x11);
     assert_eq!(read(&mut disk, 13, unit, &buffer), Ok(()));
     assert_eq!(control.accepted(Operation::Read), 5);
     assert_eq!(pick(&mut disk, 4), [done(13, whole)]);
     assert_eq!(buffer.bytes()[..4096], pattern(0)[..4096]);
+    assert!(buffer.bytes()[4096..].iter().all(|&byte| byte == 0x11));
     assert_eq!(disk.counts(), counts);
     drop(buffer);
     assert!(arena.release().is_ok());
@@ -496,7 +528,7 @@ fn the_tier_meets_the_disk_contract() {
             control.tick(u32::MAX);
         });
     }
-    assert!(disk.counts().asked > 0);
+    assert!(disk.counts().answered > 0);
     assert!(arena.release().is_ok());
 }
 
@@ -571,4 +603,118 @@ fn the_tier_forwards_its_simulated_device_s_loss_and_word() {
         let (disk, control) = tier(37, 8, table(2, GAP));
         Subject::simulated(disk, control)
     });
+}
+
+/// An answered read carries the status the device gave the read that was kept, in the device's own form: over a device that reports NVMe status words the answer's status is that word. A tier that made a kernel result of the entry's length would report another form.
+#[test]
+fn an_answered_read_reports_the_status_the_device_gave_the_kept_read() {
+    let arena = arena();
+    let (disk, control) = sim(SimConfig {
+        form: StatusForm::Nvme,
+        ..config(15, Mode::Direct)
+    });
+    control.write_device(0, &pattern(0));
+    let built = ReadTier::new(disk, table(2, GAP), &mut EngineBudget::new(usize::MAX));
+    let mut disk = built.map_err(|(_, refusal)| refusal).unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut statuses = Vec::new();
+    for raw in [1, 2] {
+        assert_eq!(read(&mut disk, raw, block(0), &buffer), Ok(()));
+        control.tick(8);
+        let ended = pick(&mut disk, 4);
+        assert_eq!(ended.len(), 1);
+        statuses.push(ended[0].status);
+    }
+    let status = statuses[1];
+    assert!(matches!(status, DeviceStatus::Nvme(_)), "{status:?}");
+    assert_eq!(read(&mut disk, 3, block(0), &buffer), Ok(()));
+    assert_eq!(control.accepted(Operation::Read), 2);
+    assert_eq!(pick(&mut disk, 4), [done(3, status)]);
+    drop(buffer);
+    assert!(arena.release().is_ok());
+}
+
+/// A pick asks the driver whatever room its sink has: through a sink of one, a device completion that stood ready ahead of an answered read's submit is delivered ahead of that read. A tier that asked its driver only with room left behind its own queue would deliver answered reads for as long as they came and keep the device's completion waiting.
+#[test]
+fn a_device_completion_waits_behind_no_later_answered_read() {
+    let arena = arena();
+    let (mut disk, control) = tier(16, 8, table(2, GAP));
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    through(&mut disk, &control, 1, block(0), &buffers[0]);
+    through(&mut disk, &control, 2, block(0), &buffers[0]);
+    assert_eq!(read(&mut disk, 3, block(0), &buffers[0]), Ok(()));
+    assert_eq!(read(&mut disk, 4, block(1), &buffers[1]), Ok(()));
+    control.tick(8);
+    assert_eq!(pick(&mut disk, 1), [done(3, WHOLE)]);
+    assert_eq!(read(&mut disk, 5, block(0), &buffers[0]), Ok(()));
+    assert_eq!(pick(&mut disk, 1), [done(4, WHOLE)]);
+    assert_eq!(pick(&mut disk, 1), [done(5, WHOLE)]);
+    assert_eq!(control.accepted(Operation::Read), 3);
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}
+
+/// A request to stop closes the table before the stop is proven: behind a `Pending` answer the kept block is dropped and each of its reads reaches the driver, however often it is asked for. A tier that closed at `Stopped` alone would answer a read that its driver, asked to stop, may refuse.
+#[test]
+fn a_request_to_stop_closes_the_table_before_the_stop_is_proven() {
+    let arena = arena();
+    let (mut disk, control) = tier(17, 8, table(2, GAP));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    through(&mut disk, &control, 1, block(0), &buffer);
+    through(&mut disk, &control, 2, block(0), &buffer);
+    control.set_quiesce(QuiesceMode::AllReturned);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(disk.counts().dropped, 1);
+    for raw in 3..=5 {
+        through(&mut disk, &control, raw, block(0), &buffer);
+    }
+    drop(buffer);
+    assert!(arena.release().is_ok());
+}
+
+/// A write whose submit unwinds is held as a write the device may hold: the reads of its range that follow are not kept, however often the range is asked for. A tier that recorded a write only behind its driver's answer would keep the second of them and answer the third.
+#[test]
+fn a_write_whose_submit_unwinds_bars_the_reads_of_its_range() {
+    let arena = arena();
+    let (mut disk, control) = tier(18, 8, table(2, GAP));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let source = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    through(&mut disk, &control, 1, block(1), &buffer);
+    control.unwind_next(Some(Unwind::Submit));
+    let unwound = catch_unwind(AssertUnwindSafe(|| write(&mut disk, 2, block(1), &source)));
+    assert!(unwound.is_err(), "the write's submit unwound");
+    for raw in 3..=5 {
+        through(&mut disk, &control, raw, block(1), &buffer);
+    }
+    assert_eq!(disk.counts().kept, 0);
+    drop((buffer, source));
+    assert!(arena.release().is_ok());
+}
+
+/// A due read that ends short is not kept and empties the table as an error does: the kept block's next read and the short block's both reach the device. A tier that judged a due read's completion by its sign alone would take the short read for a success and go on answering the kept block.
+#[test]
+fn a_due_read_that_ends_short_empties_the_table() {
+    let arena = arena();
+    let (mut disk, control) = tier(19, 8, table(2, GAP));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    through(&mut disk, &control, 1, block(0), &buffer);
+    through(&mut disk, &control, 2, block(0), &buffer);
+    through(&mut disk, &control, 3, block(1), &buffer);
+    assert_eq!(read(&mut disk, 4, block(1), &buffer), Ok(()));
+    control.fault(token(4), Fault::Short { units: 1 });
+    control.tick(8);
+    assert_eq!(pick(&mut disk, 4), [done(4, DeviceStatus::Kernel(4096))]);
+    let counts = ReadTierCounts {
+        asked: 4,
+        answered: 0,
+        kept: 1,
+        dropped: 1,
+    };
+    assert_eq!(disk.counts(), counts);
+    through(&mut disk, &control, 5, block(0), &buffer);
+    through(&mut disk, &control, 6, block(1), &buffer);
+    drop(buffer);
+    assert!(arena.release().is_ok());
 }

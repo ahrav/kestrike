@@ -7,8 +7,8 @@
 //! - HELD: an entry holds the bytes and the status of one read of exactly its device range that the inner driver accepted through this value and reported whole, and that no write submitted between that read's submit and its report overlaps; no write outstanding at that read's submit overlapped it either. The entry's range lies inside the configured area and is at most [`ReadTierConfig::entry_len`] bytes long.
 //! - WRITE-DROPS: a write's submit drops every entry its range overlaps and bars every outstanding read it overlaps from becoming an entry, before the inner driver receives the write and whether or not the driver accepts it. So a read submitted after a write's submit is never answered with bytes read ahead of that write.
 //! - DUE: a read becomes an entry only when the same range was asked for at most `gap / units` asked reads earlier, `units` its length in [`IO_UNIT`]s, so a range asked for once in a longer interval takes no memory and costs its reads no copy.
-//! - FAILURE-FORGETS: a completion of the inner driver that is no success for its command empties the table, and so does a proven stop. A status that deposes the holder, and a loss the driver latched, empty it and close it for the value's life. A closed or empty table answers nothing, so every read then reaches the inner driver.
-//! - ONE-REPORT: each accepted token is reported once. A read answered from memory is reported by a later pick with its entry's status, and a completion the sink refuses stays queued for a later pick.
+//! - FAILURE-FORGETS: a completion of the inner driver that reports an error empties the table, and so does one that is short for a write or for a read due to be kept. A request to stop, a status that deposes the holder and a loss the driver latched empty it and close it for the value's life. A closed or empty table answers nothing, so every read then reaches the inner driver.
+//! - ONE-REPORT: each accepted token is reported once. A read answered from memory is reported by a later pick with its entry's status, the queue is delivered oldest first, and a completion the sink refuses stays queued for a later pick. Every pick asks the inner driver, so no completion of the device waits for good behind answered reads.
 //! - DEPTH: the tokens this value accepted and has neither delivered to a sink nor ended by a proven stop number at most the inner driver's queue depth, reads answered from memory included, so the geometry's queue depth bounds a caller's outstanding commands as it does without the wrapper.
 //! - BOUNDED: the table, its bytes, the record of ranges asked for and the queues are allocated at construction, charged to the caller's budget, and no call after construction allocates while the inner driver reports only tokens it accepted.
 //!
@@ -135,7 +135,7 @@ pub struct ReadTier<D: Disk> {
     /// Scratch for one pick from the inner driver; empty between picks that return.
     picked: Vec<Completion>,
     counts: ReadTierCounts,
-    /// Set by a latched loss or a deposing status, each of which also empties the table; a closed value answers no read and records none to be kept.
+    /// Set by a request to stop, a latched loss or a deposing status, each of which also empties the table; a closed value answers no read and records none to be kept.
     closed: bool,
 }
 
@@ -286,6 +286,19 @@ impl<D: Disk> ReadTier<D> {
             reason: RefusalReason::QueueFull,
             code: None,
         })
+    }
+
+    /// Counts one token as outstanding ahead of `submit` and takes the count back where the inner driver refuses it. A submit that unwinds stays counted, as its command may be accepted (I10).
+    fn counted(
+        &mut self,
+        submit: impl FnOnce(&mut D) -> Result<(), SubmitRefusal>,
+    ) -> Result<(), SubmitRefusal> {
+        self.outstanding += 1;
+        let submitted = submit(&mut self.inner);
+        if submitted.is_err() {
+            self.outstanding -= 1;
+        }
+        submitted
     }
 
     /// Whether a read of `device` into `memory` may be answered or kept: an open value, a memory range as long as the device range, inside the area and at most an entry long. A latched loss closes the value here.
@@ -465,11 +478,11 @@ impl<D: Disk> ReadTier<D> {
 // - I1 and I2: a refusal made here reaches no driver and leaves no token outstanding; a write refused here has dropped what it overlaps (WRITE-DROPS), which touches no memory of a caller. An answered read is accepted with `Ok` and its completion queued in the same call, so a later pick reports it once unless a proven stop comes first, which drops the queue.
 // - I3 and I4: the one write to an answered read's memory is the copy in `answer`, inside the range and ended before the submit returns. A kept read's memory is only read, after the inner driver reported the read and before its completion reaches a sink.
 // - I5 and I12: a completion taken from the inner driver or made for an answered read stays in `ready` until a sink accepts it, and the scratch keeps what an unwound inner pick pushed.
-// - I6: `quiesce` forwards the inner driver's answer and on `Stopped` empties the table and drops every record and queued completion, so nothing accepted before the stop is reported or written afterwards, and every later submit reaches the stopped driver, which refuses it and so ends no read whole that could be kept.
+// - I6: `quiesce` closes the table at its first call, so no read is answered behind a request to stop, forwards the inner driver's answer and on `Stopped` drops every record and queued completion, so nothing accepted before the stop is reported or written afterwards, and every later submit reaches the stopped driver, which refuses it.
 // - I7: an answered read's status is the one the device produced for a read of the same range, kept unchanged.
 // - I8: the tables hold tokens and ranges of outstanding commands and no record of who owns a buffer; the entries' bytes are this value's own memory.
 // - I9 and I11: this value owns `inner`, and with it the one command queue.
-// - I10: a submit that unwinds in the inner driver leaves no record behind and is not counted, since both follow the inner submit's return; its completion, if one comes, passes through like any other.
+// - I10: a submit that unwinds in the inner driver leaves its token counted and, for a write, recorded, as for a command the device may hold: the record bars every read of its range from being kept until the driver reports the write or a stop is proven. A read whose submit unwinds is recorded as no read to be kept, and its completion, if one comes, passes through like any other.
 unsafe impl<D: Disk> Disk for ReadTier<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.inner.geometry()
@@ -499,8 +512,7 @@ unsafe impl<D: Disk> Disk for ReadTier<D> {
             return Ok(());
         }
         // SAFETY: the caller's obligations for this submit are the ones the inner submit asks for.
-        unsafe { self.inner.submit_read(token, device, memory) }?;
-        self.outstanding += 1;
+        self.counted(|inner| unsafe { inner.submit_read(token, device, memory) })?;
         if !eligible {
             return Ok(());
         }
@@ -535,11 +547,14 @@ unsafe impl<D: Disk> Disk for ReadTier<D> {
     ) -> Result<(), SubmitRefusal> {
         self.drop_overlapped(device);
         self.admit()?;
-        // SAFETY: the caller's obligations for this submit are the ones the inner submit asks for.
-        unsafe { self.inner.submit_write(token, device, memory) }?;
-        self.outstanding += 1;
+        // The record stands ahead of the submit, so a submit that unwinds leaves it: the device may hold that write (I10), and no read of its range is kept while it may.
         self.writes.push((token, device));
-        Ok(())
+        // SAFETY: the caller's obligations for this submit are the ones the inner submit asks for.
+        let submitted = self.counted(|inner| unsafe { inner.submit_write(token, device, memory) });
+        if submitted.is_err() {
+            self.writes.pop();
+        }
+        submitted
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -569,22 +584,16 @@ unsafe impl<D: Disk> Disk for ReadTier<D> {
     ) -> Result<(), SubmitRefusal> {
         self.admit()?;
         // SAFETY: the caller's obligations for this submit are the ones the inner submit asks for.
-        unsafe { self.inner.submit_reservation(token, command, memory) }?;
-        self.outstanding += 1;
-        Ok(())
+        self.counted(|inner| unsafe { inner.submit_reservation(token, command, memory) })
     }
 
-    /// Delivers queued completions first, answered reads' among them. With room left in `sink`, picks at most that many completions from the inner driver, queues each through the table's rules and delivers again.
+    /// Takes what the inner driver has ready into the queue, each completion through the table's rules, and delivers the queue oldest first. The inner driver is asked at every pick, whatever room `sink` has, so answered reads that fill the sink keep no device completion waiting behind them for good.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         // A pick of the inner driver that unwound left what it had pushed in the scratch.
         self.absorb();
-        self.deliver(sink);
-        let limit = sink.remaining().min(self.depth);
-        if limit == 0 {
-            return;
-        }
+        // DEPTH keeps the queue and the scratch within the room each was built with.
         self.inner
-            .pick_completions(&mut CompletionSink::new(&mut self.picked, limit));
+            .pick_completions(&mut CompletionSink::new(&mut self.picked, self.depth));
         self.absorb();
         self.deliver(sink);
     }
@@ -593,11 +602,14 @@ unsafe impl<D: Disk> Disk for ReadTier<D> {
         self.inner.admit_medium(gate);
     }
 
-    /// Forwards the request. A `Stopped` answer empties the table and drops every record and queued completion, which the stop leaves unreported (I6).
+    /// Forwards the request, whose first call empties the table and closes it: a driver asked to stop may refuse every later submit, so no later read is answered here. A `Stopped` answer also drops every record and queued completion, which the stop leaves unreported (I6).
     fn quiesce(&mut self) -> QuiesceStatus {
+        if !self.closed {
+            self.forget();
+            self.closed = true;
+        }
         let status = self.inner.quiesce();
         if status == QuiesceStatus::Stopped {
-            self.forget();
             self.fills.clear();
             self.writes.clear();
             self.ready.clear();
