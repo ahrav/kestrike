@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -26,8 +26,9 @@ An alarm confers no authority. `loss::decide` reads only volume health and retur
 an active volume EC2 reports lost with no other impaired or lost volume in the zone (`failover/loss.rs`); an
 impaired volume reads `Decision::Retain`. A device hold is host evidence, which no replacement decision reads:
 host loss keeps the volume (HOST-LOSS-KEEPS-VOLUME). A shard whose record states single reach
-(`Reach::Instance` or `Reach::Attached`) is retained by the decision for every evidence, given no standby need
-and refused by the flip with `SingleReach`.
+(`Reach::Instance` or `Reach::Attached`) is given no standby need and refused by the flip with `SingleReach`. The
+decision retains it, and a rule of its own (`loss::single_reach`) replaces its disk on the two forms of evidence that
+[RB-retirement](RB-retirement.md#a-single-reach-shard) names, of which a device hold is none.
 
 ## A device hold
 
@@ -532,9 +533,10 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Deviation:** the row reads `ReplacementHeld`: the loop judged the volume lost beside another impaired or lost
   volume of the zone and holds the replacement; open [RB-correlated-hold](RB-correlated-hold.md). `Replacing`: the
   loop judged the volume lost alone and replaces it with no operator step; watch the row's `phase` on later ticks
-  ([RB-control-plane](RB-control-plane.md) reads a row that stays at `Issued`). `LossUnconfirmed`: the loop is
-  confirming a loss, or, beside a shard record of single reach, the owner's host does not answer; read the volume's
-  state and status again on later ticks, read-only, and do not assume the
+  ([RB-control-plane](RB-control-plane.md) reads a row that stays at `Issued`), and beside a shard record of single
+  reach by [RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk).
+  `LossUnconfirmed`: the loop is confirming a loss, or, beside a shard record of single reach, the owner's host does
+  not answer; read the volume's state and status again on later ticks, read-only, and do not assume the
   loss will be confirmed ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)).
   `ReplacementExhausted`: the volume is lost at the last generation; escalate to `{escalation_owner}`.
   `RetirementRequested`: the owner's entry holds a retirement request, which `assess` returns ahead of the receipt and

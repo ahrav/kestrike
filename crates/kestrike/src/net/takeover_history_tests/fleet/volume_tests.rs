@@ -1173,7 +1173,7 @@ const LED_HORIZON: u64 = 700;
 
 fn a_led_replacement_is_held_back() {
     let hold = Some(Blocker::DeviceFailureHold);
-    a_led_replacement_walked(false, (1, 2, 1, hold, false));
+    a_led_replacement_walked(false, (1, 2, 2, hold, false));
 }
 
 /// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
@@ -1242,7 +1242,7 @@ fn a_led_replacement_walked(
             blocker,
             stalls.then_some(("the host scenario's settle", true)),
         ),
-        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the zone loop keeps the held-back entry's volume for the shard, so the shard stays with the flip's owner at E = 1 under DeviceFailureHold; with that memory off the named standby takes the shard over and the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last"
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the zone loop keeps the held-back entry's volume for the shard, so the shard stays with the flip's owner, whose acquisition ended at its look, at E = 2 under DeviceFailureHold; with that memory off the named standby takes the shard over and the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last"
     );
 }
 
@@ -1266,10 +1266,10 @@ fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serve
     );
     a_led_replacement_is_held_back();
     FORMAT_HOLD_UNKEPT.set(true);
-    a_led_replacement_walked(false, (2, 3, 2, None, false));
-    a_led_replacement_walked(true, (3, 4, 3, Some(Blocker::MoveBound), true));
+    a_led_replacement_walked(false, (2, 3, 3, None, false));
+    a_led_replacement_walked(true, (3, 4, 4, Some(Blocker::MoveBound), true));
     MOVES_UNCOUNTED.set(true);
-    a_led_replacement_walked(true, (6, 6, 6, Some(Blocker::AttachClosed), true));
+    a_led_replacement_walked(true, (6, 6, 7, Some(Blocker::AttachClosed), true));
     MOVES_UNCOUNTED.set(false);
     FORMAT_HOLD_UNKEPT.set(false);
     let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
