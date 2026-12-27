@@ -146,12 +146,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = runs.get(&held.shard).copied();
             let Some((records, standby, enrolled)) = named else {
                 runs.remove(&held.shard);
+                returns.remove(&held.shard);
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
             let boot = (self.reports.latest(standby)).map(|report| report.writer.boot);
             let named = (holder, standby, volume, enrolled);
             let waited = self.reports.waited(standby, held.shard, volume);
+            let unseen = |since_us: u64| waited.is_none_or(|at_us| at_us < since_us);
+            let spent = |(of, since_us): &(Standing, u64)| *of != named || !unseen(*since_us);
+            if returns.get(&held.shard).is_some_and(spent) {
+                returns.remove(&held.shard);
+            }
             let rebooted =
                 |run: &Run| run.boot != boot && waited.is_some_and(|at_us| at_us >= run.stood_us);
             let run = run.filter(|run| {
@@ -182,10 +188,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // standby. A later return with no wait entry of the standby read since the first counts from the
             // first, so an owner that reads lost and live by turns leaves the silence its bound.
             let back = run.is_some_and(|run| run.orphaned && !orphaned);
-            let unseen = |since_us: u64| waited.is_none_or(|at_us| at_us < since_us);
-            let first = (returns.get(&held.shard).copied())
-                .filter(|(of, since_us)| *of == named && unseen(*since_us))
-                .map(|(_, since_us)| since_us);
+            let first = (returns.get(&held.shard)).map(|&(_, since_us)| since_us);
             let run = run.filter(|run| orphaned || !run.orphaned);
             let since_us = match run {
                 Some(run) => run.since_us,

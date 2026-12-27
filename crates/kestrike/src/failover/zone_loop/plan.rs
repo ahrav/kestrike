@@ -1935,7 +1935,7 @@ impl<'a> Zone<'a> {
         };
         let protected = self.protected(records)
             && (record.reach != Reach::Shared || record.standby.is_some_and(listed));
-        let (assessed, _, _) = self.assess(records, &[]);
+        let (assessed, ..) = self.assess(records, &[]);
         let read = matches!(
             assessed.state,
             ShardState::RetirementRequested
@@ -1971,7 +1971,11 @@ impl<'a> Zone<'a> {
         }
     }
 
-    fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>, bool) {
+    fn assess(
+        &self,
+        records: &'a ShardRecords,
+        ends: &[Host],
+    ) -> (ShardPlan, Work<'a>, bool, (ShardState, Option<Blocker>)) {
         let record = &records.record;
         let shard = record.shard;
         let target = self.census.slot(shard).map(|slot| slot.target);
@@ -1987,7 +1991,7 @@ impl<'a> Zone<'a> {
                 unit: Unit::Absent,
                 limit: None,
             };
-            (plan, Work::Idle, false)
+            (plan, Work::Idle, false, (state, blocker))
         };
         let owner = Self::owner_entry(records);
         if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
@@ -2069,11 +2073,11 @@ impl<'a> Zone<'a> {
                     Some(_) => (host_side, Work::InFlight(need, step)),
                 };
                 let state = ShardState::Enrolling { need, phase, host };
-                let (plan, _, silent) = done(state, blocker);
-                return (plan, work, silent);
+                let (plan, _, silent, own) = done(state, blocker);
+                return (plan, work, silent, own);
             }
             let capped = protected && self.fence_capped(records);
-            let (mut plan, work, silent) = match protected {
+            let (mut plan, work, silent, own) = match protected {
                 true => done(
                     ShardState::Protected,
                     self.protected_blocker(records, host_side),
@@ -2086,7 +2090,7 @@ impl<'a> Zone<'a> {
                 plan.blocker = kept.or(Some(Blocker::AttachClosed));
                 plan.closed = Some(Closed::EntryCap);
             }
-            return (plan, work, silent);
+            return (plan, work, silent, own);
         };
         if need == Need::Standby && self.slots.bound(shard) {
             return done(ShardState::NoCandidate, Some(Blocker::MoveBound));
@@ -2098,12 +2102,11 @@ impl<'a> Zone<'a> {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
         }
         let silent = self.silent(records);
+        let enrollment = self.enroll(records, need, ends);
+        let own = (enrollment.0, enrollment.1);
         // LISTED-STANDBY: a standby whose clock alone gives the shard its need keeps its `Attach` step where the
         // enrollment reserves no other host, and the row shows that enrollment's blocker.
-        let enrolled = match (
-            self.enroll(records, need, ends),
-            self.unlisted_alone(records),
-        ) {
+        let enrolled = match (enrollment, self.unlisted_alone(records)) {
             ((_, blocker, Work::Idle, closed), Some(host)) => {
                 let phase = EnrollPhase::Recorded;
                 let step = Step::Attach {
@@ -2135,7 +2138,7 @@ impl<'a> Zone<'a> {
             unit: Unit::Absent,
             limit: None,
         };
-        (plan, work, silent.is_some())
+        (plan, work, silent.is_some(), own)
     }
 
     /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
@@ -2674,14 +2677,14 @@ impl<'a> Zone<'a> {
     fn crowded(
         &mut self,
         records: &ShardRecords,
-        plan: &ShardPlan,
+        enrolled: (ShardState, Option<Blocker>),
         ends: &[Host],
         held: bool,
     ) -> Option<Host> {
         let record = &records.record;
         let volume = &records.active;
         let closed = matches!(
-            (plan.state, plan.blocker),
+            enrolled,
             (ShardState::Closed, Some(Blocker::AttachClosed))
                 | (ShardState::NoCandidate, Some(Blocker::Headroom))
         );
@@ -4324,7 +4327,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let running: Vec<Host> = (ends.iter().copied())
                     .filter(|&host| !waits(host))
                     .collect();
-                let (mut plan, work, silent) = zone.assess(records, &running);
+                let (mut plan, work, silent, enrolled) = zone.assess(records, &running);
                 let bound = plan.blocker == Some(Blocker::MoveBound);
                 if bound || !context.slots.bound(shard.shard) || fresh_need(&plan) {
                     withholds.insert(shard.shard, bound);
@@ -4378,7 +4381,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     None => {}
                 }
                 let withheld = holds.operator || holds.zone_host;
-                let crowded = zone.crowded(records, &plan, &ends, withheld);
+                let crowded = zone.crowded(records, enrolled, &ends, withheld);
                 if let Some(standby) = zone.silent(records).filter(|_| silent) {
                     zone.name_silent(&mut plan, standby);
                 }
