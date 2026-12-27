@@ -1,7 +1,7 @@
 {
   "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-the-table-of-ebs-and-hdd-returns-to-40",
   "kind": "contract-change",
-  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant states the plan's table of ebs and hdd as 40 where it stated 16, since AttachShape::EBS, the shape those kinds expect, returns to a table of 40: a device of the kind ebs or hdd at the full grant whose validated queue holds from 16 up to 39 commands was admitted and is now refused ahead of the attach.",
+  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant states the plan's table of ebs and hdd as 40 where it stated 16, since AttachShape::EBS, the shape those kinds expect, returns to a table of 40: a device of the kind ebs at the full grant whose validated queue holds from 16 up to 39 commands was admitted by the serving gate and is now refused ahead of the attach. A device of the kind hdd meets the same change only in the crate's tests, under an assumption for that kind: every other build refuses it by its kind ahead of the depth check, before this change and after it.",
   "property_action": {
     "action": "none",
     "reason": "The rule that gives a kind its shape and the gate's check that the driver's validated queue holds the plan's table are unchanged; the figure is the table of the shape the invariant gives ebs and hdd by name, AttachShape::EBS. host::plan::tests::the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind holds the figure: the case writes the ebs shape out by hand with a table of 40 and admits the plan of each kind over a simulated disk whose queue holds 40 commands."
