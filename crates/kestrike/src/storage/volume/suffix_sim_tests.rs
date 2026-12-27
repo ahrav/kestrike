@@ -3286,7 +3286,24 @@ fn late_last_block(lands: bool) -> LateLast {
             let successor = volume.authority.session().get();
             successor_fill(storage, (&mut *volume, control), (&media, start));
 
+            let ends = (volume.certified()).expect("premise: the successor's load committed");
+            assert_eq!(
+                ends.as_slice(),
+                [(session, lsn)],
+                "premise: the successor's load certifies the first tenure's suffix at the late block's LSN, \
+                 so the late block stands at that end"
+            );
             // Step 4.
+            let stored = restart_tests::shard_now(&records).ancestry;
+            let certified = Suffix {
+                certified: lsn,
+                ..own
+            };
+            assert_eq!(
+                stored.as_slice().first(),
+                Some(&certified),
+                "premise: the store's record certifies the first tenure's suffix at the late block's LSN"
+            );
             if lands {
                 late.land(&media);
                 let landed = range_records(&media.borrow(), session, lsn..lsn + 1);
