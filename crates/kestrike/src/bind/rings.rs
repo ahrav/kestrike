@@ -224,6 +224,14 @@ const RING: &str = "anon_inode:[io_uring]";
 /// table only when it takes the ring's lock without waiting, so a read
 /// beside a submission can print only the count.
 const READS: usize = 8;
+/// Interrupted reads in a row of one ring's `fdinfo`, with no byte read
+/// between them, at which [`Reader::table`] returns the interrupt. A
+/// signal can interrupt a read, and the read is made again. A longer run
+/// is a read that does not run, as a policy that answers each read with
+/// an interrupt gives it: reading on through it would hold the reading
+/// for as long as the answer repeats. [`STALLS`](super::walk::STALLS) is
+/// the same bound for the same event at the wait behind a closing pass.
+const INTERRUPTS: usize = 8;
 /// Passes over one task's descriptor table before the pass fails. Each
 /// pass after the second follows one that showed a sign of a moved ring, as
 /// [`Reader::files`] states.
@@ -764,7 +772,8 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// # Errors
     ///
     /// The error of the open or of a read. A read the kernel interrupts is
-    /// made again.
+    /// made again, up to [`INTERRUPTS`] interrupted reads in a row with no
+    /// byte read between them, and the last of them is the call's error.
     fn table(&mut self, info: &Path) -> io::Result<Table> {
         let mut record = record(info)?;
         if self.chunk.is_empty() {
@@ -787,14 +796,20 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
                 names.insert(name.into_owned());
             }
         };
+        let mut interrupted = 0;
         loop {
             match record.read(chunk) {
                 Ok(0) => return Ok(scan.end()),
                 Ok(read) if scan.feed(&chunk[..read], &mut keep).is_break() => {
                     return Ok(Table::Unread);
                 }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(_) => interrupted = 0,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    interrupted += 1;
+                    if interrupted == INTERRUPTS {
+                        return Err(error);
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
