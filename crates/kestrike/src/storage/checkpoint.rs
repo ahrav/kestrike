@@ -1089,6 +1089,7 @@ impl SuffixBounds {
 /// `open_suffix` returns, in its result, the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
+/// `open_suffix` returns `WriteRefused::Tenure` before any store request if `ends` comes from an attach under a tenure other than `possible.tenure` or for a volume other than the active volume in `read`.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
@@ -1098,7 +1099,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     tenure: (Read<ShardRecord>, Target),
-    storing: (&super::Storage<P>, &[(u64, u64)]),
+    storing: (&super::Storage<P>, &super::LoadedEnds),
     bounds: SuffixBounds,
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1111,7 +1112,7 @@ pub(crate) fn open_suffix_under_refused_bounds<S: Store, L: WatermarkLog, P: sup
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     tenure: (Read<ShardRecord>, Target),
-    storing: (&super::Storage<P>, &[(u64, u64)]),
+    storing: (&super::Storage<P>, &super::LoadedEnds),
     bounds: SuffixBounds,
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1122,7 +1123,7 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (Read<ShardRecord>, Target),
-    (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
+    (storage, ends): (&super::Storage<P>, &super::LoadedEnds),
     (bounds, bounded): (SuffixBounds, Result<(), BoundsRefusal>),
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1132,7 +1133,9 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if storage.block_write().is_none() {
         return (Ok((read, false)), false);
     }
-    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
+    let own_attach = storage.attached_pair() == Some(possible.tenure)
+        && ends.loaded_by(possible.tenure, read.value());
+    if !own_attach || !possible.holds(read.value(), own) {
         return (Err(WriteRefused::Tenure), false);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
@@ -1163,11 +1166,12 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
+    let owed = ends.owed(read.value());
     let opened = open_checked(
         client,
         possible,
         (read, own),
-        (storage, ends),
+        (storage, &owed),
         (bounds, spent),
         lost,
     );
@@ -1552,7 +1556,8 @@ fn refused(possible: &mut PossiblyNamed, write: Submitted, error: StoreError) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReaderRefusal {
     /// The layout fails its floor, the named slot is past the layout's slots, its unit count is zero or past the
-    /// slot's units, the layout's or the suffix's extent overflows `u64`, or the reader was given zero destinations.
+    /// slot's units, the layout's or the suffix's extent overflows `u64`, the reader has zero destinations, or its
+    /// window count falls outside `1..=WINDOWS`.
     Slot,
     /// The engine budget cannot hold the decode of the named units and the replay of the suffix, or the allocator
     /// refused the decode's destination table.
@@ -1603,11 +1608,33 @@ fn planted_unknown() -> bool {
     false
 }
 
-/// Read windows a reader holds: a slot read's from its issue until every destination applied its facts, and a suffix
-/// read's from its issue until the read completes.
+/// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its issue until every destination
+/// applied its facts, and a suffix read from its issue until the read completes.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_WINDOWS: u64 = 1;
+
+#[derive(Debug)]
+#[must_use]
+pub enum Taken {
+    Job(Work),
+    Parked,
+    Split,
+    Replay,
+}
+
+impl Taken {
+    fn window(job: Option<Work>) -> Self {
+        job.map_or(Self::Parked, Self::Job)
+    }
+
+    pub fn job(self) -> Option<Work> {
+        match self {
+            Self::Job(job) => Some(job),
+            Self::Parked | Self::Split | Self::Replay => None,
+        }
+    }
+}
 
 /// The reader of the one slot the store names and of its ancestry's suffix blocks, whose [`decode`](Self::decode) runs
 /// on the recovery helpers.
@@ -1619,8 +1646,10 @@ pub struct SlotReader {
     /// The next read's first byte.
     next: u64,
     flight: Vec<DeviceRange>,
-    /// Reads issued; at most [`WINDOWS`] more than the decode released.
+    /// Reads issued; at most `windows` more than the decode released.
     issued: usize,
+    /// `windows` limits how many windows the reader can hold and ranges from 1 to [`WINDOWS`].
+    windows: usize,
     /// The delta region's first byte and its blocks, the suffix LSN runs still to read, last run first, and the
     /// suffix reads outstanding with their first LSN.
     delta: (u64, u64),
@@ -1664,14 +1693,14 @@ impl SlotReader {
         layout: &Layout,
         (named, cut, ancestry): (NamedCheckpoint, u64, &[Suffix]),
         (limits, destinations): (&LoadLimits, usize),
-        read_len: u64,
+        (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
         let blocks = replayed(ancestry, cut, layout)
             .try_fold(0u64, |sum, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
             })
             .ok_or(ReaderRefusal::Slot)?;
-        let windows = (WINDOWS, read_len as usize);
+        let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),
             limits,
@@ -1718,13 +1747,14 @@ impl SlotReader {
             reader,
             limits,
             routing,
-            READ_LEN,
+            (READ_LEN, WINDOWS),
         )
     }
 
     /// A reader of `named`'s slot under `layout` and of the suffixes of `ancestry` from `cut` for the reader session
     /// `reader`, whose reads span windows of `read_len` bytes, a power of two of whole units at most [`READ_LEN`]: a
-    /// device or buffer that carries less than a window per command reads the slot in shorter windows. The decode
+    /// device or buffer that carries less than a window per command reads the slot in shorter windows. The reader
+    /// holds at most `windows` windows. The decode
     /// checks every entry against `limits`; `hasher` is the installing index's hasher and `destinations` its
     /// enabled-shard count, so destination `d` of [`SlotLoad::shards`] is the index's `d`th enabled shard. The reader
     /// checks its decode and replay estimate against `budget` and charges nothing; the caller holds a charge of that
@@ -1735,9 +1765,10 @@ impl SlotReader {
     ///
     /// # Errors
     ///
-    /// `Slot` when `layout.check_floor()` fails, `read_len` is outside its bounds, `named` does not fit `layout`, the
-    /// layout's bytes or the suffix LSN count overflow `u64`, or `destinations` is zero. `Memory` when the decode and
-    /// the replay exceed `budget` or the allocator refuses the decode's destination table.
+    /// `Slot` when `layout.check_floor()` fails, `read_len` is not a power of two, `read_len` falls outside
+    /// `IO_UNIT..=READ_LEN`, `windows` falls outside `1..=WINDOWS`, `named` does not fit `layout`, the layout's bytes
+    /// or suffix LSN count overflow `u64`, or `destinations` is zero. `Memory` when the decode and the replay exceed
+    /// `budget` or the allocator refuses the decode's destination table.
     #[expect(
         clippy::too_many_arguments,
         reason = "the reader takes the record's manifest, the tenure's limits and the index routing it serves"
@@ -1750,10 +1781,13 @@ impl SlotReader {
         reader: u64,
         (limits, budget): (LoadLimits, &EngineBudget),
         (hasher, destinations): (KeyHasher, usize),
-        read_len: u64,
+        (read_len, windows): (u64, usize),
     ) -> Result<Self, ReaderRefusal> {
         layout.check_floor().map_err(|_| ReaderRefusal::Slot)?;
         if !read_len.is_power_of_two() || read_len < IO_UNIT as u64 || read_len > READ_LEN {
+            return Err(ReaderRefusal::Slot);
+        }
+        if !(1..=WINDOWS).contains(&windows) {
             return Err(ReaderRefusal::Slot);
         }
         let first = named_slot(layout, &named).ok_or(ReaderRefusal::Slot)?;
@@ -1779,7 +1813,12 @@ impl SlotReader {
             .filter(|end| end.checked_add(READ_LEN).is_some())
             .ok_or(ReaderRefusal::Slot)?;
         let manifest = (named, cut, ancestry);
-        let bytes = Self::estimate(layout, manifest, (&limits, destinations), read_len)?;
+        let bytes = Self::estimate(
+            layout,
+            manifest,
+            (&limits, destinations),
+            (read_len, windows),
+        )?;
         let mut scratch = *budget;
         if scratch.charge(bytes).is_err() {
             return Err(ReaderRefusal::Memory);
@@ -1806,6 +1845,7 @@ impl SlotReader {
             next: start,
             flight: Vec::with_capacity(READ_DEPTH),
             issued: 0,
+            windows,
             delta: (units_end - region * unit, region),
             read_len,
             bytes,
@@ -1828,21 +1868,21 @@ impl SlotReader {
         self.bytes
     }
 
-    /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than [`WINDOWS`] windows are
+    /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than `windows` windows are
     /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
     /// end. A terminal names its read by its range, so a suffix read whose range a pending suffix read holds waits
     /// for that read's terminal. The reader returns a due single-unit read of a split window first, while fewer than
     /// [`READ_DEPTH`] reads are outstanding. Otherwise, while the decode holds a queued reread ([`Reread`]), the
     /// method returns an eligible queued reread or `None` (`RereadFirst`): a slot reread when fewer than
-    /// [`READ_DEPTH`] reads are outstanding, and a suffix reread when fewer than [`WINDOWS`] windows are held as well.
+    /// [`READ_DEPTH`] reads are outstanding, and a suffix reread when fewer than `windows` windows are held as well.
     /// A suffix reread whose range a pending suffix read holds stays queued until that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
         let (issued, released) = (self.issued, self.decode.released());
         let held = (issued.checked_sub(released))
             .unwrap_or_else(|| panic!("{released} windows released of {issued} issued reads"));
-        let full = self.flight.len() + self.blocks.len() >= READ_DEPTH || held >= WINDOWS;
+        let full = self.flight.len() + self.blocks.len() >= READ_DEPTH || held >= self.windows;
         let exhausted = self.next >= self.end && self.runs.is_empty();
         if self.decode.done() {
             return None;
@@ -1905,7 +1945,7 @@ impl SlotReader {
         Some(range)
     }
 
-    fn split(&mut self, first: u32, count: u32) -> Option<Work> {
+    fn split(&mut self, first: u32, count: u32) -> Taken {
         let len = count as usize * UNIT_LEN;
         let mut bytes = self.decode.spare();
         bytes.reserve_exact(len);
@@ -1919,7 +1959,7 @@ impl SlotReader {
         self.settled(self.splits.len() - 1)
     }
 
-    fn unit_ended(&mut self, at: usize, place: usize, ended: Ended) -> Option<Work> {
+    fn unit_ended(&mut self, at: usize, place: usize, ended: Ended) -> Taken {
         let split = &mut self.splits[at];
         let UnitRead::Outstanding(failures) = split.units[place] else {
             unreachable!("a terminal names a unit read that is outstanding")
@@ -1935,7 +1975,7 @@ impl SlotReader {
         self.settled(at)
     }
 
-    fn settled(&mut self, at: usize) -> Option<Work> {
+    fn settled(&mut self, at: usize) -> Taken {
         let cap = LOST_WINDOWS * (self.read_len / IO_UNIT as u64);
         let split = &mut self.splits[at];
         for unit in &mut split.units {
@@ -1961,7 +2001,7 @@ impl SlotReader {
         }
         let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(_) | UnitRead::Outstanding(_));
         if split.units.iter().any(open) {
-            return None;
+            return Taken::Split;
         }
         let Split {
             first,
@@ -1976,7 +2016,7 @@ impl SlotReader {
         };
         let range = (first, units.len() as u32);
         let classes = (of(UnitRead::Lost), of(UnitRead::Unread));
-        Some(self.decode.window_of(range, bytes, classes))
+        Taken::window(self.decode.window_of(range, bytes, classes))
     }
 
     fn reread(&mut self, held: usize) -> Option<DeviceRange> {
@@ -1989,9 +2029,9 @@ impl SlotReader {
             DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
                 .expect("a block read is in range")
         };
-        let pending = &self.blocks;
+        let (pending, windows) = (&self.blocks, self.windows);
         let free = |lsn: u64, count: u64| {
-            held < WINDOWS && pending.iter().all(|(read, _)| *read != range(lsn, count))
+            held < windows && pending.iter().all(|(read, _)| *read != range(lsn, count))
         };
         match self.decode.take_reread(free)? {
             Reread::Units { first, count } => {
@@ -2014,10 +2054,7 @@ impl SlotReader {
     /// read's bytes go to the decode's replay, and a slot read's into its window's decode job. A unit the buffer does
     /// not hold whole counts as unread. The buffer holds at most one window, as the reader's estimate counts it; a
     /// caller copies the read into `SlotDecode::spare`'s buffer.
-    /// A slot read returns its window's job; a suffix read returns `None`, and a caller that reserved a helper job for
-    /// the read releases that reservation.
-    #[must_use]
-    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Option<Work> {
+    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Taken {
         debug_assert!(
             bytes.capacity() <= self.read_len as usize,
             "a read's buffer exceeds its charge"
@@ -2025,7 +2062,7 @@ impl SlotReader {
         self.ended(range, Ended::Read(bytes))
     }
 
-    fn ended(&mut self, range: DeviceRange, ended: Ended) -> Option<Work> {
+    fn ended(&mut self, range: DeviceRange, ended: Ended) -> Taken {
         let count = range.byte_len() / IO_UNIT as u32;
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
@@ -2034,7 +2071,7 @@ impl SlotReader {
                 Ended::Failed | Ended::Unreadable => Vec::new(),
             };
             self.decode.blocks(lsn, u64::from(count), bytes);
-            return None;
+            return Taken::Replay;
         }
         let at = range.start();
         let Some(flight) = self.flight.iter().position(|&read| read == range) else {
@@ -2053,29 +2090,51 @@ impl SlotReader {
         if let Some((at, place)) = unit {
             return self.unit_ended(at, place, ended);
         }
-        match ended {
+        let bytes = match ended {
             Ended::Read(bytes) => {
                 if bytes.len() < count as usize * UNIT_LEN {
                     self.budget = None;
                 }
-                Some(self.decode.window(first, count, bytes))
+                bytes
             }
             Ended::Unreadable if self.budget.is_some() && !self.decode.rereads(first, count) => {
-                self.split(first, count)
+                return self.split(first, count);
             }
             Ended::Failed | Ended::Unreadable => {
                 self.budget = None;
-                Some(self.decode.window(first, count, Vec::new()))
+                Vec::new()
             }
-        }
+        };
+        Taken::window(self.decode.window(first, count, bytes))
+    }
+
+    pub fn waits(&self) -> bool {
+        self.decode.waits()
+    }
+
+    pub(crate) fn stated_in(
+        &self,
+        range: DeviceRange,
+        bytes: &[u8],
+    ) -> Option<crate::index::KeyPair> {
+        let unsettled = range.start() == self.start && !self.decode.settled();
+        let counts = |split: &Split| matches!(split.units[0], UnitRead::Outstanding(0));
+        let unsettled =
+            unsettled && (self.splits.iter().filter(|split| split.first == 0)).all(counts);
+        let unit = bytes.get(..IO_UNIT).filter(|_| unsettled)?;
+        self.decode.stated(unit)
+    }
+
+    #[must_use]
+    pub fn resume(&mut self) -> Option<Work> {
+        self.decode.resume()
     }
 
     /// [`completed`](Self::completed) of a read of `range` whose device buffer holds `bytes`. The bytes are copied into
     /// `SlotDecode::spare`'s buffer, an emptied buffer of a landed window or a new one, which `reserve_exact` grows
     /// to the read's length when it is shorter. Every read lies inside one read window, so each buffer's capacity stays
     /// at most one window (BOUNDED).
-    #[must_use]
-    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Option<Work> {
+    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Taken {
         #[cfg(test)]
         COPIES.with(|copies| copies.set(copies.get() + 1));
         let mut copy = self.decode.spare();
@@ -2086,15 +2145,13 @@ impl SlotReader {
 
     /// [`completed`](Self::completed) of a read of `range` the device failed: each of its units or blocks counts as
     /// unread, and the return and the reservation follow `completed`.
-    #[must_use]
-    pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+    pub fn failed(&mut self, range: DeviceRange) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.ended(range, Ended::Failed)
     }
 
-    #[must_use]
-    pub(in crate::storage) fn unreadable(&mut self, range: DeviceRange) -> Option<Work> {
+    pub(in crate::storage) fn unreadable(&mut self, range: DeviceRange) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.ended(range, Ended::Unreadable)
@@ -2131,6 +2188,9 @@ impl SlotReader {
     }
 }
 
+#[cfg(test)]
+#[path = "checkpoint_key_pair_tests.rs"]
+mod key_pair_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;

@@ -8,8 +8,9 @@
 //! build sets the three signals a write can be answered with ignored, so the line is its first output and,
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
-//! behind a line that was written. A lab build then answers its arguments: it answers three words, `init` and
-//! `reset` of its lab module and `run` of its module `run`, and refuses every other invocation
+//! behind a line that was written. A lab build then answers its arguments: it answers five words, `init` and
+//! `reset` of its lab module, `run` of its module `run` and `supervise` and `status` of its module
+//! `supervise`, and refuses every other invocation
 //! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
 //! manifest, Cargo configuration,
@@ -19,7 +20,8 @@
 //! in the guard's marker, a variable that a setter gives to its build's environment and to no compiler flags.
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
-//! from the qualification of a verified assignment.
+//! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
+//! `supervise` and `status` (`supervise_tests`).
 //! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
 //! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
 //! command line names and works on the files and the store records that the lab module's documentation lists.
@@ -31,6 +33,12 @@
 //! holds no mark of the instance a bind bound, so that claim is refused for an entry read from the file: no
 //! `run` passes it on any host, and one that reaches it ends behind its gates and ahead of the dataplane's
 //! first acquisition.
+//! The last two words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
+//! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
+//! child `run`, reads each end through the child's process descriptor and starts the next behind it, after a
+//! backoff, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
+//! device. `status` reads the supervisor's record, prints its newest start and its newest end, and opens no
+//! device.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -41,10 +49,14 @@ mod lab;
 mod lab_tests;
 #[cfg(kestrike_lab)]
 mod run;
+#[cfg(kestrike_lab)]
+mod supervise;
+#[cfg(all(test, kestrike_lab))]
+mod supervise_tests;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.
-/// A lab build that answers `init`, `reset` or `run` prints no refusal.
+/// A lab build that answers one of its five words prints no refusal.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
@@ -58,24 +70,27 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 /// A lab build's answer to `words`, the process's words behind its name: the lab line, and behind it the status
-/// of the lab word the words open with, `init`, `reset` or `run`. `None` where the first word is none of the
-/// three, which the binary refuses behind the lab line.
+/// of the lab word the words open with, `init`, `reset`, `run`, `supervise` or `status`. `None` where the first
+/// word is none of the five, which the binary refuses behind the lab line.
 ///
 /// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
-/// and of all three words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
+/// and of all five words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
 /// owner lock. `init` and `reset` write their lines behind the lock's release, and so does `run` its last
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
 /// the lines its incarnation hands to its two handoffs, whose drain threads write them, the one line of a
-/// process it keeps, and the native environment its own log. Each such write can meet a
+/// process it keeps, and the native environment its own log. `supervise` appends its record's lines and
+/// replaces the open file while a child of its own runs. Each such write can meet a
 /// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or
-/// stops `init` or `run` under the lock, and a word's status stands behind a line its stream refused.
+/// stops `init` or `run` under the lock or `supervise` over its child, and a word's status stands behind a
+/// line its stream refused.
 ///
 /// Where a signal's action cannot be set, the lab line is still written first and no word is tried: the line
 /// that says so goes to standard error behind the lab line and the status is the lab module's for a command
-/// that ended short. That end is the entry's and no end of a word, whatever the first word is: neither the lab
-/// module's statuses nor the table of `run` hold it, and their words for status 1, which follow an accepted
+/// that ended short. That end is the entry's and no end of a word, whatever the first word is: the lab
+/// module's statuses, the table of `run` and the statuses of `supervise` hold none of it, and their words for
+/// status 1, which follow an accepted
 /// configuration, do not describe it. Its two lines are written with at least one of the three signals at the
 /// action the process started with, so a write that such a signal answers can still end or stop the process
 /// there, with no lock held.
@@ -90,7 +105,9 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         return Some(lab::FAILED);
     }
-    lab::invoked(words).or_else(|| run::invoked(words))
+    lab::invoked(words)
+        .or_else(|| run::invoked(words))
+        .or_else(|| supervise::invoked(words))
 }
 
 fn main() -> ExitCode {

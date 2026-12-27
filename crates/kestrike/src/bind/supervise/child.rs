@@ -98,11 +98,16 @@ pub(super) fn launch(
     command.args(words).stdin(Stdio::null()).stdout(theirs);
     let starter = std::process::id();
     let term = crate::net::serving::only(libc::SIGTERM);
+    // A control plants a launch whose hook leaves the request out.
+    #[cfg(test)]
+    let asks = super::shell::PLANT.get() != Some(super::shell::Plant::AsksNoSignal);
+    #[cfg(not(test))]
+    let asks = true;
     // SAFETY: the hook runs in the forked child ahead of its exec and makes five calls, `signal`,
     // `sigprocmask`, `prctl`, `getppid` and `_exit`, each of which is async-signal-safe and touches no memory
-    // of the parent's image beyond a read of `term`, a signal set the closure owns. It allocates nothing and
-    // takes no lock.
-    unsafe { command.pre_exec(move || orphan_ends(starter, &term)) };
+    // of the parent's image beyond a read of `term`, a signal set the closure owns, and of `asks`, a flag it
+    // owns. It allocates nothing and takes no lock.
+    unsafe { command.pre_exec(move || orphan_ends(starter, &term, asks)) };
     let pid = match command.spawn() {
         Ok(child) => child.id(),
         Err(error) => return Launch::None(error),
@@ -122,12 +127,13 @@ pub(super) fn launch(
 
 /// The hook of a forked child ahead of its exec (ORPHAN-ENDS): gives `SIGTERM` its default action and takes
 /// it out of the mask by `term`, a set that holds that signal alone, asks for `SIGTERM` at the end of the
-/// thread that started the child, then ends the child where its parent is no longer `starter`.
+/// thread that started the child, then ends the child where its parent is no longer `starter`. `asks` is
+/// true in every launch but a control's, whose hook makes no request.
 ///
 /// # Errors
 ///
 /// The error of `signal`, `sigprocmask` or `prctl`, which the spawn reports as its own.
-fn orphan_ends(starter: u32, term: &libc::sigset_t) -> io::Result<()> {
+fn orphan_ends(starter: u32, term: &libc::sigset_t, asks: bool) -> io::Result<()> {
     // SAFETY: `signal` takes its arguments by value, and `sigprocmask` reads `term`, which outlives the call,
     // and writes no earlier mask through its null third argument. Both change the calling process's own
     // state for `SIGTERM` alone.
@@ -140,16 +146,17 @@ fn orphan_ends(starter: u32, term: &libc::sigset_t) -> io::Result<()> {
     }
     let none: libc::c_ulong = 0;
     // SAFETY: this `prctl` option takes integer arguments and changes the calling process's own state.
-    let asked = unsafe {
-        libc::prctl(
-            libc::PR_SET_PDEATHSIG,
-            libc::SIGTERM as libc::c_ulong,
-            none,
-            none,
-            none,
-        )
-    };
-    if asked != 0 {
+    let refused = asks
+        && unsafe {
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                none,
+                none,
+                none,
+            )
+        } != 0;
+    if refused {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `getppid` takes no argument and returns the caller's parent as the kernel reads it.

@@ -19,6 +19,7 @@ use crate::host::link::{Link, Status};
 use crate::host::recover::Role;
 use crate::host::recover_tests::{own_holds, recovered_on, role_pair, tenure};
 use crate::host::serve::tests::host_over;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::DeviceStatus;
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
@@ -84,7 +85,7 @@ fn agent() -> Agent {
         self_suspect: 3,
     };
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
         keys(a_host(), &[c_host(), host(21), host(22)]),
@@ -242,7 +243,7 @@ fn risen_over(
     };
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             acquired,
             attachment(&volume_storage),
             endpoint(&wire, &receive),
