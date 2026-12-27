@@ -1125,7 +1125,7 @@
           "The gate's action list shows which action holds the host (its readback: `TBD - BLOCKS EXECUTION`)."]},
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-wave.md",
-   "region": [{"after": "### The code at step 4: A held wave\n"}, {"before": "\n### "}, {"after": "- **Action:** "}, {"before": "\n- **"}, {"flat": true}],
+   "region": [{"after": "### The code at step 4\n"}, {"before": "\n### "}, {"after": "- **Action:** "}, {"before": "\n- **"}, {"flat": true}],
    "in": ["A reported exit holds a host while in progress: a `withdrawn` or `waiting` exit beside `planned` reads ended once the record names another owner at a later tenure (`in_progress` in `failover/rollout/grade.rs`).",
           "While the other action has not resumed in place, its `{wave_progress_us}` (step 3) bounds the hold: the action is released on its evidence, resumes in place too, or the gate halts `progress-unverified` on the first tick past it ([step 5](#step-5-a-halted-wave), `Gate::action_halt`)."]},
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",

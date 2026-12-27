@@ -366,7 +366,9 @@ names the member at fault as a path from the index's top.
   step's name, and a sentence that states what the code does and gives nobody an act stands in the runbook's
   section "What the code does" under the heading "The code at step" with the step's number. The step links
   both. A sentence moves between the three places word for word, with the rows of the word tables that hold
-  it. The case `a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words` of the same command holds
+  it. A change to a step's part of that document revises the runbook in the same change and raises its
+  revision, as a change to the step does: the document stands outside the digest that a rehearsal records.
+  The case `a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words` of the same command holds
   the words of each runbook's steps to the number in its hand row of
   `crates/kestrike-tools/tests/readiness_words/tables/RB-wave.json`.
 - A change to a rehearsed runbook's bytes, or to an action anchor's source,

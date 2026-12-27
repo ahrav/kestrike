@@ -1580,18 +1580,50 @@ fn a_committed_wave_runbook_names_the_owner_whose_roll_refusal_does_not_clear_by
     anchored(&words("RB-wave", ROLL, "anchor"));
 }
 
+fn steps_words(text: &str) -> Result<usize, String> {
+    let (mut inside, mut count) = (false, 0);
+    for (_, line, block) in readiness::blocked(text) {
+        if block.is_none() {
+            if inside && line.starts_with("## ") {
+                break;
+            }
+            inside |= line
+                .strip_prefix("### Step ")
+                .is_some_and(|rest| word_length(rest) > 0);
+        }
+        if inside {
+            count += line.split_whitespace().count();
+        }
+    }
+    if inside {
+        Ok(count)
+    } else {
+        Err("no line opens a step".to_owned())
+    }
+}
+
+#[test]
+fn the_count_of_a_runbook_s_steps_takes_each_line_from_the_first_step_to_the_next_section() {
+    let plain = "# T\n\n## What the code does\n\nx y\n\n### Step 1: a\n\n- **Action:** one two three\n\n\
+                 ### Step 2: b\n\nfour five\n\n## Rehearsal\n\nsix\n";
+    assert_eq!(steps_words(plain), Ok(15));
+    let fenced = plain.replace(
+        "four five",
+        "```sh\n# a comment\n## no section\nrun it\n```",
+    );
+    assert_eq!(steps_words(&fenced), Ok(23));
+    let headed = plain.replace("four five", "four five\n\n### Notes\n\nseven");
+    assert_eq!(steps_words(&headed), Ok(18));
+    assert!(steps_words("# T\n\n## What the code does\n\nx y\n").is_err());
+}
+
 #[test]
 fn a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words() {
     for label in ["RB-wave", "RB-rollback", "RB-emergency-stop"] {
         let row = words("RB-wave", STEPS, label);
         let path = string(at(&row, "document"));
         let text = read(path);
-        let steps = walk(&text, "### Step ");
-        assert!(!steps.is_empty(), "{path}: the walk finds no step");
-        let count: usize = steps
-            .iter()
-            .map(|(_, step)| step.split_whitespace().count())
-            .sum();
+        let count = steps_words(&text).unwrap_or_else(|refused| panic!("{path}: {refused}"));
         let bound = number(at(&row, "words"));
         assert!(
             count <= bound,
