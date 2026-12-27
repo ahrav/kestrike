@@ -1184,9 +1184,9 @@ pub use device::{
     BufferPoolReport, Classification, CommandToken, Completion, CompletionSink, ControllerEvent,
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, DeviceStatus, Disk,
     DmaRange, HoldError, IO_UNIT, LossLatch, LossWord, NicHold, PacketLayout, PoolExhausted,
-    PoolKind, PoolSpec, QuiesceStatus, RefusalReason, RegistrationHold, ReleaseBlocked, Released,
-    RxPosted, SECTOR, SingleReach, SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry,
-    ValidatedBufferConfig,
+    PoolKind, PoolSpec, QuiesceStatus, ReadTier, ReadTierConfig, ReadTierCounts, ReadTierError,
+    RefusalReason, RegistrationHold, ReleaseBlocked, Released, RxPosted, SECTOR, SingleReach,
+    SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry, ValidatedBufferConfig,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{

@@ -109,6 +109,9 @@ mod profile;
 #[cfg(test)]
 mod profile_tests;
 mod reach;
+mod read_tier;
+#[cfg(test)]
+mod read_tier_tests;
 #[cfg(test)]
 mod refused_report_bytes_tests;
 #[cfg(test)]
@@ -203,6 +206,7 @@ pub use profile::{
     UnitSource, completion_is_durable,
 };
 pub use reach::SingleReach;
+pub use read_tier::{ReadTier, ReadTierConfig, ReadTierCounts, ReadTierError};
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;

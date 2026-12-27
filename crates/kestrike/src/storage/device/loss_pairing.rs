@@ -179,6 +179,7 @@ const ROWS: &[Row] = &[
     row!(Latching, "device/sim.rs", "SimDisk", "device/loss_pairing.rs"),
     row!(Latching, "device/spdk/disk.rs", "SpdkDisk", "device/spdk/disk_tests.rs"),
     row!(Wrapper, "volume/gate_fixture.rs", "Reserving", "device/loss_pairing.rs"),
+    row!(Wrapper, "device/read_tier.rs", "ReadTier", "device/read_tier_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/cell/cap.rs", "Capped", "device/spdk/hardware_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Sampled", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Relayed", "device/spdk/hardware_tests/gated/relay_tests.rs"),
