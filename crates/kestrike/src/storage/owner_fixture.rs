@@ -630,6 +630,10 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
     storage.platform.ticks(samples);
 }
 
+pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
+    storage.live_pool().unwrap().ask_sweep();
+}
+
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
 pub(crate) fn hold_shard(storage: &Storage<TestPlatform>) -> impl Drop + '_ {
     super::attempt_tests::gate(storage).try_lock().unwrap()

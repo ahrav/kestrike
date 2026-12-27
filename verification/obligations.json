@@ -10347,11 +10347,12 @@
     {
       "id": "expiry-recovers-after-a-clock-outage",
       "property": "adm-e-11-expiry-recovers-after-a-clock-outage",
-      "transition": "owner turns with funded maintenance while the clock gives no sample beside an expired resident, then with the clock returned",
-      "invariant": "after a valid sample before the resident's deadline, each maintenance call during the outage counts in the owner report's clock-unavailable observation, leaves the expiry cursor where it was and rests; once the clock returns the first funded call, within one rest, removes exactly the expired resident; each turn makes at most one maintenance call",
+      "transition": "owner turns with funded maintenance while the clock gives no sample beside an expired resident that the sweep is asked to take, then with the clock returned",
+      "invariant": "after a valid sample before the resident's deadline, each maintenance call during the outage counts in the owner report's clock-unavailable observation, leaves the expiry cursor where it was and rests; once the clock returns the first funded call, within one rest, removes exactly the expired resident where the volume is short of room or the index asked for a pass, and leaves it in place, refused by every lookup, where the volume has room; each turn makes at most one maintenance call",
       "job": "workspace",
       "tests": [
-        "net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns"
+        "net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns",
+        "storage::maintain_tests::an_expired_resident_stands_while_the_volume_has_room_and_leaves_ahead_of_the_living_once_it_is_short"
       ],
       "controls": [
         {
@@ -10359,7 +10360,7 @@
           "violation": "a missing sample leaves the expiry cursor"
         }
       ],
-      "reference": "the storage's resident count and expiry cursor read beside the owner report each turn"
+      "reference": "the storage's resident count and expiry cursor read beside the owner report each turn, with the index's ask raised where the outage begins; on a volume with room, the maintenance reports' counts of expiries and evictions, the count of expired residents in place and a lookup's refusal, and the same counts behind fills that leave the volume short"
     },
     {
       "id": "expiry-revisits-an-earlier-bind-behind-the-cursor",

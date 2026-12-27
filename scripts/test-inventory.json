@@ -7453,6 +7453,7 @@
             "storage::maintain_tests::a_waiting_builder_completes_through_placeable_headroom",
             "storage::maintain_tests::a_watermark_at_the_placeable_ceiling_keeps_residents_within_the_remainder",
             "storage::maintain_tests::an_escrow_above_the_placeable_units_leaves_the_in_flight_units_to_meet_the_watermark",
+            "storage::maintain_tests::an_expired_resident_stands_while_the_volume_has_room_and_leaves_ahead_of_the_living_once_it_is_short",
             "storage::maintain_tests::an_unread_or_fully_read_volume_places_the_object_without_waiting",
             "storage::maintain_tests::every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order",
             "storage::maintain_tests::every_start_visits_every_stage_in_cycle_order",

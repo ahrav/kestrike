@@ -3574,6 +3574,123 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     }
 }
 
+#[test]
+fn a_wave_of_expiry_behind_the_suffixs_opening_refuses_no_miss_and_serves_no_expired_object() {
+    const RESIDENTS: u32 = 254;
+    const MISSES: u32 = 64;
+    const LOAD_US: u64 = 2_000_000;
+    const WAVE_US: u64 = 62_000_000;
+    const REST: u32 = 13;
+    let config = Config {
+        volume_bytes: 1 << 26,
+        keys_max: 256,
+        object_bytes: 8_128,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let key = |n: u32| {
+        let mut key = [0x4B_u8; 32];
+        key[..4].copy_from_slice(&n.to_le_bytes());
+        key
+    };
+    let object = vec![0x5A_u8; 8_128];
+    let (mut upload, mut loaded, mut open) = (None, 0_u32, false);
+    let (mut published, mut refused) = (0_u32, Vec::new());
+    let (mut fetch, mut dead, mut counts) = (None, None, None);
+    let mut rest = 0_u32;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if round.now < LOAD_US {
+            return;
+        }
+        if loaded < RESIDENTS {
+            assert!(
+                round.now < LOAD_US + 900_000,
+                "the residents' lives end in one second"
+            );
+            if rest > 0 {
+                rest -= 1;
+                return;
+            }
+            let named = (key(loaded), 0);
+            match put(
+                &mut round.clients[0],
+                &mut upload,
+                named,
+                &object,
+                round.now,
+            )
+            .0
+            {
+                None => {}
+                Some(UploadOutcome::Published) => {
+                    loaded += 1;
+                    rest = REST;
+                }
+                Some(other) => panic!("resident {loaded} ended {other:?}"),
+            }
+            return;
+        }
+        if !open {
+            let record = volume.shard();
+            open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+        }
+        if round.now < WAVE_US {
+            return;
+        }
+        assert!(open, "the suffix opens ahead of the wave");
+        if dead.is_none() {
+            let got = get(&mut round.clients[1], &mut fetch, key(0), round.now);
+            dead = got.map(|(outcome, _)| outcome);
+        }
+        let sent = published + refused.len() as u32;
+        if sent == MISSES {
+            if dead.is_some() {
+                let totals = round.storage.maintain_totals();
+                let standing = round.storage.expired_in_place();
+                counts = Some((totals.expired, totals.evicted, standing));
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if rest > 0 {
+            rest -= 1;
+            return;
+        }
+        let named = (key(RESIDENTS + sent), 0);
+        match put(
+            &mut round.clients[0],
+            &mut upload,
+            named,
+            &object,
+            round.now,
+        )
+        .0
+        {
+            None => {}
+            Some(UploadOutcome::Published) => {
+                published += 1;
+                rest = REST;
+            }
+            Some(UploadOutcome::Failed(status)) => {
+                refused.push(status);
+                rest = REST;
+            }
+            Some(other) => panic!("miss {sent} ended {other:?}"),
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, true), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(dead, Some(Fetched::Missing));
+    assert_eq!((published, refused), (MISSES, Vec::new()));
+    let (expired, evicted, standing) = counts.expect("the tenure read its counts");
+    assert_eq!(evicted, 0);
+    assert!(expired <= u64::from(MISSES), "{expired}");
+    assert_eq!(standing, Some((u64::from(RESIDENTS) - expired) as usize));
+}
+
 const KIB: u64 = 1 << 10;
 const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
