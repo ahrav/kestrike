@@ -472,6 +472,23 @@ fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
         )),
         "{unknown}"
     );
+    let forged = format!("x\ntick=1 zone=1 {MARKER}");
+    let long = "x".repeat(8192);
+    for name in [forged.as_str(), "x\u{1b}[2K", long.as_str()] {
+        let top = |config: &mut serde_json::Value| config[name] = json!(1);
+        let nested = |config: &mut serde_json::Value| config["owner"][name] = json!(1);
+        for path in [scratch.config(top), scratch.config(nested)] {
+            let loaded = load(&path).err().expect("the configuration is refused");
+            let targeted = target(&path).expect_err("the configuration is refused");
+            for text in [loaded.to_string(), targeted.to_string()] {
+                let place = "configuration file: an unknown field at line 1 column ";
+                assert!(text.starts_with(place), "{text:?}");
+                assert!(!text.chars().any(char::is_control), "{text:?}");
+                let forges = text.lines().any(|line| line.starts_with("tick="));
+                assert!(!forges, "{text:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -528,13 +545,31 @@ fn service_values_outside_their_types_are_refused_by_field() {
         ("region", json!("US_EAST_1")),
         ("table", json!("t")),
         ("state", json!("relative/state")),
+        ("state", json!("/var/lib/kestrike\nreconciler")),
+        ("state", json!("/var/lib/kestrike\u{1b}[2K")),
         ("writer", json!(0)),
+        (
+            "directory",
+            json!("/etc/kestrike\nreconciler/directory.json"),
+        ),
+        ("directory", json!("/etc/kestrike\u{1b}[2K/directory.json")),
+        ("status_key", json!("/etc/kestrike\nreconciler/status.key")),
+        ("status_key", json!("/etc/kestrike\u{1b}[2K/status.key")),
     ] {
-        let error = refusal(&scratch, |config| config[field] = value);
+        let split = value
+            .as_str()
+            .is_some_and(|path| path.contains(char::is_control));
+        let path = scratch.config(|config| config[field] = value);
+        let error = load(&path).err().expect("the configuration is refused");
         assert!(
             matches!(error, ConfigError::Value(named) if named == field),
             "{field}: {error:?}"
         );
+        if split && matches!(field, "state" | "directory") {
+            let targeted = target(&path).expect_err("the configuration is refused");
+            let named = matches!(targeted, ConfigError::Value(named) if named == field);
+            assert!(named, "{field}: {targeted:?}");
+        }
     }
     let name = refusal(&scratch, |config| config["name"] = json!("eu-west-1a"));
     assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
@@ -744,6 +779,8 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         config["create_backoff_us"] = json!(61);
         config["create_backoff_max_us"] = json!(620);
         config["attach_window_us"] = json!(630);
+        config["enroll_inflight_max"] = json!(3);
+        config["attach_starts_per_window"] = json!(7);
     });
     assert_eq!(
         load(&path).unwrap().times(),
@@ -753,7 +790,8 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
          debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
          standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
          create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
-         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); owner, in the owners' unit: \
+         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
+         attach_starts_per_window=7; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
     );
     assert_eq!(super::seconds(0), "0 s");

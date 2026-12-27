@@ -161,7 +161,7 @@ const _: () = {
     }
 };
 
-/// The versions one build reads and writes for one family, each an inclusive range.
+/// The versions one build declares it reads and writes for one family, each an inclusive range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Versions {
     pub reads: (u32, u32),
@@ -232,12 +232,7 @@ impl FormatSet {
     /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
     /// writes format 3.
     ///
-    /// The shard record's write range holds every version this build's writers give a record. A create introduces
-    /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
-    /// single-reach record, as the owner's bound bump does (`records::SHARD_SUCCESSOR_MAX`), so the range runs
-    /// to format 4. [`compatible`] compares the builds' declared ranges, so it refuses a build that reads
-    /// shard formats 2 and 3 only beside this one, in both directions, whatever the store holds.
-    /// This build declares shard formats 2 through 7 readable.
+    /// The receipt's write range names the formats this build may introduce.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -260,11 +255,11 @@ impl FormatSet {
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_FENCE_VERSION),
+                    version(loss::RECEIPT_JUDGED_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_WRITE_MAX),
+                    version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),
                 ),
             },
             Family::HostRecord => Versions::one(record::VERSION),
@@ -310,7 +305,7 @@ impl FormatSet {
     }
 }
 
-/// Whether the builds of `present` and `target` each read every version the other writes.
+/// Whether the builds of `present` and `target` each read every version in the other's declared write range.
 ///
 /// # Errors
 ///

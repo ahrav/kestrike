@@ -203,15 +203,70 @@ fn only_a_manifest_root_alone_can_write_is_read() {
 }
 
 #[test]
+fn a_failed_identity_read_behind_a_manifest_s_reopen_names_its_own_step_and_a_reopen_of_another_file_the_open()
+ {
+    use super::held_directory::{Misplaced, UNCOMPARED};
+    let fixture = Fixture::new(512);
+    let path = fixture.root.join("manifest");
+    fs::write(
+        &path,
+        "kernel=k\nconfig_sha256=c\npatch=p\nmodule=vfio_pci:/m.ko:h:s\n",
+    )
+    .unwrap();
+    let control = WcManifest::read(&path);
+    UNCOMPARED.set(Some(libc::EIO));
+    let unread = WcManifest::read(&path);
+    let left = UNCOMPARED.take();
+    let stepped = |error: WcError| match error {
+        WcError::ManifestFile { step, kind } => Some((step, kind)),
+        _ => None,
+    };
+    let read_error = io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(
+        (unread.err().and_then(stepped), left),
+        (Some((ManifestStep::Identity, read_error)), None),
+        "(the step and the kind of the read whose comparison of the reopened file with its pin fails with EIO, \
+         the script left over): the control, the same read with no script, answered {control:?}"
+    );
+    assert!(
+        !matches!(control, Err(WcError::ManifestFile { .. })),
+        "premise: the manifest opens and compares where no script stands: {control:?}"
+    );
+    let carried = |cause: io::Error| {
+        let cause = Misplaced::Unread("manifest".into(), cause);
+        stepped(WcManifest::unopened(io::Error::new(
+            io::ErrorKind::InvalidData,
+            cause,
+        )))
+    };
+    let other_file = io::Error::other("the reopen reached another file than the pinned entry");
+    let no_file = WcManifest::unopened(io::ErrorKind::InvalidData.into());
+    assert_eq!(
+        [
+            carried(other_file),
+            carried(io::Error::from_raw_os_error(libc::EIO)),
+            stepped(no_file),
+        ],
+        [
+            Some((ManifestStep::Open, io::ErrorKind::InvalidData)),
+            Some((ManifestStep::Identity, read_error)),
+            Some((ManifestStep::Open, io::ErrorKind::InvalidData)),
+        ],
+        "[a reopen that reached another file, a failed read of an identity, an entry that is no regular file]"
+    );
+}
+
+#[test]
 fn each_manifest_step_prints_its_name() {
     let names = [
         ManifestStep::Open,
+        ManifestStep::Identity,
         ManifestStep::Fstatfs,
         ManifestStep::Fstat,
         ManifestStep::Read,
     ]
     .map(|step| step.to_string());
-    assert_eq!(names, ["open", "fstatfs", "fstat", "read"]);
+    assert_eq!(names, ["open", "identity read", "fstatfs", "fstat", "read"]);
 }
 
 /// A variant added to `WcError` fails the build at this match until the
