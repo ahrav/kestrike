@@ -229,15 +229,18 @@ fn program(path: &Path) -> Result<(PathBuf, String), String> {
     fio_of(&named, state.path(), (&mut || Some(0), 1))
 }
 
-/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open.
+/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open. On a kernel whose watch tells a pin as well, the case shows the refusal alone.
 #[test]
 fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = Dir::new();
     let (other, file) = (dir.path().join("other"), dir.path().join("fio"));
     std::fs::create_dir(&other).unwrap();
     std::fs::write(&file, "").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut pinning = std::fs::OpenOptions::new();
+    pinning.read(true).custom_flags(libc::O_PATH);
+    let pins_told = data_opened(&other, || drop(pinning.open(&other).unwrap()));
     let mut read = None;
     let opened = data_opened(&other, || read = Some(program(&other)));
     let refused = read.expect("the read").expect_err("a directory");
@@ -246,7 +249,10 @@ fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
         other.display()
     );
     assert!(refused.starts_with(&refusal), "{refused}");
-    assert!(!opened, "an open for data ahead of the refusal");
+    assert!(
+        !opened || pins_told,
+        "an open for data ahead of the refusal"
+    );
     assert!(
         data_opened(&file, || drop(program(&file))),
         "premise: an open"
@@ -298,11 +304,16 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
 fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
     use std::os::unix::fs::MetadataExt;
     let _live = crate::bind::fixture::Live::enter();
-    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the entry stands behind them.
+    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the same entry stands behind them.
     let entered = |name: &str, manifest: bool| {
         let (state, beside) = (Dir::new(), Dir::new());
         let (entry, apart) = (state.path().join(name), beside.path().join("apart"));
         std::fs::write(&entry, "").unwrap();
+        let numbers = || {
+            let found = std::fs::symlink_metadata(&entry).ok();
+            found.map(|found| (found.dev(), found.ino(), found.len()))
+        };
+        let made = numbers();
         let (given, fio) = match manifest {
             true => (&entry, &apart),
             false => (&apart, &entry),
@@ -315,7 +326,8 @@ fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
         let unlocked = |held: &Path| unlocked(&var, &inputs, held, fio);
         let device = beside.path().join("device");
         let taken = guarded_lock_beside(state.path(), owner, &device, unlocked, OwnerLock::acquire);
-        (taken.map(drop), entry.exists(), entry.display().to_string())
+        let stands = made.is_some() && numbers() == made;
+        (taken.map(drop), stands, entry.display().to_string())
     };
     let digest = "0123456789abcdef".repeat(4);
     for name in [

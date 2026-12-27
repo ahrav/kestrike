@@ -1,6 +1,7 @@
 //! fio's program: the form of its path, its digest, and its place apart from the names that the cell's run and the kind's measure case write in the state directory. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 
 use std::ffi::OsString;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -15,11 +16,15 @@ const FIO_BYTES: u64 = 1 << 28;
 
 /// The digest of the regular file with an execute bit at `path`, whose type is read ahead of its open for data, and which is read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file that [`cell_form::supplied`] does not take of its owner and mode, for a file above [`FIO_BYTES`] and for one that cannot be read.
 pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
-    // An open for data runs a device's driver, so the entry's type is read first.
-    if !std::fs::metadata(path).ok()?.is_file() {
+    // An open for data runs a device's driver, so the entry's type is read on a pin that opens nothing for data, and the pinned entry is the one that is opened.
+    let mut options = std::fs::OpenOptions::new();
+    let pin = options.read(true).custom_flags(libc::O_PATH).open(path);
+    let pin = pin.ok()?;
+    if !pin.metadata().ok()?.is_file() {
         return None;
     }
-    // A FIFO that takes the name behind that read does not hold the open.
+    let path = Path::new("/proc/thread-self/fd").join(pin.as_raw_fd().to_string());
+    // The open waits on no lease of the file.
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
