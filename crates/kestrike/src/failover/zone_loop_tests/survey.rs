@@ -2104,9 +2104,9 @@ fn a_lost_owner_beside_a_standby_with_an_untrusted_clock_reads_standby_stalled()
 fn a_volume_record_that_names_another_shard_outranks_a_stalled_standby() {
     use crate::failover::report::ClockTrust;
     let stated = |named: Option<u32>| {
-        let mut active = volume_record();
-        active.shard = named.map(shard);
-        let mut scene = Scene::new(vec![records(1, OWNER, Some(12), active)]);
+        let mut held = records(1, OWNER, Some(12), volume_record());
+        held.active.shard = named.map(shard);
+        let mut scene = Scene::new(vec![held]);
         scene.verdicts.insert(OWNER, HostEvidence::Lost);
         let detector = &mut scene.reports.get_mut(&12).unwrap().host.detector;
         detector.clock = Some(ClockTrust::Untrusted);
