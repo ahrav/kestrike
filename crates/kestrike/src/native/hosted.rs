@@ -2824,9 +2824,10 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// rule of trust it admitted the directory by, which the end record is
 /// held to as well, or the
 /// reason code of a step that could not: `check:state` for a directory it
-/// could not admit or lock, `check:running` where another holder has the
-/// lock: a start, which keeps it until its process exits, or another
-/// `check` at that moment.
+/// could not admit or lock, and `check:running` where another holder has
+/// the lock. A start holds the lock until its process exits; another
+/// `check`, or a `kestrike-bind` bind or release of a state directory that
+/// `kestrike-bind` wrote, can hold it as well.
 ///
 /// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
 pub(crate) fn check(
@@ -2950,7 +2951,7 @@ pub(crate) fn checked(
                 .and_then(|held| OwnerLock::acquire_held(&held, state));
             let lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
-                    "another holder has the lock: a start of this client has not exited, or another check runs"
+                    "another holder has the lock: a start that names this directory has not exited, another check runs, or, where kestrike-bind wrote this directory, its bind or its release runs"
                         .to_owned(),
                     "check:running",
                 ),

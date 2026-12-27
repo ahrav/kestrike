@@ -307,8 +307,9 @@
 //! start's environment kept to its exit are counted back there and by no
 //! other step. `reason_code` names the first that fails:
 //! `check:state` (the state directory is refused), `check:running`
-//! (another holder has the state directory's lock: a start of this client
-//! that has not exited, or another `check` that runs at that moment), `check:count` (the
+//! (another holder has the state directory's lock: a running start that
+//! names the directory, another `check`, or a `kestrike-bind` bind or
+//! release of a state directory that `kestrike-bind` wrote), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
