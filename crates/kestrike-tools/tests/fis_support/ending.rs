@@ -393,7 +393,6 @@ impl Scene {
         fis: &mut Fis,
         body: impl FnOnce(&mut Episode<'_, Case>, &mut Stage<'_>, &mut Record<'_>) -> T,
     ) -> T {
-        let _ = self.plane.clock.clone().patient();
         let eligible = volume(&[]);
         self.replies(vec![
             describes(&eligible),

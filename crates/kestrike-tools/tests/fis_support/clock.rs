@@ -1,8 +1,7 @@
 //! [`Clock`], a monotonic clock that a case moves: by a sleep, by the time a reply or a case's wait
 //! takes, and by a step at each reading, which is zero until the case sets one.
 //!
-//! A patient clock's sleeps also pass on the system's clock. A reading returns the clock's time and
-//! then moves it by the step. With no step, a reading at a
+//! A reading returns the clock's time and then moves it by the step. With no step, a reading at a
 //! deadline stays at that deadline, so a loop that leaves only on a reading past its deadline needs a
 //! step to end. A sleep, a call and a wait each move the clock through [`Clock::pass`], which reads
 //! the signal record before and after the time passes. A signal the case set for a time is delivered
@@ -40,7 +39,6 @@ struct State {
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
     ceiling: Cell<Option<u64>>,
-    patient: Cell<bool>,
     posts: RefCell<Vec<(u64, PathBuf, Post)>>,
 }
 
@@ -62,15 +60,6 @@ impl Clock {
         let clock = Self::default();
         clock.0.now.set(nanoseconds(seconds));
         clock
-    }
-
-    /// The clock, whose sleeps from now on also pass on the system's clock, so a wait for a lock that
-    /// a child forked by another case holds for a moment gets the time the real wait gets. A patient
-    /// sleep reads the record first, then sleeps on the system's clock for its length or the
-    /// observer's retry pause, whichever is shorter; the fake time passes by the whole length.
-    pub(crate) fn patient(self) -> Self {
-        self.0.patient.set(true);
-        self
     }
 
     /// Sets the step each later reading moves the clock by.
@@ -261,10 +250,6 @@ impl Clocks for Clock {
             "10,000 sleeps of zero at one time: set Clock::step so readings move the clock"
         );
         self.0.sleeps.borrow_mut().push(length);
-        if self.0.patient.get() {
-            record.read()?;
-            std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
-        }
         self.pass(record, length)
     }
 }

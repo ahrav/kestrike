@@ -106,7 +106,7 @@ fn marked(scratch: &Folder, name: &str, arranged: &Arranged) -> (Marked, usize) 
             .insert("effect_window", Value::Object(members))
             .expect("effect_window is the caller's");
     }
-    let clock = Clock::at(100.0).patient();
+    let clock = Clock::at(100.0);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let experiment = text("EXP1");
@@ -159,7 +159,7 @@ fn marked(scratch: &Folder, name: &str, arranged: &Arranged) -> (Marked, usize) 
             .then(|| fs::read_to_string(&mark).expect("the mark reads")),
         events,
     };
-    (marked, uncontended(&clock))
+    (marked, clock.readings())
 }
 
 fn read_events(log: &Path) -> Vec<String> {
@@ -390,7 +390,7 @@ const LOG: &[&str] = &[
 ];
 
 /// The ordinal of each query's event as Python's `repr` writes it, `None` for no event and `error`
-/// for a refusal, with the count of the clock's readings of an uncontended run.
+/// for a refusal, with the count of the clock's readings.
 fn found(
     scratch: &Folder,
     name: &str,
@@ -425,7 +425,7 @@ fn found_json(
         OsStr::new("e1"),
         text("p"),
     );
-    let mut clock = Clock::at(100.0).patient();
+    let mut clock = Clock::at(100.0);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut got = Vec::new();
@@ -447,7 +447,7 @@ fn found_json(
             Err(other) => panic!("{other:?} is no refusal of an event"),
         });
     }
-    (got, uncontended(&clock))
+    (got, clock.readings())
 }
 
 /// Each query finds its event: the first of its name past the ordinal, of the lane's
@@ -556,11 +556,7 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
             let store = crate::fis_support::delivered();
             let mut record = Record::new(store);
             record.arm();
-            let mut clock = if arm == "signal" {
-                Clock::at(100.0)
-            } else {
-                Clock::at(100.0).patient()
-            };
+            let mut clock = Clock::at(100.0);
             let held = (arm == "signal").then(|| {
                 fs::create_dir_all(log.join("deeper")).expect("the directory is made");
                 let holder =
@@ -675,7 +671,7 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
     let marked = marks.start(
         &Disk,
         &observer,
-        &mut Clock::at(100.0).patient(),
+        &mut Clock::at(100.0),
         &mut record,
         &mut section,
         &text("EXP1"),
@@ -819,7 +815,7 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
 
     let directory = scratch.path().join("malformed");
     fs::create_dir_all(directory.join("obs")).expect("the directory is made");
-    let mut clock = Clock::at(100.0).patient();
+    let mut clock = Clock::at(100.0);
     let matching = "{\"name\": \"t\", \"ordinal\": 1, \"profile\": \"p\", \"role\": \"r\"}\n";
     fs::write(directory.join("obs/e1.jsonl"), matching).expect("the log is written");
     let log = observer(
@@ -945,10 +941,13 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
             label == "utf8",
             "{label}: the text holds the name's code points, where its printed form holds an escape"
         );
+        // A child that another case forks holds a copy of `holder` until its exec, and a close alone
+        // leaves the lock with that copy; an unlock ends the lock for every copy.
+        holder.unlock().expect("the lock ends");
         drop(holder);
 
         fs::write(&path, "not json\n").expect("the log is written");
-        let mut clock = Clock::at(100.0).patient();
+        let mut clock = Clock::at(100.0);
         let marked = marks.start(
             &Disk,
             &log,
@@ -997,12 +996,6 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
     }
 }
 
-/// The clock's readings less one for each sleep: a lock attempt that a child another case forked
-/// refuses for a moment adds one reading and one sleep, so this is the count an uncontended run reads.
-fn uncontended(clock: &Clock) -> usize {
-    clock.readings() - clock.sleeps().len()
-}
-
 #[test]
 fn a_stored_signal_ends_a_mark_before_its_append_makes_anything() {
     let scratch = Folder::new("marks-stored");
@@ -1021,7 +1014,7 @@ fn a_stored_signal_ends_a_mark_before_its_append_makes_anything() {
         }
         let mut record = Record::new(store);
         record.arm();
-        let mut clock = Clock::at(100.0).patient();
+        let mut clock = Clock::at(100.0);
         let mut section = section();
         let marked = marks.start(
             &Disk,
@@ -1061,7 +1054,7 @@ fn a_stored_signal_ends_an_event_s_read_before_the_log_is_read() {
         }
         let mut record = Record::new(store);
         record.arm();
-        let mut clock = Clock::at(100.0).patient();
+        let mut clock = Clock::at(100.0);
         let read = event(
             &log,
             &mut clock,
@@ -1080,7 +1073,7 @@ fn a_stored_signal_ends_an_event_s_read_before_the_log_is_read() {
         } else {
             let found = read.expect("the log reads").expect("the event is found");
             assert_eq!(found.get("ordinal"), Some(&integer(2)));
-            assert_eq!(uncontended(&clock), 1);
+            assert_eq!(clock.readings(), 1);
         }
     }
 }
