@@ -12707,6 +12707,7 @@ fn a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes() {
     let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
     let nomination = nominating(&scene.shards[0].record, FRESH_US);
     scene.reports.get_mut(&12).unwrap().entries.push(nomination);
+    scene.advanced.insert(OWNER, Some(START));
     let units = counted(&scene.observation());
     let bounds = bounds_with(|_| {});
     let mut observed = scene.observation();
