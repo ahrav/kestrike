@@ -589,10 +589,15 @@ fn receipt(core: &mut Core<Chunk>, read: &Read, (base, grant): (u32, u32)) {
 }
 
 fn sent(core: &mut Core<Chunk>, now_us: u64) -> Vec<Sent> {
+    taken(core, now_us, usize::MAX)
+}
+
+fn taken(core: &mut Core<Chunk>, now_us: u64, most: usize) -> Vec<Sent> {
     let mut frames = Vec::new();
     core.poll(now_us, 64, |out| {
-        out.map(|frame| frames.push((frame.peer.0, frame.header.kind, frame.header.index)))
-            .count()
+        let batch = out.take(most);
+        frames.extend(batch.map(|frame| (frame.peer.0, frame.header.kind, frame.header.index)));
+        frames.len()
     });
     core.check_indexes();
     frames
@@ -688,6 +693,28 @@ fn an_unsent_frame_of_the_pass_leaves_the_round_at_the_request_the_shaper_refuse
     let mut resumed = start_and_fragment(1).to_vec();
     resumed.push((1, Kind::Data, 7));
     assert_eq!(sent(&mut core, AT + 12), resumed);
+}
+
+/// When the transport takes two frames of each batch and a one-fragment read is ready in every poll, the data round stages the longer read's unsent frame first in the next poll. The longer read sends eight frames between two START and DATA pairs of the one-fragment read.
+#[test]
+fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_batch() {
+    let mut core = shaped();
+    reading(&mut core, (0, 1), (20 * 8_192, 20));
+    assert_eq!(
+        taken(&mut core, AT, 2),
+        [(0, Kind::Start, 0), (0, Kind::Data, 0)]
+    );
+    let small = reading(&mut core, (1, 1), (SMALL, 1));
+    let mut frames = Vec::new();
+    for poll in 1..=9 {
+        assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
+        frames.extend(taken(&mut core, AT + 40 * poll, 2));
+    }
+    let mut expected: Vec<Sent> = data(0, 1..7).collect();
+    expected.extend(start_and_fragment(1));
+    expected.extend(data(0, 7..15));
+    expected.extend(start_and_fragment(1));
+    assert_eq!(frames, expected);
 }
 
 #[test]

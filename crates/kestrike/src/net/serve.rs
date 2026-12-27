@@ -2355,6 +2355,8 @@ impl ServeCore {
                     } else {
                         self.cursor = slot;
                         self.open_burst = Some((slot, frame.burst));
+                        // An unsent frame of the data round stages first in the next poll, ahead of the short-request pass.
+                        self.ahead.1 = 0;
                     }
                     // The round may have cleared the request's ready bit once it had staged every frame it had; the frame it gets back sets it again.
                     self.mark(id);
