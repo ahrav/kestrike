@@ -30,23 +30,39 @@
 //! run beside the binder's answer. When the runner stops a stand-in at its
 //! deadline, [`failure`] identifies the timed-out stand-in.
 //! The wait for the spawn guard ends ahead of each stand-in's start.
+//!
+//! The kernel flags no listing of routes whose table changed between two
+//! of its replies, and such a listing can lack a route that stood
+//! throughout: `ip` prints the rest, nothing on its standard error, and
+//! ends with status 0. A capture's programs and a release's route read are
+//! therefore settled listing runs ([`Kernel::start_settled_listing`]),
+//! which run the program again until two runs in a row print the same
+//! output. The last three cases put such a listing run through a [`TORN`]
+//! stand-in, which the tool runner starts itself, once for each run: it
+//! prints the fake host's listing without one route on the runs the case
+//! names and whole on the others. The runner starts those stand-ins while
+//! the case's fixture lives, so each of the three runs in a child of its
+//! own.
 
-use std::cell::RefCell;
-use std::fs::File;
+use std::cell::{Cell, RefCell};
+use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::BorrowedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
-use super::eni::EniError;
-use super::fixture::{ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, spawn_quiet};
+use super::eni::{EniError, TABLE_LISTINGS};
+use super::fixture::{
+    ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, spawn_quiet,
+};
 use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
 use super::replay_control::lists;
 use super::tool::{self, LIMITS, Stopped};
 use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
+use crate::exact_child;
 
 /// The kernel whose runner the stand-ins run under.
 static RUNNER: SysfsKernel = SysfsKernel;
@@ -55,6 +71,36 @@ static RUNNER: SysfsKernel = SysfsKernel;
 /// standard output, then its first argument and a newline on its standard
 /// error where that argument is no empty text, and ends with status 0.
 const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
+
+/// The stand-in for an `ip` whose listing the kernel answered in several
+/// replies while the table changed, as `sh` runs it. It notes its run as
+/// one line of the file its first argument names, and prints its input on
+/// its standard output, whole or, on a torn run, without each line that
+/// holds its second argument. Its third argument names the torn runs among
+/// those the file counts: `first` for the first run alone, `odd` for the
+/// first, the third and every other odd run. A torn run prints what `ip`
+/// prints of a listing in which a removal between two replies made the
+/// kernel pass over a route that stood throughout: every other line, and
+/// nothing on its standard error.
+const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+     case \"$3:$((runs % 2)):$runs\" in \
+     first:0:0 | odd:0:*) grep -v -F -- \"$2\" ;; \
+     *) cat ;; esac";
+
+/// A main-table route of another device whose preferred source is the
+/// fixture ENI's address, as the complete listing prints it: the kernel
+/// removes it with that address, so a capture that lists it refuses the
+/// bind with `"routes"`.
+const HELD: &str = "10.50.0.0/16 via 10.2.64.1 dev ens5 src 10.0.1.5 ";
+
+/// The prefix route of another device under the destination and metric of
+/// the route the fixture's bind records, as the complete listing prints
+/// it: a release that lists it appends its recorded route behind it, and
+/// one that does not replaces, which writes over it.
+const OTHER_PREFIX: &str = "10.0.1.0/24 dev ens7 proto kernel scope link src 10.0.1.7 metric 1003 ";
+
+/// How long a case that runs in a child of its own may take.
+const ALONE: Duration = Duration::from_secs(60);
 
 /// A line `ip` does not print, for a run whose standard error holds text
 /// that is none of `ip`'s.
@@ -132,11 +178,76 @@ impl Ended {
 struct StoodIn {
     inner: FakeKernel,
     stand_ins: RefCell<Vec<(Read, Box<dyn Started>)>>,
+    /// The [`TORN`] stand-in of one listing run, for a run that no
+    /// stand-in of `stand_ins` is left for.
+    torn: Option<Torn>,
     /// Each listing run the binder asked for, in order.
     reads: RefCell<Vec<Read>>,
     /// `ended` pairs each [`Read`] a stand-in ran for with its outcome, in
     /// finish order.
     ended: RefCell<Vec<(Read, Ended)>>,
+}
+
+/// A listing run of the binder that goes through a [`TORN`] stand-in which
+/// the tool runner starts itself: once for a plain listing run, and once
+/// for each run of a settled one.
+struct Torn {
+    /// The listing run the stand-in stands in for.
+    read: Read,
+    /// The line a torn run leaves out.
+    line: &'static str,
+    /// The torn runs of one start, as [`TORN`] names them: `first` or
+    /// `odd`.
+    runs: &'static str,
+    /// The directory that holds one file for each start, named by the
+    /// start's place among the starts, with one line for each run.
+    noted: PathBuf,
+    /// How many listing runs went through the stand-in.
+    starts: Cell<usize>,
+}
+
+impl Torn {
+    /// The stand-in of `read` under `fixture`'s root, which leaves `line`
+    /// out on the runs `runs` names.
+    fn of(fixture: &Fixture, read: Read, line: &'static str, runs: &'static str) -> Self {
+        let noted = fixture.root.join("torn-runs");
+        fs::create_dir(&noted).expect("premise: the directory of the stand-in's runs is made");
+        Self {
+            read,
+            line,
+            runs,
+            noted,
+            starts: Cell::new(0),
+        }
+    }
+
+    /// Starts the stand-in for the next listing run: through the runner's
+    /// settled listing run where the binder asked for one, and through its
+    /// plain listing run where it did not.
+    fn start(&self, settled: bool) -> io::Result<Box<dyn Started>> {
+        crate::exact_child::child_only();
+        let at = self.starts.replace(self.starts.get() + 1);
+        let noted = self.noted.join(at.to_string());
+        let noted = noted
+            .to_str()
+            .expect("premise: the fixture's path is UTF-8");
+        let args = ["-c", TORN, "ip", noted, self.line, self.runs];
+        match settled {
+            true => RUNNER.start_settled_listing("sh", &args),
+            false => RUNNER.start_listing("sh", &args, None),
+        }
+    }
+
+    /// The count of the stand-in's runs for each listing run, in the order
+    /// of the listing runs.
+    fn ran(&self) -> Vec<usize> {
+        (0..self.starts.get())
+            .map(|at| {
+                fs::read_to_string(self.noted.join(at.to_string()))
+                    .map_or(0, |noted| noted.lines().count())
+            })
+            .collect()
+    }
 }
 
 /// Starts a stand-in for each of `listings`, the [`Read`] it stands in for
@@ -182,12 +293,14 @@ impl StoodIn {
 /// capture's IPv6 program by its family, the neighbor listing and a
 /// capture's IPv4 program by their input, which lists the neighbors or the
 /// rules, and the route listings of a restore's route read as the
-/// remaining one.
+/// remaining one. `settled` holds whether the binder asked for a settled
+/// listing run, which a [`Torn`] stand-in is then started as.
 struct Relisted<'k> {
     kernel: &'k StoodIn,
     program: String,
     args: Vec<String>,
     stdout: Option<usize>,
+    settled: bool,
 }
 
 impl Started for Relisted<'_> {
@@ -208,14 +321,20 @@ impl Started for Relisted<'_> {
         let listing = run_once_finished(fake, &self.program, &args, self.stdout)
             .feed(input)
             .finish();
-        match (listing, self.kernel.stand_in(read)) {
-            (Ok(listing), Some(stand_in)) => Box::new(Noted {
+        let stood = self.kernel.stand_in(read);
+        let torn = (self.kernel.torn.as_ref()).filter(|torn| torn.read == read);
+        match (listing, stood, torn) {
+            (Ok(listing), Some(stand_in), _) => Box::new(Noted {
                 kernel: self.kernel,
                 read,
                 run: stand_in.feed(&listing),
                 listing,
             }),
-            (listing, _) => Box::new(Listed(listing)),
+            (Ok(listing), None, Some(torn)) => match torn.start(self.settled) {
+                Ok(stand_in) => stand_in.feed(&listing),
+                Err(error) => Box::new(Listed(Err(error))),
+            },
+            (listing, _, _) => Box::new(Listed(listing)),
         }
     }
 }
@@ -293,6 +412,27 @@ impl Kernel for StoodIn {
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             stdout,
+            settled: false,
+        }))
+    }
+
+    /// A settled listing run is told and answered as a plain one is. The
+    /// fake prints the listing from its one scripted table, which nothing
+    /// writes between two answers, so one answer of it is whole, and a
+    /// stand-in started ahead prints that answer once. A [`Torn`] stand-in
+    /// is started through the runner's own settled listing run, which runs
+    /// it again.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Relisted {
+            kernel: self,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            stdout: None,
+            settled: true,
         }))
     }
 
@@ -349,6 +489,7 @@ fn stood_in(
         kernel: StoodIn {
             inner: kernel,
             stand_ins: RefCell::new(stand_ins),
+            torn: None,
             reads: RefCell::default(),
             ended: RefCell::default(),
         },
@@ -401,7 +542,18 @@ impl Released {
 /// stand-in for each of `listings`: the listing run it stands in for and
 /// the text it prints on its standard error.
 fn released_through(listings: &[(Read, &str)]) -> Released {
-    let stand_ins = stand_ins(listings);
+    released_beside(stand_ins(listings), |_, _| None).0
+}
+
+/// Binds the fixture's ENI over the fake kernel, then releases it with
+/// `stand_ins` for its listing runs and with the [`Torn`] stand-in `torn`
+/// gives for the fixture and the fake kernel behind the bind, which it may
+/// script. Returns what the release showed and the count of that
+/// stand-in's runs for each listing run it stood in for.
+fn released_beside(
+    stand_ins: Vec<(Read, Box<dyn Started>)>,
+    torn: impl FnOnce(&Fixture, &FakeKernel) -> Option<Torn>,
+) -> (Released, Vec<usize>) {
     let fixture = Fixture::new(4096);
     let Binder { kernel, .. } = {
         let binder = new_binder(&fixture);
@@ -411,9 +563,12 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
     kernel.runs.borrow_mut().clear();
     let record = mappings_path(&fixture.state_dir());
     let written = std::fs::read(&record).expect("premise: the bind wrote its record");
-    let binder = stood_in(&fixture, kernel, stand_ins);
+    let torn = torn(&fixture, &kernel);
+    let mut binder = stood_in(&fixture, kernel, stand_ins);
+    binder.kernel.torn = torn;
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
-    Released {
+    let ran = binder.kernel.torn.as_ref().map_or_else(Vec::new, Torn::ran);
+    let released = Released {
         answer,
         intact: std::fs::read(&record).is_ok_and(|kept| kept == written),
         kept: record.exists(),
@@ -422,7 +577,8 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
         reads: binder.kernel.reads.take(),
         unused: binder.kernel.unused(),
         ended: binder.kernel.ended.take(),
-    }
+    };
+    (released, ran)
 }
 
 /// The release names the device in its commands by the word `if<N>`, which
@@ -695,8 +851,23 @@ fn bound_through(listings: &[(Read, &str)]) -> Bound {
 /// Binds the fixture's ENI over the fake kernel with `stand_ins` for its
 /// listing runs.
 fn bound_with(stand_ins: Vec<(Read, Box<dyn Started>)>) -> Bound {
+    bound_beside(stand_ins, |_, _| None).0
+}
+
+/// Binds the fixture's ENI over the fake kernel with `stand_ins` for its
+/// listing runs and with the [`Torn`] stand-in `torn` gives for the
+/// fixture and its fake kernel, which it may script. Returns what the bind
+/// showed and the count of that stand-in's runs for each listing run it
+/// stood in for.
+fn bound_beside(
+    stand_ins: Vec<(Read, Box<dyn Started>)>,
+    torn: impl FnOnce(&Fixture, &FakeKernel) -> Option<Torn>,
+) -> (Bound, Vec<usize>) {
     let fixture = Fixture::new(4096);
-    let binder = stood_in(&fixture, FakeKernel::new(&fixture.host), stand_ins);
+    let kernel = FakeKernel::new(&fixture.host);
+    let torn = torn(&fixture, &kernel);
+    let mut binder = stood_in(&fixture, kernel, stand_ins);
+    binder.kernel.torn = torn;
     let manifest = Fixture::manifest_of(&binder.host);
     let metadata = FakeMetadata::new();
     let request = BindRequest {
@@ -711,14 +882,16 @@ fn bound_with(stand_ins: Vec<(Read, Box<dyn Started>)>) -> Bound {
         others: &[],
     };
     let answer = (binder.bind(&request).map(drop)).map_err(|error| format!("{error:?}"));
-    Bound {
+    let ran = binder.kernel.torn.as_ref().map_or_else(Vec::new, Torn::ran);
+    let bound = Bound {
         answer,
         wrote: !binder.kernel.inner.writes.borrow().is_empty(),
         recorded: mappings_path(&fixture.state_dir()).exists(),
         driver: observed(&fixture, ENI_BDF).0,
         unused: binder.kernel.unused(),
         ended: binder.kernel.ended.take(),
-    }
+    };
+    (bound, ran)
 }
 
 /// A stand-in stopped at its deadline makes the case inconclusive about
@@ -941,4 +1114,127 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
             "(the answer, a record, the ENI's driver, the stand-ins no run took, each stand-in's run)"
         )
     );
+}
+
+/// Binds the fixture's ENI on a host whose complete IPv4 listing holds
+/// [`HELD`] from the start, with each IPv4 listing run of a capture going
+/// through a [`TORN`] stand-in that leaves that route out on the runs
+/// `runs` names.
+fn bound_beside_a_held_route(runs: &'static str) -> (Bound, Vec<usize>) {
+    bound_beside(Vec::new(), |fixture, kernel| {
+        let complete = Some(format!("{HELD}\n{ENS6_LOCAL}"));
+        (kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), complete);
+        Some(Torn::of(fixture, Read::Capture, HELD, runs))
+    })
+}
+
+/// A capture judges the routes its listings show, and a listing the kernel
+/// answered in several replies can lack a route that stood throughout. A
+/// route of another device whose preferred source is the ENI's address
+/// stands on the host from the start. The first run of the capture's IPv4
+/// program prints the listings without it, as `ip` prints them where a
+/// removal between two replies made the kernel pass over it, and every
+/// later run prints them whole. The capture's read runs the program again
+/// until two runs in a row agree, so it judges the whole listing and
+/// refuses the bind with `"routes"` at its first check, before any driver
+/// write and with no record, behind three runs: the torn one and the two
+/// that agree. A capture that judged its one run would pass the route at
+/// both of its checks, and the kernel would remove the route with the
+/// ENI's address.
+#[test]
+fn a_bind_whose_capture_s_first_run_leaves_out_a_held_route_reads_again_and_is_refused() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_capture_s_first_run_leaves_out_a_held_route_reads_again_and_is_refused";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside_a_held_route("first");
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (unverifiable("routes"), false, false, Some("ena"), vec![3]),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             IPv4 listing run of a capture)"
+        );
+    });
+}
+
+/// A settled read hands out no listing that no second run confirmed. The
+/// capture's IPv4 program leaves the route out on its first run and on
+/// every other odd one, and prints it on each even one, so no two runs in
+/// a row agree. The read ends behind the most runs it takes and fails as a
+/// failed listing run does: the bind is refused with `"ip"`, before any
+/// driver write and with no record. A read that handed out its last run's
+/// listing at that bound would judge the whole listing, which the sixth
+/// run prints, and answer `"routes"`.
+#[test]
+fn a_bind_whose_capture_never_prints_one_listing_twice_in_a_row_is_refused_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_capture_never_prints_one_listing_twice_in_a_row_is_refused_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside_a_held_route("odd");
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (
+                unverifiable("ip"),
+                false,
+                false,
+                Some("ena"),
+                vec![TABLE_LISTINGS]
+            ),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             IPv4 listing run of a capture)"
+        );
+    });
+}
+
+/// A release chooses the verb of each recorded route by the routes its
+/// route read lists: it appends a recorded route behind a route of another
+/// device under its destination and metric, and replaces where it lists
+/// none, which writes over such a route. Another device's prefix route
+/// stands under the key of the fixture's recorded route from ahead of the
+/// release. The first run of the route read prints the listings without
+/// it and every later run prints them whole. The read runs `ip` again
+/// until two runs in a row agree, three runs in all, so the release lists
+/// the other device's route, appends its own behind it and ends `Ok`. A
+/// release that took its one run would replace.
+#[test]
+fn a_release_whose_route_read_s_first_run_leaves_out_another_device_s_route_reads_again_and_appends()
+ {
+    let id = "bind::interrupted_listing_tests::\
+              a_release_whose_route_read_s_first_run_leaves_out_another_device_s_route_reads_again_and_appends";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = released_beside(Vec::new(), |fixture, kernel| {
+            let complete = Some(format!("{OTHER_PREFIX}\n{ENS6_LOCAL}"));
+            (kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), complete);
+            Some(Torn::of(fixture, Read::Routes, OTHER_PREFIX, "first"))
+        });
+        let routes: Vec<&str> = (seen.writes().into_iter())
+            .filter(|run| run.starts_with("ip route "))
+            .collect();
+        assert_eq!(
+            (&seen.answer, routes, seen.kept, ran),
+            (
+                &Ok(()),
+                vec![
+                    "ip route append 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 \
+                     dev if6"
+                ],
+                false,
+                vec![3]
+            ),
+            "(the answer, the route commands, a record standing, the stand-in's runs for each route \
+             read) of the release behind {:?}",
+            seen.runs
+        );
+    });
 }

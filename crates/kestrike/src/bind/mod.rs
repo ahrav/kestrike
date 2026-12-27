@@ -80,7 +80,8 @@
 //!   the name the link listing of the same read gives the device at its
 //!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
-//!   the kernel's listing left out while the route table changed, and the
+//!   that both of the read's listings left out while the route table
+//!   changed under each, and the
 //!   route of a device that took the ENI's vacated name inside the read are
 //!   not seen as such, and a route's command can still fail on one or write
 //!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A

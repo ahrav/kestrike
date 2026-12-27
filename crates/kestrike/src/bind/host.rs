@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::eni::TABLE_LISTINGS;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
@@ -174,6 +175,63 @@ pub trait Kernel {
             None => self.start(program, args),
             Some(_) => Ok(run_once_finished(self, program, args, stdout)),
         }
+    }
+
+    /// Starts `program` as [`start_listing`](Self::start_listing) does, for
+    /// a settled listing run: a listing run that applies the rule of
+    /// `settled_table` in `eni.rs` to a tool's output. Its
+    /// [`finish`](Fed::finish) runs the program again on the same input,
+    /// each run started behind the end of the one before, and returns the
+    /// output of two runs in a row that printed the same bytes, in
+    /// `TABLE_LISTINGS` runs at the most, the bound `settled_table` has.
+    ///
+    /// The kernel answers a listing of routes or of rules in several
+    /// replies once it passes one reply's size, holds no lock between two
+    /// replies and resumes by a count of the entries it has passed: among
+    /// the routes of one destination in an IPv4 listing, over the rules in
+    /// a rule listing, and over the whole tree in an IPv6 listing once that
+    /// tree changed. An entry removed between two replies therefore keeps a
+    /// later one, which stood throughout, out of the listing. The kernel
+    /// flags no such listing as interrupted, so `ip` prints nothing on its
+    /// standard error and a plain listing run reads the listing as whole. A
+    /// read of routes or of rules is therefore a settled listing run: a
+    /// capture's two programs and a replay's route read. No one change of
+    /// the table hides an entry from it. An entry that stands through both
+    /// of the two runs that agree is left out only where each of them lost
+    /// it, which `HostRoutes` in `eni.rs` counts in writes to the table.
+    /// The compare is of bytes, so a value `ip` prints that counts down,
+    /// as an address's lifetime does once a second, costs one more run.
+    ///
+    /// Every run ends inside the first run's deadline. A run that fails,
+    /// by the rules a plain listing run fails by, ends the read with its
+    /// error, and no further run is started. Where no two runs in a row
+    /// agree, the read fails: it returns no listing.
+    ///
+    /// An implementation says in a body of its own how it reads the listing
+    /// again. One that starts a process runs the program again, as
+    /// [`SysfsKernel`] does. One that answers a listing itself from one
+    /// scripted table, which nothing changes between two answers, names its
+    /// own [`start_listing`](Self::start_listing): one answer is whole
+    /// there. One that starts its programs through another kernel hands the
+    /// call to that kernel's `start_settled_listing`. The provided body is
+    /// what an implementation that says nothing gets: it starts no program
+    /// and refuses the call, so no read that needs the second run is made
+    /// with one.
+    ///
+    /// # Errors
+    ///
+    /// The spawn error; from the provided body `Unsupported`, in a line
+    /// that names this method.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        let _ = (program, args);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Kernel::start_settled_listing: this implementation does not say how it reads a listing again",
+        ))
     }
 
     /// Runs `program` as [`run`](Self::run) does, as a listing run: it is
@@ -373,7 +431,9 @@ pub trait Fed {
     /// bounds, after which the program's effect on the host is unknown,
     /// or its refusal of a listing beside which `ip` wrote to its standard
     /// error, for a program started as
-    /// a listing run ([`Kernel::start_listing`]).
+    /// a listing run ([`Kernel::start_listing`]), or of a listing of which
+    /// no two runs in a row print the same output, for one started as a
+    /// settled listing run ([`Kernel::start_settled_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
 
@@ -464,6 +524,65 @@ impl Fed for Running {
     }
 }
 
+/// A settled listing run of [`SysfsKernel`]
+/// ([`Kernel::start_settled_listing`]): its first run, started with it,
+/// and the program, arguments and input each further run is started with.
+struct SettledListing {
+    first: Running,
+    program: String,
+    args: Vec<String>,
+    input: String,
+}
+
+impl Started for SettledListing {
+    /// Feeds the first run, as [`Running`]'s feed does, and keeps `input`
+    /// for the runs behind it.
+    fn feed<'s>(mut self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        input.clone_into(&mut self.input);
+        self.first.feed(input);
+        self
+    }
+}
+
+impl Fed for SettledListing {
+    /// Finishes the first run, then starts, feeds and finishes the program
+    /// again, one run behind the end of the one before, until a run prints
+    /// the bytes the run before it printed, in [`TABLE_LISTINGS`] runs at
+    /// the most. Each further run is a listing run given the first run's
+    /// deadline, so every run has ended, reaped or given up inside its
+    /// cleanup bound, when this returns.
+    ///
+    /// # Errors
+    ///
+    /// The error of the first run that fails, as [`Running`]'s finish
+    /// gives it, or the spawn error of a further run: neither is tried
+    /// again. `InvalidData` where no two runs in a row printed the same
+    /// output.
+    fn finish(mut self: Box<Self>) -> io::Result<String> {
+        let deadline = self.first.deadline();
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let mut listed = self.first.run()?;
+        for _ in 1..TABLE_LISTINGS {
+            let mut again = SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
+            again.feed(&self.input);
+            let relisted = again.run()?;
+            if relisted == listed {
+                return Ok(relisted);
+            }
+            listed = relisted;
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the settled listing run printed no two outputs in a row that agree, in {TABLE_LISTINGS} runs"
+            ),
+        ))
+    }
+}
+
 impl SysfsKernel {
     /// Starts `program`, found on [`TOOL_PATH`], with `args` and that path
     /// as its whole environment.
@@ -535,6 +654,23 @@ impl SysfsKernel {
             .stderr(Stdio::piped());
         Ok(command)
     }
+
+    /// Starts `program` as [`spawn`](Self::spawn) does, as a listing run of
+    /// the tool runner (`Running::listing`), with `stdout`, where one is
+    /// given, in the place of the runner's standard-output bound
+    /// (`Running::within`).
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn`](Self::spawn).
+    fn listing(program: &str, args: &[&str], stdout: Option<usize>) -> io::Result<Running> {
+        let running = Self::spawn(program, args)?;
+        let running = match stdout {
+            Some(stdout) => running.within(stdout),
+            None => running,
+        };
+        Ok(running.listing())
+    }
 }
 
 impl Kernel for SysfsKernel {
@@ -583,12 +719,23 @@ impl Kernel for SysfsKernel {
         args: &[&str],
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        let running = Self::spawn(program, args)?;
-        let running = match stdout {
-            Some(stdout) => running.within(stdout),
-            None => running,
-        };
-        Ok(Box::new(running.listing()))
+        Ok(Box::new(Self::listing(program, args, stdout)?))
+    }
+
+    /// The first run starts here, a listing run of the tool runner inside
+    /// the runner's bounds. Its finish starts each further run
+    /// (`SettledListing`).
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(SettledListing {
+            first: Self::listing(program, args, None)?,
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            input: String::new(),
+        }))
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

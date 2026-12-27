@@ -1459,6 +1459,20 @@ impl Kernel for Ordered<'_> {
         }))
     }
 
+    /// A settled listing run goes to the fake kernel's same start, and its
+    /// feed and its finish are noted as a plain start's are.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Noted {
+            tool: self.kernel.start_settled_listing(program, args)?,
+            family: args[0].to_owned(),
+            events: &self.events,
+        }))
+    }
+
     fn solicit(&self, _: &str, _: Ipv4Addr) -> std::io::Result<()> {
         unreachable!("a capture solicits no neighbor")
     }
@@ -1573,20 +1587,43 @@ impl Started for Relay<'_> {
     }
 }
 
+impl Relayed<'_> {
+    /// The live tool that relays the listing of the program of `family`:
+    /// `cat`, or for the family `failing` a tool that reads its input and
+    /// exits 1.
+    fn tool(&self, family: &str) -> Box<Running> {
+        let script = if self.failing == Some(family) {
+            "cat >/dev/null; exit 1"
+        } else {
+            "exec cat"
+        };
+        Box::new(Running::new(spawn_sh(script)))
+    }
+}
+
 impl Kernel for Relayed<'_> {
     fn write(&self, _: &std::path::Path, _: &str) -> std::io::Result<()> {
         unreachable!("a capture writes nothing")
     }
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
-        let script = if self.failing == Some(args[0]) {
-            "cat >/dev/null; exit 1"
-        } else {
-            "exec cat"
-        };
         Ok(Box::new(Relay {
             listed: self.kernel.start(program, args)?,
-            tool: Box::new(Running::new(spawn_sh(script))),
+            tool: self.tool(args[0]),
+        }))
+    }
+
+    /// A settled listing run is relayed as a plain start is: the fake
+    /// kernel's same start prints the listing, and one live tool relays
+    /// it.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Relay {
+            listed: self.kernel.start_settled_listing(program, args)?,
+            tool: self.tool(args[0]),
         }))
     }
 

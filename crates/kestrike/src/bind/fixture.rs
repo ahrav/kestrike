@@ -1986,6 +1986,17 @@ impl Kernel for FakeKernel {
         }))
     }
 
+    /// The fake answers each listing from its one scripted table, which no
+    /// other program writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     /// A directory at `path` stands for a group file another process holds.
     fn open_group(&self, path: &Path) -> io::Result<File> {
         let writes = self.writes.borrow().len();

@@ -481,6 +481,30 @@ fn a_kernel_that_forwards_the_listing_primitive_has_each_listing_form_judged_wit
     assert_eq!(line, "neigh show\n");
     assert_eq!(children(), before, "each tool is reaped");
 }
+
+/// A kernel that does not say how it reads a listing again reads none as
+/// settled. [`Forwarding`] forwards the plain listing start to the real
+/// runner and keeps the trait's body for the settled one: asked for a
+/// settled listing run, it answers `Unsupported` in a line that names the
+/// method, and starts no tool. A provided body that handed the call to the
+/// plain listing start would start the tool and read its one run as whole.
+#[test]
+fn a_kernel_that_keeps_the_provided_settled_listing_start_is_refused_by_the_method_s_name() {
+    let before = children();
+    let told = |error: io::Error| {
+        let named = error.to_string().contains("Kernel::start_settled_listing");
+        (error.kind(), named)
+    };
+    let answer = (Forwarding.start_settled_listing("cat", &[]))
+        .map(drop)
+        .map_err(told);
+    assert_eq!(
+        (answer, children() == before),
+        (Err((io::ErrorKind::Unsupported, true)), true),
+        "(the answer, as its kind and whether its line names the method; whether the thread's \
+         children are those ahead of the call)"
+    );
+}
 /// each inside the production envelope: 1 MiB of each stream, 30 seconds
 /// from spawn and 5 seconds of reaping after a kill.
 mod envelope {
