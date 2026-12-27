@@ -89,7 +89,9 @@ fn a_stated_serial_holds_for_a_whole_namespace_of_that_serial_alone() {
     );
     let (path, regular) = opened("serial", b"abc");
     assert_eq!(
-        regular.differs(&serial(VOLUME_SERIAL)).expect("no read"),
+        regular
+            .differs(&serial(VOLUME_SERIAL), |_| {})
+            .expect("no read"),
         Some(Differs::SerialOfFile)
     );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
@@ -160,10 +162,10 @@ fn a_stated_digest_holds_for_the_first_len_bytes_read_through_the_opened_descrip
         }
     );
     assert_eq!(opened.identity().bytes(), 3);
-    assert_eq!(opened.differs(&sha256(ABC)).expect("read"), None);
+    assert_eq!(opened.differs(&sha256(ABC), |_| {}).expect("read"), None);
     let other = "0".repeat(64);
     assert_eq!(
-        opened.differs(&sha256(&other)).expect("read"),
+        opened.differs(&sha256(&other), |_| {}).expect("read"),
         Some(Differs::Digest {
             read: Sha256Value::stated(ABC).expect("64 digits"),
             stated: Sha256Value([0; 32]),
@@ -175,7 +177,7 @@ fn a_stated_digest_holds_for_the_first_len_bytes_read_through_the_opened_descrip
     fs::write(&beside, b"abd").expect("another file");
     fs::rename(&beside, &path).expect("the name moves to the other file");
     assert_eq!(
-        opened.differs(&sha256(ABC)).expect("read"),
+        opened.differs(&sha256(ABC), |_| {}).expect("read"),
         None,
         "the digest is of the opened descriptor, whatever its name opens now"
     );
@@ -217,7 +219,7 @@ fn a_file_appended_cut_or_rewritten_behind_its_digest_has_moved() {
     );
     assert_eq!(
         opened
-            .differs(&sha256(ABC))
+            .differs(&sha256(ABC), |_| {})
             .expect("read")
             .map(|differs| differs.to_string()),
         Some(format!(
@@ -244,20 +246,29 @@ fn a_file_appended_cut_or_rewritten_behind_its_digest_has_moved() {
         opened.moved().expect("fstat"),
         Some(Differs::Length { at_open: 3, now: 2 })
     );
-    let cut = opened.differs(&sha256(ABC)).expect_err("a short image");
+    let cut = opened
+        .differs(&sha256(ABC), |_| {})
+        .expect_err("a short image");
     assert_eq!(cut.kind(), std::io::ErrorKind::UnexpectedEof);
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
 }
 
+/// The file holds two megabytes and three bytes, so the digest makes three reads, and the caller is told the
+/// offset of each ahead of it: a digest that named a read behind it, the bytes read so far, or its first read
+/// alone gives other offsets.
 #[test]
 fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
     let bytes: Vec<u8> = (0..(2 << 20) + 3).map(|at| (at % 251) as u8).collect();
     let (path, opened) = opened("long", &bytes);
     let whole = Sha256Value(Sha256::digest(&bytes).into());
+    let mut reads = Vec::new();
     assert_eq!(
-        opened.differs(&sha256(&whole.to_string())).expect("read"),
+        opened
+            .differs(&sha256(&whole.to_string()), |offset| reads.push(offset))
+            .expect("read"),
         None
     );
+    assert_eq!(reads, [0, 1 << 20, 2 << 20]);
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
 }
 

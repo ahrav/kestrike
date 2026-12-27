@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -198,6 +198,12 @@ shard, and every shard of the host moves once its heartbeats stop.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
+  While the digest of `--sha256` or the scan reads, standard error takes one line each ten seconds,
+  `kestrike-inspect: progress: <digest|scan> at byte <offset> of [<start>, <end>) after <seconds> s`: the
+  offset and the seconds of one line give the pass's rate, and the bytes left at that rate the time left.
+  The lines are no part of a report and differ between two scans of one image. A running scan whose
+  standard error gains no line for longer has read less than 65,536 bytes of the image since its last
+  line, or less than 1,048,576 of a digest's: a read of it has not returned.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
   cannot tell from a damaged record in service. A verdict `failed header version expected <n> found <m>` is of

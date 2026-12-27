@@ -250,8 +250,11 @@ impl Opened {
         &self.identity
     }
 
-    pub fn differs(&self, stated: &Stated) -> io::Result<Option<Differs>> {
-        self.identity.differs(stated, |len| digest(&self.file, len))
+    /// Whether the opened image differs from `stated`. A stated digest reads the whole file, and `read` is
+    /// called with the offset of each of those reads ahead of it; a stated serial makes no such read.
+    pub fn differs(&self, stated: &Stated, read: impl FnMut(u64)) -> io::Result<Option<Differs>> {
+        self.identity
+            .differs(stated, |len| digest(&self.file, len, read))
     }
 
     pub fn moved(&self) -> io::Result<Option<Differs>> {
@@ -303,12 +306,13 @@ impl fmt::Display for Identity {
     }
 }
 
-fn digest(file: &File, len: u64) -> io::Result<Sha256Value> {
+fn digest(file: &File, len: u64, mut read: impl FnMut(u64)) -> io::Result<Sha256Value> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; DIGEST_READ];
     let mut offset = 0;
     while offset < len {
         let room = usize::try_from(len - offset).map_or(DIGEST_READ, |left| left.min(DIGEST_READ));
+        read(offset);
         file.read_exact_at(&mut buffer[..room], offset)?;
         hash.update(&buffer[..room]);
         offset += room as u64;

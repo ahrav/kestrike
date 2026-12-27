@@ -44,6 +44,26 @@
 //! so written what it found up to its last write. A read that fails ends
 //! the scan with exit status 2 and a line that names the read's length and
 //! offset; the scan reads no further unit and prints no closing line.
+//!
+//! A pass that reads the image writes its progress on standard error: one
+//! line at each reading of its clock that stands `PROGRESS_EVERY` or more
+//! behind its last such line, as `Progress` states. The passes are the
+//! digest that `--sha256` reads ahead of the image's line and the scan:
+//!
+//! ```text
+//! kestrike-inspect: progress: digest at byte <offset> of [0, <length>) after <seconds> s
+//! kestrike-inspect: progress: scan at byte <offset> of [<start>, <end>) after <seconds> s
+//! ```
+//!
+//! The seconds count from the pass's start, so one line gives the pass's
+//! rate and the time its rest takes at that rate. A pass shorter than the
+//! period writes no such line, and no such line stands on standard output:
+//! the report of an image is the same however long its reads take. The
+//! digest takes a reading ahead of each read of its megabyte and the scan
+//! where its reads have advanced a stride, so a pass whose last line is
+//! older than the period has read less than that since: its read has not
+//! returned, or a write of its report has not. A line that standard error
+//! refuses changes nothing of the scan.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -1211,7 +1231,7 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
 /// The image scan over `args`, the command line behind the program's name.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the scan runs on an operator's host and on no simulated path: it reads the host's monotonic clock to bound how long it holds a line"
+    reason = "the scan runs on an operator's host and on no simulated path: it reads the host's monotonic clock to bound how long it holds a line and to time its progress lines"
 )]
 fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> ExitCode {
     // `limits_as_errors` makes writes at the process's file size limit return an error.
@@ -1241,12 +1261,17 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
     };
     let compared = match &words.stated {
         None => "nothing compared".to_owned(),
-        Some(stated) => match opened.differs(stated) {
-            Ok(None) => format!("{stated} as stated"),
-            Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
-            Err(error) => return refused(format_args!("reading {shown}: {error}")),
-        },
+        Some(stated) => {
+            let digest = Progress::of("digest", (0, len), io::stderr());
+            let began = Instant::now();
+            match opened.differs(stated, |offset| digest.reading(offset, began.elapsed())) {
+                Ok(None) => format!("{stated} as stated"),
+                Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
+                Err(error) => return refused(format_args!("reading {shown}: {error}")),
+            }
+        }
     };
+    let progress = Progress::of("scan", (start, end), io::stderr());
     let out = match standard_output() {
         Ok(out) => held(out),
         Err(error) => return refused(format_args!("standard output: {error}")),
@@ -1271,6 +1296,7 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
         window,
         &format_args!("image {shown}: {identity}; {compared}"),
         &out,
+        &progress,
         || start.elapsed(),
         closing,
     ) {
@@ -1332,44 +1358,103 @@ impl Hold {
     }
 }
 
-/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so, and a
-/// read that fails is kept for its line.
-struct Watched<'a, I: ?Sized, F, C> {
+/// The time between two progress lines of one pass over the image: a working value.
+const PROGRESS_EVERY: Duration = Duration::from_secs(10);
+
+/// The progress lines of one pass over the image, the digest of `--sha256` or the scan, and when each is due.
+///
+/// The pass hands over each reading it takes of its clock with the offset of the read it stands ahead of: the
+/// digest ahead of each of its reads, the scan where [`Hold`] takes a reading. A line is due at a reading
+/// that stands [`PROGRESS_EVERY`] or more behind the pass's last line, or behind the pass's start ahead of its
+/// first. It names the farthest offset a reading stood at, so a read behind that offset, as the scan's read
+/// of the root slots behind its last unit, moves no line back. A pass that takes no reading writes no line:
+/// a read or a write that does not return holds the line for as long as it takes.
+struct Progress<E> {
+    /// The word the line names the pass by.
+    pass: &'static str,
+    /// The bytes `[start, end)` the pass reads.
+    window: (u64, u64),
+    /// Where the lines go.
+    err: RefCell<E>,
+    /// The clock's reading at the last line, zero until one is due.
+    written: Cell<Duration>,
+    /// The farthest offset a reading stood at.
+    farthest: Cell<u64>,
+}
+
+impl<E: Write> Progress<E> {
+    fn of(pass: &'static str, window: (u64, u64), err: E) -> Self {
+        Self {
+            pass,
+            window,
+            err: RefCell::new(err),
+            written: Cell::default(),
+            farthest: Cell::default(),
+        }
+    }
+
+    /// Takes the clock's reading `now` ahead of the read at `offset`, and writes the pass's line where it is
+    /// due. The line goes out in one write, and a line that `err` refuses leaves the pass as it is.
+    fn reading(&self, offset: u64, now: Duration) {
+        let farthest = self.farthest.get().max(offset);
+        self.farthest.set(farthest);
+        if now.saturating_sub(self.written.get()) < PROGRESS_EVERY {
+            return;
+        }
+        self.written.set(now);
+        let (pass, (start, end)) = (self.pass, self.window);
+        let line = format!(
+            "kestrike-inspect: progress: {pass} at byte {farthest} of [{start}, {end}) after {} s\n",
+            now.as_secs()
+        );
+        let _ = self.err.borrow_mut().write_all(line.as_bytes());
+    }
+}
+
+/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so and a
+/// progress line where [`Progress`] says so, and a read that fails is kept for its line.
+struct Watched<'a, I: ?Sized, F, C, E> {
     image: &'a I,
     /// Writes the held lines out.
     write: F,
     /// Reads the scan's clock.
     elapsed: C,
     hold: Hold,
+    progress: &'a Progress<E>,
     /// The offset and the length of the read that failed.
     failed: Cell<Option<(u64, usize)>>,
 }
 
-impl<I, F, C> Watched<'_, I, F, C>
+impl<I, F, C, E> Watched<'_, I, F, C, E>
 where
     I: ?Sized,
     F: Fn() -> io::Result<()>,
     C: Fn() -> Duration,
+    E: Write,
 {
-    /// Takes the clock's reading at the read at `offset` and writes the held lines out where they are due.
+    /// Takes the clock's reading at the read at `offset`, writes the held lines out where they are due and
+    /// hands the reading to the scan's progress.
     /// The clock's call, the rule's arithmetic and the write stand out of line here, apart from `read_into`,
     /// which is marked to be inlined at each of the scan's reads: with them inline there a scan of records that
     /// verify is slower.
     #[cold]
     #[inline(never)]
     fn reading(&self, offset: u64) -> io::Result<()> {
-        if self.hold.due(offset, (self.elapsed)()) {
+        let now = (self.elapsed)();
+        if self.hold.due(offset, now) {
             (self.write)()?;
         }
+        self.progress.reading(offset, now);
         Ok(())
     }
 }
 
-impl<I, F, C> Image for Watched<'_, I, F, C>
+impl<I, F, C, E> Image for Watched<'_, I, F, C, E>
 where
     I: Image + ?Sized,
     F: Fn() -> io::Result<()>,
     C: Fn() -> Duration,
+    E: Write,
 {
     #[inline]
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -1392,7 +1477,8 @@ fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
 /// Scans `image` over `window` and writes through `out`, a buffer of [`held`], the line `first`, each
 /// finding's line and the report. `first` goes out ahead of the first read, each later line as [`Hold`] says
 /// ahead of a read or where [`HELD_BYTES`] of lines are held, and what is held behind the report with it.
-/// `elapsed` reads the scan's clock, and `closing` judges the image behind the last read and ahead of the report.
+/// `elapsed` reads the scan's clock, each reading of which `progress` takes, and `closing` judges the image
+/// behind the last read and ahead of the report.
 ///
 /// # Errors
 ///
@@ -1405,6 +1491,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
     window: Window,
     first: &dyn Display,
     out: &RefCell<BufWriter<W>>,
+    progress: &Progress<impl Write>,
     elapsed: impl Fn() -> Duration,
     closing: impl FnOnce() -> Result<(), (String, io::Error)>,
 ) -> Result<Report, (String, io::Error)> {
@@ -1415,6 +1502,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
         write,
         elapsed,
         hold: Hold::default(),
+        progress,
         failed: Cell::default(),
     };
     let named = |error| {
@@ -2581,7 +2669,7 @@ mod scan_tests {
 
     use kestrike::storage::{Image, Window};
 
-    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, held, scanned};
+    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, PROGRESS_EVERY, Progress, held, scanned};
 
     /// The one-record fixture, which fills less than a unit.
     const BODY: &[u8] = include_bytes!("../storage/record/fixtures/body.rec");
@@ -2645,6 +2733,8 @@ mod scan_tests {
         returned: String,
         /// The scan's whole output, behind that drop.
         written: String,
+        /// The scan's progress lines.
+        progress: String,
         /// How many readings the scan took of its clock.
         readings: u32,
     }
@@ -2673,9 +2763,18 @@ mod scan_tests {
             readings.set(readings.get() + 1);
             clock.get()
         };
-        let ended = scanned(&image, window, &"image", &out, elapsed, || Ok(()))
-            .map(|_| ())
-            .map_err(|(step, error)| (step, error.kind()));
+        let progress = Progress::of("scan", (0, bytes.len() as u64), Vec::new());
+        let ended = scanned(
+            &image,
+            window,
+            &"image",
+            &out,
+            &progress,
+            elapsed,
+            || Ok(()),
+        )
+        .map(|_| ())
+        .map_err(|(step, error)| (step, error.kind()));
         let returned = String::from_utf8(written.borrow().clone()).unwrap();
         drop(out);
         Scanned {
@@ -2683,6 +2782,7 @@ mod scan_tests {
             reads: image.reads.into_inner(),
             returned,
             written: String::from_utf8(written.into_inner()).unwrap(),
+            progress: String::from_utf8(progress.err.into_inner()).unwrap(),
             readings: readings.get(),
         }
     }
@@ -2744,6 +2844,107 @@ mod scan_tests {
                 "the read at {offset} with the clock at {clock:?}"
             );
         }
+    }
+
+    /// A pass writes a progress line at a reading that stands one period or more behind its last line, or
+    /// behind its start ahead of its first, and the line names the pass, the farthest offset a reading stood
+    /// at, the pass's window and the whole seconds of the reading. Each row is a reading: the offset of its
+    /// read, the clock at it and the line it writes, if any. A rule that wrote at every reading fails the
+    /// rows a nanosecond short of the period. One that counted its periods from the pass's start fails the
+    /// row at 34 seconds and a half, where the second period from the start has passed and the last line
+    /// stands nine seconds and a half behind. One that named the offset of the reading's own read fails the
+    /// last row, a read at offset 0 behind a reading at 266,240. A stream that refuses each line leaves the
+    /// rule as it is: the readings return, and a rule that passed the stream's error on has no place to.
+    #[test]
+    fn a_progress_line_is_due_one_period_behind_the_last_and_names_the_farthest_reading() {
+        assert_eq!(PROGRESS_EVERY, Duration::from_secs(10), "the working value");
+        let short = Duration::from_nanos(999_999_999);
+        let seconds = Duration::from_secs;
+        let line = |offset: u64, after: u64| {
+            format!(
+                "kestrike-inspect: progress: scan at byte {offset} of [4096, 1099511627776) after {after} s\n"
+            )
+        };
+        let rows = [
+            (65_536, seconds(9) + short, None),
+            (131_072, seconds(10), Some(line(131_072, 10))),
+            (196_608, seconds(19) + short, None),
+            (262_144, seconds(25), Some(line(262_144, 25))),
+            (266_240, seconds(34) + Duration::from_millis(500), None),
+            (0, seconds(35), Some(line(266_240, 35))),
+        ];
+        let progress = Progress::of("scan", (4_096, 1 << 40), Vec::new());
+        for (offset, clock, written) in rows {
+            let before = progress.err.borrow().len();
+            progress.reading(offset, clock);
+            assert_eq!(
+                String::from_utf8(progress.err.borrow()[before..].to_vec()).unwrap(),
+                written.unwrap_or_default(),
+                "the reading at {offset} with the clock at {clock:?}"
+            );
+        }
+
+        let unwritten = RefCell::new(Vec::new());
+        let refused = Progress::of(
+            "digest",
+            (0, 1),
+            Sink {
+                written: &unwritten,
+                asked: 0,
+                refuses: 0..usize::MAX,
+            },
+        );
+        refused.reading(0, seconds(10));
+        refused.reading(0, seconds(20));
+        assert_eq!(refused.err.borrow().asked, 2, "one write for each line");
+    }
+
+    /// The scan hands each reading of its clock to its progress. The image is one record and zeros to four
+    /// strides, and each read moves the clock one second, so the scan takes its four readings sixteen seconds
+    /// or more apart: at the first read at each of the three strides, and at the root slots' read at offset 0
+    /// behind them. Each reading writes a line that names its seconds, which are the count of the reads
+    /// ahead of it, and the last names the third stride, the farthest reading: a scan that handed its
+    /// progress no reading, each read, or the readings of the held lines' writes alone gives other lines.
+    /// With the clock still the scan writes no line, and its report is the same.
+    #[test]
+    fn a_scan_hands_each_reading_of_its_clock_to_its_progress() {
+        let bytes = record_and_zeros();
+        let moving = scan(&bytes, Duration::from_secs(1), None, 0..0);
+        assert_eq!(moving.ended, Ok(()));
+        let first_at = |from: u64| {
+            moving
+                .reads
+                .iter()
+                .position(|(offset, ..)| *offset >= from)
+                .expect("a read at the stride")
+        };
+        let strides = [CLOCK_STRIDE, 2 * CLOCK_STRIDE, 3 * CLOCK_STRIDE];
+        let mut lines: Vec<String> = strides
+            .iter()
+            .map(|&stride| {
+                format!(
+                    "kestrike-inspect: progress: scan at byte {stride} of [0, 262144) after {} s",
+                    first_at(stride)
+                )
+            })
+            .collect();
+        assert_eq!(
+            moving.reads.last().map(|read| read.0),
+            Some(0),
+            "premise: the scan's last read is the root slots'"
+        );
+        lines.push(format!(
+            "kestrike-inspect: progress: scan at byte {} of [0, 262144) after {} s",
+            3 * CLOCK_STRIDE,
+            moving.reads.len() - 1
+        ));
+        assert_eq!(moving.progress.lines().collect::<Vec<_>>(), lines);
+
+        let still = scan(&bytes, Duration::ZERO, None, 0..0);
+        assert_eq!(
+            (still.progress.as_str(), &still.written),
+            ("", &moving.written)
+        );
     }
 
     /// A scan that stops at any of its reads has written what the rule says. The image is a record at offset 0,

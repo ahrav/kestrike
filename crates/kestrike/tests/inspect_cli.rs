@@ -397,18 +397,22 @@ fn a_word_of_the_image_scan_given_twice_is_refused() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A scan that is stopped has written the lines it had. The image is one record and a hole of a tebibyte
-/// behind it, which the scan reads for longer than the case waits. The case stops the scan by a signal once
-/// the record's line stands in the file that is its standard output, and at sixty seconds where it does not.
-/// The program writes that line at its first reading of its clock one second or more behind its start, so a
-/// run waits about a second: the sixty seconds are for a host that gives the scan no turn, and hold nothing
-/// of the hold's length. The file then holds the image's line and the record's line and no closing line. A
-/// scan that keeps its lines to its end leaves the file empty.
-#[test]
-fn a_stopped_scan_has_written_the_lines_it_found() {
+/// What a scan that a signal stopped left: the image's line as a scan of the image with nothing compared
+/// writes it, and what the files that were its standard output and its standard error hold.
+struct Stopped {
+    first: String,
+    report: String,
+    errors: String,
+}
+
+/// Starts the scan of one record and a hole of a tebibyte behind it, with `more` behind the image's words and
+/// each standard stream in a file, and stops it by a signal once `found` holds of the two files, and at sixty
+/// seconds where it does not. A pass over the hole reads for longer than a case waits, so the signal finds
+/// the program reading. The sixty seconds are for a host that gives the program no turn.
+fn stopped(name: &str, more: &[&str], found: impl Fn(&str, &str) -> bool) -> Stopped {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::ExitStatusExt;
-    let dir = scratch("stopped");
+    let dir = scratch(name);
     let image = dir.join("sparse.img");
     fs::write(&image, golden()).unwrap();
     let len: u64 = 1 << 40;
@@ -428,21 +432,25 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
     let hole = fs::OpenOptions::new().write(true).open(&image).unwrap();
     hole.set_len(len)
         .expect("premise: the scratch file system holds a sparse file of a tebibyte");
-    let report = dir.join("report");
+    let (report, errors) = (dir.join("report"), dir.join("errors"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
         .env_clear()
         .args(["--image".as_ref(), image.as_os_str()])
+        .args(more)
         .stdout(fs::File::create(&report).unwrap())
-        .stderr(std::process::Stdio::null())
+        .stderr(fs::File::create(&errors).unwrap())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
-    // From the scan's start to its stop no look panics, so no failed look leaves the scan reading the hole
-    // behind the case: a look that cannot read the file finds no line, and the read behind the stop reports
-    // it.
-    let found = || fs::read_to_string(&report).is_ok_and(|held| held.contains("\nrecord at 0 "));
-    while !found() && matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
-        // The scan's reads of the hole fill the page cache with zeroed pages, gibibytes a second on a file
+    // From the program's start to its stop no look panics, so no failed look leaves the program reading the
+    // hole behind the case: a look that cannot read a file finds nothing, and the read behind the stop
+    // reports it.
+    let looked = || {
+        let text = |path| fs::read_to_string(path).unwrap_or_default();
+        found(&text(&report), &text(&errors))
+    };
+    while !looked() && matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        // The program's reads of the hole fill the page cache with zeroed pages, gibibytes a second on a file
         // system that keeps them; each look asks the kernel to drop them.
         // SAFETY: `hole` is an open descriptor for the call's duration, and the advice takes no pointer.
         unsafe { libc::posix_fadvise(hole.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
@@ -450,22 +458,99 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
     }
     let _ = child.kill();
     let ended = child.wait().unwrap();
-    let held = fs::read_to_string(&report).unwrap();
+    let (report, errors) = (
+        fs::read_to_string(&report).unwrap(),
+        fs::read_to_string(&errors).unwrap(),
+    );
     let first = opened::named(&image, "nothing compared");
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(
         ended.signal(),
         Some(libc::SIGKILL),
-        "premise: the scan was reading the hole when the signal stopped it: {held}"
+        "premise: the program was reading the hole when the signal stopped it: {report}{errors}"
     );
+    Stopped {
+        first,
+        report,
+        errors,
+    }
+}
+
+/// A scan that is stopped has written the lines it had. The case stops the scan once the record's line
+/// stands in the file that is its standard output. The program writes that line at its first reading of its
+/// clock one second or more behind its start, so a run waits about a second, and the wait holds nothing of
+/// the hold's length. The file then holds the image's line and the record's line and no closing line. A
+/// scan that keeps its lines to its end leaves the file empty. Its standard error holds nothing: a scan
+/// that wrote its progress ahead of its first period leaves a line there.
+#[test]
+fn a_stopped_scan_has_written_the_lines_it_found() {
+    let stopped = stopped("stopped", &[], |report, _| {
+        report.contains("\nrecord at 0 ")
+    });
+    let held = &stopped.report;
     let lines: Vec<&str> = held.lines().collect();
     assert_eq!(lines.len(), 2, "{held}");
-    assert_eq!(lines[0], first);
+    assert_eq!(lines[0], stopped.first);
     assert!(
         lines[1].starts_with("record at 0 ") && lines[1].ends_with(" valid"),
         "{held}"
     );
     assert!(held.ends_with('\n'), "{held}");
+    assert_eq!(stopped.errors, "");
+}
+
+/// The words of a progress line: its pass, the offset it names and its seconds, where the text is one whole
+/// line of the form that names a window of a tebibyte from 0.
+fn progress(line: &str) -> Option<(&str, u64, u64)> {
+    let rest = line.strip_prefix("kestrike-inspect: progress: ")?;
+    let (pass, rest) = rest.split_once(" at byte ")?;
+    let (offset, rest) = rest.split_once(" of [0, 1099511627776) after ")?;
+    let seconds = rest.strip_suffix(" s\n")?;
+    Some((pass, offset.parse().ok()?, seconds.parse().ok()?))
+}
+
+/// A scan that reads for ten seconds writes a progress line on standard error and none on standard output.
+/// The case stops the scan once its standard error holds a whole line, which a run waits ten seconds for.
+/// The line names the scan, an offset at a unit's start from the first stride of sixteen units on, the
+/// window and ten seconds or more. The report holds the image's line and the record's and no other: a scan
+/// that wrote its progress into its report fails there, and one that wrote none leaves the case no line.
+#[test]
+fn a_scan_that_reads_for_ten_seconds_writes_its_progress_on_standard_error() {
+    let stopped = stopped("progress-scan", &[], |_, errors| errors.ends_with('\n'));
+    let (pass, offset, seconds) = progress(&stopped.errors)
+        .unwrap_or_else(|| panic!("one whole progress line: {:?}", stopped.errors));
+    assert_eq!(pass, "scan");
+    assert!(
+        offset >= 16 * UNIT as u64 && offset.is_multiple_of(UNIT as u64) && seconds >= 10,
+        "{}",
+        stopped.errors
+    );
+    let lines: Vec<&str> = stopped.report.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", stopped.report);
+    assert_eq!(lines[0], stopped.first);
+    assert!(lines[1].starts_with("record at 0 "), "{}", stopped.report);
+}
+
+/// The digest of `--sha256` reads the whole file ahead of the image's line, and writes its progress as the
+/// scan does. The stated digest is 64 zeros, and the case stops the program once its standard error holds a
+/// whole line. The line names the digest, an offset at a megabyte's start, which each of the digest's reads
+/// stands at, and ten seconds or more. Standard output holds nothing, the image's line standing behind the
+/// digest: a program that wrote no progress of its digest leaves both files empty for the whole pass.
+#[test]
+fn a_digest_that_reads_for_ten_seconds_writes_its_progress_on_standard_error() {
+    let zeros = "0".repeat(64);
+    let stopped = stopped("progress-digest", &["--sha256", &zeros], |_, errors| {
+        errors.ends_with('\n')
+    });
+    let (pass, offset, seconds) = progress(&stopped.errors)
+        .unwrap_or_else(|| panic!("one whole progress line: {:?}", stopped.errors));
+    assert_eq!(pass, "digest");
+    assert!(
+        offset > 0 && offset.is_multiple_of(1 << 20) && seconds >= 10,
+        "{}",
+        stopped.errors
+    );
+    assert_eq!(stopped.report, "");
 }
 
 /// The bytes of a record header's fixed fields, which the scan reads at a unit's start.
