@@ -3230,8 +3230,9 @@ BINARY that runs libtest's harness, which the selector's `run --outcomes` reads
 `<target>-<hash>`, the hash one or more lowercase hexadecimal digits, as Cargo names a test executable,
 and where no `[[test]]` table of the manifest `CARGO_MANIFEST_PATH` names, which Cargo sets for a test
 executable it starts, gives that target `harness = false`; a hyphen and an underscore in the target's
-name read alike. To such a BINARY `run` adds the words `--logfile` and the path `log` in the directory
-it made for `own`, behind ARGS: libtest writes one line for each case that ended there, `ok NAME`,
+name read alike. To such a BINARY `run` gives the words `--logfile` and the path `log` in the directory
+it made for `own`, ahead of ARGS, so a `--` among ARGS leaves the two words an option: libtest writes
+one line for each case that ended there, `ok NAME`,
 `failed NAME`, `failed: MESSAGE NAME`, `ignored NAME` or `ignored: REASON NAME`, through a descriptor
 of its own, so the bytes a case or a process it starts writes to BINARY's standard streams stand in
 no line of it, and libtest prints `` warning: `--logfile` is deprecated `` on standard error with no
@@ -3240,7 +3241,8 @@ line feed behind it. When BINARY has ended, by an exit or a signal, `run` copies
 removes `log` with the directory. Every other BINARY starts with ARGS alone and leaves no record: a
 documentation test's executable, which rustdoc names `rust_out`, and a target with a harness of its
 own, to which the option would be a filter or an unknown flag. A BINARY that wrote no `log`, a
-temporary directory that takes no file, a basename outside UTF-8 and a record's name that is taken
+temporary directory that takes no file, a basename outside UTF-8, a record's name that is taken and a
+copy that fails, behind which `run` removes the record it created,
 each leave no record; `run` then says
 `peak-rss: no outcome record of <basename> in PEAK_RSS_OUTCOMES=<directory>: <cause>` on standard
 error where the copy failed, and ends as BINARY ended. A manifest that cannot be read or parsed ends

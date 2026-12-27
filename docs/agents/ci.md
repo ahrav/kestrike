@@ -131,7 +131,10 @@ Pull requests and pushes to `main` run, in dependency order:
    and [The test selector](tools.md#the-test-selector) state. `judge`
    removes the evidence's `.outcomes` files ahead of the suite, with
    `run.txt`, so each record behind the suite is this run's. A record
-   stands under `EVIDENCE`, so a held test process changes none. The
+   stands under `EVIDENCE` once its binary has ended, so a held test
+   process changes none that stands; the log of a running binary stands
+   in the runner's directory under the temporary directory, where the
+   binary itself writes it. The
    judge reads the `doc:` targets and the four targets with a harness
    of their own (`sim_worker`, `sim_launch`, `custody` and `host`) from
    `run.txt` as before: a case of one of them can still break its own

@@ -126,12 +126,15 @@ pub(super) fn publish(log: &Path, directory: &OsStr, name: &str) -> io::Result<(
     let mut log = File::open(log)?;
     let record = format!("{name}.{}.outcomes", std::process::id());
     let record = Path::new(directory).join(record);
-    let mut record = OpenOptions::new()
+    let mut created = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(record)?;
-    io::copy(&mut log, &mut record)?;
-    crate::fixtures::close(record)
+        .open(&record)?;
+    let copied = io::copy(&mut log, &mut created).and_then(|_| crate::fixtures::close(created));
+    if copied.is_err() {
+        let _ = fs::remove_file(&record);
+    }
+    copied
 }
 
 fn start(
@@ -144,14 +147,14 @@ fn start(
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
+    if let Some(log) = log {
+        command.arg("--logfile").arg(log);
+    }
     command
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
         .env_remove("PEAK_RSS_HOLD")
         .env_remove(OUTCOMES);
-    if let Some(log) = log {
-        command.arg("--logfile").arg(log);
-    }
     match own {
         Some(path) => command
             .env(OWN, path)

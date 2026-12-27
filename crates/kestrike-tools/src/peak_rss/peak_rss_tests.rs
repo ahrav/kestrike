@@ -764,4 +764,6 @@ fn a_record_is_published_under_a_new_name_and_never_over_an_entry() {
     let absent = publish(&scratch.0.join("absent"), directory.as_os_str(), "b-00ff").unwrap_err();
     assert_eq!(absent.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    assert!(publish(&scratch.0, directory.as_os_str(), "c-00ff").is_err());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
 }

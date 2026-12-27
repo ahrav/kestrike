@@ -162,7 +162,7 @@ fn the_runner_hands_a_log_to_a_hashed_name_outside_the_manifest_s_own_harnesses_
         "[package]\nname = \"member\"\n\n[[test]]\nname = \"own\"\nharness = false\n",
     )
     .expect("the manifest is written");
-    let words = "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 3\n";
+    let words = "#!/bin/sh\nprintf '%s\\n' \"${PEAK_RSS_OUTCOMES-unset}\" \"$@\"\nexit 3\n";
     for name in ["kestrike-0123abcf", "own-4567", "rust_out"] {
         executable(&dir.0.join(name), words);
     }
@@ -172,7 +172,7 @@ fn the_runner_hands_a_log_to_a_hashed_name_outside_the_manifest_s_own_harnesses_
         ("own-4567", false, true),
         ("rust_out", true, false),
     ] {
-        let mut cmd = command(&dir.0, &["run", name, "--test-threads=4"]);
+        let mut cmd = command(&dir.0, &["run", name, "--", "--test-threads=4"]);
         cmd.env("PEAK_RSS_OUTCOMES", &records);
         if manifest {
             cmd.env("CARGO_MANIFEST_PATH", dir.0.join("Cargo.toml"));
@@ -180,10 +180,11 @@ fn the_runner_hands_a_log_to_a_hashed_name_outside_the_manifest_s_own_harnesses_
         let out = run(cmd);
         let printed = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(3), "{name}: {out:?}");
-        let given = printed.starts_with("--test-threads=4\n--logfile\n/");
+        let (given, tail) = ("unset\n--logfile\n/", "/log\n--\n--test-threads=4\n");
+        let given = printed.starts_with(given) && printed.ends_with(tail);
         assert_eq!(given, logged, "{name}: {printed}");
         assert!(
-            logged || printed == "--test-threads=4\n",
+            logged || printed == "unset\n--\n--test-threads=4\n",
             "{name}: {printed}"
         );
         let missing = format!("peak-rss: no outcome record of {name} in PEAK_RSS_OUTCOMES=");
