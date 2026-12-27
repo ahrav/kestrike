@@ -49,7 +49,7 @@ use super::command::{Judged, admission_refusals, judged};
 use super::contract::{git_ended, untraced};
 use super::credit::Refused;
 use super::envelope::Executed;
-use super::evidence::named;
+use super::evidence::{named, recorded};
 use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
@@ -58,6 +58,7 @@ use super::pointer_links::{
     valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
+use super::receipt::{COMMIT_RECORD, other_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_loom::Loom;
@@ -65,6 +66,7 @@ use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_tlc::Tlc;
 use super::row_workspace::{STARTUP_FILES, Workspace, first_ended};
+use super::saved::open_evidence;
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -223,12 +225,16 @@ pub(super) trait Arm {
         Vec::new()
     }
 
-    /// `bound` refuses the stored lane run at `evidence` where the run states no revision of
-    /// its own, so that no receipt names the judged commit for a run that nothing holds to it.
-    /// The default refuses none: it stands for a lane whose judge holds a run of every ending
-    /// to the judged revision.
-    fn bound(&self, _evidence: &Path) -> Result<(), Fault> {
-        Ok(())
+    /// `bound` holds the stored lane run at `evidence` to `commit`, the judged commit, through
+    /// [`ran_on`]. An arm whose lane states its revision in another file of the evidence
+    /// overrides it. The default `bound` returns the digest of the bytes [`ran_on`] compared
+    /// with `commit`.
+    ///
+    /// # Errors
+    ///
+    /// The default `bound` propagates errors from [`ran_on`].
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
+        ran_on(commit, evidence).map(Some)
     }
 
     /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
@@ -292,6 +298,55 @@ pub(super) trait Arm {
 
 /// The arms, one a lane.
 const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
+
+/// `ran_on` holds a stored lane run to `commit`, the judged commit: the [`COMMIT_RECORD`] of
+/// `evidence` is that commit's id and one line feed. The lane writes the record ahead of its
+/// first build, so the receipt that binds it names the commit the lane's tests ran on.
+///
+/// # Errors
+///
+/// The record is absent, or its bytes differ from the commit's id and one line feed.
+pub(super) fn ran_on(commit: &str, evidence: &Path) -> Result<String, Fault> {
+    let Some(record) = recorded(evidence, COMMIT_RECORD)? else {
+        return Err(unbound(format!(
+            "its evidence holds no {COMMIT_RECORD}, which the lane writes ahead of its first build in a checkout at one commit"
+        )));
+    };
+    match other_commit(&record, commit.as_bytes()) {
+        None => Ok(hexdigest(&record)),
+        Some(stated) => Err(unbound(format!(
+            "its {COMMIT_RECORD} holds {stated}, and the judged commit is {commit}"
+        ))),
+    }
+}
+
+fn unbound(why: String) -> Fault {
+    refusal(format!(
+        "the stored lane run is held to no commit that its tests ran on: {why}"
+    ))
+}
+
+/// `binds` returns a `Fault` if `receipt.inputs[COMMIT_RECORD]` is missing or differs from
+/// `record`.
+fn binds(receipt: &Value, record: &str) -> Result<(), Fault> {
+    let inputs = match receipt {
+        Value::Object(receipt) => receipt.get("inputs"),
+        _ => None,
+    };
+    let bound = match inputs {
+        Some(Value::Object(inputs)) => text(inputs, COMMIT_RECORD),
+        _ => None,
+    };
+    match bound {
+        Some(bound) if bound == record => Ok(()),
+        Some(_) => Err(unbound(format!(
+            "the lane's receipt binds another digest of {COMMIT_RECORD} than the record that row read gives"
+        ))),
+        None => Err(unbound(format!(
+            "the lane's receipt binds no digest of {COMMIT_RECORD}, which the evidence held where row read it"
+        ))),
+    }
+}
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -760,6 +815,21 @@ fn searched(
     Ok(judged)
 }
 
+pub(super) fn weighed(
+    run: &Run<'_>,
+    arm: &dyn Arm,
+    lane: &Judged,
+    assumed: &[&str],
+    mutated: bool,
+    search: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Verdict, Fault> {
+    let live = searched(verdict(run, arm, lane, assumed, false)?, assumed, search)?;
+    match (mutated, live.outcome) {
+        (true, Outcome::Mismatch) => verdict(run, arm, lane, assumed, true),
+        _ => Ok(live),
+    }
+}
+
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
@@ -776,28 +846,32 @@ fn live(
     assumed: &[&str],
     mutated: bool,
 ) -> Result<Verdict, Fault> {
-    let judged_from = |evidence: &Path, clean_tree: bool| {
+    let judged_from = |evidence: &Path, record: Option<String>, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        let judged = verdict(run, arm, &lane, assumed, mutated)?;
-        searched(judged, assumed, || {
+        let judged = weighed(run, arm, &lane, assumed, mutated, || {
             arm.search(evidence, &lane.receipt, clean_tree)
-        })
+        })?;
+        if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {
+            binds(&lane.receipt, &record)?;
+        }
+        Ok(judged)
     };
     if let Some(evidence) = stored {
-        arm.bound(evidence)?;
-        return judged_from(evidence, false);
+        open_evidence(evidence, false)?;
+        let record = arm.bound(run.commit, evidence)?;
+        return judged_from(evidence, record, false);
     }
     arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
             None => {
-                let judged = judged_from(&evidence, true);
+                let judged = judged_from(&evidence, None, true);
                 let failed = match &judged {
                     Ok(judged) => judged.outcome == Outcome::Failure,
                     Err(_) => true,

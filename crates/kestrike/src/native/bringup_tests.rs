@@ -1280,7 +1280,7 @@ impl Process {
                 inside_arena: None,
                 inside_release: None,
                 fake: Fake::iommu(),
-                pci: Dir::new(PROBED, None),
+                pci: Dir::new(PROBED, Some(false)),
                 receive: None,
                 late: None,
                 armed: 0,
@@ -3453,7 +3453,7 @@ const CHILD: Duration = Duration::from_secs(120);
 /// A fresh state directory of this user's own, mode 0700, for the native
 /// binding's case, as an entry of the crate's checked scratch base.
 fn native_state() -> PathBuf {
-    let base = crate::bind::fixture::temp_base();
+    let base = crate::bind::fixture::disk_temp_base();
     crate::scratch::own_dir(&base, "bringup-native", 0o700)
 }
 
@@ -3465,7 +3465,7 @@ fn native_state() -> PathBuf {
 fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
     use std::os::unix::fs::MetadataExt;
     let state = native_state();
-    let base = crate::bind::fixture::temp_base();
+    let base = crate::bind::fixture::disk_temp_base();
     let mode = std::fs::metadata(&state).map(|entry| entry.mode());
     let _ = std::fs::remove_dir_all(&state);
     assert_eq!(state.parent(), Some(base.as_path()), "the case's base");

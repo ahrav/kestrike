@@ -9355,7 +9355,7 @@ fn loaded_digest() -> String {
     super::tools::sha256_of(include_bytes!("fixtures/workload.json"))
 }
 
-fn opened(open: Opened) -> OpenRecord {
+pub(crate) fn opened(open: Opened) -> OpenRecord {
     let (warm, accepted) = (open == Opened::Warm, open != Opened::Refused);
     OpenRecord {
         open,
@@ -14103,7 +14103,7 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
 /// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
 /// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
 /// socket name from it.
-const SOCKET_CASES: [&str; 76] = [
+const SOCKET_CASES: [&str; 77] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -14147,6 +14147,7 @@ const SOCKET_CASES: [&str; 76] = [
     "channel_tests::the_session_check_s_request_and_answer_keep_their_bytes",
     "channel_tests::the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed",
     "channel_tests::turn_returns_every_listener_error_but_an_empty_queue",
+    "channel_tests::unlistened_finds_a_listener_bound_at_a_path_outside_utf_8",
     "commands_tests::a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock",
     "commands_tests::a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
     "commands_tests::a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand",
@@ -21155,8 +21156,13 @@ fn gated_cell(open: Opened) -> (Cell, Mem) {
     (cell, mem)
 }
 
-/// The gated start's record of start 1, whole, with its first Publish committed.
+/// The gated start's record of start 1, whole, with its first Publish committed and its cause word as the writer
+/// classes the start: `cold-open` for a start whose store named no checkpoint, and `time-ceiling` for any other.
 fn gated_start(cell: &Cell, named: bool) -> Value {
+    let cause = match named {
+        true => "time-ceiling",
+        false => "cold-open",
+    };
     serde_json::json!({
         "form": 1,
         "run": cell.exercise.base.run,
@@ -21167,7 +21173,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "checkpoint_named": named,
         "seeded": ["shard-0"],
         "played": ["attachment-listing"],
-        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+        "first_publish": {"cause": cause, "turn_us": 7},
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
     })
@@ -21457,7 +21463,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
             noted(text.as_bytes());
             refused(&cell, &mut mem, &row(what));
         }
-        for first in [Value::Null, ceiling(Value::Null)] {
+        let unread = serde_json::json!({"cause": "cold-open", "turn_us": null});
+        for first in [Value::Null, ceiling(Value::Null), unread] {
             let mut record = whole.clone();
             record["first_publish"] = first.clone();
             noted(line(&record).as_bytes());

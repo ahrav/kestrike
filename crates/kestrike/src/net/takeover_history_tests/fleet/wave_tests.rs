@@ -111,7 +111,9 @@ pub(super) fn a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_s
             "shard {shard}"
         );
         // The planned exit published before it withdrew: a version of the record names a checkpoint of the boot
-        // tenure's own session, which a tenure that opened before its zone's wave started publishes only for its exit.
+        // tenure's own session, which a tenure that opened over a named checkpoint before its zone's wave started
+        // publishes only for its exit. A boot tenure that opened cold would publish one at its open as well
+        // (`Duties::settle`), and this check would not tell the two apart.
         let own = crate::net::ownership::session_of(boot.tenure.g as u32, boot.tenure.a as u32);
         let published = (history.iter())
             .any(|version| (version.checkpoint).is_some_and(|named| named.session == own));
@@ -1214,6 +1216,7 @@ struct Swept {
     report: Report,
     answered: u64,
     waited: u64,
+    cut: bool,
 }
 
 fn restarted_in_sweep(config: &Config) -> Swept {
@@ -1261,26 +1264,33 @@ fn restarted_in_sweep(config: &Config) -> Swept {
     let of_ended = || reads.iter().filter(|(tenure, ..)| *tenure == ended);
     let answered = of_ended().filter(|(_, answered, _)| *answered).count() as u64;
     let waited = of_ended().filter(|(.., waited)| *waited).count() as u64;
+    let sent = of_ended().count() as u64;
+    let recoveries = &report.shards[APART].recoveries;
+    let [_, recovery, next] = recoveries[..] else {
+        panic!("the boot, the ended tenure and the next: {recoveries:?}");
+    };
+    assert_eq!(recovery.tenure, ended);
+    let cut = recovery.sweep.is_none();
     assert_eq!(
-        (of_ended().count() as u64, answered + waited),
-        (gets, gets),
-        "the owner answers each GET of the sweep or the client's own wait decides it: {reads:?}"
+        answered + waited,
+        sent,
+        "the owner answers each GET the sweep sent or the client's own wait decides it: {reads:?}"
     );
-    let bound = answered * super::degraded::SETTLE_ROUNDS + waited * (LADDER_ROUNDS + 1);
+    assert!(
+        sent == gets || (cut && sent < gets),
+        "a whole sweep sends a GET for each object, and a sweep the tenure's exit ended sends none behind that exit: {sent} of {gets}, {recovery:?}"
+    );
+    let settled = answered + u64::from(cut);
+    let bound = settled * super::degraded::SETTLE_ROUNDS + waited * (LADDER_ROUNDS + 1);
     assert!(
         to - from <= bound,
-        "an answered GET settles in `SETTLE_ROUNDS`, and a GET the wait decides one ladder and the round of its collection after its send: {sweeps:?}, {answered} answered, {waited} waited"
+        "an answered GET and the GET an exit interrupts settle in `SETTLE_ROUNDS`, and a GET the wait decides one ladder and the round of its collection after its send: {sweeps:?}, {answered} answered, {waited} waited, cut {cut}"
     );
     let torn = &report.duties.torn;
     assert!(
         torn.contains(&(shard, ended, true)),
         "the ended tenure is torn down with its owner shut down: {torn:?}"
     );
-    let recoveries = &report.shards[APART].recoveries;
-    let [_, of_ended, next] = recoveries[..] else {
-        panic!("the boot, the ended tenure and the next: {recoveries:?}");
-    };
-    assert_eq!(of_ended.tenure, ended);
     assert!(
         matches!(next.sweep, Some((eligible, served)) if eligible > 0 && served == eligible),
         "the next tenure's sweep serves every eligible object: {next:?}"
@@ -1289,6 +1299,7 @@ fn restarted_in_sweep(config: &Config) -> Swept {
         report,
         answered,
         waited,
+        cut,
     }
 }
 
@@ -1308,17 +1319,18 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         legal.report.summary()
     );
     assert_eq!(
-        legal.waited, 0,
+        (legal.waited, legal.cut),
+        (0, false),
         "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
     );
     let planted = [1, 2].map(|root| {
         let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);
         let run = restarted_in_sweep(&config);
         assert!(run.report.planted, "root {root}: the plant fired");
-        (run.answered, run.waited)
+        (run.answered, run.waited, run.cut)
     });
     assert!(
-        planted.iter().any(|&(_, waited)| waited > 0),
-        "premise: under `HealthyAtBump` a tenure withdraws inside its sweep on root 1 or on root 2, and the client's wait decides each GET sent from that round on: {planted:?}"
+        planted.iter().any(|&(.., cut)| cut),
+        "premise: under `HealthyAtBump` a tenure names its exit inside its sweep on root 1 or on root 2, and the sweep ends at that exit: {planted:?}"
     );
 }

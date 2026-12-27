@@ -179,7 +179,7 @@ pub(super) fn recount<K: Kernel>(
     node: &Path,
     namespace: &str,
     claim: File,
-) -> Result<File, IdentityError> {
+) -> Result<(File, (u32, u64)), IdentityError> {
     let unverifiable = |what| move |_: io::Error| IdentityError::Unverifiable(what);
     let found = claim.metadata().map_err(unverifiable("devices"))?;
     let (logical, bytes) = kernel
@@ -244,7 +244,7 @@ pub(super) fn recount<K: Kernel>(
         _ => return Err(restored(&claim, IdentityError::Unverifiable("blocksize"))),
     }
     kernel.sync_device(&claim).map_err(unverifiable("sync"))?;
-    Ok(claim)
+    Ok((claim, (logical, bytes)))
 }
 
 #[cfg(test)]
