@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 86 |
+| Revision | 88 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -648,7 +648,7 @@
   target reads lost or its attach of the active volume ended, where the record names another standby than the
   target or none, where the target's live attach holds no enrolled pair, and where another host's census entry
   displaces a target that reads live again (`held` in `failover/zone_loop/deploy.rs`). A report that lacks that
-  entry, or that the loop could not read, keeps the hold until the gate halts `progress-unverified`. The lifted hold is no designation. Behind a lost or ended target the loop
+  entry, or that the loop could not read, keeps the hold, and so does a report that holds in that entry's place the final entry of an incarnation that ended held, which can stand at that `(g, E)` and shows nothing of the action's exit (`VolumeEntry::held_shape`; `idle` in `failover/zone_loop/deploy.rs`). The hold ends on the owner's own entry with no exit of the action in progress, on a shard record that leaves step 2's `(owner, g, E)` or on a command that ends the action, and no halt of the gate ends it: under the final entry of a refused restart or of a hold on an unloadable load the gate halts `restart-refused` on the tick that reads the entry, and under a report with no entry of the shard or the final entry of a hold on a collided or metadata-failed load it halts `progress-unverified` at the action's progress bound where no other halt stands. The lifted hold is no designation. Behind a lost or ended target the loop
   reserves another host where one qualifies, and the shard has another standby, while the action waits for its
   `Abandon`, once a shard-record read at step 2's `(owner, g, E)` names it; until that read the shard has none.
   Behind a live target with no enrolled pair the loop keeps that target the one candidate while no other host
@@ -1124,9 +1124,10 @@ volume whose record names another shard:
 The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
-once its receipt of that `Starting` status is older than `RESTART_GRACE_US` (where the agent holds no status
-of the volume, the same grace counts from the first sync in the role's current run of mentions), and the bit
-turns false (HOST-HEALTH in `host/agent.rs`). The standbys of
+once the last status that renewed its silence clock is older than `RESTART_GRACE_US`, and the bit turns false
+(HOST-HEALTH in `host/agent.rs`). That is the `Starting` status until a third or later start of the volume has come more than that grace behind its first start since it last served; from then on the clock counts from that first start. Where the agent
+holds no status of the role, the same grace counts from the start of the role's wait for one: the first sync in
+its current run of mentions, or the receipt that a row replaced by another shard's status counted from. The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
 standby-capacity routes read the two rows. Behind a gated handoff `need-fresh` stays silent where the loop
 designates a taker within two statuses (the row counts three). Where the gate reads the taker's takeover inside
@@ -1193,6 +1194,7 @@ last status it took of the volume until a later status of the volume replaces it
 (`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park. The agent sets the ended process aside
 while its last receipt of that row is at most `STALE_US` (3 s) old, and behind that it reads the process silent
 on the terms of [every parked process](RB-blocker.md#what-the-code-does). A park that ended ahead
-of the agent's first take of a parked status leaves the `Starting` row under the silence rule. A next
+of the agent's first take of a parked status leaves the agent with what it held: that incarnation's `Starting`
+row where the agent took that status, an earlier row of the volume or none, each under the silence rule. A next
 incarnation reads its role anew and runs the sequence that role selects, and this branch predicts no outcome
 of it.

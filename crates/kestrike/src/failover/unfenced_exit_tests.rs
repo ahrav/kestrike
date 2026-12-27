@@ -852,7 +852,7 @@ fn page_0_reads_by_its_fence_and_an_earlier_generation_s_seal_is_no_fence_of_thi
         (EARLIER, PageZero::Unfenced),
         (own - (1 << 32), PageZero::Unfenced),
         (own, PageZero::Unfenced),
-        (OWN, PageZero::Fenced),
+        (OWN, PageZero::Unjudged),
         (seal_over(GENERATION), PageZero::Sealed),
         (own | 1, PageZero::Unjudged),
         (seal_over(GENERATION) | 2, PageZero::Unjudged),
@@ -861,9 +861,18 @@ fn page_0_reads_by_its_fence_and_an_earlier_generation_s_seal_is_no_fence_of_thi
     let served = ShardRecord { cut: 1, ..record };
     for (fence, reading) in table {
         assert_eq!(PageZero::read(fence, &record), reading, "{fence:#x}");
-        let kept = reading == PageZero::Fenced;
-        let behind = if kept { reading } else { PageZero::Unjudged };
-        assert_eq!(PageZero::read(fence, &served), behind, "{fence:#x}");
+        assert_eq!(
+            PageZero::read(fence, &served),
+            PageZero::Unjudged,
+            "{fence:#x}"
+        );
+    }
+    let bumped = ShardRecord {
+        attempts: 1,
+        ..record
+    };
+    for tenure in [bumped, ShardRecord { cut: 1, ..bumped }] {
+        assert_eq!(PageZero::read(OWN, &tenure), PageZero::Fenced);
     }
 }
 

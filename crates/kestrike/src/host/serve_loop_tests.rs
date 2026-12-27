@@ -57,6 +57,7 @@ pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
     pub(crate) media: Media,
     pub(crate) registry: Control,
     /// The volume clock repeats `TRUSTED` (or the caller's reading under `staged_reading_on`) until a test queues
@@ -712,6 +713,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         rounds,
         store,
         storage: &storage,
+        arena: &arena,
         media,
         registry,
         clock: script,
