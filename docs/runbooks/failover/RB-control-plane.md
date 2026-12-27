@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -795,7 +795,10 @@
   run, or any such run or its recorded `TableId` cannot be identified, leave the unit stopped, record what
   could not be identified and escalate to `{escalation_owner}`. Otherwise, before the final read of the
   holds for that start, read `Table.TableId` once per such run for that run's table with
-  `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`,
+  the command by which
+  [step R1 of RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) reads
+  the same `TableId`, read as that step reads its reply.
   If any read fails or its reply does not show the `TableId` that run recorded, do not start the unit; record
   the run, its recorded `TableId`, the attempt's time and the returned `Table.TableId` or why none was read,
   and escalate to `{escalation_owner}`. Even if all match, start only where the read of the holds under the

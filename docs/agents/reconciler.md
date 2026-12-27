@@ -1078,7 +1078,8 @@ whose start passes the list's end starts at the first shard again
 (READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
 The document's rows stay in the directory's order.
 
-What a failed read, one the store leaves unanswered at its one send or at
+What a failed read, one the store refuses with an error code or leaves
+unanswered at its one send or at
 both, changes in the
 tick's status goes by the read (`ZoneLoop::observe` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`):
@@ -1091,20 +1092,28 @@ tick's status goes by the read (`ZoneLoop::observe` in
   again.
 - A lookup, or a read of the count of unnamed volumes: `complete.store`
   reads false, and each shard's row stands as the shard's own reads left
-  it.
+  it, but for its loss reading: a failed lookup leaves the membership of
+  the listed volumes unknown for every shard the tick read
+  (`Lookup::unknown` in
+  `crates/kestrike/src/failover/zone_loop/observe.rs`), so each shard's
+  run of complete ticks starts again and a lost volume's shard reads
+  `LossUnconfirmed`.
 - A read of the restart read: `complete.store` and every row stand as the
   tick's other reads left them, and the volume stays due
-  ([Tick timing](#tick-timing)).
+  ([Tick timing](#tick-timing)). While that read is owed every host owes
+  every attachment slot, so the plan finds headroom on no host
+  (`Zone::headroom` in `crates/kestrike/src/failover/zone_loop/plan.rs`)
+  and a row that waits on a host with headroom waits on that read.
 
 So `complete.store` true shows that the census, each listed shard's
 records, the lookups and the count read. It shows nothing of the restart
 read, and no row does. The tick's line on a failed store read does
 ([Failed reads](#failed-reads)): the run counts every failed store read,
-of any of the four kinds, and a tick whose every send of a
-store read answered prints no line `tick <n>: store: ...`. A record of a
+of any of the four kinds, and a tick with no failed send of a
+store read prints no line `tick <n>: store: ...`. A record of a
 listed shard that does not decode, and a volume record of a listed shard
 that the store does not hold, change the status as a failed read of that
-shard's records does and print no such line: the store answered. An
+shard's records does and print no such line: no send of the read failed. An
 `Unobserved` row's `ticks`
 counts the consecutive ticks of the run, this one included, on which the
 shard has read `Unobserved`, under any source.
@@ -1112,7 +1121,8 @@ shard has read `Unobserved`, under any source.
 Two readings wait on a tick that leaves a shard unread:
 
 - The loop decides a lone volume loss only once `loss_ticks` consecutive
-  ticks have each read every shard and a complete volume listing
+  ticks have each read every shard, every lookup and a complete volume
+  listing
   (`Zone::assess` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
   Until then the lost volume's shard reads `LossUnconfirmed`.
 - The sealed status counts a lost volume under `zones.volumes.lost` for a
@@ -3158,7 +3168,8 @@ kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 rea
 The source is `store`, `instances` or `volumes`, the words of the status
 line's `complete=`. The line names the source's first failed read of the
 tick, and a count follows where more than one read of the source failed
-in it. A tick whose sends all answered prints no such line. A store read
+in it. A tick with no failed send of a read of the source prints no such
+line. A store read
 that failed at its first send and answered at its second
 ([Store reads](#store-reads)) counts as one failed read, so a tick that
 read every shard can print a `store:` line.
@@ -3532,7 +3543,9 @@ the same `writer` shares the new loop's series
 provision the new host's hold file as
 [the runbooks' parameters](../runbooks/failover/README.md#parameters) state
 it: a restore that meets this takeover's hold writes its own hold into that
-file, and the enable below reads it. Then take the former host's unit lock
+file, and the enable below reads it. Ahead of that act as well, make on
+the new host the census that the six rows below state, and go on only
+where it passes there. Then take the former host's unit lock
 and read its holds, as
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 takes the lock, cuts a torn tail and reads them. A takeover that cut bytes
@@ -3541,7 +3554,9 @@ that step sends their copy to, has answered on them. Take nothing over
 while a hold of another run stands for the unit. A restore's hold keeps
 every reconciler of its table stopped, and a start on the new host is one:
 that hold has ended where the file carries the `end` line of its run, and
-until then the takeover waits. A standing hold whose `<run>` word opens
+until then the takeover waits with the lock released, since that run
+writes its `end` line under it, and reads the holds again under the lock
+behind the wait. A standing hold whose `<run>` word opens
 with `to:` is a takeover's, and a takeover goes on under its own word
 alone, from a lost shell as well: a run that finds such a line of another
 run stops there, and so does a run that finds a `watermark` in the new
@@ -3575,9 +3590,12 @@ zone, since the line is written ahead of that host's first start.
 The takeover has one road, the acts of these paragraphs in their order up
 to the enable below, and its own run alone goes on it. A takeover that is
 cut, or whose maker leaves, leaves the former host held and the new host
-with no enabled unit. Whoever finds that state, a standing hold on the
+with no enabled unit, or, where the cut fell between the enable and the
+start that `enable --now` makes behind it, with a unit that reads
+`enabled` and never ran. Whoever finds that state, a standing hold on the
 former host whose word opens with `to:` beside a named host whose unit is
-absent or reads `disabled`, changes nothing on either host: no line, no
+absent, reads `disabled`, or reads `enabled` with no run in its journal,
+changes nothing on either host: no line, no
 unit and no file. They escalate to `{escalation_owner}` of
 [the runbooks' parameters](../runbooks/failover/README.md#parameters) with
 the lines of both hosts' hold files, the `systemctl is-enabled` and
@@ -3590,14 +3608,34 @@ person or another unit started there over a configuration of the zone
 surveys the zone as well. So behind the stop make a census of that host:
 the six rows below, in their order, each a command with the one reading
 that counts. A row that cannot be read as stated holds the takeover, which
-waits and names the row in its record.
+waits and names the row in its record. The same six rows are made on the
+new host, ahead of the first act on the former host and once more as
+part 5 of the last read below: a run of the zone that stands there over
+another state directory holds that directory's lock, which the new
+unit's start does not meet, and no read of the former host shows it, so
+the unit enabled there would be a second loop beside it. The census of
+the new host passes by the rule below. Once its configuration names the
+zone, the unit `kestrike-reconciler` there is a service of the zone
+under that rule: it reads back `disabled` and `inactive` or `failed`,
+and it stands under no hold. A run of the zone that the census shows
+there, and a
+service of the zone that does not read back so, is ended as the
+paragraphs below end one on the former host, and the census is made there
+again.
 
 1. The managers:
-   `systemctl list-units --type=service --state=active --no-legend --plain --full 'user@*.service'`,
+   `systemctl list-units --type=service --all --no-legend --plain --full 'user@*.service'`,
    under the system manager. It exits 0 and prints one row for each user's
-   manager that runs, `user@<uid>.service`. A `user@` unit that failed
-   prints no row and is no manager to ask. Rows 2 to 5 are read under the
-   system manager and under each of those, with `--user` as the user of
+   manager that is loaded, `user@<uid>.service`. Each row whose third
+   column reads neither `inactive` nor `failed` counts: a row that reads
+   `active` is a manager to ask, and a row that reads another word, as
+   `activating`, `reloading` or `deactivating`, is a manager between two
+   states, whose services can hold or start a run. Read row 1 again for
+   such a row, and while it reads so the row is unread and holds the
+   takeover. A
+   `user@` unit that reads `inactive`
+   or `failed` is no manager to ask. Rows 2 to 5 are read under the
+   system manager and under each manager to ask, with `--user` as the user of
    that ID.
 2. The jobs, under each manager: `systemctl list-jobs --no-legend --full`.
    It exits 0 and prints each unit that has a job, and nothing where none
@@ -3610,13 +3648,21 @@ waits and names the row in its record.
    a restart delay and one whose start is in progress.
 4. The unit files, under each manager, one element of its `UnitPath` at a
    time, by the search of step R1's start paths:
-   `for d in $(systemctl show -p UnitPath --value); do echo "element $d"; find -H "$d" \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \); echo "find=$?"; grep -Rl -- kestrike-reconciler "$d"; echo "grep=$?"; done`.
+   `for d in $(systemctl show -p UnitPath --value); do echo "element $d"; find -H "$d" \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \); echo "find=$?"; grep -D skip -Rl -- kestrike-reconciler "$d"; echo "grep=$?"; done`.
    Each element is read as that step reads it: `find=0` with `grep=0` or
    `grep=1` under it, or the element's own path printed with
    `No such file or directory`, which is an absent element. Every other element is unread and holds the takeover,
-   and so does a reply with no `element` line. Each path it prints is a
-   unit's file, a drop-in of one or a link to one, whose unit is the
-   file's or the link's own name, or for a drop-in the name of its
+   and so does a reply with no `element` line. An `element` line that
+   holds a quotation mark or a backslash is unread as well and holds the
+   takeover, whatever stands under it: the manager prints a member that
+   holds a blank in quotes, the loop splits it into two names, and `find`
+   reports each as `No such file or directory`. `-D skip` makes the `grep`
+   pass over a FIFO, a socket and a device in a directory: without it the
+   `grep` opens a FIFO and waits for a writer. Each path it prints is a
+   unit's file, a drop-in directory or a drop-in in one, or a link to a
+   unit's file, whose unit is the
+   file's or the link's own name, or for a drop-in directory or a drop-in
+   in one the name of the
    directory less `.d`. A service among those units goes to row 5 whatever
    its state: a boot link, a timer, a socket or a path unit starts a
    service that rows 2 and 3 read as `inactive`. A printed unit that is no
@@ -3628,18 +3674,26 @@ waits and names the row in its record.
    holds an `ExecStart=` line. One whose `argv[]` names the program
    `kestrike-reconciler` with its word `run` is a service that can start a
    run, and its zone is read from the file its `--config` names, as a
-   process's of row 6 is. A reply with no `ExecStart=` line shows nothing
+   process's of row 6 is. A service that row 4 printed whose `argv[]`
+   does not name the program has no zone shown and holds the takeover:
+   its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
+   start the program. A reply with no `ExecStart=` line shows nothing
    of the service: a manager that does not hold the unit answers so, with
    exit 0.
 6. The processes, last: `ps -ww -eo pid,user,lstart,unit,uunit,args`. It
    exits 0, and each row whose arguments name the program
-   `kestrike-reconciler` with its word `run` is a run, with its units, its
+   `kestrike-reconciler` with its word `run`, and each row whose
+   arguments hold the words `run --config` under another program's name,
+   as a run started from a kept file under its digest has them, is a run,
+   with its units, its
    start time and its command line.
 
 The jobs stand ahead of the services, and the processes last, so that a
 start which leaves the queue behind row 2 shows in row 3 or in row 6.
 `--full` keeps each unit's name whole, where a listing on a terminal can
-shorten it. The census passes where each row was read, row 6 shows no run
+shorten it. The census passes where each row was read, row 2 shows no
+`start` or `restart` job of a service of the zone or of one whose zone is
+not shown, row 6 shows no run
 of the zone and none whose zone is not shown, and row 5 shows no service
 whose zone is not shown and no service of the zone but one that the
 read-back below shows `disabled` and `inactive` or `failed`, with its
@@ -3658,11 +3712,22 @@ until it ends. The file that a listed `kestrike-reconciler run` names in
 relative (`readlink /proc/<pid>/cwd`), shows the run's zone only where it
 is shown unchanged since the process's listed start, by the comparison of
 [step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-with that start in the place of the unit's. These reads take each listed
-process's root directory to be the host's: a run under a root directory of
-its own, as a service with `RootDirectory=` or a container has, names its
-file in a tree that these paths do not reach, and this paragraph holds no
-read for it. Where such a file states the
+with that start in the place of the unit's. Read the file, its two change
+times and the resolution of its path below `/proc/<pid>/root`, as
+`/proc/<pid>/root<path>`, which shows the process's own root directory
+and its own mounts: a run in a mount namespace of its own, as a service
+with `RootDirectory=` or `PrivateTmp=` or a container has, loaded the
+file that stands there, and the same path in the operator's shell can
+hold another file or none. `namei` lists that link as `root -> /`, and
+it is the one link that the comparison passes. A service of row 5 that
+has no process has no such link: its file is read in the operator's
+shell only where one reply of
+`systemctl show -p RootDirectory -p RootImage -p MountImages -p ExtensionImages -p ExtensionDirectories -p BindPaths -p BindReadOnlyPaths -p TemporaryFileSystem -p InaccessiblePaths <unit>`,
+under the manager that printed its `ExecStart=` line, the reply that
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+reads, prints each of the nine with no value and the path passes none of
+`/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, and a value, or a
+path under one of those five, leaves the service's zone not shown. Where such a file states the
 zone's number in `zone`, the run is the zone's; where it states another
 number, the run is another zone's and stays. Every other listed run, one
 whose file changed, was replaced, is reached through a link or cannot be
@@ -3795,15 +3860,27 @@ and start, beside the new host's own lock. Under those locks:
    `disabled`, and `systemctl is-active kestrike-reconciler` prints
    `inactive` or `failed`.
 3. The new host's holds, by the same read: no hold stands.
-4. The watermark, the copy written out first. On the new host
-   `sync -- /var/lib/kestrike-reconciler/watermark && sync -- /var/lib/kestrike-reconciler && sha256sum -- /var/lib/kestrike-reconciler/watermark`
+4. The watermark, the copy written out first. `new` and `former` are the
+   two state directories, each the `state` of the configuration file that
+   its host's unit names in `--config`, as `jq -r .state -- <that file>`
+   prints it, and each set as one shell-quoted word. On the new host
+   `sync -- "$new/watermark" && sync -- "$new" && sha256sum -- "$new/watermark"`
    exits 0 and prints the digest that
-   `sha256sum -- /var/lib/kestrike-reconciler/watermark` prints on the
+   `sha256sum -- "$former/watermark"` prints on the
    former host.
+5. The new host's census, its six rows made once more in their order: it
+   passes as stated above for that host, with the unit
+   `kestrike-reconciler` that this takeover installed the one service of
+   the zone that row 5 shows there.
 
-A restore's hold in part 1 or part 3 is waited out. Every other part that
+A restore's hold in part 1 or part 3 is waited out with both locks
+released (`exec 8<&-` in each host's shell), since the restore's run
+takes the lock of each file to write the `end` line that the wait is for.
+Behind that line the takeover takes both locks again and makes the last
+read again from part 1. Every other part that
 does not read so stops the takeover, which escalates as stated above for
-one that was cut. Behind the four parts the run makes the two commands on
+one that was cut. Behind the five parts, read under two locks that it has
+kept since part 1, the run makes the two commands on
 the new host and then releases both locks.
 
 An upgrade, or a way back, on a host whose unit runs goes in this order.
