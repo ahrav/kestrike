@@ -95,7 +95,7 @@ Beside the section, three rules hold:
   64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under
   `host/` that changes text a case of another target asserts runs that case too,
   so read [Cases that read the host sources](docs/agents/ci.md#cases-that-read-the-host-sources) before an edit under `host/`;
-  a change to a program under `bin/` but `kestrike-measure` runs `--bin kestrike-<name> --test <name>_cli`;
+  a change to a program under `bin/` except `kestrike-measure` runs `--bin kestrike-<name> --test <name>_cli`;
   and a change under the trees `batch`, `cell` or `gated` of
   `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Read the count of each run: a file's cases often
