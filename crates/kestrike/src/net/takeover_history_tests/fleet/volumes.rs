@@ -372,7 +372,7 @@ impl LocalRecords for FreshLocal {
 impl crate::failover::single_reach::HoldSource for FreshLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart reads the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach restart reads the hold"
         )
     }
 
@@ -381,7 +381,7 @@ impl crate::failover::single_reach::HoldSource for FreshLocal {
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart releases the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach restart releases the hold"
         )
     }
 }
@@ -389,7 +389,7 @@ impl crate::failover::single_reach::HoldSource for FreshLocal {
 impl crate::failover::single_reach::HoldRecords for FreshLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence writes the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence writes the hold"
         )
     }
 
@@ -398,7 +398,7 @@ impl crate::failover::single_reach::HoldRecords for FreshLocal {
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence releases the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence releases the hold"
         )
     }
 }

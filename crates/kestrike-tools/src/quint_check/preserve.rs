@@ -60,6 +60,10 @@ const NO_END_RUNS: &[(&str, &str)] = &[
     ("faultRepaired", "LossIsFaultLocal"),
 ];
 const KEPT: &str = "val kept = cut.ws.filter(r => loadable(r, cut.lsn)).map(r => m(r).ref)";
+const KEEPS_NOTHING: &[(&str, &str)] = &[(
+    "    val kept = cut.ws.filter(r => loadable(r, cut.lsn)).map(r => m(r).ref)",
+    "    val kept: Set[int] = Set()",
+)];
 const ALL_OR_NOTHING: &[(&str, &str)] = &[(
     KEPT,
     concat!(
@@ -98,6 +102,16 @@ fn journal_fallback() -> Vec<String> {
 
 fn warm() -> Vec<String> {
     [published(), takeover()].concat()
+}
+
+fn fenced_crash() -> Vec<String> {
+    [
+        published(),
+        steps(&[
+            "lose", "takeover", "fence", "lose", "takeover", "fence", "recover",
+        ]),
+    ]
+    .concat()
 }
 
 fn evicted() -> Vec<String> {
@@ -497,13 +511,7 @@ fn runs() -> Vec<Run> {
         ),
         row(
             "fencedCrash",
-            [
-                published(),
-                steps(&[
-                    "lose", "takeover", "fence", "lose", "takeover", "fence", "recover",
-                ]),
-            ]
-            .concat(),
+            fenced_crash(),
             "st.recovered == Set(1, 2) and st.named == 0 and st.ten == 3",
             [],
         ),
@@ -611,6 +619,12 @@ fn mutants() -> Vec<(&'static str, &'static str, Vec<String>, Changes)> {
             "LossIsFaultLocal",
             warm(),
             &[(KEPT, "val kept: Set[int] = Set()")],
+        ),
+        (
+            "total-eviction-behind-a-fenced-crash",
+            "LossIsFaultLocal",
+            fenced_crash(),
+            KEEPS_NOTHING,
         ),
         (
             "all-or-nothing-load",

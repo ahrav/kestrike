@@ -188,6 +188,7 @@ fn a_resume_on_the_gate_of_a_reopen_clears_the_carried_halt_and_only_an_engaged_
         assert_eq!(engaged.halt(), Some(reason), "{reason:?}");
 
         world.later(1);
+        resumed_in_place(&mut world, &row, cancel_identity(row.id));
         let installed = tick(&mut bare, &mut world, vec![start(A, release(1, NEW))]);
         assert_eq!(installed.decisions, [Decision::Accepted], "{reason:?}");
         let caught = reason == Reason::StoreRegression;
