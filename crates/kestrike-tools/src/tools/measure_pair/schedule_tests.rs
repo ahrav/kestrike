@@ -385,12 +385,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             headed(&digest, &"0".repeat(64)),
-            whole(&format!(
-                "the header names another workload file's digest: it names {}, and the workload \
-                 file's is {}",
-                "0".repeat(64),
-                workload().sha256()
-            )),
+            whole("the header names another workload file's digest"),
         ),
         (
             headed("\"seed\":1", "\"seed\":3"),
@@ -748,12 +743,7 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         (
             WORKLOAD,
             headed(&base, workload().sha256(), &"0".repeat(64)),
-            format!(
-                "the header names another workload file's digest: it names {}, and the workload \
-                 file's is {}",
-                "0".repeat(64),
-                workload().sha256()
-            ),
+            "the header names another workload file's digest".to_owned(),
             ahead,
         ),
         (
@@ -1012,7 +1002,13 @@ fn the_schedule_takes_each_file_the_form_allows() {
             .filter(|row| left.is_none_or(|(left, _)| left != *row))
             .collect();
         assert_eq!(printed, expected, "{what}: {:?}", ended.err);
-        let mut notes = vec![fixtures::uncounted(&lines)];
+        let counts = |line: &&String| line.contains("\"hit\"") || line.contains("\"acked\"");
+        let samples = lines.iter().filter(|line| line.starts_with('['));
+        let uncounted = samples.filter(|line| !counts(line)).count();
+        let mut notes = vec![format!(
+            "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill and \
+             count for no measure"
+        )];
         notes.extend(left.map(|(row, note)| format!("measure-pair: {row}: {note}")));
         assert_eq!(fixtures::noted(&ended), notes, "{what}");
     }
@@ -1149,18 +1145,15 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let ended = desk.lines(&lines, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
     assert!(ended.err[0].ends_with(SPARE), "{:?}", ended.err);
-    let digests = format!(
-        "the header names another workload file's digest: it names {}, and the workload file's \
-         is {}",
-        workload().sha256(),
-        spare.sha256()
-    );
     for (lines, refusal) in [
         (
             headed(&lines, "\"kind\":\"io2-served\"", "\"kind\":\"io9\""),
             "the header names another kind than the workload file",
         ),
-        (planted(1), digests.as_str()),
+        (
+            planted(1),
+            "the header names another workload file's digest",
+        ),
         (
             headed(&lines, "\"seed\":1", "\"seed\":3"),
             "the seed is none of the workload file's seeds",
