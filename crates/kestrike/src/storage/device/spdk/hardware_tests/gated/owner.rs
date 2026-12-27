@@ -528,6 +528,10 @@ pub(crate) fn boot_ticks() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME)
 }
 
+pub(crate) fn boot_clock() -> Box<dyn ServingClock> {
+    Box::new(BootClock::default())
+}
+
 pub(crate) struct Gated<'g> {
     pub(crate) ordinal: u64,
     pub(crate) pair: Pair,
@@ -553,6 +557,7 @@ pub(crate) struct Gated<'g> {
     /// The serving turn takes requests from the socket only while `intake` returns true.
     pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
+    pub(crate) serving_clock: &'g dyn Fn() -> Box<dyn ServingClock>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) time: &'g time_namespace::Source<'g>,
@@ -992,6 +997,16 @@ fn exit_code(exit: &Exit) -> String {
     }
 }
 
+fn looked_code(held: &crate::storage::Unwritten, exit: &Exit) -> String {
+    use crate::storage::{MetadataOutcome, OpenReason, Unwritten};
+    let outcome = match held {
+        Unwritten::Roots(outcome) => *outcome,
+        Unwritten::Guard(_) => MetadataOutcome::Unformatted,
+        Unwritten::Area => return exit_code(exit),
+    };
+    OpenReason::Metadata(outcome).to_string()
+}
+
 fn exit_reason(exit: &Exit) -> Option<String> {
     match exit {
         Exit::Fault(text) => Some(text.clone()),
@@ -1069,17 +1084,34 @@ fn seed<S: Store, L: WatermarkLog>(
     }
 }
 
+/// Binds the volume record's first attach to the holder's instance. `expected` is the volume record the caller
+/// holds the write to: the one the seed wrote, as [`records`] states it, for the seeding start, and the one the
+/// survey read and [`unbound`] judged for a later start. The read that the write is conditioned on is held to
+/// its shard and its events: a record that names another shard or holds other events was replaced behind the
+/// seed or behind the survey, and the event that stands first in it may be another host's attach. The tenure
+/// then ends refused `store` with no write, as it does for a record that holds no event.
 fn bind<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     holder: &Holder,
+    expected: &VolumeRecord,
 ) -> Result<(), Ending> {
     let refused = |error: StoreError| Ending::clean(store_code(&error));
     let read = client.read::<VolumeRecord>(Key::Volume(holder.volume));
     let read = read.map_err(refused)?;
-    let mut record = read.value().clone();
-    if let Some(attach) = record.events.first_mut() {
-        attach.instance = Some(holder.instance);
-    }
+    let held = read.value();
+    let mut record = held.clone();
+    let attach = match record.events.first_mut() {
+        Some(attach) if held.shard == expected.shard && held.events == expected.events => attach,
+        _ => {
+            let why = format!(
+                "the volume record names the shard {:?} with the events {:?}, and this tenure expected the shard \
+                 {:?} with the events {:?}",
+                held.shard, held.events, expected.shard, expected.events
+            );
+            return Err(Ending::named("store")(why));
+        }
+    };
+    attach.instance = Some(holder.instance);
     client.replace(&read, record).map(drop).map_err(refused)
 }
 
@@ -1262,6 +1294,12 @@ fn refused(
                 (Exit::Retire(_), Cause::Fresh(check)) => retire_code(check),
                 (Exit::Retire(_), Cause::Restart(check)) => retire_code(check),
                 (Exit::Retire(_), Cause::Takeover(check)) => retire_code(check),
+                (
+                    _,
+                    Cause::Fresh(crate::failover::fresh::Check::Activation(
+                        crate::storage::activation::Fault::Held(held),
+                    )),
+                ) => looked_code(held, exit),
                 _ => exit_code(exit),
             };
             (code, why)
@@ -1310,7 +1348,8 @@ struct Prepared<S, L> {
     named: bool,
     seeded: Vec<String>,
     storage: Result<Storage<TestPlatform>, Ending>,
-    /// The shard record and the volume's layout the owner-only sizing checks read.
+    /// The shard record and the volume's layout the owner-only sizing checks read. For a role that owns, the
+    /// storage is built and pool-checked for that layout.
     sized_on: (ShardRecord, Layout),
 }
 
@@ -1421,11 +1460,11 @@ fn prepared(
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
-            let (record, _) = records((shard, &holder, namespace), sized);
+            let (record, provisioned) = records((shard, &holder, namespace), sized);
             let seeded = seed(client, ShardRecord { reach, ..record }, sized.layout)?;
             started(&seeded, false)?;
             client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
-            bind(&mut client, &holder)?;
+            bind(&mut client, &holder, &provisioned)?;
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),
@@ -1443,6 +1482,19 @@ fn prepared(
     if ours {
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
+        // The seeded arm built its storage and checked its pool for the sized layout ahead of the survey's read.
+        // A record that reads another layout there was replaced behind the seed's write; the check above passes
+        // one that differs by a larger prefix alone, for the arm that builds its storage from the record. This
+        // tenure's storage carries the sized layout alone, so the tenure ends under the layout check's code,
+        // ahead of every write of its sequence.
+        if built.is_some() && recorded.layout != sized.layout {
+            let why = format!(
+                "pattern: the volume record's layout {:?} differs from the layout {:?} that this tenure seeded \
+                 and built its storage for",
+                recorded.layout, sized.layout
+            );
+            return Err(Ending::named("sizing-carried")(why));
+        }
     }
     if ours && record.page_cap.get() as usize > ITEM_LIMIT {
         let why = format!(
@@ -1474,7 +1526,7 @@ fn prepared(
         && unbound(&role, (&record, &recorded), &holder)
         && scope.started_earlier()
     {
-        bind(&mut client, &holder)?;
+        bind(&mut client, &holder, &recorded)?;
     }
     Ok(Prepared {
         client,
@@ -1971,7 +2023,7 @@ where
             clock: &turns,
             single,
         },
-        clock: Box::new(BootClock::default()),
+        clock: (gated.serving_clock)(),
         recovery: &mut status,
         attachment: Attachment {
             storage,

@@ -30,11 +30,22 @@ impl Setup {
         Self::seeded(&earlier_record())
     }
     fn seeded(seed: &LocalRecord) -> Self {
+        /// The setup's own directory until the setup is formed: a step that panics ahead of that removes it, and
+        /// the formed setup's drop removes it from then on.
+        struct Unformed(Option<PathBuf>);
+        impl Drop for Unformed {
+            fn drop(&mut self) {
+                if let Some(parent) = self.0.take() {
+                    let _removed = fs::remove_dir_all(parent);
+                }
+            }
+        }
         let host = Fixture::new(512);
         let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
-        let parent = crate::scratch::own_dir(&states(owner), "s", 0o700);
-        let state = parent.join("s");
+        let own = crate::scratch::own_dir(&states(owner), "s", 0o700);
+        let state = own.join("s");
+        let mut unformed = Unformed(Some(own));
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let mut lock = OwnerLock::acquire(&state).unwrap();
@@ -47,6 +58,7 @@ impl Setup {
             &state.join("assignment"),
             &sample().sign(&HOST_KEY).unwrap(),
         );
+        let parent = unformed.0.take().unwrap();
         Self {
             host,
             root,
@@ -162,7 +174,9 @@ fn fresh_records_activate_without_assignment_admission() {
         assert_eq!(local.local().unwrap(), tests::local_record());
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report", "write", "read"]
+            [
+                "host", "register", "acquire", "report", "look", "write", "read"
+            ]
         );
     }
 }
@@ -588,11 +602,30 @@ impl Setup {
     }
 }
 
-/// Removes the mount table of a setup's host and asserts the premise of a case on such a host: both identifier
-/// files read the values the mappings file records, so `instance_and_boot` gives the recorded pair, and the
-/// binder's read, which reads no table, gives none.
+/// Takes the mount table from the calling thread of `host`, a setup's host: `proc/thread-self`, the fixture's link
+/// to `proc/self`, becomes a directory of its own with no `mountinfo`, and `proc/self/mountinfo` stays readable,
+/// so a read of the process's table in the thread's place still finds one.
+pub(crate) fn take_mount_table(host: &super::Host) {
+    let thread = host.proc.join("thread-self");
+    fs::remove_file(&thread).unwrap();
+    fs::create_dir(&thread).unwrap();
+    let table = fs::symlink_metadata(thread.join("mountinfo")).map(drop);
+    assert_eq!(
+        table.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "premise: the thread's own directory holds no mount table"
+    );
+    assert!(
+        fs::read_to_string(host.proc.join("self/mountinfo")).is_ok_and(|table| !table.is_empty()),
+        "premise: the process's mount table stays readable"
+    );
+}
+
+/// Takes the mount table from a setup's host, as [`take_mount_table`] does, and asserts the premise of a case on
+/// such a host: both identifier files read the values the mappings file records, so `instance_and_boot` gives the
+/// recorded pair, and the binder's read, which finds no table to read, gives none.
 pub(crate) fn remove_mount_table(setup: &Setup) {
-    fs::remove_file(setup.host().proc.join("thread-self/mountinfo")).unwrap();
+    take_mount_table(setup.host());
     let recorded = setup.lock.mappings().unwrap();
     assert_eq!(
         setup.host().instance_and_boot(),
@@ -607,6 +640,32 @@ pub(crate) fn remove_mount_table(setup: &Setup) {
         setup.host().shown_instance_and_boot(),
         None,
         "premise: the binder's read gives no pair without the table"
+    );
+}
+
+/// Shows a setup's host a mount table that the binder reads and rejects, the host's own table with one more line
+/// that is no record, and asserts the premise of a case on such a host: both identifier files read the values the
+/// mappings file records, so `instance_and_boot` gives the recorded pair, and the binder's read, which cannot
+/// check the table it read, gives none.
+pub(crate) fn reject_mount_table(setup: &Setup) {
+    let own = fs::read_to_string(setup.host().proc.join("thread-self/mountinfo")).unwrap();
+    setup.host.table(&format!("{own}no mount record\n"));
+    let recorded = setup.lock.mappings().unwrap();
+    assert_eq!(
+        setup.host().instance_and_boot(),
+        Some((recorded.instance, recorded.boot)),
+        "premise: both identifier files read the recorded values"
+    );
+    let shown = setup.host().mount_table();
+    let shown = shown.expect("premise: the host's mount table can be read");
+    assert!(
+        super::identity::Mounts::of(&shown, setup.host()).is_err(),
+        "premise: the binder rejects the mount table"
+    );
+    assert_eq!(
+        setup.host().shown_instance_and_boot(),
+        None,
+        "premise: the binder's read gives no pair under a table it rejects"
     );
 }
 
@@ -634,6 +693,30 @@ fn stepped<T>(run: impl FnOnce() -> Result<T, AdmissionError>) -> Fresh {
     (admitted.map_err(FreshError::Admission), vec![], steps)
 }
 
+/// A path's or a check's name and its run over a setup.
+type Run = (&'static str, fn(&mut Setup) -> Fresh);
+
+/// The fresh path at attempt counter 0.
+const FRESH: Run = ("fresh", |setup| setup.fresh(0));
+
+/// The standby's persist under the sample record's key.
+const STANDBY: Run = ("standby", |setup| {
+    let key = record().pair().key;
+    stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+});
+
+/// The admission's four paths: its public read, its prepare, the fresh path and the standby's persist.
+fn admission_paths() -> [Run; 4] {
+    [
+        ("read", |setup| {
+            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
+        }),
+        ("prepare", |setup| stepped(|| setup.prepare())),
+        FRESH,
+        STANDBY,
+    ]
+}
+
 /// Under the same covers the admission refuses `Instance` on its public read and on its prepare, fresh and standby
 /// paths with no record step reached, no compare-and-swap run and the local record's bytes and file unchanged: the
 /// refusal stands ahead of the record's write and the compare-and-swap.
@@ -642,18 +725,7 @@ fn each_admission_path_refuses_instance_before_any_write_where_a_mount_covers_th
  {
     /// A path's name, its run and whether the local record's bytes and file stand as they stood.
     type Row = (&'static str, Fresh, bool);
-    type Run = (&'static str, fn(&mut Setup) -> Fresh);
-    let paths: [Run; 4] = [
-        ("read", |setup| {
-            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
-        }),
-        ("prepare", |setup| stepped(|| setup.prepare())),
-        ("fresh", |setup| setup.fresh(0)),
-        ("standby", |setup| {
-            let key = record().pair().key;
-            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
-        }),
-    ];
+    let paths = admission_paths();
     let mut rows: Vec<Row> = Vec::new();
     for table in covering_tables() {
         for (path, run) in paths {
@@ -708,7 +780,6 @@ fn the_fresh_records_persist_refuses_instance_before_any_write_where_a_mount_cov
 /// run the same paths over the same setup on a host with no cover: each draws once and writes a record whose host
 /// ID, decoded from the file, is `DRAWN` byte for byte, so a draw ahead of a refusal would count. `DRAWN` holds
 /// sixteen distinct bytes, so a host ID written in another order than the draw's shows.
-#[cfg(target_os = "linux")]
 #[test]
 fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_covers_the_host_s_instance_or_boot()
  {
@@ -723,13 +794,9 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
     /// A path's name, its run, the host ID draws it made and whether the local record's bytes and file stand as
     /// they stood, beside the local record behind the run.
     type Row = ((&'static str, Fresh, usize, bool), Stored);
-    type Run = (&'static str, fn(&mut Setup) -> Fresh);
     let paths: [Run; 3] = [
-        ("fresh", |setup| setup.fresh(0)),
-        ("standby", |setup| {
-            let key = record().pair().key;
-            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
-        }),
+        FRESH,
+        STANDBY,
         ("persist", |setup| {
             let key = record().pair().key;
             stepped(|| fresh_records(setup).persist(&holder(), 0, key))
@@ -780,32 +847,25 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
     );
 }
 
-/// On a host whose mount table cannot be read the restart's authority, the admission on its public read and on
-/// its prepare, fresh and standby paths, and the fresh records' persist each refuse `Instance` with no record step
-/// reached, no compare-and-swap run and the local record's bytes and file unchanged, though both identifier files
-/// read the values the mappings file records.
-#[test]
-fn each_owner_lock_check_refuses_instance_before_any_write_where_the_host_s_mount_table_cannot_be_read()
- {
+/// The restart's authority, the admission on its public read and on its prepare, fresh and standby paths, and the
+/// fresh records' persist, each run over a new setup whose host `world` leaves with no mount table the binder
+/// takes, against the refusal each owes: `Instance` with no record step reached, no compare-and-swap run and the
+/// local record's bytes and file unchanged.
+fn each_owner_lock_check_refuses_instance(world: fn(&Setup)) {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
     /// A check's name, its run and whether the local record's bytes and file stand as they stood.
     type Row = (&'static str, Fresh, bool);
-    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let [read, prepare, fresh, standby] = admission_paths();
     let checks: [Run; 6] = [
         ("restart", |setup| {
             let host = &setup.host.host;
             stepped(|| (setup.lock).restart_authority(host, record()).unwrap())
         }),
-        ("read", |setup| {
-            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
-        }),
-        ("prepare", |setup| stepped(|| setup.prepare())),
-        ("fresh", |setup| setup.fresh(0)),
-        ("standby", |setup| {
-            let key = record().pair().key;
-            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
-        }),
+        read,
+        prepare,
+        fresh,
+        standby,
         ("persist", |setup| {
             let key = record().pair().key;
             stepped(|| fresh_records(setup).persist(&holder(), 0, key))
@@ -813,7 +873,7 @@ fn each_owner_lock_check_refuses_instance_before_any_write_where_the_host_s_moun
     ];
     let rows = checks.map(|(check, run)| -> Row {
         let mut setup = Setup::new();
-        remove_mount_table(&setup);
+        world(&setup);
         let before = snapshot(&setup);
         let ran = run(&mut setup);
         (check, ran, snapshot(&setup) == before)
@@ -825,17 +885,35 @@ fn each_owner_lock_check_refuses_instance_before_any_write_where_the_host_s_moun
     assert_eq!(rows, checks.map(refused));
 }
 
-/// Under the same covers each check keeps its place among the checks beside it. The restart's authority refuses
-/// `Instance` ahead of its read of the mappings file, which is gone. The admission's binding, through the public
-/// read, and the fresh records' persist refuse `Instance` ahead of the instance metadata, which panics when a run
-/// reaches it. The fresh records' persist refuses `StateDirectory` for a state directory of mode 0750, ahead of
-/// its identity read.
+/// On a host whose mount table cannot be read each owner-lock check refuses `Instance` ahead of any write,
+/// though both identifier files read the values the mappings file records.
+#[test]
+fn each_owner_lock_check_refuses_instance_before_any_write_where_the_host_s_mount_table_cannot_be_read()
+ {
+    each_owner_lock_check_refuses_instance(remove_mount_table);
+}
+
+/// On a host whose mount table the binder reads and rejects each owner-lock check refuses `Instance` ahead of any
+/// write, though both identifier files read the values the mappings file records: a table the binder cannot
+/// check shows no pair, as a table it cannot read shows none.
+#[test]
+fn each_owner_lock_check_refuses_instance_before_any_write_where_the_binder_rejects_the_host_s_mount_table()
+ {
+    each_owner_lock_check_refuses_instance(reject_mount_table);
+}
+
+/// Under a mount over the board asset tag's file or the boot ID's each check's refusal keeps its place among the
+/// refusals beside it. The restart's authority refuses `Instance` where its mappings file is gone, and not with
+/// the file's read error. The admission's binding, through the public read, and the fresh records' persist refuse
+/// `Instance` ahead of the instance metadata, which panics when a run reaches it. The fresh records' persist
+/// refuses `StateDirectory`, and not `Instance`, for a state directory of mode 0750. But for the metadata, the
+/// case reads which refusal a check returns and not whether the check made the read whose refusal lost.
 #[test]
 fn each_owner_lock_check_keeps_its_place_among_its_checks_where_a_mount_covers_the_host_s_instance_or_boot()
  {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
-    /// A check's refusal, or the words for a mappings file that the check read first.
+    /// A check's refusal, or the words for the mappings file's read error where the check returned that.
     type Ran = Result<Result<(), AdmissionError>, &'static str>;
     /// A check's name, the refusal it owes and its run.
     type Check = (&'static str, AdmissionError, fn(&Setup) -> Ran);
@@ -846,7 +924,7 @@ fn each_owner_lock_check_keeps_its_place_among_its_checks_where_a_mount_covers_t
             let authority = (setup.lock).restart_authority(setup.host(), record());
             match authority {
                 Ok(authority) => Ok(authority.map(drop)),
-                Err(_) => Err("the mappings file was read ahead of the host's pair"),
+                Err(_) => Err("the mappings file's read error came back in the refusal's place"),
             }
         }),
         ("the admission's read", instance, |setup| {
@@ -1346,7 +1424,7 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
         );
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report", "write"]
+            ["host", "register", "acquire", "report", "look", "write"]
         );
         assert!(!authority.exists());
         let before = log.borrow().clone();
@@ -4723,13 +4801,21 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
-    for through_the_lock in [false, true] {
-        let at = format!("an entry gone ahead of the unlink, through the lock: {through_the_lock}");
+    let gone = [false, true]
+        .map(|through_the_lock| (through_the_lock, None))
+        .into_iter()
+        .chain([(true, Some(libc::EIO))]);
+    for (through_the_lock, errno) in gone {
+        let at = format!(
+            "an entry gone ahead of the unlink, through the lock: {through_the_lock}, unlink errno: {errno:?}"
+        );
         local.hold(&own).unwrap();
         fs::write(&path, planted).unwrap();
         let mut gone = Some(path.clone());
         SCRIPT.set(Some(Script {
-            outcomes: vec![],
+            outcomes: (errno.into_iter())
+                .map(|errno| (RecordStep::Unlink, Scripted::Errno(errno)))
+                .collect(),
             reached: vec![],
             observe: Box::new(move |step| {
                 if step == RecordStep::Unlink
@@ -4744,6 +4830,11 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             false => local.release_hold(&own),
         };
         let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{at}: the scripted fault was consumed: {:?}",
+            script.outcomes
+        );
         let steps: Vec<_> = script
             .reached
             .into_iter()
@@ -4766,7 +4857,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         assert_eq!(
             steps,
             [&unlinked[..], &WRITE[..]].concat(),
-            "{at}: the kernel's unlink finds no entry, the probe reads the name absent, and the write-back runs"
+            "{at}: the unlink fails over a name that holds no entry, the probe reads the name absent, and the write-back runs"
         );
         assert_eq!(local.held(&own), Ok(true), "{at}");
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
@@ -5814,7 +5905,9 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                 fence.to_vec()
             ]
             .concat(),
-            vec!["host", "register", "acquire", "report", "write", "read"]
+            vec![
+                "host", "register", "acquire", "report", "look", "write", "read"
+            ]
         ),
         "the fresh start's store requests and device commands"
     );

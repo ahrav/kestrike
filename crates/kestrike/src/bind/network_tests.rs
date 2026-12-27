@@ -1727,6 +1727,17 @@ impl Kernel for Partial {
         self.real.start_listing(program, args, stdout)
     }
 
+    /// A settled listing run is the real kernel's settled listing run,
+    /// which runs `ip` again until two runs in a row agree and hold each
+    /// line of the runs before them.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.real.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.real.solicit(netdev, hop)
     }

@@ -2924,32 +2924,49 @@ fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_blo
             session,
             ..entry.clone()
         };
-        let (p, q, w, mut x) = (under(b - 2, &p), under(b, &q), under(a, &w), under(a, &x));
-        (x.deadline_ns, x.lifetime_ms) = (5_000_000_000, 1_000);
-        let pair = (x.deadline_ns, x.lifetime_ms);
-        assert!(
-            !absent(pair) && !malformed(pair),
-            "premise: X's pair is present and well-formed, as a warm load installs an entry"
-        );
+        let (mut p, q, w, mut x) = (under(b - 2, &p), under(b, &q), under(a, &w), under(a, &x));
+        for installed in [&mut p, &mut x] {
+            (installed.deadline_ns, installed.lifetime_ms) = (5_000_000_000, 1_000);
+            let pair = (installed.deadline_ns, installed.lifetime_ms);
+            assert!(
+                !absent(pair) && !malformed(pair),
+                "premise: the pairs of P, which A evicts, and of X are present and well-formed, as a warm load installs an entry"
+            );
+        }
         let at = |session: u64, lsn: u64| Block {
             session,
             ..block(lsn)
         };
         let removal = remove(&p, Cause::Evict);
         let (first, fill) = (Record::Insert(w), Record::Insert(x.clone()));
-        let mut medium = Medium::default();
-        medium.write(10, packed_at(at(a, 10), [(0, &first)]));
-        let head = medium.write(11, packed_at(at(a, 11), [(1, &removal), (2, &fill)]));
-        assert_eq!(
-            head, 12,
-            "premise: A's suffix is the blocks at LSN 10 and 11"
-        );
         let own = Record::Insert(q.clone());
-        let head = medium.write(10, packed_at(at(b, 10), [(0, &own)]));
-        assert_eq!(
-            head, 12,
-            "premise: B's one block takes the unit of A's first"
-        );
+        let writes = [
+            (at(a, 10), vec![(0, &first)], "A's first block", vec![]),
+            (
+                at(a, 11),
+                vec![(1, &removal), (2, &fill)],
+                "A's second block",
+                vec![10],
+            ),
+            (
+                at(b, 10),
+                vec![(0, &own)],
+                "B's block, at the LSN of A's first",
+                vec![10, 11],
+            ),
+        ];
+        let mut medium = Medium::default();
+        for (block, records, write, ahead) in writes {
+            let units = packed_at(block, records);
+            assert_eq!(units.len(), 1, "premise: {write} is one unit");
+            let mut held: Vec<u64> = medium.units.keys().copied().collect();
+            held.sort_unstable();
+            assert_eq!(
+                held, ahead,
+                "premise: the LSNs the medium holds ahead of {write}"
+            );
+            medium.write(block.lsn, units);
+        }
         let load = medium.replay(std::slice::from_ref(&p), 10, &[suffix(10, 11, 13)]);
         (a, [p, q, x], load)
     };

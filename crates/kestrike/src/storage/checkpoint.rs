@@ -911,6 +911,7 @@ pub fn settled_floor(possible: &PossiblyNamed, committed: &ShardRecord) -> Optio
 /// suffix of another session than the set's tenure, a chain at its cap or a suffix ending past
 /// `min(floor, start) + J`, the appender's capacity over the read record's floor and the region's `J` blocks, before
 /// any request.
+/// With `certified = Some(end)`, the reservation requires an existing suffix for `suffix.session` and certifies its first such suffix through at least `end` in the same write.
 /// Before issuing a request, `reserve_suffix` returns `Layout` if the tenure and checkpoint checks pass but
 /// `possible.layout().check_floor()` fails.
 ///
@@ -923,6 +924,7 @@ fn reserve_suffix<S: Store, L: WatermarkLog>(
     possible: &mut PossiblyNamed,
     (read, own): (&Read<ShardRecord>, Target),
     suffix: Suffix,
+    certified: Option<u64>,
 ) -> Result<Read<ShardRecord>, WriteRefused> {
     if !possible.holds(read.value(), own) {
         return Err(WriteRefused::Tenure);
@@ -944,6 +946,9 @@ fn reserve_suffix<S: Store, L: WatermarkLog>(
     };
     rewrite_chain(client, possible, (read, own), |chain| {
         (suffix.session == session).then_some(())?;
+        if let Some(certified) = certified {
+            certified_in(chain, (suffix.session, certified))?;
+        }
         match chain
             .last_mut()
             .filter(|last| last.session == suffix.session)
@@ -968,7 +973,7 @@ pub(crate) fn reserve_unbound<S: Store, L: WatermarkLog>(
     tenure: (&Read<ShardRecord>, Target),
     suffix: Suffix,
 ) -> Result<Read<ShardRecord>, WriteRefused> {
-    reserve_suffix(client, possible, tenure, suffix)
+    reserve_suffix(client, possible, tenure, suffix, None)
 }
 
 /// Raises the certified end of the suffix of the set's own session to `certified`, the `durable` of the tenure's own
@@ -994,10 +999,14 @@ fn raise_certified<S: Store, L: WatermarkLog>(
     (session, certified): (u64, u64),
 ) -> Result<Read<ShardRecord>, WriteRefused> {
     rewrite_chain(client, possible, (read, own), |chain| {
-        let suffix = chain.iter_mut().find(|suffix| suffix.session == session)?;
-        suffix.certified = suffix.certified.max(certified);
-        Some(())
+        certified_in(chain, (session, certified))
     })
+}
+
+fn certified_in(chain: &mut [Suffix], (session, certified): (u64, u64)) -> Option<()> {
+    let suffix = chain.iter_mut().find(|suffix| suffix.session == session)?;
+    suffix.certified = suffix.certified.max(certified);
+    Some(())
 }
 
 /// Certifies each `(session, certified)` of `ends`, the ends a warm load established for the predecessor suffixes
@@ -1232,7 +1241,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
             certified: start,
             end: start.saturating_add(bounds.step).min(super::LSN_LIMIT + 1),
         };
-        read = reserve_suffix(client, possible, (&read, own), suffix)?;
+        read = reserve_suffix(client, possible, (&read, own), suffix, None)?;
     }
     let last = own_last(read.value(), session);
     let opened = match (settled_floor(possible, read.value()), last) {
@@ -1330,17 +1339,17 @@ struct Sampled {
 /// end dropped it and the cut lies below the tenure's bound of `J` blocks from its start, certifies the durable prefix once it passed the certified end, then records a reserved end
 /// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
 /// reserved end; each write reaches the log only after the store committed it, so the log never admits past what
-/// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
-/// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
-/// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose sample finds the storage in finalization, or fails its one try
-/// of the capture mutex on a held or poisoned mutex, samples nothing: it writes nothing and returns `read` with
-/// `None` for the signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
-/// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
-/// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
-/// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
-/// only behind that test of the pair.
+/// the store records. When certification and reservation are both due, one record write raises both ends.
+/// When a dropped suffix's cut reaches the tenure's bound, the step returns `read` unchanged.
+/// The step returns the last committed read or the first [`WriteRefused`]. On refusal, earlier writes remain committed, and the log refuses appends at its reserved and certified ends.
+/// The step returns the signals the log raised before the writes alongside either result.
+/// The step returns the signals only when `possible` holds `read` under `own`, and `None` for them otherwise.
+/// If sampling finds the storage in finalization or the single capture mutex attempt fails because the mutex is held or poisoned, the step returns `read` unchanged with `None` for the signals.
+/// If the storage is attached under the set's tenure and the log has never opened, the step samples the log and returns `read` unchanged with the log's signals.
+/// If the storage is attached under a different tenure from the set's or the log opened under a different tenure from the set's, the step returns `read` unchanged with `None` for the signals. It preserves every log field, including the packer's verdict.
+/// The step sets an unused log's packer to the storage's verdict only if the storage is attached under the set's tenure and the log is unopened or opened under that tenure.
+///
+/// When certification and reservation share one write and it returns `WriteRefused::Store`, the step returns that error and leaves the log's certified and reserved ends unchanged.
 ///
 /// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
 /// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
@@ -1483,7 +1492,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 end,
                 ..suffix
             };
-            let read = reserve_suffix(client, possible, (&read, own), continued)?;
+            let read = reserve_suffix(client, possible, (&read, own), continued, None)?;
             let applied = storage.with_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
@@ -1491,14 +1500,32 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             count_lost(&mut lost.continuation, &applied);
             return Ok(read);
         }
-        if durable > suffix.certified {
+        let certifies = durable > suffix.certified;
+        if certifies && let Some(end) = extension {
+            let raised = Suffix { end, ..suffix };
+            match reserve_suffix(client, possible, (&read, own), raised, Some(durable)) {
+                Ok(read) => {
+                    let applied = storage.with_suffix(|log| log.certified(durable));
+                    count_lost(&mut lost.certification, &applied);
+                    let applied = storage.with_suffix(|log| log.extend(end));
+                    count_lost(&mut lost.extension, &applied);
+                    return Ok(read);
+                }
+                // `WriteRefused::Store` can follow a request that committed, so the step returns with both log ends
+                // unchanged.
+                Err(refused @ WriteRefused::Store(_)) => return Err(refused),
+                // Every other refusal precedes the request, and the certification below goes out alone.
+                Err(_) => {}
+            }
+        }
+        if certifies {
             read = certify(client, possible, (&read, own), durable)?;
             let applied = storage.with_suffix(|log| log.certified(durable));
             count_lost(&mut lost.certification, &applied);
         }
         if let Some(end) = extension {
             let extended = Suffix { end, ..suffix };
-            read = reserve_suffix(client, possible, (&read, own), extended)?;
+            read = reserve_suffix(client, possible, (&read, own), extended, None)?;
             let applied = storage.with_suffix(|log| log.extend(end));
             count_lost(&mut lost.extension, &applied);
         }
@@ -2220,6 +2247,9 @@ impl SlotReader {
 #[cfg(test)]
 #[path = "checkpoint_key_pair_tests.rs"]
 mod key_pair_tests;
+#[cfg(test)]
+#[path = "checkpoint_pair_series_tests.rs"]
+mod pair_series_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;

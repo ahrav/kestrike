@@ -122,8 +122,22 @@
 //! ahead of its first judgment of any listing, so each of its answers
 //! behind their feed waits for the three finishes, inside each program's
 //! bounds. A refusal ahead of the feed leaves the three programs to their
-//! drops, which kill a listing run of the system kernel and await its reap
-//! for up to the tool runner's cleanup bound. Its
+//! drops, each of which kills a listing run of the system kernel, for
+//! each of the two programs that list routes and rules the first run of
+//! a settled listing run, and awaits its reap for up to the tool runner's
+//! cleanup bound; no further run has started by then. Each of those two
+//! programs is a settled listing run (`Kernel::start_settled_listing`): the
+//! kernel flags no listing of routes or of rules whose table changed
+//! between two of its replies, so the capture runs each of the two again
+//! until two runs in a row agree and hold each line of the runs before
+//! them, six runs at the most that share the first run's deadline for
+//! their input, output and exit waits, and refuses with `"ip"` where
+//! none do, as it does for a route that leaves a table while the capture
+//! reads it. No one change of a table hides a route from both of those
+//! runs, and two listings that agree are no snapshot of a table
+//! (`HostRoutes` states what they can still leave
+//! out). The third program, the address listing, lists no route and no
+//! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
@@ -148,9 +162,12 @@
 //! holds, and its release then fails at its `network` step: a record with
 //! no route is spared the judgment of the tables alone, and not the read. A
 //! route another device gains between the read and a route's command is not
-//! seen, and neither is a route that stood through the read while the
-//! kernel's listing left it out, as a listing of several replies can while
-//! the route table changes; a route's command can still fail on such a
+//! seen, and neither is a route that stood through the read while every
+//! run of it left the route out, as each listing of several
+//! replies can while the route table changes under it, and as each can
+//! on a host that nothing changes where a reply ends among a route's
+//! cached exceptions; a route's command
+//! can still fail on such a
 //! route or write over it (`HostRoutes` lists what the read does not see).
 //! The kernel derives the returned device's other
 //! entries from those addresses and the host's IPv6 settings at release:
@@ -218,8 +235,10 @@ const IP_SHOW6: [&str; 4] = ["-6", "-o", "-batch", "-"];
 /// no IPv4 address out of the listing.
 const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
-/// Listings of one table [`settled_table`] takes before it refuses.
-const TABLE_LISTINGS: usize = 6;
+/// Listings of one table [`settled_table`] takes before it refuses, and
+/// runs of one program a settled listing run takes
+/// ([`Kernel::start_settled_listing`]).
+pub(super) const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
@@ -333,10 +352,26 @@ const READS: [Duration; 4] = [
 ];
 
 /// The `ip IP_SHOW`, `ip IP_SHOW6` and `ip IP_DEVICE` programs a network
-/// read feeds and
-/// finishes, each a listing run ([`Kernel::start_listing`]): a listing
-/// beside which `ip` wrote to its standard error fails its run, and the
-/// read refuses as it refuses a failed run.
+/// read feeds and finishes. The first two, which list routes and rules,
+/// are each a settled listing run
+/// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
+/// to its standard error fails its run, a listing of which no two runs in
+/// a row agree and hold each line of the runs before them fails it as
+/// well, and the read refuses as
+/// it refuses a failed run. The kernel flags no listing of routes or of
+/// rules whose table changed between two of its replies, so each of the
+/// two programs
+/// is run again until two runs in a row agree and hold each line of the
+/// runs before them: a route that leaves a table while its program runs
+/// is a line the later runs lack, and the read refuses with `"ip"` for
+/// it. The IPv6 listings are settled by
+/// that agreement alone: no count of the IPv6 tables' changes
+/// (`route_census`) is read around the runs, as one is around each
+/// listing of the address table, so two runs that each lost the same
+/// IPv6 route to a change of the tree between two replies agree and pass.
+/// The third program, the address listing, lists no route and no rule: it
+/// is a plain listing run ([`Kernel::start_listing`]), read once, and a
+/// listing beside which `ip` wrote to its standard error fails its run.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
@@ -346,8 +381,8 @@ pub(crate) struct IpShows<'k> {
 impl<'k> IpShows<'k> {
     pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start_listing("ip", &IP_SHOW, None)?,
-            ip6: kernel.start_listing("ip", &IP_SHOW6, None)?,
+            ip: kernel.start_settled_listing("ip", &IP_SHOW)?,
+            ip6: kernel.start_settled_listing("ip", &IP_SHOW6)?,
             device: kernel.start_listing("ip", &IP_DEVICE, None)?,
         })
     }
@@ -1338,7 +1373,9 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. `ip` runs once, so a read the counter moved across
+    /// after the read. The pass is made once, each of its two programs that
+    /// list routes and rules a settled listing run and its address listing a
+    /// plain one, so a read the counter moved across
     /// refuses and is not repeated.
     ///
     /// # Errors
@@ -1495,12 +1532,20 @@ impl Host {
         // that fails has reaped its tool or given it up inside its own
         // cleanup bound. A refusal above returns ahead of the feed and
         // leaves the three programs to their drops. Where the system kernel's
-        // `start_listing` started them, each drop kills its listing run
-        // and awaits its reap for up to the cleanup bound (`Drop for
-        // Running` in `tool.rs`).
-        // The finishes follow one another, so the three
-        // end within the latest program's deadline and one cleanup bound for
-        // each. The IPv6
+        // `start_settled_listing` and `start_listing` started them, each
+        // drop kills a listing run, for each of the two programs that list
+        // routes and rules the first run of its settled listing run, and
+        // awaits its reap for up to the cleanup
+        // bound (`Drop for Running` in `tool.rs`); no further run has
+        // started by then. The finish of each of those two runs its program
+        // again, one run behind
+        // the end of the one before, until two runs in a row agree and hold
+        // each line of the runs before them; the runs of one program share
+        // the first run's deadline for their input, output and exit waits.
+        // The address listing is a plain listing run, read once.
+        // The three finishes follow one another, so the three
+        // end within the latest program's deadline, one cleanup bound for
+        // each of the three and the start of a further run. The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,
@@ -3124,7 +3169,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 }
 
 /// What a release reads of the host's IPv4 routes between its replay of the
-/// recorded addresses and of the recorded routes, through one `ip IP_SHOW`
+/// recorded addresses and of the recorded routes, through a settled listing
+/// run of `ip IP_SHOW`
 /// fed [`HostRoutes::shows`], with the name the host's link listing gives
 /// the device at the ENI's interface index
 /// ([`listing::sole_name`](super::listing::sole_name)).
@@ -3176,7 +3222,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// listing the kernel flagged as interrupted, for a dump it reports as
 /// ended early and for a reply that reached it cut short
 /// ([`Running::listing`](super::tool::Running::listing)), and so does a
-/// listing whose bytes are no valid UTF-8: the replay that made the read
+/// listing whose bytes are no valid UTF-8, and a read of which no two runs
+/// in a row agree and hold each line of the runs before them: the replay that made the read
 /// fails at its `network` step ahead of every route command. The restore
 /// then looks the returned ENI up again, and replays from its first
 /// command, with a read of its own, where the ENI's name changed
@@ -3205,13 +3252,34 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   recorded route through a gateway that only the derived route reached
 ///   then fails at its command, with the record kept, and where no
 ///   recorded route needs it the derived route stays off the host.
-/// - A route that stood through the whole read and that its listing left
-///   out. The kernel answers a listing in several replies once the routes
+/// - A route that stood through the whole read and that every run of it
+///   left out. The kernel answers a listing in several
+///   replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no
 ///   listing as interrupted; it resumes among the routes of one destination
 ///   by their count, so a route of that destination removed between two
-///   replies leaves a later one out of the listing. A recorded route under
-///   the key of a route left out that way is replaced, and the replace
+///   replies leaves a later one out of the listing. The read is therefore
+///   a settled listing run ([`Kernel::start_settled_listing`]), as each
+///   of the two programs of a capture that list routes and rules is: `ip`
+///   runs again until two runs in a row
+///   agree and hold each line of the runs before them. No one change of
+///   the table hides a route from both of those runs, and a route that
+///   any run of the read printed is not missing from the listing it hands
+///   out: the read fails instead. Two outputs that agree are still no
+///   snapshot of the table, and a route is left out where each run lost
+///   it. Two removals by a program that takes no route-step lock can do
+///   that. On a host with no rule of its own the main and the local table
+///   share one trie, and the count the kernel resumes by passes over the
+///   other table's routes of a destination without printing them: a local
+///   route of the destination removed between two replies of the first
+///   run, and a main route of it removed between two replies of the
+///   second, each make the kernel pass over the same later route, and the
+///   two outputs are equal. A route is also left out of every run on a
+///   host that nothing changes. An `ip -batch` listing is no strict one,
+///   so the kernel walks each route's cached exceptions inside it, and
+///   where a reply ends among them the kernel passes over each later
+///   route of that leaf, in each run alike. A recorded route under
+///   the key of a route left out in one of those ways is replaced, and the replace
 ///   writes over that route, or is refused where the recorded route stands
 ///   behind it.
 /// - A route of the device under a recorded key in other words than the
@@ -3228,13 +3296,24 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and its
 ///   routes read as the ENI's own: a recorded route it lists in the
 ///   recorded words gets no command where another route holds the key.
-/// - A route the listing by device leaves out as a listing of several
-///   replies can: a recorded route that stands on the ENI then reads as
+/// - A route that the listing by device leaves out in each run. The kernel counts the
+///   routes of every device where it resumes, and the listing by device
+///   prints the device's alone, so a removal of another device's route
+///   of one destination between two replies leaves a
+///   route of the ENI under that destination out of that listing. A run's
+///   whole output is compared, the complete listing behind the listing by
+///   device with it, and the complete listing shows such a removal: two
+///   runs agree on a listing by device that lacks the route only where
+///   the table's changes leave their complete listings equal as well.
+///   Where they do, a recorded route that stands on the ENI reads as
 ///   absent, is appended beside another device's route of its key, and the
-///   kernel refuses the append, so that run fails at its `network` step.
+///   kernel refuses the append, so that run fails at its `network` step. A
+///   capture holds each route of the complete listing that names its
+///   device, apart from the entries the kernel derives, to the listing by
+///   device, and refuses with `"routes"` where that listing lacks one.
 /// - A name that moves inside the read. `ip` prints each route of the
 ///   complete listing under the name its process first resolved for the
-///   route's device, and the link listing, which a second process prints
+///   route's device, and the link listing, which another process prints
 ///   behind the routes,
 ///   gives each device's name as it then stands. A rename of the ENI
 ///   between the first of its routes that `ip` prints and the link listing
