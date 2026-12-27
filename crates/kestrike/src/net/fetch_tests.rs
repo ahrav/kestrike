@@ -5549,3 +5549,46 @@ fn a_start_of_metadata_alone_under_the_allocation_zero_ends_the_request() {
         "the client refuses 64 bytes of metadata under the allocation 0, inside the GET's caps"
     );
 }
+
+/// A START or a DATA of a manifest the client refused for the allocation 0 that arrives once the refusal's CANCEL left draws that CANCEL again, one for a poll, and the poll behind an answered frame sends nothing. The refusal is decided as a cancel, so the client keeps the ended GET's wire identity for an owner that has not heard. The get stays `Failed` with `IntegrityError`.
+#[test]
+fn a_frame_of_a_manifest_refused_for_the_allocation_zero_draws_its_cancel_again() {
+    let crc = Crc32c::detect();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let pool = super::packet::test_pool(4, 1).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = Header {
+        allocation: 0,
+        ..start_for(&get, 8192)
+    };
+    let mut polls = Vec::new();
+    let mut poll = |client: &mut Fetcher<'_>, now_us| {
+        let mut frames = Vec::new();
+        client.poll(now_us, 4, |ask| {
+            frames.push((ask.header.kind, ask.header.status));
+            true
+        });
+        polls.push(frames);
+    };
+    client.start(SESSION, &start, 5_000);
+    poll(&mut client, 5_000);
+    client.start(SESSION, &start, 6_000);
+    poll(&mut client, 6_000);
+    poll(&mut client, 6_000);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 0, 7_000);
+    poll(&mut client, 7_000);
+    let cancel = vec![(Kind::Cancel, Status::Cancelled as u16)];
+    assert_eq!(
+        polls,
+        [cancel.clone(), cancel.clone(), vec![], cancel],
+        "the refusal's CANCEL, one behind a resent START, none in the poll behind it, one behind a DATA"
+    );
+    assert_eq!(
+        client.outcome(id),
+        Some(Outcome::Failed(Status::IntegrityError))
+    );
+}
