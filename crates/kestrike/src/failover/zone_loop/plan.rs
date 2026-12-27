@@ -914,11 +914,16 @@ pub(crate) fn nominated(
     elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
 }
 
-/// NOMINATION-WAIT: `takes_over` returns `true` when the owner's attach of the active volume has ended, or when
-/// the named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
-pub(super) fn takes_over(bounds: &ZoneBounds, view: &HostView, records: &ShardRecords) -> bool {
+/// `takes_over` returns `true` when the owner's active-volume attach has ended and `waits` is true, or when the
+/// named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
+pub(super) fn takes_over(
+    bounds: &ZoneBounds,
+    view: &HostView,
+    records: &ShardRecords,
+    waits: bool,
+) -> bool {
     let owner = records.record.owner;
-    records.active.ended(owner) || nominated(bounds, view, records, owner, 0)
+    (waits && records.active.ended(owner)) || nominated(bounds, view, records, owner, 0)
 }
 
 fn refusals<'a>(
@@ -2786,7 +2791,8 @@ impl<'a> Zone<'a> {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let acts = live && !self.silent.contains(&shard);
+        let succeeded = self.silent.contains(&shard) && !self.slots.bound(shard);
+        let acts = live && !succeeded;
         let deposes = |host| acts && self.nominated(records, standby, host);
         if volume.live(owner).is_some() && !deposes(owner) {
             return Vec::new();

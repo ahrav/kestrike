@@ -12264,6 +12264,43 @@ fn plan_moved(scene: &Scene, count: u32, owners: &[u64]) -> Plan {
 }
 
 #[test]
+fn a_standby_read_silent_deposes_its_owner_at_the_move_bound_and_nowhere_else() {
+    use super::takeover_fence::{FRESH_US, nominating};
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
+    let nomination = nominating(&scene.shards[0].record, FRESH_US);
+    scene.reports.get_mut(&12).unwrap().entries.push(nomination);
+    let units = counted(&scene.observation());
+    let bounds = bounds_with(|_| {});
+    let mut observed = scene.observation();
+    let views = &mut observed.zone.as_mut().unwrap().hosts;
+    let standby = views.iter_mut().find(|view| view.entry.host == host(12));
+    standby.unwrap().gap_us = Some(0);
+    let starts = BTreeMap::new();
+    let ends = |silent: &BTreeSet<Shard>, slots: &Slots| {
+        let marks = (silent, slots);
+        let plan = plan_seen(
+            &observed,
+            &bounds,
+            &starts,
+            marks,
+            &units,
+            (&Moves::NONE, &[]),
+        );
+        let end =
+            |step: &Step| matches!(step, Step::End { host: ended, .. } if *ended == host(OWNER));
+        plan.steps.iter().any(end)
+    };
+    let heard = BTreeSet::new();
+    let silent: BTreeSet<Shard> = [shard(1)].into();
+    let free = Slots::default();
+    let bound = Slots::moved_to((shard(1), volume(1)), MOVES_MAX, &[host(14), host(OWNER)]);
+    assert!(ends(&heard, &free), "a standby that nominates");
+    assert!(!ends(&silent, &free), "read silent, a successor comes");
+    assert!(ends(&silent, &bound), "read silent at the move bound");
+    assert!(ends(&heard, &bound), "at the move bound");
+}
+
+#[test]
 fn the_plan_ranks_a_host_that_owned_the_shard_last_and_names_it_where_no_other_has_room() {
     let scene = Scene::standby_needs(1);
     assert_eq!(reserves(&plan_moved(&scene, 1, &[])), [(1, 12)]);
