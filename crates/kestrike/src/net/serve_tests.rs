@@ -4382,7 +4382,7 @@ fn a_wait_started_after_an_idle_interval_retries_one_interval_after_its_send() {
     }
 }
 
-/// START waits on its receipt from its first send, and a START that has not gone out charges no retry: behind a first event at 900, no tick counts a retry before START goes out, whether it goes out 500 us or 1,700 us later, and the first retry comes one interval behind that send. A START sent again, for a duplicate GET or behind a counted retry, with a fragment sent or none, leaves the wait as it runs.
+/// START waits on its receipt from its first send, and a START that has not gone out charges no retry: behind a first event at 900, no tick counts a retry before START goes out, whether it goes out 500 us or 1,700 us later, and the first retry comes one interval behind that send. The poll at 950 that first stages START, and whose sender takes no frame, starts no wait. A START sent again, for a duplicate GET or behind a counted retry, with a fragment sent or none, leaves the wait as it runs.
 #[test]
 fn a_start_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_of_it() {
     let manifest = Manifest {
@@ -4390,18 +4390,39 @@ fn a_start_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_o
         metadata_len: 0,
         body_len: 8192,
     };
-    // A grant of one sends fragment 0 behind START, and a grant of none sends START alone.
-    let rows = [1, 0].into_iter().flat_map(|grant| {
-        let frames = [(Kind::Start, 0), (Kind::Data, 0)][..1 + grant as usize].to_vec();
-        [1_400, 2_600].map(|sent| (grant, frames.clone(), sent))
+    // Under a grant of one, the whole fragment sends fragment 0 behind START, and half of it sends START alone.
+    let rows = [8192_u64, 4096].into_iter().flat_map(|bytes| {
+        let frames = [(Kind::Start, 0), (Kind::Data, 0)][..1 + usize::from(bytes == 8192)].to_vec();
+        [1_400, 2_600].map(|sent| (bytes, frames.clone(), sent))
     });
-    for (grant, frames, sent) in rows {
-        let row = format!("grant {grant}, START sent at {sent}");
+    for (bytes, frames, sent) in rows {
+        let row = format!("{bytes} bytes delivered, START sent at {sent}");
         let mut core = core();
-        let request = get(2, 0, grant);
+        let request = get(2, 0, 1);
         let id = started(&mut core, &request, 8);
-        core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 900);
-        for held in [1_000, 1_900, sent - 1] {
+        core.chunk(
+            id,
+            manifest,
+            0..bytes,
+            payload(bytes as usize).into(),
+            &[],
+            900,
+        );
+        let mut offered = Vec::new();
+        let taken = core.poll(950, 8, |frames| {
+            frames.for_each(|out| offered.push((out.header.kind, out.header.index)));
+            0
+        });
+        assert_eq!(
+            (taken, offered),
+            (0, frames.clone()),
+            "{row}: the poll that first stages START offers the row's frames, and its sender takes none"
+        );
+        core.check_indexes();
+        for held in [1_000, 1_900, sent - 1]
+            .into_iter()
+            .filter(|&held| held < sent)
+        {
             core.tick(held);
             core.check_indexes();
         }

@@ -13,9 +13,10 @@ const FRAGMENT: u64 = 8192;
 const SPAN_US: u64 = 100_000;
 const DEADLINE_US: u64 = 10_000_000;
 
-fn core(replies: u32) -> Core<Chunk> {
+fn core(replies: u32, attempts: u32) -> Core<Chunk> {
     let config = ServeConfig {
         replies,
+        attempts,
         max_wait_us: DEADLINE_US,
         ..CONFIG
     };
@@ -212,7 +213,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
         ),
     ];
     for (state, grant, build, staged, drawn) in states {
-        let mut core = core(8);
+        let mut core = core(8, CONFIG.attempts);
         let request = asked(grant);
         let (id, frames) = build(&mut core, &request);
         assert_eq!(frames, staged, "premise: the frames staged where {state}");
@@ -234,7 +235,7 @@ fn waiting(core: &mut Core<Chunk>, request: &Header) -> RequestId {
 
 #[test]
 fn a_requests_answers_are_a_span_behind_its_progress_and_its_last_answer() {
-    let mut core = core(8);
+    let mut core = core(8, CONFIG.attempts);
     let request = asked(4);
     let id = waiting(&mut core, &request);
     assert_eq!(acked(&mut core, &request, (4, 2, 4), 50_000), None);
@@ -275,7 +276,7 @@ fn a_requests_answers_are_a_span_behind_its_progress_and_its_last_answer() {
 #[test]
 fn a_request_draws_its_last_answer_one_microsecond_ahead_of_its_deadline() {
     let drawn = [DEADLINE_US - 1, DEADLINE_US].map(|now_us| {
-        let mut core = core(8);
+        let mut core = core(8, CONFIG.attempts);
         let request = asked(4);
         let id = waiting(&mut core, &request);
         assert_eq!(acked(&mut core, &request, (4, 2, 4), 0), None);
@@ -298,7 +299,7 @@ fn a_request_draws_its_last_answer_one_microsecond_ahead_of_its_deadline() {
 
 #[test]
 fn a_dropped_answer_leaves_the_span_open_and_a_queued_one_answers_later_frames() {
-    let mut core = core(1);
+    let mut core = core(1, CONFIG.attempts);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     let outside = Header {
@@ -335,7 +336,7 @@ fn a_dropped_answer_leaves_the_span_open_and_a_queued_one_answers_later_frames()
 fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
     let mut frames = Vec::new();
     for ends in [false, true] {
-        let mut core = core(8);
+        let mut core = core(8, CONFIG.attempts);
         let request = asked(4);
         let id = admitted(&mut core, &request);
         if ends {
@@ -363,7 +364,7 @@ fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
 
 #[test]
 fn a_chunk_that_leaves_the_next_fragment_short_keeps_the_queued_answer() {
-    let mut core = core(8);
+    let mut core = core(8, CONFIG.attempts);
     let request = asked(4);
     let id = waiting(&mut core, &request);
     assert_eq!(acked(&mut core, &request, (4, 2, 4), 0), None);
@@ -393,7 +394,7 @@ fn a_chunk_that_leaves_the_next_fragment_short_keeps_the_queued_answer() {
 
 #[test]
 fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
-    let mut core = core(8);
+    let mut core = core(8, CONFIG.attempts);
     let request = asked(2);
     let id = admitted(&mut core, &request);
     deliver(&mut core, id, 4, 0..2, 0);
@@ -407,24 +408,26 @@ fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
     );
 }
 
-fn unretried() -> Core<Chunk> {
-    retrying(0)
-}
-
-fn retrying(attempts: u32) -> Core<Chunk> {
-    let config = ServeConfig {
-        attempts,
-        max_wait_us: DEADLINE_US,
-        ..CONFIG
-    };
-    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
-        .expect("the core fits its budget")
+/// The frames a poll at `now_us` offers under a batch of `budget` frames, and how many of them its sender takes: all of them, or none.
+fn offered(
+    core: &mut Core<Chunk>,
+    now_us: u64,
+    budget: usize,
+    takes: bool,
+) -> (Vec<(Kind, u32)>, usize) {
+    let mut offered = Vec::new();
+    let taken = core.poll(now_us, budget, |frames| {
+        let count = frames
+            .map(|out| offered.push((out.header.kind, out.header.index)))
+            .count();
+        if takes { count } else { 0 }
+    });
+    (offered, taken)
 }
 
 #[test]
 fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt() {
-    let mut core = unretried();
+    let mut core = core(CONFIG.replies, 0);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     core.tick(149_000);
@@ -473,7 +476,7 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
 
 #[test]
 fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
-    let mut core = unretried();
+    let mut core = core(CONFIG.replies, 0);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     core.tick(149_000);
@@ -481,14 +484,16 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
     deliver(&mut core, id, 4, 0..2, 150_000);
     let started = sent(&mut core, 150_000);
     deliver(&mut core, id, 4, 2..4, 150_500);
+    let later = sent(&mut core, 150_500);
     core.tick(150_999);
     let before = (core.is_ended(id), core.report().retries);
     core.tick(151_000);
     assert_eq!(
-        (answered, started, before, core.is_ended(id)),
+        (answered, started, later, before, core.is_ended(id)),
         (
             Some(Answer::Queued),
             vec![START, data(0), data(1)],
+            vec![data(2), data(3)],
             (false, 0),
             true
         ),
@@ -496,8 +501,9 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
     );
 }
 
-fn answered(core: &mut Core<Chunk>, grant: u32) -> (Header, RequestId) {
-    let request = asked(grant);
+/// A GET that waits on its read, draws an answer at 150 ms and takes the first `first_bytes` bytes of its four fragments at 200 ms, under a grant of all four.
+fn answered(core: &mut Core<Chunk>, first_bytes: u64) -> (Header, RequestId) {
+    let request = asked(4);
     let id = admitted(core, &request);
     core.tick(149_000);
     assert_eq!(
@@ -505,31 +511,39 @@ fn answered(core: &mut Core<Chunk>, grant: u32) -> (Header, RequestId) {
         (Some(Answer::Queued), vec![PARKED]),
         "premise: the GET waits on its read and draws an answer at 150 ms"
     );
-    deliver(core, id, 4, 0..2, 200_000);
+    deliver_bytes(core, id, 4, 0..first_bytes, 200_000);
     (request, id)
 }
 
 #[test]
 fn an_answered_start_held_behind_its_chunk_waits_a_full_interval_from_its_send() {
-    let mut core = unretried();
-    let (_, id) = answered(&mut core, 4);
-    let started = sent(&mut core, 200_400);
+    let mut core = core(CONFIG.replies, 0);
+    let (_, id) = answered(&mut core, 2 * FRAGMENT);
+    let started = offered(&mut core, 200_400, 1, true);
+    let beside = sent(&mut core, 200_800);
     core.tick(201_000);
     let behind_chunk = core.is_ended(id);
     core.tick(201_399);
     let behind_send = core.is_ended(id);
     core.tick(201_400);
     assert_eq!(
-        (started, behind_chunk, behind_send, core.is_ended(id)),
-        (vec![START, data(0), data(1)], false, false, true),
-        "a START that goes out 400 us behind the chunk that ended the wait starts its receipt's retry interval of 1 ms at its send: the request is live one interval behind the chunk, and with no retry allowed the unanswered START ends it one interval behind the send"
+        (
+            started,
+            beside,
+            behind_chunk,
+            behind_send,
+            core.is_ended(id)
+        ),
+        ((vec![START], 1), vec![data(0), data(1)], false, false, true),
+        "a START that goes out alone 400 us behind the chunk that ended the wait starts its receipt's retry interval of 1 ms at its send, and the fragments that first go out 400 us behind it, beside the unacknowledged START, leave that interval: the request is live one interval behind the chunk, and with no retry allowed the unanswered START ends it one interval behind START's send"
     );
 }
 
 #[test]
 fn an_answered_start_held_across_an_interval_charges_no_retry_ahead_of_its_send() {
-    let mut core = retrying(1);
-    let (_, id) = answered(&mut core, 4);
+    let mut core = core(CONFIG.replies, 1);
+    let (_, id) = answered(&mut core, 2 * FRAGMENT);
+    let left_out = offered(&mut core, 200_000, 64, false);
     core.tick(201_000);
     core.tick(201_499);
     let held = (core.is_ended(id), core.report().retries);
@@ -543,6 +557,7 @@ fn an_answered_start_held_across_an_interval_charges_no_retry_ahead_of_its_send(
     core.tick(204_500);
     assert_eq!(
         (
+            left_out,
             held,
             started,
             behind_send,
@@ -550,26 +565,29 @@ fn an_answered_start_held_across_an_interval_charges_no_retry_ahead_of_its_send(
             (allowed, core.is_ended(id))
         ),
         (
+            (vec![START, data(0), data(1)], 0),
             (false, 0),
             vec![START, data(0), data(1)],
             (false, 0),
             (false, 1),
             (false, true)
         ),
-        "a START held for 1.5 ms behind the chunk that ended the wait is charged no retry ahead of its send under an interval of 1 ms: the one retry the owner allows is counted one interval behind the send, and the request ends two intervals behind that retry"
+        "a START that the sender leaves out of the chunk's poll and that is held for 1.5 ms behind the chunk that ended the wait is charged no retry ahead of its send under an interval of 1 ms: the one retry the owner allows is counted one interval behind the send, and the request ends two intervals behind that retry"
     );
 }
 
 #[test]
 fn a_fragment_held_behind_the_chunk_that_ended_the_wait_waits_a_full_interval_from_its_send() {
-    let mut core = unretried();
-    let (request, id) = answered(&mut core, 4);
+    let mut core = core(CONFIG.replies, 0);
+    let (request, id) = answered(&mut core, 2 * FRAGMENT);
     let started = sent(&mut core, 200_000);
     acked(&mut core, &request, (4, 2, 4), 200_999);
     core.tick(300_000);
     let second = (answer(&mut core, id, 301_000), sent(&mut core, 301_000));
     deliver(&mut core, id, 4, 2..4, 350_000);
-    let resumed = sent(&mut core, 350_400);
+    let left_out = offered(&mut core, 350_200, 1, false);
+    let resumed = offered(&mut core, 350_400, 1, true);
+    let beside = sent(&mut core, 350_800);
     core.tick(351_000);
     let behind_chunk = core.is_ended(id);
     core.tick(351_399);
@@ -579,7 +597,7 @@ fn a_fragment_held_behind_the_chunk_that_ended_the_wait_waits_a_full_interval_fr
         (
             started,
             second,
-            resumed,
+            (left_out, resumed, beside),
             behind_chunk,
             behind_send,
             core.is_ended(id)
@@ -587,19 +605,19 @@ fn a_fragment_held_behind_the_chunk_that_ended_the_wait_waits_a_full_interval_fr
         (
             vec![START, data(0), data(1)],
             (Some(Answer::Queued), vec![PARKED]),
-            vec![data(2), data(3)],
+            ((vec![data(2)], 0), (vec![data(2)], 1), vec![data(3)]),
             false,
             false,
             true
         ),
-        "a first new fragment that goes out 400 us behind the chunk that ended the wait starts its receipt's retry interval of 1 ms at its send: the request is live one interval behind the chunk, and with no retry allowed the unanswered fragment ends it one interval behind the send"
+        "a first new fragment that the sender leaves out 200 us behind the chunk that ended the wait and takes 200 us later starts its receipt's retry interval of 1 ms at its send, and the fragment that first goes out 400 us behind it, beside the unacknowledged one, leaves that interval: the request is live one interval behind the chunk, and still at 351,399, past one interval behind the poll that left the fragment out, and with no retry allowed the unanswered fragment ends it one interval behind the send"
     );
 }
 
 #[test]
 fn a_duplicate_that_stages_a_sent_start_again_moves_no_retry() {
-    let mut core = unretried();
-    let (request, id) = answered(&mut core, 0);
+    let mut core = core(CONFIG.replies, 0);
+    let (request, id) = answered(&mut core, FRAGMENT / 2);
     let started = sent(&mut core, 200_400);
     let duplicate = core.get(session(4), &request, 200_900);
     let again = sent(&mut core, 200_900);
@@ -616,8 +634,8 @@ fn a_duplicate_that_stages_a_sent_start_again_moves_no_retry() {
 /// The receipt interval of a wait that a chunk opens starts no earlier than that chunk. A START that a poll sends for the first time at a time 500 us behind the chunk that ended the answered wait keeps the chunk's time: with no retry allowed the request is live one interval of 1 ms behind the send and ends one interval behind the chunk. A core that writes the send's time over the chunk's ends the request 500 us early.
 #[test]
 fn a_start_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_chunk() {
-    let mut core = unretried();
-    let (_, id) = answered(&mut core, 4);
+    let mut core = core(CONFIG.replies, 0);
+    let (_, id) = answered(&mut core, 2 * FRAGMENT);
     let started = sent(&mut core, 199_500);
     core.check_indexes();
     core.tick(200_500);
@@ -635,7 +653,7 @@ fn a_start_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_c
 /// The same bound for the first new fragment: START and both earlier fragments are acknowledged, the request waits on its read and draws an answer, and the chunk that ends that wait arrives at 200,000. The fragment's first send, by a poll at 199,500, keeps the chunk's time.
 #[test]
 fn a_fragment_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_chunk() {
-    let mut core = unretried();
+    let mut core = core(CONFIG.replies, 0);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     deliver(&mut core, id, 4, 0..2, 0);
