@@ -733,6 +733,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(unlisted)
             }
         };
+        if late_volumes {
+            self.volumes.late();
+        }
         match &volumes {
             Ok(listed) if late_volumes => listed.iter().for_each(|row| self.unread(row.volume)),
             Ok(_) => {}

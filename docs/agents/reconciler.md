@@ -747,7 +747,9 @@ time up to the listing's answer ahead of the loop's judgment, and the
 dwells or runs of that listing start anew at it, so it joins no listing
 before the standstill. The loop records a listing at its tick's start, which
 lies ahead of the standstill, so the listing behind a late instance listing
-adds no time to a dwell, and a dwell grows again from that listing on. A listing that answers 9.9 s behind its request
+adds no time to a dwell, and a dwell grows again from that listing on. For the run of error views that the
+evidence of a lost `Attached` tenure needs, a late listing of volumes counts no view
+(`VolumeMemory::late`), so that run starts at the next listing that comes in time. A listing that answers 9.9 s behind its request
 continues them. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
 listing.

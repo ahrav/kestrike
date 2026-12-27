@@ -455,6 +455,21 @@ fn unvalued() -> VolumeCondition {
 }
 
 #[test]
+fn a_late_listing_of_volumes_is_no_view_of_an_attached_volume_s_error_run() {
+    let mut cell = single_cell(Reach::Attached, labeled(LabelState::Committed));
+    none_over(&mut cell, None, 4, "the volume whole");
+    listed(&mut cell, owner_host(), InstanceState::Terminated);
+    cell.fixture.world.volume(volume(1), error());
+    cell.fixture.world.faults.late.1 = true;
+    none_over(&mut cell, None, 4, "late listings that show the error");
+    cell.fixture.world.faults.late.1 = false;
+    none_over(&mut cell, None, 2, "two views in time behind them");
+    let evidence = next(&mut cell, None);
+    provisions(&cell, evidence, "the third view in time");
+    cell.clean();
+}
+
+#[test]
 fn a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volume() {
     type Fault = fn(&mut Cell);
     let faults: [(&str, Fault); 3] = [

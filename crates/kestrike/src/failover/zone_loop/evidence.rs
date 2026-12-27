@@ -1117,6 +1117,10 @@ impl VolumeMemory {
         }
     }
 
+    pub fn late(&mut self) {
+        self.failed.values_mut().for_each(|views| *views = 0);
+    }
+
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
     /// the start of the next read's freshness window. Each complete listing starts with no end, so a second
     /// complete listing of one numbered tick takes the first end reported after it.
