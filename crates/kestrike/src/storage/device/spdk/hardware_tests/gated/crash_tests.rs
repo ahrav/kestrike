@@ -11464,12 +11464,15 @@ enum Sees {
     InTheArming,
     /// In a wait whose start gave no reading, so it has passed, with the fill held as for `AtTheLimit`.
     BehindAnUnreadStart,
+    /// As `Inside`, for a hold that counts one acknowledged act fewer than half of the exercise's keys.
+    BelowHalf,
 }
 
 /// A fill relays no record that its watcher first sees at the limit of the wait for its relay, also where the fill's
 /// own thread has yet to close the word or to set that limit, and none in a wait whose start gave no reading. It
-/// relays one that the watcher first sees inside the limit. The limit counts from the start of the wait: the clock
-/// steps by the limit's length behind the last acknowledgment, so a limit that counted from an earlier place has
+/// relays one that the watcher first sees inside the limit, and refuses there a hold below half of the keys: the fill
+/// hands its watcher the count of keys that this bound is read from. The limit counts from the start of the wait: the
+/// clock steps by the limit's length behind the last acknowledgment, so a limit that counted from an earlier place has
 /// passed when the wait begins. The fill and its watcher read one clock, which the case alone steps, for a held
 /// instant's record and for the answer to a streaming fill's ask alike. The fill's first reading starts its wait
 /// and its second one is the wait's first look at the limit. In one of the two the clock comes to where `Sees`
@@ -11489,6 +11492,7 @@ fn a_fill_relays_a_record_that_its_watcher_first_sees_inside_the_limit_of_its_wa
             seen_in_the_wait(instant, sees);
         }
     }
+    seen_in_the_wait(Instant::PayloadWrite, Sees::BelowHalf);
 }
 
 fn seen_in_the_wait(instant: Instant, sees: Sees) {
@@ -11524,6 +11528,9 @@ fn seen_in_the_wait(instant: Instant, sees: Sees) {
                 assert_eq!(super::commands::armed(exercise, &given), 0);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = connected(exercise);
+                if sees == Sees::BelowHalf {
+                    (record.acked, record.owed) = (KEYS / 2 - 1, KEYS / 2 - 1);
+                }
                 let name = record_name("instant", 1);
                 state::publish(dir, &name, line(&record).as_bytes()).unwrap();
             }
