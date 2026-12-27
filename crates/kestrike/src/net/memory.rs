@@ -34,7 +34,8 @@
 //!   share that is zero or that, taken once for each peer, exceeds the
 //!   slots, an arena without both packet kinds, a receive data room
 //!   shorter than one whole frame, a batch that is zero or above the
-//!   receive reserve, a reserve at or above the receive pool's count, and
+//!   receive reserve, a reserve below the receive ring its caller states
+//!   plus the batch, a reserve at or above the receive pool's count, and
 //!   a request table whose bytes overflow `usize`. It takes the peers'
 //!   shares as a `u16` times a `u32` in `u64`, which holds every such
 //!   product. The charge it computes is the bytes of one request table,
@@ -91,7 +92,7 @@ pub struct EndpointConfig {
     pub request_slots: u32,
     /// Live requests one peer may hold, active and draining together; at most `request_slots`.
     pub peer_requests: u32,
-    /// Receive buffers data use can never take; at least `batch`, below the receive pool's count.
+    /// Receive buffers the view keeps for control use: at least the stated receive ring plus `batch`, and below the receive pool's count.
     pub receive_reserve: u32,
     /// Datagrams one receive or send call handles.
     pub batch: u32,
@@ -113,6 +114,7 @@ pub enum EndpointConfigError {
     },
     /// The batch is zero or above the receive reserve.
     Batch,
+    /// `reserve` is below `ring + batch`, where `ring` is the receive ring [`EndpointConfig::validate`] was given.
     Ring {
         reserve: u32,
         ring: u32,
@@ -147,18 +149,18 @@ pub struct EndpointMemory<'a, T> {
 }
 
 impl EndpointConfig {
-    /// Checks the shape against `arena` and computes the charge of a table holding `T` request state.
+    /// Validation checks the endpoint configuration against `arena` and computes the request table's byte charge for `T`. `ring` counts receive buffers the caller's transport keeps posted. Validation requires `ring + batch <= receive_reserve` and computes the sum in `u64`.
     ///
     /// # Errors
     ///
     /// The first failing check, in this order: `NoPeers`, `RequestSlots`,
     /// `PeerRequests`, `MissingKind` for each packet kind, `ReceiveRoom`,
-    /// `Batch`, `Receive` for a reserve not below the receive count,
-    /// then `Overflow`.
+    /// `Batch`, `Ring` for a reserve below `ring` plus the batch, `Receive`
+    /// for a reserve at or above the receive count, then `Overflow`.
     pub fn validate<T>(
         &self,
         arena: &ValidatedBufferConfig,
-        _ring: u32,
+        ring: u32,
     ) -> Result<ValidEndpointConfig<T>, EndpointConfigError> {
         if self.peers == 0 {
             return Err(EndpointConfigError::NoPeers);
@@ -183,6 +185,13 @@ impl EndpointConfig {
         }
         if self.batch == 0 || self.batch > self.receive_reserve {
             return Err(EndpointConfigError::Batch);
+        }
+        if u64::from(ring) + u64::from(self.batch) > u64::from(self.receive_reserve) {
+            return Err(EndpointConfigError::Ring {
+                reserve: self.receive_reserve,
+                ring,
+                batch: self.batch,
+            });
         }
         if self.receive_reserve >= arena.pool(PoolKind::PacketReceive).count {
             return Err(EndpointConfigError::Receive(PacketPoolError::Reserve));

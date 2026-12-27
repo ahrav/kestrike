@@ -184,6 +184,7 @@ pub struct DataplaneConfig<'a> {
     pub peers: &'a [(Ipv4Addr, u16)],
 }
 
+/// Each variant identifies the field that failed [`DataplaneConfig::check_values`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueError {
     Reserve,
@@ -192,7 +193,21 @@ pub enum ValueError {
 }
 
 impl DataplaneConfig<'_> {
+    /// The view requires `reserve < receive`, the payload pool requires `descriptors > 0`, and the burst stage requires `batch > 0`.
+    ///
+    /// # Errors
+    ///
+    /// If multiple fields fail, `check_values` reports the first in this order: `reserve`, `descriptors`, `batch`.
     pub const fn check_values(&self) -> Result<(), ValueError> {
+        if self.reserve >= self.receive {
+            return Err(ValueError::Reserve);
+        }
+        if self.descriptors == 0 {
+            return Err(ValueError::Descriptors);
+        }
+        if self.batch == 0 {
+            return Err(ValueError::Batch);
+        }
         Ok(())
     }
 }
@@ -336,9 +351,9 @@ pub enum StartError<E> {
 }
 
 impl<E> StartError<E> {
-    /// The stage the error belongs to: `None` for a stale inventory, a
-    /// refused claim of the caller's stage, a second start and an
-    /// unreadable core, which belong to none. An
+    /// `stage()` returns `None` for a refused value, a stale inventory, a
+    /// refused claim of the caller's stage, a second start, or an unreadable
+    /// core. An
     /// invalid arena configuration belongs to the arena's stage, though it
     /// is refused ahead of that stage's call.
     pub fn stage(&self) -> Option<Stage> {
@@ -1294,6 +1309,9 @@ where
     // it to the ENA's IDs.
     if let Err(error) = caller.claim() {
         return unstarted(StartError::CallerClaim(error));
+    }
+    if let Err(error) = config.check_values() {
+        return unstarted(StartError::Value(error));
     }
     // The slot keeps the process's one start, and gives it back only where this start returns with nothing mapped: at each return ahead of the arena's stage, at a failed arena stage whose rollback unmapped, and behind an arena's release that ran to its end where the environment's stage refused its configuration.
     let Some(reservation) = reserved.or_else(|| stages.reserve()) else {
