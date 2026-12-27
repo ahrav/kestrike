@@ -1,6 +1,6 @@
 //! The shared inputs held apart from the entries a run reserves in its state directory and in the cell's device directory.
 //!
-//! - NO-INPUT-RESERVED: no input that these checks pass leads to or through a name that a run writes, by the spelling of its path, or through an entry of [`reserved_numbers`], by the device and inode of each level it leads through. A level that cannot be read, otherwise than as a missing entry, is held as taken. The tools' outputs and the bind's discarded record are held by their spelling alone, so a hard link of one passes.
+//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples under, by the spelling of its path, or through an entry of [`reserved_numbers`], by the device and inode of each level it leads through. A level that cannot be read, otherwise than as a missing entry, is held as taken. Held by their spelling alone are the tools' outputs `cell-tape` and `cell-measures`, the aside names of the record and the samples, and the bind's discarded record, so a hard link of one passes. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ fn resolved(path: &Path) -> Option<PathBuf> {
     Some(path.to_owned())
 }
 
-/// Whether `own` holds for an entry that `path` leads through: each level, with its parent resolved and no link followed at the level, and each level of a link's target, to `links` links nested one in another. A path past that count and a level that cannot be read count as held.
+/// Whether `own` holds for an entry that `path` leads through: each level, with its parent resolved and no link followed at the level, and each level of a link's target, to `links` links nested one in another. A missing level is asked of `own` by its spelling. A path past that count, and a level that cannot be read for another reason than a missing entry, count as held.
 fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
     let levels: Vec<&Path> = path.ancestors().collect();
     levels.into_iter().rev().any(|level| {
@@ -58,7 +58,7 @@ fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
     })
 }
 
-/// Whether `path` stands at or below [`CAPTURE_SAMPLES`] in `state`, or that name with `.tmp` behind it, by its spelling and through its links. The cell's own check reserves the names its run writes, and this name is none of them.
+/// Whether `path` stands at or below [`CAPTURE_SAMPLES`] in `state`, or that name with `.tmp` behind it, by its spelling and through its links. A path that [`walked`] counts as held stands there too, and so does each path where `state` or the path does not resolve for another reason than a missing entry. The cell's own check reserves the names its run writes, and this name is none of them.
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     let Some(state) = resolved(state) else {
         return true;
@@ -99,7 +99,7 @@ pub(super) fn reserved_input(
     given(targets.as_ref(), inputs).iter().find_map(held)
 }
 
-/// The variable of the first input at or below a name the cell's run writes in the state directory, by the cell's own check over the directory that `inputs.state` resolves to: given through the owner lock's descriptor, that is the locked directory, whatever the state path leads to. The state's variable where it does not resolve.
+/// The variable of the first input at or below a name the cell's run writes in the state directory, by the cell's own check over the directory that `inputs.state` resolves to: given through the owner lock's descriptor, that is the locked directory, whatever the state path leads to. An input that the check cannot walk counts as taken. The state's variable where the state does not resolve.
 pub(super) fn colliding_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -121,11 +121,11 @@ const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 /// Device and inode numbers. They are a set since a store can hold thousands of records and each level of each input is compared with them.
 type Reserved = std::collections::HashSet<(u64, u64)>;
 
-/// The numbers of each entry that a run of the cell or of the kind removes, renames over, truncates or clears: in the state directory `held` the names below with their `.tmp` forms, each entry whose name ahead of its first dot is the soak store's, and the records of the store's directories; and every entry of `device`, the cell's device directory. A name with no entry gives no numbers.
+/// The numbers of the entries that the check by device and inode reserves: in the state directory `held` the names below with their `.tmp` forms, the [`HANDED`] entries of the handoff directory, each entry whose name is UTF-8 and is the soak store's ahead of its first dot, and the records of the store's directories; and every entry of `device`, the cell's device directory. The aside names of the record and the samples and the bind's discarded record are not read. A name with no entry gives no numbers.
 ///
 /// # Errors
 ///
-/// The error of a lookup or a listing that reads other than a missing entry.
+/// The error of a listing, and that of a lookup or an open that reads other than a missing entry. An entry that is no directory at a name of the store is no error: it has no records.
 fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
     reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
 }
@@ -221,7 +221,7 @@ fn reserved_numbers_by(
     Ok(named.into_iter().collect())
 }
 
-/// The variable of the first input that leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode.
+/// The variable of the first input that leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode. [`aliased_beside`] and [`aliased_among`] state what an entry that cannot be read gives.
 fn aliased_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -244,7 +244,7 @@ fn aliased_beside(
     aliased_among(var, inputs, &named)
 }
 
-/// The variable of the first input that leads to or through an entry of `named`. Each level is read by the kernel's own lookup with links followed as well as with none followed: a descriptor's link in `/proc` leads to the entry its reader opens where the link's text leads elsewhere.
+/// The variable of the first input that leads to or through an entry of `named`, or that has a level which cannot be read for another reason than a missing entry. Each level of the path as given is read by the kernel's own lookup with links followed as well as with none followed: a descriptor's link in `/proc` leads to the entry its reader opens where the link's text leads elsewhere. A level of a link's target is read with none followed.
 fn aliased_among(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -273,7 +273,7 @@ fn aliased_among(
     given(targets.as_ref(), inputs).iter().find_map(aliased)
 }
 
-/// The variable of the first input that leads to or through the owner lock's file in `held`, by device and inode, and the state's variable where that entry cannot be read. Where none stands, the acquisition makes a file of its own.
+/// The variable of the first input that leads to or through the owner lock's file in `held`, by device and inode as [`aliased_among`] compares them, and the state's variable where that entry cannot be read. Where none stands, the acquisition makes a file of its own.
 fn locked_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -288,7 +288,7 @@ fn locked_input(
     aliased_among(var, inputs, &named)
 }
 
-/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode.
+/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode as [`aliased_among`] compares them. A reserved entry that cannot be read refuses by the state's variable.
 pub(super) fn aliased(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,
@@ -299,7 +299,7 @@ pub(super) fn aliased(
     compared(inputs, fio, rule, |inputs| aliased_input(var, inputs, held))
 }
 
-/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through the owner lock's file in `held`, by device and inode.
+/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through the owner lock's file in `held`, by device and inode as [`aliased_among`] compares them. Where that file cannot be read, the refusal is by the state's variable.
 pub(super) fn unlocked(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,

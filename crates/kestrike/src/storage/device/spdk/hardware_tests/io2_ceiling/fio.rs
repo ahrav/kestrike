@@ -1,4 +1,4 @@
-//! fio's program: the form of its path, its digest, and its place apart from the state directory's names. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
+//! fio's program: the form of its path, its digest, and its place apart from the names that the cell's run and the kind's measure case write in the state directory. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 
 use std::ffi::OsString;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -71,7 +71,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
-/// The device number of each mount of type `proc` in `list`, the text of a mount list. A row in another form gives none.
+/// The device number of each mount of type `proc` in `list`, the text of a mount list. A row in another form gives none, so a device that is absent here is not shown to be outside procfs.
 fn procfs_devices(list: &[u8]) -> Vec<u64> {
     let device = |row: &str| {
         let (ahead, behind) = row.split_once(" - ")?;
@@ -83,7 +83,7 @@ fn procfs_devices(list: &[u8]) -> Vec<u64> {
     list.lines().filter_map(device).collect()
 }
 
-/// Whether the resolution of the absolute `path` meets an entry on a device of `procfs`, at a level of the path or of a link's target. A walk that a lookup or the 41st link ends has met none: the open of such a path fails as well.
+/// Whether the resolution of the absolute `path` meets an entry on a device of `procfs`, at a level of the path or of a link's target. `false` is no proof that the path is clear of procfs: a failed lookup, a failed read of a link and the 41st link end the walk with it, and a level on a device that `procfs` does not name is passed over. `fio-run` walks the path again ahead of its start of fio.
 fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
@@ -124,7 +124,7 @@ fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
     false
 }
 
-/// fio's path in the form `fio-run` takes, held against a fresh read of the process's mount list.
+/// fio's path in the form `fio-run` takes, held against a fresh read of the process's mount list. `fio-run` makes a walk of its own and can still refuse it.
 pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     fio_named_by(var, Path::new(MOUNTS))
 }
@@ -134,7 +134,7 @@ fn fio_named_by(var: &dyn Fn(&str) -> Option<OsString>, list: &Path) -> Result<P
     fio_listed(var, regular(list))
 }
 
-/// [`fio_named`] over the read `list` of a mount list: an absolute path in UTF-8 with no `=`, which `/usr/bin/env` reads as an assignment, that leads through no mount of type `proc`. A list that was not read refuses the path.
+/// [`fio_named`] over the read `list` of a mount list: an absolute path in UTF-8 with no `=`, which `/usr/bin/env` reads as an assignment, that [`through_procfs`] finds on no mount of type `proc` in the list. A list that was not read refuses the path, and a path that the walk could not classify passes.
 fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,
