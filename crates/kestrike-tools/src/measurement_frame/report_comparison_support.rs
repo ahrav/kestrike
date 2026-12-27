@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 pub(crate) use crate::hit_gate::run_support::parsed;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
 use crate::measurement_frame::edits_support::string;
@@ -19,8 +19,9 @@ use crate::measurement_frame::records::{RecordKind, Records};
 use crate::measurement_frame::records_support::{Edit, committed, object};
 use crate::measurement_frame::report_support::{Campaign, Seams, at, at_mut, supported, word};
 use crate::measurement_frame::test_support::items;
+use crate::measurement_frame::verdict::term;
 use crate::measurement_frame::vocabulary::{
-    ENVELOPE, H, NO_PATCH, PASS, REGRESSION, TAIL, UNDECIDED,
+    ENVELOPE, H, LAST_TARGETLESS, NO_PATCH, PASS, REGRESSION, TAIL, UNDECIDED,
 };
 use crate::python::truthy;
 use crate::text::Text;
@@ -51,15 +52,34 @@ pub(crate) const DRIFT_DERIVED: &str = "control calibration-drift derived 'stabl
                                         campaign driver declares, which no judge on this revision \
                                         derives from their evidence";
 
-pub(crate) fn campaign_id_of(records: &Records, patch: &str, baseline: Option<&Value>) -> Text {
+/// The id of a campaign of `records` at [`COMMIT`] and `patch` with `baseline`, and with the class,
+/// the field and the stratum `target` where it is `Some`.
+pub(crate) fn campaign_id_of(
+    records: &Records,
+    patch: &str,
+    baseline: Option<&Value>,
+    target: Option<[&Text; 3]>,
+) -> Text {
     let digests = RecordKind::ALL.map(|kind| Text::from(records.get(kind).sha256()));
     campaign_id(
         [&digests[0], &digests[1], &digests[2]],
         &Text::from(COMMIT),
         &Text::from(patch),
         baseline.map(|b| [string(at(b, "commit")), string(at(b, "patch_sha256"))]),
+        target,
     )
     .expect("the id's parts are UTF-8")
+}
+
+/// The class, the field and the stratum of the cell key `cell`, as [`term`] reads them.
+///
+/// # Panics
+///
+/// `words_of` panics where `cell` names no term.
+pub(crate) fn words_of(cell: &str) -> [Text; 3] {
+    term(&Text::from(cell))
+        .unwrap_or_else(|| panic!("the cell key {cell} names a term"))
+        .words
 }
 
 /// The hit gate's passing result on the main revision [`BASE`], with no bound run.
@@ -81,6 +101,10 @@ pub(crate) fn deciding() -> Object {
 /// `h1` and an AWS safety manifest over the hosts and volumes, and seeded blocks of fresh runs
 /// through [`Comparison::blocks`] or [`Comparison::full`]. Its candidate carries `patch`, and a
 /// revision contrast's baseline is the unpatched commit `baseline`.
+///
+/// [`Comparison::with`] fixes the campaign's id, the seed of its blocks and its safety tag from the
+/// cell key the campaign is to cite, and [`Comparison::cite`] changes none of the three: a campaign
+/// that cites another key than the one it was built with is reported off its id.
 ///
 /// The builder of blocks numbers its runs from 1 across every call and writes each run's evidence
 /// exclusively in the campaign's scratch directory, so one builder serves the campaign's whole
@@ -106,18 +130,30 @@ impl DerefMut for Comparison {
 }
 
 impl Comparison {
-    /// A revision contrast of [`COMMIT`] under [`PATCH`] against the baseline [`BASE`].
+    /// A revision contrast of [`COMMIT`] under [`PATCH`] against the baseline [`BASE`], built to
+    /// cite no target.
     pub(crate) fn new(records: &Records) -> Self {
-        Self::with(records, "revision", BASE, PATCH)
+        Self::with(records, "revision", BASE, PATCH, None)
     }
 
     /// Each position's outcomes and the calibration's terms come from the committed frame.
     ///
+    /// `target` is the cell key the campaign is to cite. The id takes the key's class, field and
+    /// stratum, as [`words_of`] gives them, for a revision contrast of `records` whose policy version
+    /// stands above [`LAST_TARGETLESS`]; any other campaign's id takes no target, as with `None`.
+    ///
     /// # Panics
     ///
     /// `with` panics when the frame of `records` and the committed frame have different SHA-256
-    /// digests, and when a write of the campaign's or the calibration's evidence fails.
-    pub(crate) fn with(records: &Records, contrast: &str, baseline: &str, patch: &str) -> Self {
+    /// digests, when the id takes `target` and `target` names no term, and when a write of the
+    /// campaign's or the calibration's evidence fails.
+    pub(crate) fn with(
+        records: &Records,
+        contrast: &str,
+        baseline: &str,
+        patch: &str,
+        target: Option<&str>,
+    ) -> Self {
         let frame = committed().0.get(RecordKind::Frame);
         assert_eq!(
             records.get(RecordKind::Frame).sha256(),
@@ -134,7 +170,16 @@ impl Comparison {
             pair.insert("patch_sha256", word(PATCH));
             Value::Object(pair)
         });
-        let id = campaign_id_of(records, patch, baseline.as_ref());
+        let version = at(records.get(RecordKind::Policy).document(), "version");
+        let targeted = contrast == "revision"
+            && matches!(version, Value::Integer(version) if *version > Integer::from(LAST_TARGETLESS));
+        let words = target.filter(|_| targeted).map(words_of);
+        let id = campaign_id_of(
+            records,
+            patch,
+            baseline.as_ref(),
+            words.as_ref().map(<[Text; 3]>::each_ref),
+        );
         let directory: &'static Path = Box::leak(campaign.dir().to_path_buf().into_boxed_path());
         let mut builder = measure_support::Comparison::new(
             directory,
@@ -220,7 +265,8 @@ impl Comparison {
 
     /// `cite` writes `receipt`, or [`cited_receipt`] where `receipt` is `None` or false by Python's
     /// truth, to `cited.json` in the layout of Python's `json.dumps`, sets the campaign's `target`
-    /// to that file and the cell [`TARGET`], and returns the bytes written.
+    /// to that file and the cell [`TARGET`], and returns the bytes written. It leaves the campaign's
+    /// id, the seed of its blocks and its safety tag as [`Comparison::with`] fixed them.
     pub(crate) fn cite(&mut self, receipt: Option<&Value>) -> Vec<u8> {
         let receipt = receipt
             .filter(|receipt| truthy(receipt))
@@ -299,13 +345,15 @@ pub(crate) fn run_report(
         .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
 }
 
+/// A revision contrast under the records of [`scored`], built to cite [`TARGET`] and citing
+/// [`cited_receipt`], with the blocks of [`Comparison::full`] at `value` on [`WARM`].
 pub(crate) fn scored_campaign(
     value: Valued<'_>,
     policy: Edit<'_>,
     strata: &[&str],
 ) -> (Comparison, Records, Value) {
     let (records, log) = scored(policy, strata);
-    let mut campaign = Comparison::new(&records);
+    let mut campaign = Comparison::with(&records, "revision", BASE, PATCH, Some(&TARGET));
     campaign.full(value, WARM);
     campaign.cite(None);
     (campaign, records, log)

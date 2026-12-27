@@ -20,33 +20,68 @@ use crate::text::{Text, text};
 
 static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
 
+/// The stratum part of a campaign id whose target's stratum is none of [`PHASES`].
+const ALL: &str = "all";
+
+/// Whether `stratum` names one posture, a phase of [`PHASES`].
+/// [`improvement`](super::improvement) reads that posture's bounds for such a stratum and the bounds
+/// of every posture of the class for any other. [`campaign_id`] takes such a stratum as it stands and
+/// `all` in the place of any other.
+pub(super) fn is_phase(stratum: &Text) -> bool {
+    PHASES.iter().any(|phase| *stratum == *phase)
+}
+
 /// Returns `measure-` and the first 16 hexadecimal digits of the SHA-256 of the UTF-8 bytes of the
-/// parts joined by `/`: the three `digests` in the order of [`KINDS`], `commit`, `patch`, and the
-/// commit and patch digest of `baseline` when it is `Some`.
+/// parts joined by `/`: the three `digests` in the order of [`KINDS`], `commit`, `patch`, the
+/// commit and patch digest of `baseline` when it is `Some`, and three parts for `target` when it is
+/// `Some`.
+///
+/// `target` holds the class, the field and the stratum of the cell key that a campaign's target
+/// names, as the key spells them. The class and the field are parts as they stand. The third part
+/// is the stratum where it is one of [`PHASES`] and `all` where it is not: every stratum that is no
+/// phase selects the same postures in [`improvement`](super::improvement), so those strata name one
+/// term and give one id. The caller passes a class of [`CLASSES`](super::CLASSES). Such a class holds
+/// no `/` and the third part holds none, so the three parts end the joined text as one class, one
+/// field and one stratum, also where the field holds a `/`.
+///
+/// The id seeds the order of every block, so the blocks that were run in the order one target seeds
+/// stand off the order another target seeds wherever the two orders differ. Blocks in the seeded
+/// order do not show when the target was named.
 ///
 /// # Errors
 ///
-/// Returns a fault if any part holds a lone surrogate, which UTF-8 cannot encode.
+/// Returns a fault if any part holds a lone surrogate, which UTF-8 cannot encode. The stratum is
+/// tested as `target` gives it, also where `all` takes its place.
 pub fn campaign_id(
     digests: [&Text; 3],
     commit: &Text,
     patch: &Text,
     baseline: Option<[&Text; 2]>,
+    target: Option<[&Text; 3]>,
 ) -> Result<Text, Refusal> {
-    let parts = move || {
+    let revisions = move || {
         digests
             .into_iter()
             .chain([commit, patch])
             .chain(baseline.into_iter().flatten())
     };
-    if let Some(part) = parts().find(|part| part.to_str().is_none()) {
+    let lone = revisions()
+        .chain(target.into_iter().flatten())
+        .find(|part| part.to_str().is_none());
+    if let Some(part) = lone {
         return Err(Refusal::fault(text!(
             "the campaign id's part ",
             part.repr(),
             " holds a lone surrogate, which has no UTF-8 form"
         )));
     }
-    let mut id = hexdigest(Text::join("/", parts()).as_bytes());
+    let all = Text::from(ALL);
+    let term = target.map(|[class, field, stratum]| {
+        let posture = if is_phase(stratum) { stratum } else { &all };
+        [class, field, posture]
+    });
+    let parts = revisions().chain(term.into_iter().flatten());
+    let mut id = hexdigest(Text::join("/", parts).as_bytes());
     id.truncate(16);
     Ok(text!("measure-", id))
 }

@@ -124,29 +124,36 @@ fn copied(list: &mut Value, op: &Object) {
         .collect();
 }
 
+/// The digests, the commit, the patch, the baseline and the recorded result of a `campaign_id` row.
+fn id_row(row: &Value) -> ([&Text; 3], &Text, &Text, Option<[&Text; 2]>, &Value) {
+    let [digests, commit, patch, baseline, expected] = items(row) else {
+        panic!("a row of the parts and the id, not {row:?}");
+    };
+    let digests: Vec<&Text> = items(digests).iter().map(string).collect();
+    let baseline = match baseline {
+        Value::Null => None,
+        Value::Object(baseline) => Some(
+            ["commit", "patch_sha256"]
+                .map(|key| string(baseline.get(key).expect("the baseline names its part"))),
+        ),
+        other => panic!("a baseline or null, not {other:?}"),
+    };
+    (
+        [digests[0], digests[1], digests[2]],
+        string(commit),
+        string(patch),
+        baseline,
+        expected,
+    )
+}
+
 #[test]
 fn each_recorded_list_of_parts_gives_the_recorded_campaign_id() {
     let (mut with, mut without) = (0, 0);
     let mut faults = Vec::new();
     for row in rows("campaign_id") {
-        let [digests, commit, patch, baseline, expected] = items(row) else {
-            panic!("a row of the parts and the id, not {row:?}");
-        };
-        let digests: Vec<&Text> = items(digests).iter().map(string).collect();
-        let baseline = match baseline {
-            Value::Null => None,
-            Value::Object(baseline) => Some(
-                ["commit", "patch_sha256"]
-                    .map(|key| string(baseline.get(key).expect("the baseline names its part"))),
-            ),
-            other => panic!("a baseline or null, not {other:?}"),
-        };
-        let found = campaign_id(
-            [digests[0], digests[1], digests[2]],
-            string(commit),
-            string(patch),
-            baseline,
-        );
+        let (digests, commit, patch, baseline, expected) = id_row(row);
+        let found = campaign_id(digests, commit, patch, baseline, None);
         match expected {
             Value::String(id) => {
                 assert_eq!(found.as_ref(), Ok(id), "{row:?}");
@@ -174,6 +181,36 @@ fn each_recorded_list_of_parts_gives_the_recorded_campaign_id() {
         format!("the campaign id's part '{part}' holds a lone surrogate, which has no UTF-8 form")
     };
     assert_eq!(faults, [lone("\\ud800"), lone("\\udcff")]);
+    // A target's three words follow the baseline, each behind its own `/`. The expected id is the
+    // SHA-256, worked with `sha256sum`, of the second recorded row's seven parts and `warm-takeover`,
+    // `rto` and `all` joined by `/`: `recovery` is no phase, so `all` stands in its place.
+    let (digests, commit, patch, baseline, recorded) = id_row(&rows("campaign_id")[1]);
+    assert_eq!(
+        recorded,
+        &Value::String(Text::from("measure-c21850e55d1408ef"))
+    );
+    let words = ["warm-takeover", "rto", "recovery"].map(Text::from);
+    assert_eq!(
+        campaign_id(digests, commit, patch, baseline, Some(words.each_ref())),
+        Ok(Text::from("measure-f0d667ee1f53afcb"))
+    );
+    assert!(
+        !crate::hit_gate::PHASES.contains(&"all"),
+        "rename the phase: `all` in an id means no phase"
+    );
+    // A lone surrogate in the field, and one in the stratum that `all` replaces, are faults.
+    let surrogate = Text::from_code_points([0xd800]).expect("a code point");
+    for at in [1, 2] {
+        let mut words = words.clone();
+        words[at] = surrogate.clone();
+        let fault = campaign_id(digests, commit, patch, baseline, Some(words.each_ref()))
+            .expect_err("a word with a lone surrogate is a fault");
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_string()),
+            (Kind::Fault, lone("\\ud800")),
+            "word {at}"
+        );
+    }
 }
 
 #[test]

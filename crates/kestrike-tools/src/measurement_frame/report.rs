@@ -17,14 +17,14 @@ use super::records::{RecordKind, Records, evidence_problem, pin};
 use super::repository::{Sources, git_show};
 use super::samples::per_request;
 use super::values::VALUES;
-use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited};
+use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited, term};
 use super::vocabulary::{
-    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, NO_PATCH, RECORDS_PATH,
-    REGRESSION, SIZING,
+    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, LAST_TARGETLESS, NO_PATCH,
+    RECORDS_PATH, REGRESSION, SIZING,
 };
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::{Lane, ObligationIds, Refusal, parse, worst};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, repr, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -69,6 +69,17 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
+/// `report` derives the campaign's id with [`campaign_id`] and seeds every block's order with it,
+/// whatever the campaign's own `campaign` member holds. Where the campaign's policy pin names a
+/// version above `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also
+/// takes the class, the field and the stratum of the cell key its `target` names, where that key
+/// passes the test [`cited`] applies to a cited cell's key. The pin decides, whatever policy
+/// `records` hold, so a campaign keeps one id under every later policy. `report` reads that key from
+/// the campaign alone: a target whose receipt does not resolve is a reason of the ticket, and its key
+/// still gives the id its three words. Blocks that were run in the order another target seeds are
+/// reasons of the comparison wherever the two orders differ; blocks in the seeded order do not show
+/// when the target was named.
+///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
 /// [`check`](crate::hit_gate::check), and `manifest_sha256` is the SHA-256 of its bytes.
@@ -108,7 +119,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
 /// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
 /// fault of `lane` among them, becomes that gate cell's reason in
-/// `hit_gate.gate.cells`. `report` faults where a member it reads is missing or of another type than
+/// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's field
+/// or stratum that holds a lone surrogate, under a policy pin whose id takes them. `report` faults
+/// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in
 /// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
@@ -439,11 +452,23 @@ fn report_with(
             )?,
         ]),
     };
+    let targeted = matches!(
+        index(get("policy"), "campaign's policy", "version")?,
+        Value::Integer(version) if *version > Integer::from(LAST_TARGETLESS)
+    );
+    let named = match fields.get("target") {
+        Some(Value::Object(target)) if targeted => match target.get("cell") {
+            Some(Value::String(cell)) => term(cell),
+            _ => None,
+        },
+        _ => None,
+    };
     let expected = campaign_id(
         [digests[0], digests[1], digests[2]],
         commit,
         patch,
         baseline,
+        named.as_ref().map(|term| term.words.each_ref()),
     )?;
     let mut provenance = registered.clone();
     if !equal(get("campaign"), &Value::String(expected.clone())) {

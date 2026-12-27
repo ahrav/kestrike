@@ -190,7 +190,7 @@
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
-//!   names and its campaign id is the one those records and the revision derive: it is registered
+//!   names and its campaign id is the one that `campaign` below derives for it: it is registered
 //!   under that version, and its receipt records that registration alone. A receipt issued under
 //!   the campaign's own policy version shows whether it was judged, and with what verdict.
 //!   `report` refuses such a campaign where its commit holds the three records it names under
@@ -204,7 +204,16 @@
 //!   precede the runs.
 //! - `campaign`: `measure-` and the first 16 hex digits of SHA-256 over the digests of the frame,
 //!   statistics and policy the campaign names, the commit and the patch digest, and a revision
-//!   contrast's baseline commit and patch digest, joined by `/`.
+//!   contrast's baseline commit and patch digest, joined by `/`. A campaign whose policy pin names
+//!   a version above 6 adds three parts where the cell key of its `target` names one of the
+//!   classes and holds a text for its field and for its stratum: the key's class, its field, and its
+//!   stratum where that is one of the hit gate's phases or `all` where it is not, since every other
+//!   stratum selects all postures of the class. A campaign under policy version 6 or below leaves
+//!   its target out of its id. The pin decides, so a campaign keeps its id under a later policy.
+//!   `report` derives the id from the campaign file alone, names it in a reason of the receipt
+//!   where the campaign's own `campaign` differs, and seeds every block's order with the derived
+//!   id. Where the field or the stratum of such a key holds a lone surrogate, which has no UTF-8
+//!   form, `report` exits 2 and writes nothing.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
 //!   keys must exactly match the frame's conditional header keys, and a value off its type or the
 //!   frame's envelope, or a rate off the qualification's offered rate, is a reason of the receipt
@@ -268,7 +277,12 @@
 //!   reason, so the bound verdict reads `INCONCLUSIVE`.
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
-//!   receipt must hold that cell, whose identity values name the target's class and field.
+//!   receipt must hold that cell, whose identity values name the target's class and field. Under a
+//!   policy version whose campaign id takes the target, the target is named before the first block
+//!   is scheduled: the blocks count only in the order the derived id seeds, so blocks that were run
+//!   under another class, field or posture selection are comparison reasons wherever the two
+//!   orders differ, and the bound verdict reads `INCONCLUSIVE`. Blocks in the seeded order do not
+//!   show when the target was named.
 //! - `safety`: the hit gate's AWS safety manifest, which [`crate::hit_gate::safety_gaps`] judges,
 //!   whose standing or created resources cover every campaign host's instance and every volume the
 //!   blocks and the calibration name, plus `host_hours`; its budget and host hours must lie within
