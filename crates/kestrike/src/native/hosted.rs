@@ -1897,8 +1897,10 @@ pub(crate) struct Bench<S, P> {
     pub(crate) crossed: Box<dyn FnMut(super::burst::BurstReport, Option<runtime::Tally>)>,
 }
 
-/// What one start showed: its end record, whether that record is
-/// published and reads `ok`, the start's lines for the error stream, in
+/// What one start showed: its end record, whether the start ended by its
+/// rule for 0 (that record is published and reads `ok`, and no lift of the
+/// start's mark of the boot failed), the start's lines
+/// for the error stream, in
 /// the order its caller writes them, and the environment's native log
 /// where the stages kept it.
 pub(crate) struct Ran {
