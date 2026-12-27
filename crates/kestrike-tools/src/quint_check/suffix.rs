@@ -180,7 +180,7 @@ const EXCLUDED: &str =
 const RELEASE_EARLY: &[(&str, &str)] = &[("        held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)),",
                                           "        held' = held, removedIds' = removedIds.union(Set(r.id)),")];
 const DROP: &str = "base' = Set(), cut' = reserved, chain' = [],";
-const KEEPS_CHAIN: &str = concat!(
+const KEEPS_WHOLE_CHAIN: &str = concat!(
     "base' = Set(), cut' = cut, ",
     "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),"
 );
@@ -216,7 +216,7 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     // open meets no damage from the cut to a certified end and replays X's INSERT from the kept chain.
     ("fallback-keeps-chain", "coldFallback", "DroppedNeverReturns",
      &[(DROP, "base' = Set(), cut' = cut, chain' = chain,"), UNNAME]),
-    ("fallback-leaves-suffix", "fallBackUnnames", "UnnamedHoldsNothing", &[(DROP, KEEPS_CHAIN)]),
+    ("fallback-leaves-suffix", "fallBackUnnames", "UnnamedHoldsNothing", &[(DROP, KEEPS_WHOLE_CHAIN)]),
     ("cold-open-reloads-durable", "coldAgain", "ColdOpenIsEmpty",
      &[(RECOVERED_DAMAGE, "recovered' = if (cold) durableLive else loaded.map(p => p._2), damage' = damaged,"),
        ("live' = loaded.map(p => p._2), ever' = ever,",
