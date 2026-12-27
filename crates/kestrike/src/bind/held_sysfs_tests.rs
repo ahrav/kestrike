@@ -103,10 +103,12 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
     );
     assert_eq!(
         (checked, looked),
-        (1, 1),
+        (2, 1),
         "(the bind module's bounded opens on this thread during the unused check, during the missed lookup). \
-         Each is one by hand: the `O_PATH` open of the resolved root, the one open that either makes by its \
-         path. The counter holds that module's opens alone, so a root opened through the standard library's \
+         By hand, each makes one open by its path, the `O_PATH` open of the resolved root, and the unused \
+         check makes one more, the open for data of the kernel's release through the path it kept, which \
+         goes through that module's open as well. The counter holds that module's opens alone, so a root \
+         opened through the standard library's \
          options leaves none. On a GNU target the answers above show no such open, since the flag reaches \
          the kernel there: the standard library clears from its custom flags what the C library's access \
          mask holds, and under a mask that holds `O_PATH` the open asks to read"
