@@ -587,8 +587,8 @@ impl Watched {
     }
 
     /// One turn of each agent in each detector window of `windows`: A's agent takes `parked` in a window that
-    /// `published` holds and no status in any other, its heartbeats reach C, and C's agent turns behind it.
-    /// Returns A's health bit behind each window.
+    /// `published` holds and no status in any other, its one heartbeat of the window reaches C, and C's agent
+    /// turns behind it. Returns A's health bit in each window as that heartbeat carries it to C.
     fn turns(
         &mut self,
         windows: std::ops::RangeInclusive<u64>,
@@ -604,8 +604,13 @@ impl Watched {
                 ..Inputs::NONE
             };
             let out = self.owner.agent.turn(now, inputs);
-            (self.standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
-            let healthy = self.owner.agent.healthy(now);
+            let beats = beats_to(&out, c_host());
+            let [sent] = beats.as_slice() else {
+                panic!("window {n}: A's agent sent C {} heartbeats", beats.len());
+            };
+            let (header, _) = beat::decode(sent, c_host(), key).expect("C reads A's heartbeat");
+            let healthy = header.healthy;
+            (self.standby.inbound.borrow_mut()).extend(beats);
             self.standby.turn(now);
             healthy
         };
@@ -656,18 +661,25 @@ fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominate
 /// no record for its defect. Published in every window, it keeps the bit true and brings no nomination.
 /// Published again behind 71 windows of silence, as by a standing park whose one park call and role read outlast
 /// the grace, it reads false in the gap, which leaves C the 20 windows a declared owner's nomination takes, and
-/// true from that receipt on. Both grounds are read ahead of the one assertion.
+/// true from that receipt on.
+///
+/// Each row reads A's bit from the one heartbeat A's agent sends C in a window, so a nomination that rests on
+/// lost heartbeats fails it: where C nominates, its detector read A declared and never silent, and where the
+/// status arrives in every window it read neither. Both grounds are read ahead of the one assertion.
 #[test]
 fn a_stopped_park_on_a_record_no_host_can_complete_on_reads_silent_past_the_grace_and_its_standby_is_nominated()
  {
     use crate::failover::restart::{Check, completable};
     use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
-    // The windows, counted from one, at which a run of health bits begins and changes, each with the bit it
-    // reads from there.
-    let changes = |bits: Vec<bool>| {
+    // What one run read: the windows, counted from one, at which A's health bit begins and changes, each with
+    // the bit it reads from there; whether C's detector read A declared, and whether it read A silent; and
+    // whether C's agent nominated A's target.
+    let reading = |watched: &Watched, bits: Vec<bool>| {
         let mut changes: Vec<(usize, bool)> = (1..).zip(bits).collect();
         changes.dedup_by_key(|(_, healthy)| *healthy);
-        changes
+        let read = watched.standby.read.borrow();
+        let kinds = [Failure::Declared, Failure::Silent].map(|kind| read.contains(&kind));
+        (changes, kinds, watched.standby.nominations.get() > 0)
     };
     let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
     let read = [("named", Check::Named), ("page cap", page_cap)].map(|(ground, check)| {
@@ -720,13 +732,13 @@ fn a_stopped_park_on_a_record_no_host_can_complete_on_reads_silent_past_the_grac
                 resync(&mut watched.standby.agent, &store, 10 * H);
             }
             bits.extend(watched.turns(11..=100, parked, |_| false));
-            (changes(bits), watched.standby.nominations.get() > 0)
+            reading(&watched, bits)
         };
         let published = |published: fn(u64) -> bool| {
             let (store, _, parked) = planted();
             let mut watched = Watched::over(&store);
             let bits = watched.turns(1..=100, parked, published);
-            (changes(bits), watched.standby.nominations.get() > 0)
+            reading(&watched, bits)
         };
         let rows = [
             once(true),
@@ -737,17 +749,19 @@ fn a_stopped_park_on_a_record_no_host_can_complete_on_reads_silent_past_the_grac
         (ground, rows)
     });
     let aged = |ground| {
-        let silent = (vec![(1, true), (52, false)], true);
-        let standing = (vec![(1, true)], false);
-        let resumed = (vec![(1, true), (52, false), (73, true)], true);
+        let (declared, neither) = ([true, false], [false, false]);
+        let silent = (vec![(1, true), (52, false)], declared, true);
+        let standing = (vec![(1, true)], neither, false);
+        let resumed = (vec![(1, true), (52, false), (73, true)], declared, true);
         (ground, [silent.clone(), silent, standing, resumed])
     };
     assert_eq!(
         read,
         [aged("named"), aged("page cap")],
-        "for each ground, the windows at which A's health bit changes and whether C's agent nominated A's \
-         target: published once over a record repaired inside the grace, published once over the record \
-         left as it was, published in every window, and published again behind 71 windows of silence"
+        "for each ground and each row (published once over a record repaired inside the grace, published \
+         once over the record left as it was, published in every window, published again behind 71 windows \
+         of silence): the windows at which the bit of A's heartbeats changes; whether C read A declared and \
+         whether it read A silent; and whether C's agent nominated A's target"
     );
 }
 

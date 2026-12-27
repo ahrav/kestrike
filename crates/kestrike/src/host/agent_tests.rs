@@ -6943,11 +6943,11 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
 /// standby on another host, the status reads healthy at the grace and unhealthy one microsecond later, and
 /// healthy past the grace where the record names no standby. Received each status period, it reads healthy for
 /// as long as it arrives and for one grace behind its last receipt, so the age counts from the last receipt and
-/// not from the first, and a receipt behind a silence of more than a grace turns the bit back, so the silence
-/// does not latch. The same status with a tenure on it and on its entry is no park ahead of a tenure and stays
-/// exempt at ten graces, and so does the same status whose entry reads another recovery kind than `restart`:
-/// a takeover and a fresh first acquisition refuse under the same two labels, and the rule reads a restart's
-/// alone. Both grounds are read ahead of the one assertion.
+/// not from the first, and a receipt behind a silence of more than a grace turns the bit of the heartbeat that
+/// turn sends back, so the silence does not latch. The same status with a tenure on it and on its entry is no
+/// park ahead of a tenure and stays exempt at ten graces, and so does the same status whose entry reads another
+/// recovery kind than `restart`: a takeover and a fresh first acquisition refuse under the same two labels, and
+/// the rule reads a restart's alone. Both grounds are read ahead of the one assertion.
 #[test]
 fn the_parked_status_of_a_record_no_host_can_complete_on_reads_silent_once_its_receipt_is_older_than_the_restart_grace()
  {
@@ -6964,14 +6964,14 @@ fn the_parked_status_of_a_record_no_host_can_complete_on_reads_silent_once_its_r
             health(&named, &[parked], grace + 1),
         ];
         let no_standby = health(&unnamed, &[parked], grace + 1);
+        // One turn that takes the status at `now`: the health bit of the heartbeat that turn sends.
         let receive = |agent: &mut Agent, now: u64| {
             let inputs = Inputs {
                 statuses: &[parked],
                 clock: clock(now),
                 ..Inputs::NONE
             };
-            drop(agent.turn(now, inputs));
-            agent.healthy(now)
+            beat_to(&agent.turn(now, inputs), 11).0.healthy
         };
         let mut agent = synced(&named, &[parked]);
         let (mut now, mut standing) = (0, true);
@@ -6985,7 +6985,8 @@ fn the_parked_status_of_a_record_no_host_can_complete_on_reads_silent_once_its_r
             agent.healthy(now + grace + 1),
         ];
         let mut agent = synced(&named, &[parked]);
-        let apart = [agent.healthy(grace + 1), receive(&mut agent, grace + 2)];
+        let gap = beat_to(&at(&mut agent, grace + 1, &[]), 11).0.healthy;
+        let apart = [gap, receive(&mut agent, grace + 1 + H)];
         let tenure = Some((
             ShardGeneration::new(3).unwrap(),
             ActivatedEpoch::new(4).unwrap(),
