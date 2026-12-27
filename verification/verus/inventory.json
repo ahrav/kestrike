@@ -5,7 +5,7 @@
     "crates/kestrike/src/failover/assignment.rs": "d69eaab789db1ebb71e6955d46d57991b538ef1006b8c432afa031bf3b72b64f",
     "crates/kestrike/src/failover/record.rs": "a00f796b3f67735881b13f7ec40155c81cb1ec5178bbd6914c660ddeabbb9fd6",
     "crates/kestrike/src/failover/admission.rs": "f9026c98a6607177b776365baefa57c124be4b015f3dbe490219d161ff1d7278",
-    "crates/kestrike/src/bind/authority.rs": "d563fe27877f6c4f5f655fa2e97c1b05878b811627479c90e9f79bdf98f9e3b6",
+    "crates/kestrike/src/bind/authority.rs": "c8a0af99abb1e720f6f826f24983f473d77defc572f6bec9fc5bdcfa6d3653ae",
 
     "crates/kestrike/src/storage/device/reservation.rs": "4f5cefd41205e3a1e1137c59dc7de260c48501e632b82c6693abda2a453f892a",
     "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "9571d9c635b5a87d4d88baf5820840bd03b12ce7ee52db55d80e1f9746e5b07f",
