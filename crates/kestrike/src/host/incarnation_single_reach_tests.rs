@@ -43,7 +43,7 @@ use crate::host::link::{Link, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
-use crate::host::serve::tests::{content, endpoint_on, warm_volume_holding};
+use crate::host::serve::tests::{content, endpoint_on, warm_volume, warm_volume_holding};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::link::{Faults, network};
