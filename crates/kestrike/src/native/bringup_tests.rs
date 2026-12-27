@@ -2194,10 +2194,12 @@ fn a_claimed_function_whose_stop_is_not_shown_holds_the_release_at_the_port_s_st
 /// it at the stop, and the stop is handed that hold. A release that takes
 /// every recorded controller for the start's own hands a hold for the
 /// stage that claimed nothing and fails here. A third start, refused at
-/// its registration over the same inventory, runs with the client's `()`
-/// stage, which does not say what it holds: the trait's own answer holds
-/// nothing, so the stop is handed no hold. A trait whose own answer is a
-/// hold hands that start one and fails here.
+/// its registration over the same inventory, runs with a stage that
+/// brings its device and does not say what it holds: the trait's own
+/// answer holds nothing, so the stop is handed no hold. A trait whose own
+/// answer is a hold hands that start one and fails here. The client's `()`
+/// stage brings no device, so its start over this inventory ends ahead of
+/// every stage and reaches no stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2228,7 +2230,35 @@ fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
         assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
     }
 
-    // A stage that does not say what it holds, as a client's `()` stage: the trait's own answer holds nothing.
+    // A stage that brings its device and does not say what it holds: the trait's own answer holds nothing.
+    struct Unsaid;
+    impl CallerStage<TestPlatform> for Unsaid {
+        type Error = std::convert::Infallible;
+
+        fn brings_device(&self) -> bool {
+            true
+        }
+
+        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn check(
+            &mut self,
+            _: &ArenaRegistration<'_>,
+            _: &BufferArena<TestPlatform>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+            Ok(None)
+        }
+
+        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
     let mut process = Process::new();
     process.script.volume.set(true);
     process.script.fail.set(Some(Stage::Registration));
@@ -2241,8 +2271,8 @@ fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
         None,
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
-        &mut (),
-        |dataplane, ()| (Returned::Transport(dataplane.transport), ()),
+        &mut Unsaid,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
     );
     assert!(matches!(ended.body, Err(StartError::Registration(_))));
     let handed = process.script.handed.get();
