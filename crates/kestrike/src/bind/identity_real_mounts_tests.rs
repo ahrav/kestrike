@@ -26,7 +26,7 @@ use std::time::Duration;
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
 };
-use super::fixture::{not_run, run_body, temp_base};
+use super::fixture::{euid, not_run, run_body};
 use super::host::Host;
 use crate::scratch::own_dir;
 
@@ -81,8 +81,14 @@ fn rooted(root: &Path) -> Result<String, i32> {
 /// makes in a scratch directory. `layout` takes the boot ID `rooted`
 /// returns. A fresh `proc` shows the processes of the namespace its
 /// mounter is in, so the copy that unshares forks the process that mounts.
+/// The scratch directory serves as a mount point alone, so it stands on
+/// the general scratch base, which a `tmpfs` can be.
 fn outcome_of(layout: impl FnOnce(&str) -> i32) -> i32 {
-    let dir = own_dir(&temp_base(), "bind-real-mounts", 0o700);
+    let dir = own_dir(
+        &crate::scratch::temp_base(euid()),
+        "bind-real-mounts",
+        0o700,
+    );
     let root = dir.join("root");
     fs::create_dir(&root).unwrap();
     let outcome = in_a_copy(|| {
