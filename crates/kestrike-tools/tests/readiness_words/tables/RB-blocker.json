@@ -532,7 +532,7 @@
   {"case": "a_committed_device_hold_on_another_host_routes_an_owner_entry_that_reads_withdrawn_or_parked",
    "document": "crates/kestrike/src/host/agent.rs",
    "region": [{"after": "pub fn healthy("}, {"before": "\n    }\n"}],
-   "count": {"let held = Self::holds(status);": 1, "let aside = pauses && kept.fresh_at(now, self.stale_us);": 1}},
+   "count": {"let held = kept.held;": 1, "let aside = pauses && kept.fresh_at(now, self.stale_us);": 1}},
   {"case": "a_committed_device_hold_on_another_host_routes_an_owner_entry_that_reads_withdrawn_or_parked",
    "document": "crates/kestrike/src/host/agent.rs",
    "region": [{"after": "fn holds("}, {"before": "\n    }\n"}],
