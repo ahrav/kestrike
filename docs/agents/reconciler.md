@@ -3901,8 +3901,11 @@ then fails with no request sent. So:
 - An endpoint whose address changes while the earlier address refuses
   connections fails the requests that open a connection to the kept
   address. A request that takes a kept answer of 5 s or older starts the
-  renewal where no renewal started in the 5 s before it, and each new
-  connection behind a renewal that answers the new address goes there.
+  renewal where no renewal started in the 5 s before it. A new connection
+  takes the addresses of the kept answer, the answer of the lookup that
+  began last among those that held an address: a renewal that answers the
+  new address moves each new connection there until a lookup that began
+  later answers other addresses.
 
 The connections to the store and to EC2 are TLS, and the run accepts a
 certificate only where the chain that the server sends leads from it to
@@ -3974,12 +3977,14 @@ be the slow one, with the shell variable `region` set to the configured
 `DescribeInstanceStatus`, `DescribeVolumes` or `DescribeVolumeStatus`.
 The block is one command: where `service` or `region` is unset, the shell
 prints that variable's name with `parameter null or not set` and runs
-neither read.
+neither read. Each read runs under `timeout 10`, the limit that the
+runbooks' steps give it: a read that the limit ends prints no address or
+no issuer, and is read as one that gave none.
 
 ```sh
 endpoint="${service:?}.${region:?}.amazonaws.com" && {
-  time getent ahosts "$endpoint"
-  openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+  time timeout 10 getent ahosts "$endpoint"
+  timeout 10 openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
     </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
 }
 ```

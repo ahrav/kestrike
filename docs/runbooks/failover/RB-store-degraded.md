@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -202,10 +202,11 @@
       of this branch issue no start and stop
       nothing: the unit starts again by itself every 75 s and opens the table once the open's call answers.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
-      service answered with an error code, or with a table that fails the open checks. A code that ends in
+      service answered with an error code, or with a table that fails the open checks. A code's name is the
+      part behind its last `#`, or the whole code where it holds none. A code whose name reads
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
       escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. A code
-      that ends in `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
+      whose name reads `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
       to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
@@ -424,10 +425,12 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 
 This runbook does not cover a reopening: a restored shard record stands at the generation and `E` of its
 backup, so a tenure on the restored table can activate a session number under which an earlier tenure wrote
-journal blocks, and a load then applies such a block where it stands behind the later tenure's own, the
+journal blocks, and a load then applies such a block where it stands behind the later tenure's own and its
+first part continues their record sequence, the
 history that the premise RESTORE of `docs/storage-assumptions.md` rules out; a person asked to reopen first
-keeps the fleet closed, so that no host attaches a volume, and escalates to `{escalation_store}` for a raise
-of each shard's generation above every generation issued before the restore.
+keeps the fleet closed and starts no process that opens `{store_table}`, so that no host takes a tenure and
+attaches a volume, and escalates to `{escalation_store}` for a raise
+of each shard's generation above every generation ever issued for the shard, before the restore and behind it.
 
 ### Step R1: Stop the reconciler before the restore
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -140,7 +140,7 @@
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
   control-plane outage, step 2); the unit is inactive or failed with an exit status, reads `inactive (dead)`
   with none, waits for its restart as `activating (auto-restart)`, or is not found (a stopped service, step 3,
-  whose state list reads each of these);
+  whose read has a row for each of these);
   the unit runs again after a run ended: the journal since `{since}` holds the exit of an earlier run of the
   unit ahead of the start of the running one, and `status-absent` fired on the gap between the two runs'
   statuses (a restarted service, step 3, by the exit status of the run that ended).
@@ -741,10 +741,10 @@
   step 1 found a unit that runs again after a run ended. For that unit the Action reads the ended run's exit
   status and journal lines and issues no start, since the unit runs, and its rule for two runs in a row counts
   the ended run as the first.
-- **Target proof:** for a unit whose run ended, the exit status from step 1; for a stopped unit whose reply
-  of `systemctl show` prints an empty `InvocationID`, the journal's lines behind its last `Started` line, the
-  `Main process exited` line of a run that ended by a status above 0 or `Deactivated successfully.` for a run
-  that a stop ended; for a unit that runs, one whose loop refuses the directory file and one that prints no
+- **Target proof:** for a unit whose run ended, the one reply of the Action's read, which holds the run's
+  `InvocationID` with its `ExecMainCode` and `ExecMainStatus`; for a stopped unit whose reply prints no
+  `InvocationID`, the service manager's records from the unit's last `Started` line on, as the Action's
+  journal read prints them; for a unit that runs, one whose loop refuses the directory file and one that prints no
   line, the reply of `systemctl show` that step 1 took, which reads `active` under one `InvocationID`: such a
   unit has no exit to show.
 - **Action:** first read whether a hold of
@@ -769,7 +769,9 @@
   run, or any such run or its recorded `TableId` cannot be identified, leave the unit stopped, record what
   could not be identified and escalate to `{escalation_owner}`. Otherwise, before the final read of the
   holds for that start, read `Table.TableId` once per such run for that run's table with
-  `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`,
+  the command of step R1, which reads the table at the provider's own endpoint whatever endpoint the profile
+  or the environment configures. A reply is read only where it is one JSON object with a `Table` object.
   If any read fails or its reply does not show the `TableId` that run recorded, do not start the unit; record
   the run, its recorded `TableId`, the attempt's time and the returned `Table.TableId` or why none was read,
   and escalate to `{escalation_owner}`. Even if all match, start only where the read of the holds under the
@@ -811,47 +813,73 @@
   `{escalation_owner}` rules whether the file that was kept ahead of that install goes back
   ([the reconciler guide](../../agents/reconciler.md#deployment)), and this step installs no executable. For every
   unit not under the hold, by exit status:
-  - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`). Record with it, for
-    the read ahead of a start, the ended run's `InvocationID`, `ExecMainCode` and `ExecMainStatus`, in one reply
-    (`systemctl show -p ActiveState -p SubState -p InvocationID -p ExecMainCode -p ExecMainStatus kestrike-reconciler`),
-    or, where that reply holds no `InvocationID`, the journal's last `Started` line with its time and the
-    ending behind it
-    (`journalctl -u kestrike-reconciler --no-pager | grep -E 'Started |Main process exited|Deactivated successfully' | tail -n 4`).
-    Of the lines that command prints, the last `Started` line and the `Main process exited` or
-    `Deactivated successfully.` line behind it are the two that this read records and the read ahead of a
-    start compares; the lines ahead of that `Started` line are an earlier run's. By the state:
-    - `Unit kestrike-reconciler.service could not be found`: no unit is installed on this host, and this step
-      starts nothing. Confirm the host is `{reconciler_host}`; the unit is installed and enabled as
-      [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies.
-      Escalate to `{escalation_owner}`.
-    - `inactive (dead)` with no `Main PID` line, and an empty `InvocationID` in the reply of
-      `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`: the service manager kept
-      nothing of the last run. The reply classes the unit, and its enablement does not: a stopped unit that no
-      loaded unit refers to reads so, as a unit that is not enabled does unless another unit wants it. Read
-      that run's end in the journal (`journalctl -u kestrike-reconciler -n 50`):
-      the line `Main process exited, code=exited, status=<n>/<NAME>` gives the exit status and the program's
-      line ahead of it the cause. A death by a signal reads `code=killed` or `code=dumped` in that line, with
-      the signal as `status=9/KILL`, and takes the branch for a death by a signal. A clean stop logs no such
-      line at the journal's default level: it shows
-      `Deactivated successfully.` behind the run's `Started` line. Read the line of the run behind the last
-      `Started` line alone, and where the journal holds neither a `Main process exited` line nor
-      `Deactivated successfully.` behind it, record the exit as unread, start and
-      repair nothing, and escalate to `{escalation_owner}`.
-    - `failed`, behind exit 2, 3, 4 or 126, which the unit does not restart
-      (`RestartPreventExitStatus=2 3 4 126`), or
-      `inactive (dead)` with an `InvocationID` in that reply, behind a stop: the `Main PID` line gives the exit as a number,
-      `status=2`, `status=3`, `status=4` or `status=126`, and a stop as `status=0/SUCCESS`; the journal's
-      `Main process exited` line adds the service manager's name to 2, 3 and 4.
-      The number and the name state no cause: read the cause from the program's line, as each branch below
-      does.
-    - `activating (auto-restart)`: the unit is between two runs, behind exit 1, another status outside 2 to 4 and 126 or
-      a signal. `sudo systemctl start` on a unit in this state waits for the scheduled restart, and its own exit
-      shows nothing of the run that then starts: read that run from the journal. The scheduled restart has a
-      bound of its own, `RestartSec` (75 s); this step's timeout runs from the new run's start, when the unit
-      reads `active` under another `InvocationID` than the ended run's. Where it reads no such run 75 s and
-      two tick periods behind this read, read its state again and go by this list; a unit that then still
-      waits under the ended run's `InvocationID` is escalated to `{escalation_owner}` with both replies.
-    - `active (running)` with no new line: the branch below for a running unit that prints no line.
+  - The read. One command prints the unit's state, the exit of its ended run and that run's identity, in
+    one reply:
+    `systemctl show -p LoadState -p ActiveState -p SubState -p InvocationID -p ExecMainCode -p ExecMainStatus -p Job kestrike-reconciler`.
+    Record the reply whole, with its time: the branch and the run are both taken from it.
+    `systemctl status` and the program's lines in the journal give a branch its cause and select
+    no branch: a second command can meet a later run (the unit restarts by itself after 75 s). Take the
+    first row that fits the reply:
+
+    | Row | The reply | What it shows | Act |
+    | --- | --- | --- | --- |
+    | 1 | No reply, or a reply that lacks one of the seven values | The read failed. | Start and repair nothing. Escalate to `{escalation_owner}` with what the command printed. |
+    | 2 | `LoadState=not-found` | No unit is installed on this host. | Start nothing. Confirm the host is `{reconciler_host}`; the unit is installed and enabled as [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies. Escalate to `{escalation_owner}`. |
+    | 3 | `ActiveState=active` | The unit runs. | Issue no start. A unit that prints no line and a unit whose loop refuses the directory file take their branches below. A run that ended ahead of the active one takes the branch of its ending by the journal read, with no start. |
+    | 4 | A `Job` that is not empty, or an `ActiveState` other than `inactive`, `failed` and `activating` with the `SubState` `auto-restart` | The service manager has queued a job for the unit, as the start of a restart it scheduled, or the unit is between two states. | Issue no start. Take the wait below. |
+    | 5 | An `InvocationID` with no value | The service manager kept nothing of the last run: a stopped unit that no loaded unit refers to reads so. The reply classes the unit, and its enablement does not. | The journal read below gives the ending, and rows 6 to 8 give the branch by it. |
+    | 6 | `ExecMainCode=1` with an `ExecMainStatus` of 2, 3, 4 or 126 | The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`). | Issue no start on this reply, whatever an earlier reply read. Take that exit's branch. |
+    | 7 | `ExecMainCode=1` with an `ExecMainStatus` of 0 or 1 | The run ended by a stop (0) or by exit 1. | The branch for 1, or a stop. |
+    | 8 | `ExecMainCode=1` with another `ExecMainStatus`, or an `ExecMainCode` of 2 or 3 | The run ended by another exit status, or by a signal, whose number `ExecMainStatus` then holds. | The branch for any other exit status or a death by a signal. |
+    | 9 | Every other reply, as an `ExecMainCode` of 0 | The service manager holds no ended run. | Start and repair nothing. Escalate to `{escalation_owner}` with the reply. |
+
+    The journal read, for rows 3 and 5:
+    `journalctl _PID=1 UNIT=kestrike-reconciler.service -n 20 --no-pager -o short-iso-precise; echo "journal=$?"`.
+    It prints the service manager's own records of the unit, the last 20, each with its time to the
+    microsecond, and no line of the program. The read counts only where it prints `journal=0` and a `Started`
+    line with an ending of this list behind it: a reply with `-- No entries --`, with a `Hint:` line or with
+    another number behind `journal=` is no read. The run it reads opens at the last `Started` line, or for
+    row 3 at the one ahead of it, since the last opens the active run. Record that `Started` line whole,
+    as the run's identity, and the run's ending, by the first item that fits the records up to the next
+    `Started` line:
+    - `Main process exited, code=exited, status=<n>/<NAME>`: exit `<n>`, by rows 6 to 8.
+    - `Main process exited, code=killed` or `code=dumped`: a death by a signal, row 8.
+    - `Stopping` and then `Deactivated successfully.`: a stop, row 7.
+    - `Deactivated successfully.` with no `Stopping` line ahead of it: a signal that the service manager
+      counts as a clean end (SIGHUP, SIGINT, SIGTERM or SIGPIPE) ended the run, and the journal holds no
+      line of it at its default level. Take row 8 and record the signal as unread.
+    - Anything else, and a read that does not count: the exit is unread. Start and repair nothing, and
+      escalate to `{escalation_owner}` with what the command printed.
+
+    The wait, for row 4. Make the read again every 15 s. Where the reply still fits row 4 at 300 s behind
+    the first reply that did (the unit's `TimeoutStopSec`; a job that waits in the queue has no time limit
+    of its own), start and repair nothing, record the first and the last reply with the reply of
+    `systemctl list-jobs`, and escalate to `{escalation_owner}`.
+
+    The unit's own restart, for rows 6 to 8. A reply of those rows that reads `activating` with
+    `auto-restart` shows a unit that waits for its own restart (`RestartSec`, 75 s) behind the run that the
+    reply holds. It gets no start: `sudo systemctl start` then waits for the scheduled restart, and its own
+    exit shows nothing of the run that then starts. This step's Timeout runs from the read that prints
+    `active` under another `InvocationID`. Where no read prints that 75 s and two tick periods behind this
+    reply, make the read once more: a reply that still reads `auto-restart` under the same `InvocationID`
+    is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
+
+    The start rule, for rows 7 and 8. Where a branch of row 7 or row 8 calls for a start, make the read
+    again directly ahead of it, under the lock that the Action takes for a start. Start the unit
+    (`sudo systemctl start kestrike-reconciler`) only where that reply reads `inactive` or `failed` with an
+    empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
+    reply that selected the branch. Where the `InvocationID` has no value, start only where the journal
+    read, made again, also prints the recorded `Started` line as its last one. Every other reply gets no
+    start: record it in place of the earlier one and take the table from its first row. A start is tried
+    behind at most two such reads: where the second reply gets no start either, issue none in this step
+    and escalate to `{escalation_owner}` with each reply. Behind an exit 2, 4 or 126 that such a reply
+    first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
+
+    Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
+    later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
+    to 4 and 126 or by a signal stand in a row only where the journal read prints the later run's `Started`
+    line as the first one behind the earlier run's ending. A later run that stands in no row with the
+    recorded one is a first run, by the row of its own reply.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with
     `stage: Connect`, read the line's `step` with its `kind` ahead of any start and make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
@@ -877,49 +905,8 @@
     ([the reconciler guide](../../agents/reconciler.md#credential-read)); escalate to `{escalation_owner}` with
     the line and, for `kind: InvalidData`, with the time `date -u` prints on `{reconciler_host}` beside a
     reference clock's, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
-    line's party reports the cause ended, take the read ahead of a start below. Where the journal already holds two runs in a row that ended by
-    exit 1, issue no start either. In every other case read the unit
-    again directly ahead of the start, in one reply:
-    `systemctl show -p ActiveState -p SubState -p InvocationID -p ExecMainCode -p ExecMainStatus -p Job kestrike-reconciler`.
-    The unit restarts by itself after 75 s, so a run that started behind this step's first read can have ended
-    by another exit status. `ExecMainCode` reads 1 for an exit, whose status `ExecMainStatus` holds, 2 or 3 for
-    a death by a signal, whose number `ExecMainStatus` then holds, and 0 where the service manager holds no
-    ended run. `Job` holds the number of a job that the service manager has queued for the unit, as the start
-    of a restart it scheduled, and is empty where it holds none. The reply shows the unit at its own time and
-    holds nothing that follows it. Take the first case
-    that fits the reply:
-    - `active`: issue no start. The unit runs, and its run is read from the journal.
-    - `activating` with `auto-restart`: issue no start. Under the `InvocationID` that this step's first read
-      recorded for the ended run, the unit waits for its own restart, and the run that then starts is read
-      from the journal. Under another `InvocationID` a later run ended by exit 1, by another status outside 2
-      to 4 and 126 or by a signal. Behind a first run that ended so as well, that is the second run in a row,
-      which this step's Deviation judges; behind a first run that ended by a stop, take the state
-      list's branch for the later run, with this reply's values as the recorded ones. A later run that ended by
-      exit 126 takes that exit's branch, which stops a unit that reads so.
-    - Another `ActiveState` than `inactive` or `failed`: issue no start. The unit is between two states; make
-      this read again once it settles.
-    - `inactive` or `failed` with a `Job` that is not empty: issue no start. The service manager is about to
-      run the unit; make this read again once `Job` is empty.
-    - `inactive` or `failed`, with an `InvocationID` that is not empty and equals the one this step's first
-      read recorded for the ended run, and with that run's `ExecMainCode` and `ExecMainStatus`: the unit reads
-      stopped behind the same run: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself
-      after 75 s).
-    - `inactive` with an empty `InvocationID`, where the first read held none either: the service manager
-      kept nothing of the last run. Read the journal's last `Started` line and the ending behind it again, by
-      the first read's command
-      (`journalctl -u kestrike-reconciler --no-pager | grep -E 'Started |Main process exited|Deactivated successfully' | tail -n 4`),
-      and compare the last `Started` line, with its time, and the ending line behind it with the two that the
-      first read recorded. Where they are those two lines, the
-      unit takes the start of the case above. Where a later run's lines stand there, take the branch of that
-      run's ending. Where the journal shows neither, start nothing and escalate to `{escalation_owner}`.
-    - Every other reply: another run ended since the first read. Issue no start on this reply. Read that run's
-      ending by this step's state list: an ending by exit 2, 3, 4 or 126 takes that exit's branch, and behind an
-      exit 2, 4 or 126 step 1's rule on `status.json` and `{state_dir}` holds from this reply on; an ending by a
-      stop, an `inactive` unit whose `ExecMainStatus` reads 0 behind an `ExecMainCode` of 1, takes the branch
-      for a stop, with this reply's values as the recorded ones; an ending by
-      exit 1, by another status outside 2 to 4 and 126 or by a signal is, behind a first run that ended so as well,
-      the second run in a row, which this step's Deviation judges; behind a first run that ended by a stop, take
-      the state list's branch for that run, with this reply's values as the recorded ones.
+    line's party reports the cause ended, take the start rule above. Where the journal already holds two runs in a row that ended by
+    exit 1, issue no start either. In every other case the start goes by the start rule above.
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
@@ -1469,20 +1456,18 @@
     hypervisor hides the feature, and no build made on this host helps: it names the same core and is
     refused as well. The line belongs to the run that
     printed it: match it to that run by the `Started` line ahead of it and the `Main process exited` line
-    behind it, as the state reading above takes the line of the run behind the last `Started` line alone.
+    behind it, as the journal read above takes the run that opens at the last `Started` line alone.
     Where a later run of the unit is active, a refusal of an earlier run calls for no repair and no start:
     this step gives a running unit no start, and a hold of step R1 stands as the Action reads it. A run that
     exits 126 with another line or with none goes by the next branch's record and its escalation, with no
     start: the unit does not restart on 126.
-  - Any other exit status, or a death by a signal (`systemctl status kestrike-reconciler` reads `code=killed`
-    or `code=dumped`; a Rust panic exits 101): record the status and the ended run's journal lines: of the
+  - Any other exit status, or a death by a signal (row 8 of the read; a Rust panic exits 101): record the
+    status and the ended run's journal lines: of the
     journal's last lines (`journalctl -u kestrike-reconciler -n 50`) those of that run alone, which stand
     behind its `Started` line, and no line of an earlier run. The unit restarts by itself after 75 s; when it is stopped,
-    start it once. Decide that start by the read that the branch for exit 1 or a stop makes directly ahead of
-    its start, and by that branch's cases: the start goes to a unit that reads stopped behind the same run
-    alone, and a run that ended since takes the branch of its own ending. When the next run also ends by exit 1, by another
+    start it once, by the start rule above. When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
-    same one or another (a panic after a kill, say), this step's Deviation judges the two runs, with both runs'
+    same one or another (a panic after a kill, say), and the two stand in a row, this step's Deviation judges the two runs, with both runs'
     journal lines.
 - **Expected invariant:** the service loads the recorded watermark and checks that the file has one hard link
   before the table's open, whose `DescribeTable` is the first request the run sends to the store or to EC2. It
@@ -1498,7 +1483,8 @@
   [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, from its two
   listings and its count of store reads, before reading a Deviation. No step stops, repairs or
   starts the unit on that delay alone.
-- **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
+- **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
+  end by exit 1, by another status
   outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
   on a line that the Action sends to RB-store-degraded step 1 or to `{escalation_owner}` as a failed credential
@@ -1545,7 +1531,8 @@
   status and the escalation; for each intended start subject to the table check, each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the escalation.
-  Where the read directly ahead of a start leads to no start, its reply and the case it fit; for a failed open
+  Each reply of the Action's read and of its journal read, whole, with its time and the row it fit; where no
+  start followed, the row or the branch's sentence that gave none; for a failed open
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
 
