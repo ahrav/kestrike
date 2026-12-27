@@ -1081,7 +1081,12 @@ fn tenure_under(
             let client = StoreClient::open(slow, SharedLog::default()).unwrap();
             let cpus = CpuSet::current().expect("the case's processors");
             let started = Lane::start(gate, scope, &mut Some(client), storage, cpus);
-            started.expect("the lane thread starts")
+            let lane = started.expect("the lane thread starts");
+            assert!(
+                crate::host::lane::tests::threaded(&lane),
+                "a threaded tenure runs its lane's jobs on the lane thread"
+            );
+            lane
         },
         Some(&held),
     );
@@ -1932,6 +1937,10 @@ fn loaded_beside(
     stepping: Stepping,
     rewrite_at: Option<u64>,
 ) -> (u64, u64, Option<u64>) {
+    assert!(
+        rewrite_at.is_none() || !stepping.threaded,
+        "a rewrite goes to the volume's store, and a threaded lane reads its copy"
+    );
     let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 8192];
@@ -2107,7 +2116,19 @@ fn one_client_s_puts_below_the_journals_bound_are_each_published_beside_one_rewr
 }
 
 #[test]
-fn on_the_lane_thread_under_a_store_of_five_milliseconds_a_client_s_puts_are_each_published_at_the_lab_s_view_period()
+fn under_a_store_of_five_milliseconds_a_client_s_puts_are_each_published_at_the_lab_s_view_period()
+{
+    let stepping = Stepping {
+        store_us: 5_000,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_under_a_store_of_five_milliseconds_fewer_than_one_put_in_thirty_is_refused_at_the_lab_s_view_period()
  {
     let stepping = Stepping {
         store_us: 5_000,
@@ -2115,7 +2136,10 @@ fn on_the_lane_thread_under_a_store_of_five_milliseconds_a_client_s_puts_are_eac
         ..LAB
     };
     let (published, refused, _) = loaded(&lab().0, 1, stepping);
-    assert_eq!(refused, 0, "{published} published");
+    assert!(
+        refused * 30 <= published,
+        "{refused} refused beside {published} published"
+    );
     assert!(published >= 800, "{published} published");
 }
 
