@@ -39,9 +39,15 @@
 //! [`FIRST_PID`] up unless the test states another ID for number zero.
 //!
 //! No scripted test depends on time passing or on the count the kernel
-//! keeps. Two tests at the end of the file do: one times a walk of a
-//! fixture host through `Host::opened`, which waits by the clock, and one
-//! reads the running host's own count on both sides of a thread's start.
+//! keeps. Two tests do: one times a walk of a fixture host through
+//! `Host::opened`, which waits by the clock, and one reads the running
+//! host's own count on both sides of a thread's start.
+//!
+//! Two tests at the end of the file count what a walk's closing pass and
+//! its set of listed process generations hold, over fixture tables planted
+//! with processes, threads and descriptors. The byte counts are those of
+//! the test allocator on the calling thread, which makes a closing pass
+//! alone, taken from before the pass.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
