@@ -5431,6 +5431,16 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         "beside empty listings, a kernel listing that holds the kernel's multicast entry of the ENI \
          alone behind the root entries: {multicast_alone:?}"
     );
+    // The judgment of the tables stands behind every refusal of what the listings hold. A route that the
+    // complete listing alone names under the ENI refuses with `routes`, beside a kernel listing that
+    // holds it and listings in which no route lists its table: the same listings without that route
+    // refuse with `tables` above.
+    assert_eq!(
+        captured("", Some(&closing), "", GAINED),
+        routes(),
+        "a route the complete listing alone names under the ENI, beside a kernel listing that holds it \
+         and listings in which no route lists its table"
+    );
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
