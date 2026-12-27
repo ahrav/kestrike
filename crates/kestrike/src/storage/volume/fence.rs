@@ -24,7 +24,7 @@ use super::super::device::{
 };
 use super::super::os::Platform;
 use super::super::readiness::Event;
-use super::super::recovery::MetadataOutcome;
+use super::super::recovery::{Labeled, MetadataOutcome};
 use super::attach::Volume;
 use super::authority::Unsent;
 use super::metadata::Phase;
@@ -271,6 +271,15 @@ pub enum GateStep {
     Register,
     Acquire,
     Report,
+}
+
+impl super::authority::ServingAuthority {
+    pub(crate) fn generation_wait_us(&self) -> u64 {
+        match self.label == Labeled::Unlabeled && self.session.generation().get() > 1 {
+            true => GENERATION_WAIT_US,
+            false => 0,
+        }
+    }
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
