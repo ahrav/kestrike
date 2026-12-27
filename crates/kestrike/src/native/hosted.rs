@@ -3006,6 +3006,7 @@ pub(crate) fn checked(
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
 /// `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The call waits at most `SAID` for the helper.
+/// A helper whose write the error stream has not taken by then keeps running behind the call's return, with its duplicate of that stream, until its write returns or the process exits.
 /// In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
