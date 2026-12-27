@@ -885,6 +885,8 @@ fn the_same_bytes_offered_twice_extend_no_freshness() {
 
 #[test]
 fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
+    use crate::failover::report::{Ended, Metadata, Phase};
+    use crate::failover::serving::State;
     let mut fixture = Fixture::new(2, 3);
     let unbumped = ShardRecord {
         shard: id(4),
@@ -914,10 +916,22 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     let later = entry(volume(2).as_str(), 2, generation + 1, 1);
     let ahead = entry(volume(2).as_str(), 2, generation, 2);
     let unactivated = entry(volume(4).as_str(), 4, generation, 0);
+    // The entry a bring-up that parked on its request to retire publishes over a volume another build formatted:
+    // the phase `parked` under the exit label `retire`, the serving state `recovering`, metadata `foreign-format`
+    // and no flip flag, at the tenure shard 1's record names.
+    let parked = VolumeEntry {
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Retire),
+        serving: Some(State::Recovering),
+        metadata: Some(Metadata::ForeignFormat),
+        ..current
+    };
+    assert!(!parked.flip, "premise: the parked entry holds no flip flag");
     fixture.publish(2, &[current, other_volume, sibling, earlier, unactivated]);
-    fixture.publish(1, &[later]);
+    fixture.publish(1, &[later, parked]);
     let observation = fixture.observe(START);
-    assert_eq!(records(&observation, 0).entries, [(host(2), current)]);
+    let joined = [(host(1), parked), (host(2), current)];
+    assert_eq!(records(&observation, 0).entries, joined);
     assert_eq!(records(&observation, 1).entries, [(host(2), sibling)]);
     assert!(records(&observation, 2).entries.is_empty());
     assert!(records(&observation, 3).entries.is_empty());
@@ -925,7 +939,7 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     let mut owner = owner(&fixture.store);
     let read = owner.read::<ShardRecord>(Key::Shard(id(1))).unwrap();
     owner.bump(&read).unwrap();
-    fixture.publish(1, &[ahead]);
+    fixture.publish(1, &[ahead, parked]);
     let observation = fixture.observe(START + 10 * S);
     assert_eq!(observation.dropped, 0);
     assert!(records(&observation, 0).entries.is_empty());
