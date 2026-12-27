@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 157 |
+| Revision | 158 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1468,12 +1468,9 @@ it asks is one reading of a reader opened for the next start, taken on the check
 turns untrusted or widens between the withdrawal and the next start's load meets that load, and so does a
 next start that opens its reader under other paths or settings than the composition's reader, or under
 another build. The check refuses for the clock where the load would not: a load whose stored pairs are all
-absent, on a slot that lost no data unit, opens under any reading, and the check counts no pair. It prices the successor's coverage table at the size
-the next fencing reserves for the known pages' entries and for one entry of each INVALIDATE whose page write is
-not yet acknowledged, and at the serving table's heap as well only while a
-page is saturated in memory with its write unacknowledged; an entry whose INVALIDATE was dropped with no
-request, and a page write of unknown outcome that landed with
-more entries than the page's known value, are outside that count. The first
+absent, on a slot that lost no data unit, opens under any reading, and the check counts no pair. It counts no
+byte for the shard's coverage: a start reads that table through its fencing's own pointer and charges its
+budget nothing for it. The first
 start under such a change loads warm where the retained history fits the changed values. Where its load
 refuses with the cause `Limit`, the start holds with the checkpoint named, unless the fallback above commits
 its clear behind its gates. Behind a committed clear the next fenced incarnation opens cold with no operator,
@@ -1529,13 +1526,9 @@ module `host::plan`), so another budget is another build. The layout's entries, 
 region's reserved blocks follow from the sizing that the volume record's layout holds, and a start refuses a volume of another layout
 than its plan's (`Plan::vet`, same module), so another value of these asks for another configuration and a new
 volume.
-The acknowledged invalidation intervals that the coverage holds are the term that grows by itself, and no act
-lowers it: each coverage write keeps what the page blocked and joins one key's intervals where they overlap or
-touch, and past the `INTERVALS` of the same module, a flip to a new volume keeps the pages, and a page gives its intervals up only
-where it saturates and then bars every key on it. No report field counts the intervals, so nothing warns ahead
-of the first loss. So once the coverage takes the warm plan past the budget, that state lasts: each restart
-behind a new checkpoint ends as above and the one behind it opens cold, until a build with a larger budget runs
-or a page that saturates gives up enough of them. Install that build ahead of a restart and not behind it: a budget lowered by mistake empties each
+The acknowledged invalidation intervals that the coverage holds are a term of neither plan: a start reads the
+coverage's table through its fencing's own pointer and charges its budget nothing for it, so the intervals that
+a shard gathers take no warm plan past the budget. Install a build of another budget ahead of a restart and not behind it: a budget lowered by mistake empties each
 host that restarts under it, where a refused attach kept every checkpoint. A standby judges the plans on its own
 budget at its takeover, so a standby with a smaller budget drops a warm set that the owner could have loaded.
 
@@ -3217,10 +3210,10 @@ step and refused (`takeover::Check::Unvetted`): the shard record's reach or the 
 the plan's (`Plan::vet`, module `host::plan`). That takeover wrote nothing and issued no device command, so the shard
 record names the owner it named before. While the records still differ, the standby's process ends as a fault at the
 next role read that would start a takeover, and at a role read that would enroll its pair, with the text
-`incarnation: the caller's vetting step refused the records of the role read` and both values behind it. Read the
+`incarnation: the caller's vetting step refused the records of the role read` and both values behind it; for a layout the text ends with the `keys_max` that plans the recorded one, or says that none does. Read the
 shard record's `reach:` line and the volume record's `layout` line
 ([reading a store record](README.md#reading-a-store-record)) and escalate to `{escalation_owner}` with the entry and
-both lines: the repair of a host whose configuration plans another reach or another layout is
+both lines. Where the text names a `keys_max`, the host's owner file takes that key as [RB-activation step 3](RB-activation.md#step-3-every-host-runs-on-storage-with-no-sequence-arena) states the change; the repair of a host whose configuration plans another reach, or a layout that no `keys_max` plans, is
 `TBD - BLOCKS EXECUTION`. `Check::PastLimit` has the class `records` with no store label as well, and its owner
 process parks: the shard record's cut or a suffix end lies more than one past the last LSN of the build that read
 it. A build of this revision ends its journal at `2^48 - 2`, one below the highest cut or suffix end its decoder

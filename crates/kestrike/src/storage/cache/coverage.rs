@@ -1306,6 +1306,7 @@ impl Coverage {
         self.saturated_pages != 0 && self.saturated[usize::from(page_of(key, self.pages))]
     }
 
+    #[cfg(test)]
     pub(crate) fn heap_bytes(&self) -> usize {
         size_of::<u64>() * self.control.capacity()
             + size_of::<Entry>() * self.slots.capacity()
@@ -1313,6 +1314,7 @@ impl Coverage {
             + size_of::<bool>() * self.saturated.capacity()
     }
 
+    #[cfg(test)]
     pub(crate) fn successor_bytes(&self, entries: usize, held: bool) -> usize {
         let groups = if entries == 0 { 0 } else { groups_for(entries) };
         let table = groups * (size_of::<u64>() + 8 * size_of::<Entry>());
@@ -1952,7 +1954,7 @@ pub struct Fencing {
     saturated: usize,
     pairs: usize,
     lengths: Vec<usize>,
-    coverage: Coverage,
+    coverage: Arc<Coverage>,
     withdrawn: Option<Withdraw>,
     id: u64,
     steps: u64,
@@ -2038,7 +2040,7 @@ impl Fencing {
             saturated: 0,
             pairs: 0,
             lengths: vec![0; 2 * usize::from(record.pages.get())],
-            coverage: Coverage::new(record.pages, limits),
+            coverage: Arc::new(Coverage::new(record.pages, limits)),
             withdrawn: None,
             id: FENCINGS.fetch_add(1, Ordering::Relaxed),
             steps: 0,
@@ -2106,13 +2108,11 @@ impl Fencing {
     /// The coverage that FILL admission and residency check against, once every page is fenced and while the
     /// tenure is not withdrawn.
     pub fn coverage(&self) -> Option<&Coverage> {
-        (self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)
+        self.shared().map(|coverage| &**coverage)
     }
 
-    pub(crate) fn successor_bytes(&self, pending: usize) -> Option<usize> {
-        let held = self.growth().held_saturated_pages > 0;
-        let entries = self.pairs.saturating_add(pending);
-        Some(self.coverage()?.successor_bytes(entries, held))
+    pub(crate) fn shared(&self) -> Option<&Arc<Coverage>> {
+        (self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)
     }
 
     pub(crate) fn interval_bound(&self) -> usize {
@@ -2275,7 +2275,7 @@ impl Fencing {
 
     /// Takes `read` as page `page`'s known value and covers its blocked set.
     fn adopt(&mut self, page: u16, read: Read<CoveragePage>) {
-        self.coverage.absorb_accepted(page, read.value());
+        Arc::make_mut(&mut self.coverage).absorb_accepted(page, read.value());
         self.set_known(page, read);
     }
 
@@ -2421,8 +2421,7 @@ impl Fencing {
             };
             (read, next)
         }));
-        self.coverage
-            .reserve_for(written.iter().flatten().map(Read::value));
+        Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),
             ..Passed::default()
@@ -2503,10 +2502,11 @@ impl Fencing {
             return Err(withdraw);
         }
         let page = page_of(&entries[0].0, self.coverage.pages);
+        let coverage = Arc::make_mut(&mut self.coverage);
         for &(key, interval) in entries {
-            let on = page_of(&key, self.coverage.pages);
+            let on = page_of(&key, coverage.pages);
             assert_eq!(on, page, "one write covers one page");
-            self.coverage.add(key, interval);
+            coverage.add(key, interval);
         }
         if !self.complete() {
             return Ok(None);
@@ -2515,7 +2515,10 @@ impl Fencing {
             .clone()
             .expect("every page is fenced and page_of is below B");
         let index = self.index[usize::from(page)].as_deref();
-        let (coverage, marks) = (&mut self.coverage, &mut self.marks[usize::from(page)]);
+        let (coverage, marks) = (
+            Arc::make_mut(&mut self.coverage),
+            &mut self.marks[usize::from(page)],
+        );
         // An entry's mark is new exactly when no key of the known value and no earlier entry has its mark, and the
         // marks then hold every key the write can commit.
         let fresh: Vec<bool> = (entries.iter())
@@ -2683,7 +2686,7 @@ impl Fencing {
 
     /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.
     pub fn hold(&mut self, (key, interval): Entry) {
-        self.coverage.add(key, interval);
+        Arc::make_mut(&mut self.coverage).add(key, interval);
     }
 
     /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]
@@ -2828,7 +2831,7 @@ impl Fencing {
             self.set_known(page, read);
         }
         let next = saturated(self.own);
-        self.coverage.absorb_accepted(page, &next);
+        Arc::make_mut(&mut self.coverage).absorb_accepted(page, &next);
         let basis = self.known[usize::from(page)]
             .clone()
             .expect("cover fenced every page first");
@@ -2847,7 +2850,7 @@ impl Fencing {
 
     #[cfg(test)]
     pub(crate) fn replace_coverage(&mut self, coverage: Coverage) {
-        self.coverage = coverage;
+        self.coverage = Arc::new(coverage);
         for (marks, known) in self.marks.iter_mut().zip(&self.known) {
             if let Some(read) = known {
                 *marks = Marks::of(read.value(), &self.coverage);

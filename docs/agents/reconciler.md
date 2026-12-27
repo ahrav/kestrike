@@ -1626,9 +1626,7 @@ the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
 the fewest over which any suffix bounds are admitted, and its prefix fits a
 volume. The load reads no owner's suffix bounds either: an owner's bounds need
-a region at or above their step and above their margin, so size `units` for
-the widest bounds an owner of the shard runs, within the prefix and the
-payload the volume holds. A shard whose layout passes the floor and cannot be
+a region at or above their step and above their margin. A shard whose layout passes the floor and cannot be
 created starts and serves. Where its active volume is then lost, the loop
 makes no replacement: its replace step ends each tick with the alarm
 `Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
@@ -1648,6 +1646,20 @@ is not 64 lowercase hexadecimal digits reads
 `the request key` so. A listing refusal reads `refused: `, the check's
 name and the condition it refuses, as
 `refused: MissingKey(Host(12)): host 12 lacks a report key or a request key`.
+
+A shard's `layout` is the layout of the shard's volumes: the `units`,
+`slots`, `slot_units` and `entries` of its owner's plan, which
+`kestrike-inspect plan` prints on its line `layout` for the owner's
+`volume_bytes`, `keys_max` and `object_bytes`.
+
+`host_roles_max` is the most roles one host holds, its owned shards and its
+standby entries together. Each role is a process with a dataplane network
+interface and a polling CPU of its own, an attachment of its shard's volume
+and its own memory, and the loop counts roles and reads none of the four.
+Set the value no higher than each of them allows on the host: the network
+interfaces of the instance type less the one the host keeps for itself, its
+CPUs less one for the roles' helpers, its volume attachments and its memory
+([Sizing a zone](../sizing.md#what-each-owner-and-each-standby-takes)).
 
 `shards` lists this zone's shards alone. A row holds a shard's number and
 its layout and names no zone, so the load holds no row to the zone: a file

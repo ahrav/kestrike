@@ -2994,6 +2994,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/cache/coverage.rs",
+     "symbol": "pub fn fenced",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "fn client_withdrawn",
      "sha256": null

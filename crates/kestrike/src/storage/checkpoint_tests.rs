@@ -5082,7 +5082,7 @@ fn index_of(shards: usize) -> ValidatedIndex {
         lease_limit: 8,
         object_rights: 8,
         reader_limit: 2,
-        volume: crate::storage::test_volume(2 * 4096, 1 << 20),
+        volume: crate::storage::test_volume(2 * 4096, 8),
     }
     .validate()
     .unwrap();

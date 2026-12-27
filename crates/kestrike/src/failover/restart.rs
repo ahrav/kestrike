@@ -605,7 +605,7 @@ impl Restarted {
         let record = read.value();
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
         let coverage = fencing
-            .coverage()
+            .shared()
             .expect("a complete fencing of a tenure not withdrawn holds its coverage");
         let warm = WarmSource::new(record, volume.layout, &session, coverage);
         let late = recorded.len().saturating_sub(volume.pairs.len());

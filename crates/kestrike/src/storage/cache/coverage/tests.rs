@@ -1425,3 +1425,44 @@ fn admits_with_equals_admission_by_the_coverage_that_took_the_entry() {
          {admitted_above} admitted versions above an interval"
     );
 }
+
+#[test]
+fn a_fencing_changes_its_coverage_in_a_copy_while_a_clone_of_its_pointer_lives_and_in_place_once_none_does()
+ {
+    use std::sync::Arc;
+    let mut rng = SplitMix64::new(0x5A7E);
+    let pages = record().pages;
+    let keys = [0, 1, 2].map(|_| key_among(&mut rng, pages, 0));
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(record()).unwrap();
+    let mut fencing = Fencing::new(&record(), &session_at(3, 0), 4).unwrap();
+    for at in 0..pages.get() {
+        assert_eq!(fencing.fence(&mut host, at), Ok(Progress::Done));
+    }
+    let first = fencing.cover_page(&mut host, &[(keys[0], interval(1, 2))]);
+    assert_eq!(first, Ok(Progress::Done));
+    let source = Arc::clone(fencing.shared().expect("every page is fenced"));
+    let table = Arc::as_ptr(&source);
+    fencing.hold((keys[1], interval(3, 3)));
+    let own = fencing.shared().expect("every page is fenced");
+    assert!(
+        !std::ptr::eq(Arc::as_ptr(own), table),
+        "the change lands in a copy"
+    );
+    assert!(own.covers(&keys[0], CacheVersion(1)) && own.covers(&keys[1], CacheVersion(3)));
+    assert!(
+        source.covers(&keys[0], CacheVersion(1)) && !source.covers(&keys[1], CacheVersion(3)),
+        "the clone reads the table as it stood"
+    );
+    drop(source);
+    let kept = Arc::as_ptr(fencing.shared().expect("every page is fenced"));
+    let third = fencing.cover_page(&mut host, &[(keys[2], interval(4, 4))]);
+    assert_eq!(third, Ok(Progress::Done));
+    let own = fencing.shared().expect("every page is fenced");
+    assert!(
+        std::ptr::eq(Arc::as_ptr(own), kept),
+        "the change lands in place"
+    );
+    assert!(own.covers(&keys[2], CacheVersion(4)));
+}

@@ -2770,7 +2770,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
 }
 
 #[test]
-fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
+fn the_warm_envelope_is_the_same_with_no_key_covered_and_with_every_key_of_the_checkpoint() {
     let (_, entries, named, layout, _, _) = checkpointed(3);
     let storage = sourced();
     let session = crate::storage::ServingAuthority::fixture().session;
@@ -2782,11 +2782,13 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
         (planned.envelope, source.coverage.heap_bytes())
     };
     let ((cold, bare), (held, tables)) = (planned(&[]), planned(&keys));
-    assert!(tables > bare, "held intervals grow the copy's tables");
+    assert!(
+        tables > bare,
+        "premise: held intervals grow the coverage's tables"
+    );
     assert_eq!(
-        held - cold,
-        tables - bare,
-        "the envelope grows by the bytes the copy's tables grew"
+        held, cold,
+        "the envelope holds no byte of the coverage's tables"
     );
 }
 
@@ -2849,9 +2851,10 @@ fn an_attach_over_the_cold_plan_retains_the_source_with_an_empty_coverage() {
 }
 
 #[test]
-fn a_warm_load_frees_its_coverage_copy_once_every_conversion_landed() {
+fn a_warm_load_drops_its_clones_of_the_coverage_once_every_conversion_landed() {
     let (store, entries, named, layout, _, _) = checkpointed(3);
     let covered = entries[1].key;
+    let fenced = fenced(&[covered]);
     relaunch_sourced(
         &store,
         1,
@@ -2860,23 +2863,27 @@ fn a_warm_load_frees_its_coverage_copy_once_every_conversion_landed() {
                 &manifest(named, 0, &[], session.generation().get()),
                 layout,
                 session,
-                &fenced(&[covered]),
+                &fenced,
             )
         },
         |storage, volume, control| {
             super::tests::reach(volume, control, super::Stage::Convert);
             let warm = volume.metadata.warm.as_ref().unwrap();
-            let copy = std::sync::Arc::downgrade(warm.coverage.as_ref().unwrap());
+            assert!(
+                std::sync::Arc::ptr_eq(warm.coverage.as_ref().unwrap(), &fenced),
+                "the attempt reads the fencing's own table"
+            );
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(
                 resident(storage),
                 entries.len() - 1,
-                "the conversions judged the covered entry by the copy"
+                "the conversions judged the covered entry by the coverage"
             );
-            assert!(
-                copy.upgrade().is_none(),
-                "the open volume keeps no copy of the coverage"
+            assert_eq!(
+                std::sync::Arc::strong_count(&fenced),
+                1,
+                "the open volume keeps no clone of the coverage"
             );
             assert!(volume.budget.used() <= volume.budget.limit());
         },
@@ -3066,7 +3073,7 @@ fn split_compact(
     let windows = 13;
     let chunks = (windows + 1) * destinations + (windows - 1);
     let groups = super::groups_of(&index.geometry).1;
-    let shared = index.geometry.inventory().geometry_bytes + source.coverage.heap_bytes();
+    let shared = index.geometry.inventory().geometry_bytes;
     let warm = super::warm_estimate(
         (246, chunks, destinations),
         payload_units,
@@ -3137,7 +3144,7 @@ fn a_compact_slot_whose_reads_split_stages_within_the_planned_envelope_and_insta
         };
         let index = crate::index::IndexConfig {
             fills: &[2; 4],
-            ..index_config(&[64; 4], (1, 1), 1)
+            ..index_config(&[124; 4], (1, 1), 1)
         };
         let mut config = storage_config(300);
         super::super::super::owner_fixture::grow_prefix(&mut config.volume, slot_layout(7).units);

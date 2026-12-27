@@ -2198,7 +2198,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub(crate) fn assume_warm(
         &mut self,
         load: crate::storage::SlotLoad,
-        coverage: crate::storage::page_coverage::Coverage,
+        coverage: std::sync::Arc<crate::storage::page_coverage::Coverage>,
     ) -> Result<(), ()> {
         self.volume.assume_warm(load, coverage)
     }
@@ -4759,10 +4759,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let limit = crate::storage::RegisterError::ReaderLimit;
             return Err(StartRefusal::Register(limit));
         }
-        let pending = self.invalidations.len();
-        let coverage =
-            (self.coverage.as_ref()).and_then(|fencing| fencing.successor_bytes(pending));
-        (self.volume).admit_restart(next, record, coverage)
+        (self.volume).admit_restart(next, record, self.covered())
     }
 
     pub(crate) fn count_members(
