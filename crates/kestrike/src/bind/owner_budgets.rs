@@ -127,7 +127,10 @@ impl OwnerBudgets {
             return Err(BudgetsRefusal::Table(refused));
         }
         let (table, _lock) = table(locks, wait).map_err(BudgetsRefusal::Table)?;
-        let (standing, taken) = standing(&table).map_err(BudgetsRefusal::Table)?;
+        let Standing {
+            owners: standing,
+            taken,
+        } = standing(&table).map_err(BudgetsRefusal::Table)?;
         if summed(&standing, bytes) > u128::from(total) {
             return Err(BudgetsRefusal::Over {
                 host: total,
@@ -180,14 +183,19 @@ fn read(text: &str) -> Option<(String, u64)> {
     (!name.is_empty() && printable).then(|| (name.to_owned(), bytes))
 }
 
-fn standing(table: &HeldDirectory) -> io::Result<(Vec<(String, u64)>, Vec<u32>)> {
+struct Standing {
+    owners: Vec<(String, u64)>,
+    taken: Vec<u32>,
+}
+
+fn standing(table: &HeldDirectory) -> io::Result<Standing> {
     let mut numbers = Vec::new();
     table.names_where(|name| {
         numbers.extend(number(name));
         false
     })?;
     numbers.sort_unstable();
-    let (mut standing, mut taken) = (Vec::new(), Vec::new());
+    let (mut owners, mut taken) = (Vec::new(), Vec::new());
     for at in numbers {
         let name = format!("{ENTRY_PREFIX}{at}");
         let entry = table.regular(OsStr::new(&name), false)?;
@@ -200,13 +208,13 @@ fn standing(table: &HeldDirectory) -> io::Result<(Vec<(String, u64)>, Vec<u32>)>
                         format!("the locked entry {name} holds another text than one line");
                     return Err(io::Error::new(io::ErrorKind::InvalidData, malformed));
                 };
-                standing.push(owner);
+                owners.push(owner);
                 taken.push(at);
             }
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
-    Ok((standing, taken))
+    Ok(Standing { owners, taken })
 }
 
 fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> io::Result<File> {
