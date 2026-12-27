@@ -111,7 +111,7 @@ use crate::storage::lookup_tests::lookup;
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::publication_tests::{publish as fill, reserved};
 use crate::storage::publish_tests::key;
-use crate::storage::record::Crc32c;
+use crate::storage::record::{Crc32c, RecordIdentity, claim_header};
 use crate::storage::recovery::LSN_SHIFT;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
@@ -734,7 +734,6 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 }
 
 /// What a warm tenure does: the fault of its load, and its steps once the load ended `Open` and its keys were read.
-/// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
 struct Warm {
     /// The storage [`warm_tenure`] builds: a pool of the slot count the field names, whose two index shards hold
@@ -746,6 +745,7 @@ struct Warm {
     /// `Fault::CorruptSuccess` applies to both reads of each selected block, so each command reports success with
     /// other bytes and the media keep the written bytes.
     misread: u32,
+    early: Option<(u8, Then)>,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
@@ -779,6 +779,7 @@ struct Tenure {
     removed: bool,
     published: bool,
     acknowledged: Vec<u8>,
+    early: Option<Result<(), FillPublishError>>,
     /// The read commands the tenure's device accepted until its load ended, each listed once as its first device
     /// unit and its count of units.
     reads: Vec<(u32, u32)>,
@@ -789,6 +790,12 @@ impl Tenure {
         let covers = |(start, units): &&(u32, u32)| *start <= unit && unit - start < *units;
         self.reads.iter().filter(covers).count()
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    EndTheTenure,
+    OpenTheSuffix,
 }
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
@@ -947,6 +954,7 @@ fn warm_tenure_on(
         removed: false,
         published: false,
         acknowledged: Vec::new(),
+        early: None,
         reads: reads.into_values().collect(),
     };
     if outcome != MetadataOutcome::Open {
@@ -978,13 +986,18 @@ fn warm_tenure_on(
         }
     }
     drop(reader);
+    let mut dev = Device { volume, control };
+    let opens = plan.early.is_some_and(|(n, then)| {
+        tenure.early = Some(attempted(storage, &mut dev, n));
+        then == Then::OpenTheSuffix
+    });
     let idle = plan.remove.is_none() && plan.fill.is_none() && plan.alone.is_none();
-    if !plan.checkpoint && !plan.foreign_step && idle {
+    if !plan.checkpoint && !plan.foreign_step && idle && !opens {
         return tenure;
     }
     let named = (read.value().checkpoint).expect("premise: the record names a checkpoint");
-    let ends = (volume.certified()).expect("premise: the attach committed");
-    let session = volume.authority.session().get();
+    let ends = (dev.volume.certified()).expect("premise: the attach committed");
+    let session = dev.volume.authority.session().get();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named));
     let own = Own::of(read.value());
     let (read, opened) = open_loaded(
@@ -997,7 +1010,6 @@ fn warm_tenure_on(
     .0
     .expect("premise: the successor's suffix is recorded");
     assert!(opened, "premise: the successor's suffix log opens");
-    let mut dev = Device { volume, control };
     if plan.checkpoint {
         let counter = start_pass(storage);
         let committed = publish_pass(
@@ -1536,6 +1548,168 @@ fn a_successor_that_misreads_a_suffix_block_and_fills_nothing_is_served_after_ho
         "behind a second tenure that recorded no suffix, the third tenure's load, which meets no fault, reads the \
          unit of the misread block once: {:?}",
         third.reads
+    );
+}
+
+struct Early {
+    second: Tenure,
+    third: Tenure,
+    behind_first: Option<RecordIdentity>,
+    behind_second: Option<RecordIdentity>,
+}
+
+fn header_on(
+    storage: &Storage<TestPlatform>,
+    medium: &Media,
+    held: &Located,
+) -> Option<RecordIdentity> {
+    use crate::storage::IO_UNIT;
+    let media = medium.borrow();
+    let extent = held.units.start as usize * IO_UNIT..held.units.end as usize * IO_UNIT;
+    let claimed = claim_header(Crc32c::detect(), &storage.record, &media[extent]);
+    claimed.ok().map(|claimed| claimed.identity)
+}
+
+fn fill_ahead_of_the_open(new: u8, then: Then) -> Early {
+    let before = layout().entries as u8 - 1;
+    let dropped = before + 1;
+    let first = storage(1);
+    let plan = First {
+        after: 1,
+        ..First::default()
+    };
+    let (records, medium, kept) = first_tenure_on(&first, before, plan);
+    assert!(
+        kept.contains(&dropped),
+        "premise: the first tenure's fill through its suffix is acknowledged"
+    );
+    let held = located(&first, dropped).expect("premise: the first tenure holds its suffix fill");
+    let behind_first = header_on(&first, &medium, &held);
+    let judged: Vec<u8> = (1..=before).collect();
+    let plan = Warm {
+        misread: 1,
+        early: Some((new, then)),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, &[]), &judged, plan);
+    let behind_second = header_on(&first, &medium, &held);
+    let mut asked: Vec<u8> = (1..=dropped).collect();
+    asked.extend((new != dropped).then_some(new));
+    let third = warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default());
+    Early {
+        second,
+        third,
+        behind_first,
+        behind_second,
+    }
+}
+
+const EARLY: u8 = 50;
+
+#[test]
+fn a_fill_refused_ahead_of_the_open_leaves_its_record_on_a_dropped_entry_s_unit_and_the_entry_s_read_hands_out_no_byte()
+ {
+    use crate::storage::HeaderMismatch;
+    let cap = layout().entries as u8;
+    let (before, dropped) = (cap - 1, cap);
+    let sessions = [session_at(3, 3).get(), session_at(3, 4).get()];
+    let other_session = HeaderMismatch::Session {
+        expected: sessions[0],
+        found: sessions[1],
+    };
+    let arms = [
+        (EARLY, HeaderMismatch::Key, vec![EARLY]),
+        (dropped, other_session, Vec::new()),
+    ];
+    for (new, status, missing) in arms {
+        let Early {
+            second,
+            third,
+            behind_first,
+            behind_second,
+        } = fill_ahead_of_the_open(new, Then::EndTheTenure);
+        assert_eq!(
+            (
+                second.outcome,
+                &second.lost,
+                second.report.installed,
+                second.report.suffix_tails
+            ),
+            (MetadataOutcome::Open, &Vec::new(), u64::from(before), 1),
+            "premise, key {new}: the second load takes the misread block for the tail, restores the \
+             checkpoint's entries and serves them"
+        );
+        assert_eq!(
+            second.early,
+            Some(Err(FillPublishError::History)),
+            "key {new}: the fill ahead of the open is refused at its publication"
+        );
+        let named =
+            |header: Option<RecordIdentity>| header.map(|header| (header.key, header.session));
+        assert_eq!(
+            [named(behind_first), named(behind_second)],
+            [
+                Some((key(dropped), sessions[0])),
+                Some((key(new), sessions[1]))
+            ],
+            "key {new}: (the key and the session of the record on the dropped entry's unit behind the first \
+             tenure, and behind the second)"
+        );
+        assert_eq!(
+            (
+                third.outcome,
+                third.report.suffix_closed,
+                third.report.installed
+            ),
+            (MetadataOutcome::Open, 0, u64::from(cap)),
+            "key {new}: the third load closes no suffix, applies the block and installs the dropped entry"
+        );
+        let [(n, ended, delivered)] = third.refused.as_slice() else {
+            panic!(
+                "key {new}: one read ends short of complete: {:?}",
+                third.refused
+            );
+        };
+        assert!(
+            (*n, *delivered) == (dropped, 0) && *ended == ReadStatus::HeaderMismatch(status),
+            "key {new}: the dropped entry's read ends {status:?} with no byte delivered: {:?}",
+            third.refused
+        );
+        let lost: Vec<u8> = [dropped].into_iter().chain(missing.clone()).collect();
+        assert_eq!(
+            (&third.lost, &third.missing),
+            (&lost, &missing),
+            "key {new}: the refused fill's key answers missing where it is another key than the dropped \
+             entry's, and every other object serves its bytes"
+        );
+    }
+}
+
+#[test]
+fn control_a_suffix_opened_behind_the_refused_fill_closes_the_predecessor_s_and_the_dropped_entry_stays_out()
+ {
+    let cap = layout().entries as u8;
+    let (before, dropped) = (cap - 1, cap);
+    let Early { second, third, .. } = fill_ahead_of_the_open(EARLY, Then::OpenTheSuffix);
+    assert_eq!(
+        second.early,
+        Some(Err(FillPublishError::History)),
+        "premise: the fill ahead of the open is refused at its publication"
+    );
+    assert_eq!(
+        (
+            third.outcome,
+            third.report.suffix_closed,
+            third.report.installed
+        ),
+        (MetadataOutcome::Open, 1, u64::from(before)),
+        "the third load closes the first tenure's suffix and installs the checkpoint's entries alone"
+    );
+    assert_eq!(
+        (&third.lost, &third.missing, third.refused.len()),
+        (&vec![dropped, EARLY], &vec![dropped, EARLY], 0),
+        "the dropped entry's lookup and the refused fill's find no entry, and every other object serves its \
+         bytes"
     );
 }
 

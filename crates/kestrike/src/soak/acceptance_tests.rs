@@ -4691,6 +4691,20 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 DeviceLock::acquire(&locks, BDF).is_ok(),
                 "the refusal released the device lock"
             );
+            let unprinted = claimed(setup.host(), provenance, device, &mut Closed).err();
+            assert!(
+                matches!(unprinted, Some(Err(Unjudged::Undelivered(_)))),
+                "a refusal whose print fails ends the step undelivered: {unprinted:?}"
+            );
+            assert_eq!(
+                unprinted.map(|ended| exit_status(ended).0),
+                Some(3),
+                "the exit status of an undelivered record"
+            );
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal whose print failed released the device lock"
+            );
             stamp(nvme.pci.1);
             let mut out = Watched::default();
             let claim = claimed(setup.host(), provenance, device, &mut out);
