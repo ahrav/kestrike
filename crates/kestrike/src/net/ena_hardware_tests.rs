@@ -755,8 +755,7 @@ pub(super) fn served_under<C>(
     stopped_or_held(
         &mut Native::default(),
         &config(port, peers),
-        mappings,
-        Some(lock),
+        (mappings, Some(lock)),
         supervisor,
         TestPlatform::linux(),
         &mut Edges(caller),
@@ -847,8 +846,7 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 pub(crate) fn stopped_or_held<P, S, C, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
-    mappings: &Mappings,
-    mark: Option<&OwnerLock>,
+    (mappings, mark): (&Mappings, Option<&OwnerLock>),
     supervisor: Arc<dyn Supervisor>,
     platform: P,
     caller: &mut C,

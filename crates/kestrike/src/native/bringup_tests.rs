@@ -3914,6 +3914,16 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 !Environment::latched(),
                 "a refused configuration gives the process's latch back"
             );
+            let mark = state.join("cell-unstopped");
+            std::fs::write(&mark, &current.boot).unwrap();
+            let marked = start(&config(), &current);
+            let named = |line: &String| line.contains("reboot the host before the next start");
+            assert!(
+                matches!(&marked, Some(StartError::BootMark(line)) if named(line)),
+                "a mark of the running boot refuses the start: {marked:?}"
+            );
+            assert!(!Environment::latched(), "the refused start's latch");
+            std::fs::remove_file(&mark).unwrap();
             let refused = crate::native::refused_pre_init();
             assert!(
                 matches!(refused, Some(EnvError::PreInit(_))),

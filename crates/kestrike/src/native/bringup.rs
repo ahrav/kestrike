@@ -480,6 +480,7 @@ pub struct Ended<R, E> {
     pub release: Release<E>,
 }
 
+/// Who keeps the boot mark of the state directory whose lock a start borrows.
 #[derive(Clone, Copy)]
 pub enum MarkKeeper<'l> {
     Start(&'l OwnerLock),
@@ -1241,13 +1242,6 @@ impl<P: Platform> Stages<P> for Native {
 /// `lines`: the environment's stage echoes it to the environment's stream
 /// on the calling thread, ahead of the port.
 ///
-/// `_lock` is the caller's to pair with `mappings`: the lock of the state
-/// directory the mappings were read from, as
-/// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
-/// release of that directory runs while the dataplane is up. Behind a held
-/// release the caller keeps the lock for the life of the process: a release
-/// held ahead of the port's close leaves the device with the port.
-///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
@@ -1398,7 +1392,6 @@ where
         body: Err(error),
         release: Ok(ReleaseReport::default()),
     };
-    let _: (Option<&OwnerLock>, Option<BootMark>) = (mark, None);
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
@@ -1433,6 +1426,18 @@ where
             return unstarted(StartError::Config(error));
         }
     };
+    let boot = mappings.boot.as_str();
+    let laid = mark.map(|lock| {
+        lock.admit_boot(Some(boot))?;
+        lock.lay_boot_mark(boot).map(|laid| (lock, laid))
+    });
+    let laid = match laid.transpose() {
+        Ok(laid) => laid,
+        Err(refused) => {
+            reservation.give_back();
+            return unstarted(StartError::BootMark(refused.to_string()));
+        }
+    };
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
         Err(failure) => {
@@ -1449,7 +1454,7 @@ where
                 }),
             };
             let body = Err(StartError::Arena(failure));
-            return Ended { body, release };
+            return lifted(Ended { body, release }, laid);
         }
     };
     // The arena's value leaves this frame through its release alone. A held release and an unwind leak it with its platform, so no platform's drop unmaps memory a device may still reach.
@@ -1500,7 +1505,24 @@ where
     if release.is_ok() {
         reservation.give_back();
     }
-    Ended { body, release }
+    lifted(Ended { body, release }, laid)
+}
+
+/// A successful release permits a lift when it records `PortStop`, the arena failed, or the environment refused the start before probing. Otherwise the mark remains for the next start. `lifted` returns `ended` even if the lift fails.
+fn lifted<R, E>(ended: Ended<R, E>, laid: Option<(&OwnerLock, BootMark)>) -> Ended<R, E> {
+    let unprobed = match &ended.body {
+        Err(StartError::Arena(_)) => true,
+        Err(StartError::Environment(refused)) => !refused.probed(),
+        _ => false,
+    };
+    let stopped =
+        |report: &ReleaseReport| unprobed || report.stages.contains(&ReleaseStage::PortStop);
+    if let Some((lock, laid)) = laid
+        && ended.release.as_ref().is_ok_and(stopped)
+    {
+        let _ = lock.lift_boot_mark(laid);
+    }
+    ended
 }
 
 /// A release stage that refused, and why.

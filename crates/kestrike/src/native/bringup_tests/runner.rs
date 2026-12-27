@@ -48,8 +48,7 @@ fn started(
             return stopped_or_held(
                 &mut *stages.0,
                 &config,
-                inventory,
-                mark,
+                (inventory, mark),
                 supervisor,
                 platform,
                 &mut (),
@@ -62,8 +61,7 @@ fn started(
         stopped_or_held(
             &mut *stages.0,
             &config,
-            inventory,
-            mark,
+            (inventory, mark),
             supervisor,
             platform,
             &mut process.caller,
