@@ -10,6 +10,8 @@
 //!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
+//! - FENCER-READY: the reserving fencer requires `next.limits.reported_by(next.reservation)` to be true at its
+//!   ready step. A false result makes `admit_reserving` return [`StartRefusal::Unreserved`].
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
 //!   the serving volume's, or a record chunk length different from the serving volume's.
@@ -144,6 +146,8 @@ pub enum PlanMember {
     ShardLimit(u32),
     /// `NextStart::intervals`, with 0 counted as 1.
     Intervals,
+    /// `Bounds::registrant_max`.
+    Registrants,
 }
 
 /// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
@@ -336,12 +340,21 @@ pub enum StartRefusal {
     Named,
     /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
     PageCap,
+    /// `record` and `serving` differ in page count (first tuple element) or page cap in bytes (second tuple element).
+    Pages {
+        serving: (u16, u64),
+        record: (u16, u64),
+    },
     /// `Unreserved` reports that `ReservationLimits::reported_by` rejected `driver`, the limits the start's driver
     /// reports, under `fencer`.
     Unreserved {
         driver: Option<ReservationLimits>,
         fencer: ReservationLimits,
     },
+    Reserved {
+        driver: ReservationLimits,
+    },
+    SequenceArena,
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
     Register(RegisterError),
@@ -364,20 +377,34 @@ impl StartRefusal {
             }
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
-            Self::Named | Self::PageCap => "shard-record",
-            Self::Unreserved { .. } => "ready",
+            Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
+            Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
+            Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    /// # Errors
+    ///
+    /// `admit_reserving` returns `Unreserved` when `next.limits.reported_by(next.reservation)` is false, then `Plan`
+    /// of `PlanMember::Registrants` when the registrant bound of `next.bounds` is below the serving authority's.
     pub(crate) fn admit_reserving(&self, next: &NextStart<'_>) -> Result<(), StartRefusal> {
         if !next.limits.reported_by(next.reservation) {
             return Err(StartRefusal::Unreserved {
                 driver: next.reservation,
                 fencer: next.limits,
             });
+        }
+        let bound = |bounds: &Bounds| u64::from(bounds.registrant_max());
+        let (serving, lower) = (bound(&self.authority.bounds), bound(&next.bounds));
+        if lower < serving {
+            return Err(StartRefusal::Plan(PlanShort {
+                member: PlanMember::Registrants,
+                serving,
+                next: lower,
+            }));
         }
         Ok(())
     }
@@ -594,11 +621,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
 fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRefusal> {
     let reading = read.reading;
-    let Err(withheld) = super::warm::clock_verdict(next, &(read.sample, reading)) else {
-        return Ok(());
+    let reason = match super::warm::clock_verdict(next, &(read.sample, reading)) {
+        Ok(()) if !read.waits => return Ok(()),
+        Ok(()) => None,
+        Err(withheld) => ClockReason::of(withheld, &reading),
     };
     Err(StartRefusal::Clock {
-        reason: ClockReason::of(withheld, &reading),
+        reason,
         width_ns: reading.latest.saturating_sub(reading.earliest),
         bound_ns: next.max_uncertainty_ns,
         waits: read.waits,
