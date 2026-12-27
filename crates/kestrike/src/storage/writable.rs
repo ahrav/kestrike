@@ -1260,7 +1260,14 @@ fn fold_derived(
                     crc.fold_from_zero(part),
                     "a checksum of other bytes than the input's"
                 );
+                #[cfg(test)]
+                let copied = crate::storage::device::stamps::pass(
+                    crate::storage::device::stamps::Point::Copy,
+                    part.len(),
+                );
                 to.copy_from_slice(part);
+                #[cfg(test)]
+                drop(copied);
                 *running = RunningCrc::from_register(crc, crc.append(before, &run, derived));
                 *register = rest;
             } else {

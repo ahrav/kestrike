@@ -366,6 +366,8 @@ impl ResendKey {
 
     /// The POLYVAL of `body`, zero-padded to whole 16-byte blocks, under this key.
     fn digest(&self, body: &[u8]) -> [u8; DATA_DIGEST_LEN] {
+        #[cfg(test)]
+        let _resend = crate::storage::device::stamps::labelled(1);
         self.hash.digest([body, &[]])
     }
 }

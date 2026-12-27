@@ -281,6 +281,10 @@ mod old_nonce_stale_tests;
 mod oracle_endpoint_tests;
 #[cfg(test)]
 mod other_nonce_floor_tests;
+#[cfg(test)]
+mod outside_hit_path_tests;
+#[cfg(test)]
+mod outside_put_path_tests;
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
