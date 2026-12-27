@@ -1605,7 +1605,7 @@
    "document": "crates/kestrike/src/storage/checkpoint.rs",
    "region": [{"after": "fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>("}, {"before": "fn rewrite_chain<S: Store, L: WatermarkLog>("}],
    "order": ["let mut read = certify_suffixes(client, possible, (read, own), ends)?;",
-             "read = reserve_suffix(client, possible, (&read, own), suffix)?;"]},
+             "read = reserve_suffix(client, possible, (&read, own), suffix, None)?;"]},
   {"case": "a_committed_rollback_names_the_checkpoint_unit_versions_a_build_declares_and_the_floor_behind_it",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"after": "## What the code does"}, {"before": "### Step 1:"}, {"flat": true}],
