@@ -42,6 +42,7 @@ use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
+mod boot_mark;
 mod judged_directory;
 mod two_mounts;
 mod unread_causes;
@@ -151,6 +152,26 @@ const NINE_PAGES: [&str; 3] = [
 ];
 /// The budget of the unit's words, which covers a backing of nine pages.
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
+
+/// A mappings' directory of a case's own: a fresh entry of the checked
+/// scratch base, which goes when this value drops.
+struct Bound(PathBuf);
+
+impl Bound {
+    /// The directory with its lock, which a scripted start is given and
+    /// lays and lifts its mark of the boot under.
+    fn locked() -> (Self, OwnerLock) {
+        let directory = scratch("bound");
+        let lock = OwnerLock::acquire(&directory).unwrap();
+        (Self(directory), lock)
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// The words of `step` for the client `state` addresses and `peer`, with
 /// the size words of the bring-up cases' configuration.
@@ -517,7 +538,8 @@ fn run_scene(
         state,
         mappings: inventory,
     };
-    let ran = hosted_started(given, prepare, &read, |_, _| {
+    let (_bound, lock) = Bound::locked();
+    let ran = hosted_started(given, lock, prepare, &read, |_, _| {
         ready_at = Some(scene.steps());
         scene.readied.store(true, Ordering::SeqCst);
         assert!(!scene.ready_panics, "the case's ready step panics");
@@ -1646,7 +1668,8 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 mappings: &inventory,
             };
             // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
-            let ran = hosted_started(given, prepare, &read, |_, _| Ok(()));
+            let (_bound, lock) = Bound::locked();
+            let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
             let _ = returns.send(None);
             drop(ran);
         });
@@ -4442,7 +4465,12 @@ fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
         // The entry names the other inventory from here on.
         let _ = std::fs::rename(&from, &to);
     })));
-    let admitted = super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new());
+    let admitted = super::hosted::admitted_on(
+        &Host::system(),
+        &client.start,
+        Duration::ZERO,
+        &mut Vec::new(),
+    );
     super::hosted::JUDGED.set(None);
     assert_eq!(
         *judged.borrow(),
@@ -4478,7 +4506,14 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let _live = Live::enter();
     let client = Client::new("serve", false);
     let entry = client.bound.join("mappings");
-    let admit = || super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new());
+    let admit = || {
+        super::hosted::admitted_on(
+            &Host::system(),
+            &client.start,
+            Duration::ZERO,
+            &mut Vec::new(),
+        )
+    };
     let controller = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
     let interface = "the inventory records no network interface";
     let alone = Mappings {
@@ -5941,7 +5976,8 @@ fn an_admitted_start_runs_its_stages_while_the_stream_of_its_sweep_s_lines_takes
         ];
         let (kind, start) = start_with("start-fail", &client.state, UNROUTED, &changed);
         let mut lines = Vec::new();
-        let admitted = super::hosted::admitted(&start, Duration::ZERO, &mut lines);
+        let admitted =
+            super::hosted::admitted_on(&Host::system(), &start, Duration::ZERO, &mut lines);
         let (locks, mappings, run) = admitted.expect("the start is admitted");
         assert_eq!(lines.len(), 1, "the premise: a sweep's line: {lines:?}");
         let locked = Locked {
@@ -6132,7 +6168,8 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
         mappings: &mappings(false),
     };
     let read = reader(scripted(&served_counts()));
-    let ran = hosted_started(given, prepare, &read, |_, _| {
+    let (_bound, lock) = Bound::locked();
+    let ran = hosted_started(given, lock, prepare, &read, |_, _| {
         let began = Instant::now();
         while turns.load(Ordering::SeqCst) < 2 {
             assert!(began.elapsed() < DEADLINE, "the polling thread turns");
@@ -6290,7 +6327,9 @@ fn failed_under(budget: usize) -> String {
         mappings: &mappings(false),
     };
     let read = reader(|| free(10));
-    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_, _| Ok(()));
+    let (_bound, lock) = Bound::locked();
+    let prepare = |_: &Process| Hooks::default();
+    let _ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
     failed
@@ -6353,7 +6392,12 @@ fn published_records() -> [(&'static str, Vec<u8>); 2] {
     mappings(false)
         .write(&client.bound.join("mappings"))
         .unwrap();
-    let admitted = super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new());
+    let admitted = super::hosted::admitted_on(
+        &Host::system(),
+        &client.start,
+        Duration::ZERO,
+        &mut Vec::new(),
+    );
     let (locks, _, _) = admitted.expect("the start is admitted");
     let counts = no_share(free(10), free(6), free(10));
     let shown = run_in(
@@ -6388,7 +6432,12 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
             .write(&client.bound.join("mappings"))
             .unwrap();
         staged_record(&client.state.join(name), staged);
-        let admitted = super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new());
+        let admitted = super::hosted::admitted_on(
+            &Host::system(),
+            &client.start,
+            Duration::ZERO,
+            &mut Vec::new(),
+        );
         let (locks, _, _) = admitted.expect("the start is admitted");
         assert!(!client.state.join(name).exists(), "{name} {staged:?}");
         let counts = no_share(free(10), free(6), free(10));
@@ -6423,8 +6472,13 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
         staged_record(&client.state.join(name), bytes);
         std::fs::metadata(client.state.join(name)).unwrap().ino()
     });
-    let admitted =
-        super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new()).map(drop);
+    let admitted = super::hosted::admitted_on(
+        &Host::system(),
+        &client.start,
+        Duration::ZERO,
+        &mut Vec::new(),
+    )
+    .map(drop);
     let left = entries.each_ref().map(|(name, bytes)| {
         let path = client.state.join(name);
         let held = std::fs::read(&path).ok().map(|held| &held == bytes);
@@ -6535,8 +6589,13 @@ fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
             staged_record(&client.state.join("ready.tmp"), b"");
         }
         let stood = kept_texts(&client.state);
-        let admitted =
-            super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new()).map(drop);
+        let admitted = super::hosted::admitted_on(
+            &Host::system(),
+            &client.start,
+            Duration::ZERO,
+            &mut Vec::new(),
+        )
+        .map(drop);
         let left = kept_texts(&client.state);
         assert_eq!(admitted, answer, "{what}");
         match answer {
@@ -6572,7 +6631,8 @@ fn a_start_and_a_check_print_a_line_for_each_entry_their_sweeps_removed_or_kept(
     staged_record(&client.state.join("ready.tmp"), b"");
     let heard = listened();
     let mut lines = Vec::new();
-    let admitted = super::hosted::admitted(&client.start, Duration::ZERO, &mut lines);
+    let admitted =
+        super::hosted::admitted_on(&Host::system(), &client.start, Duration::ZERO, &mut lines);
     super::hosted::HEARD.set(None);
     assert_eq!(
         *heard.borrow(),
@@ -6626,8 +6686,13 @@ fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader
     staged_record(&client.state.join("ready.tmp"), b"");
     let user = std::fs::metadata("/proc/thread-self").unwrap().uid();
     crate::bind::PROCFS_USER.set(Some(("/proc/self", user.checked_add(1).unwrap())));
-    let admitted =
-        super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new()).map(drop);
+    let admitted = super::hosted::admitted_on(
+        &Host::system(),
+        &client.start,
+        Duration::ZERO,
+        &mut Vec::new(),
+    )
+    .map(drop);
     let removed = !client.state.join("ready.tmp").exists();
     let other = Client::new("serve", false);
     mappings(false)
@@ -6635,7 +6700,13 @@ fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader
         .unwrap();
     staged_record(&other.state.join("ready.tmp"), b"");
     crate::bind::PROCFS_USER.set(Some(("/proc/thread-self", user.checked_add(1).unwrap())));
-    let refused = super::hosted::admitted(&other.start, Duration::ZERO, &mut Vec::new()).map(drop);
+    let refused = super::hosted::admitted_on(
+        &Host::system(),
+        &other.start,
+        Duration::ZERO,
+        &mut Vec::new(),
+    )
+    .map(drop);
     crate::bind::PROCFS_USER.set(None);
     assert_eq!((admitted, removed), (Ok(()), true));
     let kept = format!(
@@ -6660,7 +6731,13 @@ fn a_start_refuses_a_cut_staged_record_by_name_and_leaves_the_records_as_they_st
     let cut = b"format=1\nword=ser";
     staged_record(&client.state.join("ready.tmp"), cut);
     let stood = files(&client.state);
-    let refused = super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new()).map(drop);
+    let refused = super::hosted::admitted_on(
+        &Host::system(),
+        &client.start,
+        Duration::ZERO,
+        &mut Vec::new(),
+    )
+    .map(drop);
     let named = format!(
         "the state directory: kept the staging entry \"ready.tmp\" in {}: bytes its record's proof refuses; \
          see RB-bind-volume step 3",
@@ -6692,8 +6769,13 @@ fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
             let staging = format!("{name}.tmp");
             staged_record(&client.state.join(&staging), &whole[..cut]);
             let stood = files(&client.state);
-            let refused =
-                super::hosted::admitted(&client.start, Duration::ZERO, &mut Vec::new()).map(drop);
+            let refused = super::hosted::admitted_on(
+                &Host::system(),
+                &client.start,
+                Duration::ZERO,
+                &mut Vec::new(),
+            )
+            .map(drop);
             let named = format!(
                 "the state directory: kept the staging entry {staging:?} in {}: bytes its record's proof \
                  refuses; see RB-bind-volume step 3",
