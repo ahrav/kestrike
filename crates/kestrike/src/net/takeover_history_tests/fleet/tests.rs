@@ -26,7 +26,9 @@ pub(super) fn assert_two_swept_recoveries(report: &Report, objects: u32) {
             "each recovery activated once"
         );
         for recovered in &shard.recoveries {
-            assert!(recovered.peak_bytes > 0);
+            let charged = recovered.share.owners > 1;
+            assert_eq!(recovered.peak_bytes > 0, charged, "{recovered:?}");
+            assert!(recovered.read_bytes > 0, "{recovered:?}");
             assert_eq!(recovered.sweep, Some((objects, objects)));
             assert!(recovered.rounds <= SETTLE_ROUNDS);
         }

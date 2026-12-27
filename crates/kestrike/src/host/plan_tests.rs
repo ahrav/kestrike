@@ -5133,6 +5133,20 @@ fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two
     assert!(one.micros > 500_000, "{one:?}");
 }
 
+#[test]
+fn a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device() {
+    let config = Config {
+        keys_max: 131_072,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let sized = (config.volume_bytes, 131_072);
+    let open = warm_open(&plan, &arena_of(&plan), sized, (1_000, 0..0));
+    assert_eq!((open.reads, open.installed), (53, 131_072), "{open:?}");
+    assert!(open.micros <= 53 * 1_000, "{open:?}");
+}
+
 fn one_maintenance_buffer(plan: &Plan) -> BufferArena<TestPlatform> {
     let mut pools = plan.dataplane().arena.pools.to_vec();
     for pool in &mut pools {
