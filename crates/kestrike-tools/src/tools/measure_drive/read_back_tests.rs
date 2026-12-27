@@ -22,9 +22,7 @@ fn misses(case: &Case) -> Vec<Asked> {
 fn read_backs(rig: &Rig, file: &File) -> Vec<u64> {
     let (steady, saturation) = (file.span("steady"), file.span("saturation"));
     let behind_steady = steady.end_us.expect("the phase closed")..saturation.begin_us;
-    let read_back = rig.gets.iter();
-    let read_back = read_back.filter(|(at_us, _)| behind_steady.contains(at_us));
-    read_back.map(|(_, key)| *key).collect()
+    rig.gets_in(&behind_steady)
 }
 
 #[test]
@@ -47,6 +45,12 @@ fn every_acknowledged_steady_fill_is_read_back_once_and_the_closing_line_counts_
         (fills("acked"), fills("refused")),
         (acked.clone(), vec![refused])
     );
+    // The refused fill's row holds its tape row's body size and no count of compared bytes.
+    let mut rows = file.span("steady").rows.iter();
+    let row = rows.find(|row| row.op == "fill" && row.key == refused);
+    let row = row.expect("the refused fill has a row");
+    let sizes = (row.bytes, row.compared);
+    assert_eq!(sizes, (misses[1].body as u64, None), "{}", row.line);
     assert_eq!(
         read_backs(&rig, &file),
         acked,
@@ -104,10 +108,17 @@ fn a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fil
         .collect();
     let put = content(again.key, again.metadata + again.body);
     assert_eq!(puts, [put.clone(), put.clone(), put]);
-    // The failed fill is a row and no acknowledged fill.
+    // The failed fill is a row and no acknowledged fill, and holds its tape row's body size.
     let mut fills = file.span("steady").rows.iter();
     let fill = fills.find(|row| row.op == "fill" && row.key == failed);
-    assert_eq!(fill.expect("the failed fill has a row").outcome, "error");
+    let fill = fill.expect("the failed fill has a row");
+    let ended = (fill.outcome.as_str(), fill.bytes, fill.compared);
+    assert_eq!(
+        ended,
+        ("error", misses[2].body as u64, None),
+        "{}",
+        fill.line
+    );
     // One read-back for each acknowledged fill, in the tape's order of the fills: two of the
     // loaded key, and none of the key whose fill failed.
     let mut planted = 0;
@@ -130,24 +141,38 @@ fn a_read_back_the_client_answers_busy_is_offered_again_and_every_fill_is_read_b
     let clean = case.closes(&mut Rig::default());
     let acked: Vec<u64> = misses(&case).iter().map(|asked| asked.key).collect();
     assert!(acked.len() > CONCURRENCY, "{acked:?}");
-    // The client is busy for the two turns behind the steady phase, with no request in flight.
+    // The client admits the first loop of read-backs and holds the first one's decision back
+    // for two turns. It is busy for those two turns, with that read-back in flight, and hands
+    // it over in the turn that ends the busy span. The key's first GET is the steady request
+    // that missed, and its second the read-back.
     let ends_us = clean.span("steady").end_us.expect("the phase closed");
-    let mut rig = Rig::default();
-    rig.busy_us = ends_us..ends_us + 2 * TURN_US;
+    let mut rig = Rig::get(acked[0], 1, Change::Hold(2));
+    let busy_us = ends_us + TURN_US..ends_us + 3 * TURN_US;
+    rig.busy_us = busy_us.clone();
     let file = case.closes(&mut rig);
-    // Each busy turn offers the first read-back once, and nothing behind it.
-    let offers = [0, TURN_US].map(|turn_us| (ends_us + turn_us, Call::Get, acked[0]));
+    assert_eq!(rig.changed, 1, "the hold reached the driver");
+    let flying = rig.flying_in(&(ends_us..busy_us.end));
+    assert_eq!(
+        flying,
+        [CONCURRENCY, 1, 1],
+        "the held read-back flies alone"
+    );
+    // Each busy turn offers the loop's next read-back once, the fourth, and nothing behind it.
+    let next = acked[CONCURRENCY];
+    let offers = [busy_us.start, busy_us.start + TURN_US].map(|at_us| (at_us, Call::Get, next));
     assert_eq!(rig.busy, offers);
-    // The read-back the client answered `busy` keeps its place: one read-back for each
-    // acknowledged fill, in the fills' order, from the turn the client has room.
+    // The read-back the client answered `busy` keeps its place behind the loop admitted ahead
+    // of it: one read-back for each acknowledged fill, in the fills' order, the fourth from
+    // the turn the client has room.
     assert_eq!(read_backs(&rig, &file), acked);
-    let admitted = rig.gets.iter().find(|(at_us, _)| *at_us >= ends_us);
-    assert_eq!(admitted, Some(&(ends_us + 2 * TURN_US, acked[0])));
+    let admitted = rig.gets.iter().find(|(at_us, _)| *at_us >= busy_us.start);
+    assert_eq!(admitted, Some(&(busy_us.end, next)));
     assert_eq!(file.closed()[3], acked.len() as u64);
-    // The file holds what a run with no fault holds through the read-back's opening line: the
-    // two busy turns stand behind that line's reading of the client's counters.
-    let closing = clean.line_of("read_back", 0);
-    assert_eq!(file.lines[..closing], clean.lines[..closing]);
+    // The file holds what a run with no fault holds through the read-back's opening line, found
+    // in each file: the two busy turns stand behind that line's reading of the client's
+    // counters.
+    let (closing, found) = (clean.line_of("read_back", 0), file.line_of("read_back", 0));
+    assert_eq!(file.lines[..found], clean.lines[..closing]);
     // The read-back's closing line stands next to its opening line, two turns later than with
     // no fault, and states the two refused offers that the rig counts as its retries.
     let closes = |file: &File| {
@@ -162,10 +187,13 @@ fn a_read_back_the_client_answers_busy_is_offered_again_and_every_fill_is_read_b
             edge.poll_turns,
         )
     };
-    let ((clean_us, _, clean_turns), (busy_us, retries, turns)) = (closes(&clean), closes(&file));
-    assert_eq!((busy_us, retries), (clean_us + 2 * TURN_US, 2));
+    let ((clean_us, _, clean_turns), (late_us, retries, turns)) = (closes(&clean), closes(&file));
+    assert_eq!((late_us, retries), (clean_us + 2 * TURN_US, 2));
     assert_eq!(turns, clean_turns.map(|turns| turns + 2));
-    assert!(file.lines[closing].starts_with("{\"phase\":\"read_back\",\"end_us\":"));
+    // No line stands between the read-back's two lines, and the saturation opens directly
+    // behind them.
+    assert!(file.lines[found].starts_with("{\"phase\":\"read_back\",\"end_us\":"));
+    assert_eq!(file.line_of("saturation", 0), found + 2);
 }
 
 #[test]
@@ -204,6 +232,9 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
                     if key == asked.key && found == cause
             );
             assert!(stopped, "{change:?}: {ended:?}");
+            // The turn that handed the read-back's decision over is the driver's last call of
+            // the client: it offers no request and takes no turn behind the turn of its stop.
+            assert_eq!(rig.changed_at, Some(rig.calls), "{change:?}");
             // The driver asks the end's bound of the phase that stopped as well: the rig is
             // asked at both bounds of the load, of the steady phase and of the read-back, and
             // at no bound of a saturation.
