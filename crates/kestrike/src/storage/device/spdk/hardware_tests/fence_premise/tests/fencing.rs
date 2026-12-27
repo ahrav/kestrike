@@ -23,8 +23,8 @@ use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::gate_fixture::{Control, Reserving};
 use crate::storage::{
     Admission, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, Fenced, LossWord, Operation, QuiesceStatus, ReportError, ReservationCommand,
-    ReservationLimits, SingleReach, SubmitRefusal,
+    DmaRange, Fenced, LossWord, Operation, QuiesceStatus, RefusalReason, ReportError,
+    ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// The issuer's trial `number` over its host double, and the double back where its table ended idle.
@@ -536,19 +536,72 @@ fn a_failed_scan_reads_failure_and_the_side_still_closes_its_record() {
     assert!(said.contains(
         "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=0 record-sha256="
     ));
-    // Trial 8's region starts past the volume's last byte, so the device refuses the first scan's first read.
+    // The device refuses the first scan's first read, of a region that lies whole on the volume. The issuer's
+    // reservation commands end in the rig's double, so the next submit its device takes is that read.
     let (rig, [holder, issuer]) = Rig::new();
     let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
     let mut table = rig.table(holder, 1);
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
-    let (_, trial) = fenced(&rig, &mut issuing, issuer, 8);
+    rig.pace.devices[1].refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
     let scans = trial.scans.as_ref().unwrap();
     let failure = scans.failure.as_deref().expect("the refused read");
     assert!(
-        failure.starts_with("a scan failed: Refused { start: 1064960, "),
+        failure.starts_with("a scan failed: Refused { start: 16384, "),
         "{failure}"
     );
     assert_eq!((trial.word(), scans.scans.len()), (Word::Failure, 0));
+}
+
+/// A run whose regions do not lie whole on the volume takes no step of the issuer. The volume holds 1,048,576
+/// bytes, and trial 8's region starts past its last byte. The holder's pair holds the reservation. The
+/// issuer's trial reads `failure` in the check's words, with no Report kept, no fence and no scan, and hands
+/// its driver back. The double's log holds no command behind the holder's, and no medium command was
+/// submitted: the holder still holds, with the issuer's pair unregistered. An issuer without the check
+/// registers, preempts the holder and meets the region only at its first scan's read, which the device
+/// refuses.
+#[test]
+fn regions_past_the_volume_fail_the_issuers_trial_with_no_reservation_command_sent() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    let mut table = rig.table(holder, 1);
+    take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let sent = {
+        let registry = rig.registry.borrow();
+        (registry.log.len(), registry.medium)
+    };
+    let (driver, trial) = fenced(&rig, &mut issuing, issuer, 8);
+    assert_eq!(
+        (trial.fault.as_deref(), trial.word()),
+        (
+            Some("the trials' regions do not lie whole on the volume"),
+            Word::Failure
+        )
+    );
+    assert!(
+        trial.reports.is_empty() && trial.fence.is_none() && trial.scans.is_none(),
+        "the trial holds no Report, no fence and no scan"
+    );
+    assert!(driver.is_some(), "the idle table released its driver");
+    let registry = rig.registry.borrow();
+    assert_eq!(
+        (registry.log.len(), registry.medium),
+        sent,
+        "the issuer sent no reservation command and no medium command"
+    );
+    let rows: Vec<_> = registry
+        .entries
+        .iter()
+        .map(|row| (row.pair, row.holder))
+        .collect();
+    assert_eq!(
+        rows,
+        [(pair(1), true)],
+        "the holder still holds, and the issuer's pair is unregistered"
+    );
 }
 
 /// The slots that passed ahead of a failed scan's start are recorded as missed. On a window of 10 ms and an

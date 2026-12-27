@@ -218,8 +218,10 @@ pub(super) unsafe fn released<'a, D: Disk>(
 }
 
 /// One trial of the issuer over `disk`: its fence through a table of its own, then, behind a completed fence and
-/// the idle table's release, the scans of the trial's region through the driver. Returns the driver, or the table
-/// where it still owns a command, for the caller's proven stop.
+/// the idle table's release, the scans of the trial's region through the driver. A run whose regions do not lie
+/// whole on the volume takes no step: its trial reads `failure` with neither the reservation nor the medium
+/// touched, where a scan's refused read behind the preempt would else be the first thing to meet such a region.
+/// Returns the driver, or the table where it still owns a command, for the caller's proven stop.
 ///
 /// # Safety
 ///
@@ -246,7 +248,11 @@ pub(super) unsafe fn fence<'a, D: Disk>(
             return (Release::Driver(disk), trial);
         }
     };
-    let fenced = preempt(side, &mut table, &mut trial, holder);
+    let fenced = if side.inputs.fits(number, table.geometry().capacity()) {
+        preempt(side, &mut table, &mut trial, holder)
+    } else {
+        Err("the trials' regions do not lie whole on the volume".to_owned())
+    };
     // SAFETY: the caller's contract is this function's.
     let released = unsafe { released(side, table, arena, &mut trial, (fenced, "the issuer's")) };
     (released, trial)
