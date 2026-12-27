@@ -230,7 +230,7 @@ pub(super) struct MaintainCursor {
     pub(super) expired: AtomicU64,
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
-    pub(super) placed: AtomicU64,
+    pub(super) by_place: AtomicU64,
     window: std::sync::Mutex<Window>,
 }
 
@@ -248,7 +248,7 @@ impl MaintainCursor {
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
-            placed: AtomicU64::new(0),
+            by_place: AtomicU64::new(0),
             window: std::sync::Mutex::new(Window::idle()),
         }
     }
@@ -747,7 +747,7 @@ impl<P: Platform> Storage<P> {
             expired: self.maintain.expired.load(Ordering::Relaxed),
             short_stages: self.maintain.short_stages.load(Ordering::Relaxed),
             evicted_units: self.maintain.evicted_units.load(Ordering::Relaxed),
-            placed: self.maintain.placed.load(Ordering::Relaxed),
+            placed: self.maintain.by_place.load(Ordering::Relaxed),
         }
     }
 
@@ -1225,7 +1225,7 @@ impl<P: Platform> Storage<P> {
         match evicted.commit {
             Some(Commit::Evicted { .. }) => {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
-                saturating_add(&self.maintain.placed, 1);
+                saturating_add(&self.maintain.by_place, 1);
             }
             Some(Commit::Poisoned | Commit::Corrupt) => {
                 let slots = self.pool.records().len();
