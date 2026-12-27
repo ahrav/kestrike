@@ -749,6 +749,40 @@ fn a_volume_loss_behind_an_ended_exit_is_held_on_its_own_evidence() {
     );
 }
 
+#[test]
+fn a_shard_behind_an_exit_that_its_owner_s_fence_ended_gets_its_standby_s_enrollment() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    until(&mut cell, Replaced::Abandoned);
+    let ended = receipt(&cell, 1).unwrap();
+    let left = (ended.attempt, ended.phase, ended.held, ended.cause);
+    assert_eq!(left, (2, Phase::Open, false, Cause::Loss));
+    let made = creates(&cell);
+    let (mut reserved, mut records) = (0, 0);
+    for _ in 0..40 {
+        let (_, outcomes) = round(&mut cell);
+        for outcome in &outcomes {
+            match outcome.step {
+                Step::Reserve { shard: at, .. } if at == shard(1) => {
+                    reserved += usize::from(outcome.verdict == Verdict::Advance);
+                }
+                Step::RecordAttach { shard: at, .. } if at == shard(1) => records += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(reserved, 1, "one reservation of the shard's standby");
+    assert!(records > 0, "the standby's attach record is planned");
+    let record = cell.shard(1);
+    let kept = (record.generation, record.owner, record.spare);
+    assert_eq!(kept, (named.generation, named.owner, None));
+    assert_eq!(receipt(&cell, 1).unwrap(), ended);
+    assert_eq!(creates(&cell), made);
+}
+
 fn read(tick: &Tick, number: u32) -> &ShardRecords {
     let zone = tick.survey.observation().zone.as_ref().unwrap();
     let view = zone.shards.iter().find(|view| view.shard == shard(number));
