@@ -408,8 +408,12 @@ fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
 }
 
 fn unretried() -> Core<Chunk> {
+    retrying(0)
+}
+
+fn retrying(attempts: u32) -> Core<Chunk> {
     let config = ServeConfig {
-        attempts: 0,
+        attempts,
         max_wait_us: DEADLINE_US,
         ..CONFIG
     };
@@ -489,5 +493,122 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
             true
         ),
         "a chunk that ends the wait in the microsecond of the answer starts START's receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered START ends the request one interval behind the first chunk"
+    );
+}
+
+fn answered(core: &mut Core<Chunk>, grant: u32) -> (Header, RequestId) {
+    let request = asked(grant);
+    let id = admitted(core, &request);
+    core.tick(149_000);
+    assert_eq!(
+        (answer(core, id, 150_000), sent(core, 150_000)),
+        (Some(Answer::Queued), vec![PARKED]),
+        "premise: the GET waits on its read and draws an answer at 150 ms"
+    );
+    deliver(core, id, 4, 0..2, 200_000);
+    (request, id)
+}
+
+#[test]
+fn an_answered_start_held_behind_its_chunk_waits_a_full_interval_from_its_send() {
+    let mut core = unretried();
+    let (_, id) = answered(&mut core, 4);
+    let started = sent(&mut core, 200_400);
+    core.tick(201_000);
+    let behind_chunk = core.is_ended(id);
+    core.tick(201_399);
+    let behind_send = core.is_ended(id);
+    core.tick(201_400);
+    assert_eq!(
+        (started, behind_chunk, behind_send, core.is_ended(id)),
+        (vec![START, data(0), data(1)], false, false, true),
+        "a START that goes out 400 us behind the chunk that ended the wait starts its receipt's retry interval of 1 ms at its send: the request is live one interval behind the chunk, and with no retry allowed the unanswered START ends it one interval behind the send"
+    );
+}
+
+#[test]
+fn an_answered_start_held_across_an_interval_charges_no_retry_ahead_of_its_send() {
+    let mut core = retrying(1);
+    let (_, id) = answered(&mut core, 4);
+    core.tick(201_000);
+    core.tick(201_499);
+    let held = (core.is_ended(id), core.report().retries);
+    let started = sent(&mut core, 201_500);
+    core.tick(202_499);
+    let behind_send = (core.is_ended(id), core.report().retries);
+    core.tick(202_500);
+    let retried = (core.is_ended(id), core.report().retries);
+    core.tick(204_499);
+    let allowed = core.is_ended(id);
+    core.tick(204_500);
+    assert_eq!(
+        (
+            held,
+            started,
+            behind_send,
+            retried,
+            (allowed, core.is_ended(id))
+        ),
+        (
+            (false, 0),
+            vec![START, data(0), data(1)],
+            (false, 0),
+            (false, 1),
+            (false, true)
+        ),
+        "a START held for 1.5 ms behind the chunk that ended the wait is charged no retry ahead of its send under an interval of 1 ms: the one retry the owner allows is counted one interval behind the send, and the request ends two intervals behind that retry"
+    );
+}
+
+#[test]
+fn a_fragment_held_behind_the_chunk_that_ended_the_wait_waits_a_full_interval_from_its_send() {
+    let mut core = unretried();
+    let (request, id) = answered(&mut core, 4);
+    let started = sent(&mut core, 200_000);
+    acked(&mut core, &request, (4, 2, 4), 200_999);
+    core.tick(300_000);
+    let second = (answer(&mut core, id, 301_000), sent(&mut core, 301_000));
+    deliver(&mut core, id, 4, 2..4, 350_000);
+    let resumed = sent(&mut core, 350_400);
+    core.tick(351_000);
+    let behind_chunk = core.is_ended(id);
+    core.tick(351_399);
+    let behind_send = core.is_ended(id);
+    core.tick(351_400);
+    assert_eq!(
+        (
+            started,
+            second,
+            resumed,
+            behind_chunk,
+            behind_send,
+            core.is_ended(id)
+        ),
+        (
+            vec![START, data(0), data(1)],
+            (Some(Answer::Queued), vec![PARKED]),
+            vec![data(2), data(3)],
+            false,
+            false,
+            true
+        ),
+        "a first new fragment that goes out 400 us behind the chunk that ended the wait starts its receipt's retry interval of 1 ms at its send: the request is live one interval behind the chunk, and with no retry allowed the unanswered fragment ends it one interval behind the send"
+    );
+}
+
+#[test]
+fn a_duplicate_that_stages_a_sent_start_again_moves_no_retry() {
+    let mut core = unretried();
+    let (request, id) = answered(&mut core, 0);
+    let started = sent(&mut core, 200_400);
+    let duplicate = core.get(session(4), &request, 200_900);
+    let again = sent(&mut core, 200_900);
+    core.tick(201_399);
+    let behind_send = core.is_ended(id);
+    core.tick(201_400);
+    assert_eq!(
+        (started, duplicate, again, behind_send, core.is_ended(id)),
+        (vec![START], GetOutcome::Duplicate, vec![START], false, true),
+        "a duplicate GET stages again a START that went out with no fragment sent and no retry counted, and the second send moves no retry: with no retry allowed the unanswered START ends the request one interval of 1 ms behind its first send"
     );
 }
