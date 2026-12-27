@@ -71,7 +71,8 @@ use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
-    Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
@@ -1038,6 +1039,25 @@ fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
         false => "cold-open",
     };
     json!({"cause": cause, "turn_us": turn_us})
+}
+
+/// Whether `named`, the checkpoint a read of the shard record names, is the committed first Publish of the tenure
+/// that serves at `session`. The serving turn that hands the open to its writer and the read at the tenure's end
+/// both ask here, so a start's record states a first Publish by one rule.
+///
+/// The session says whose the checkpoint is: a tenure's session is its own acknowledged bump of the attempt
+/// counter, and the record takes a new checkpoint only from a Publish, whose stage states its tenure's session.
+/// The unit count says that a Publish stands behind it: a Publish names the units of its stage, and a stage holds
+/// its unit 0 whatever its rows, so a checkpoint of the session that names no unit is one that no Publish of the
+/// tenure submitted.
+///
+/// A checkpoint of the session that names a unit reads as the tenure's own, whoever wrote the record: the rule
+/// refuses no such checkpoint that the tenure did not submit. One takes a write to the store's files, which lie
+/// in the state directory beside the records this answer goes to. The serving turn asks only while the duties'
+/// open stands `Opened`, and a record view stops that open where it names a checkpoint that is neither the one
+/// the duties' base names nor one they submitted.
+fn first_publish_committed(named: Option<NamedCheckpoint>, session: u64) -> bool {
+    named.is_some_and(|named| named.session == session && named.units != 0)
 }
 
 /// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
@@ -2107,7 +2127,7 @@ where
                                 .then(|| owner.report_entry(now, &duties.observed()))
                                 .flatten()
                                 .and_then(|entry| entry.checkpoint);
-                            let named = checkpoint.is_some_and(|named| named.session == session.1);
+                            let named = first_publish_committed(checkpoint, session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
                                 let line = gated.successor.map(|taking| {
@@ -2240,10 +2260,7 @@ where
         (Write::Done(Ok(())), _) => Ok(false),
         (_, Some(mut client)) => (client.read::<ShardRecord>(Key::Shard(shard)))
             .map_err(|error| format!("first publish read {}", store_code(&error)))
-            .map(|read| {
-                let checkpoint = read.value().checkpoint;
-                checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1)
-            }),
+            .map(|read| first_publish_committed(read.value().checkpoint, session.1)),
     };
     let written = match write {
         Write::Done(done) => Some(done),
