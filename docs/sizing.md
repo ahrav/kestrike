@@ -245,12 +245,16 @@ make a roll due:
   change, and behind the log's opening one client's changes, a round trip
   apart, take a block each. The roll is due 32 blocks ahead of the last.
 - **The records' bytes.** Changes that arrive together share a block, and
-  the records of one tenure fill at most the room of 1,027 blocks:
-  4,087,460 bytes with their part headers, which is what a warm start is
-  charged for a tenure's records. A publication takes 96 of those bytes, a
-  removal 73 and a replacement 153, so a tenure holds at most 42,577
-  publications. The roll is due the room of 32 blocks ahead of that bound
-  as well, at 3,960,100 bytes.
+  the records of one tenure above its last checkpoint's cut fill at most the
+  room of 1,027 blocks: 4,087,460 bytes with their part headers, which is
+  what a warm start is charged for a tenure's records. A publication takes
+  96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at
+  most 42,577 publications above one cut. A checkpoint pass is due the room
+  of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
+  publication of that pass gives the tenure the bytes below its cut again.
+  A tenure whose four checkpoint slots are spent starts no such pass: at the
+  bound each PUT then ends failed, and each removal that needs a record is
+  refused, and the tenure's roll is due.
 
 A due roll starts only where the shard record names a standby, or on a
 shard of single reach (`Instance` or `Attached`), which takes no standby:

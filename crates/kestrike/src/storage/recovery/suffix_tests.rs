@@ -2117,7 +2117,6 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
         Err(SuffixRefusal::Exhausted)
     );
 
-    // Full blocks over the same region: the cap ends the tenure, short of 1,036 blocks.
     let mut log = opened((limits, 16_387), (0, 16_387), 0);
     let (mut parts, mut records, mut due) = (0_u64, 0_u64, None::<u64>);
     let refusal = loop {
@@ -2126,18 +2125,19 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
             Err(SuffixRefusal::Queue) => written(&mut log, &mut parts),
             Err(other) => break other,
         }
-        due = due.or(log.handoff_due(32).then_some(records));
+        due = due.or(log.publication_due(32).then_some(records));
     };
+    assert!(!log.handoff_due(32), "the bytes ask no handoff");
     log.seal_cut();
     written(&mut log, &mut parts);
-    assert_eq!(refusal, SuffixRefusal::Exhausted);
+    assert_eq!(refusal, SuffixRefusal::Capacity);
     assert!(parts <= cap && cap < parts + 112, "{parts} bytes of parts");
     assert!(
         (1_029..=1_035).contains(&log.head()),
         "{} blocks",
         log.head()
     );
-    let ahead = records - due.expect("the handoff falls due ahead of the refusal");
+    let ahead = records - due.expect("the publication falls due ahead of the refusal");
     assert!((1_137..=1_327).contains(&ahead), "{ahead} records");
 
     // A block a record over a longer region: 42,576 INSERTs leave 164 bytes under the cap.
@@ -2152,7 +2152,8 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
     for serial in 1..=42_576 {
         assert_eq!(step(&mut log, &insert(serial)), Ok(()), "{serial}");
         written(&mut log, &mut parts);
-        assert_eq!(log.handoff_due(32), serial >= 41_252, "{serial}");
+        let due = (log.publication_due(32), log.handoff_due(32));
+        assert_eq!(due, (serial >= 41_252, false), "{serial}");
     }
     assert_eq!(parts, 42_576 * 96);
     let gone = |serial: u64| remove(&wide(serial as usize, 8 * serial, 1), Cause::Evict);
@@ -2163,14 +2164,80 @@ fn a_tenure_s_parts_end_at_the_room_of_1_027_blocks_and_a_record_past_it_is_refu
     };
     assert_eq!(step(&mut log, &gone(1)), Ok(()));
     let before = (log.head(), log.next_seq());
-    assert_eq!(step(&mut log, &replace), Err(SuffixRefusal::Exhausted));
+    assert_eq!(step(&mut log, &replace), Err(SuffixRefusal::Capacity));
     assert_eq!((log.head(), log.next_seq()), before);
     assert_eq!(step(&mut log, &gone(3)), Ok(()));
-    assert_eq!(step(&mut log, &gone(4)), Err(SuffixRefusal::Exhausted));
+    assert_eq!(step(&mut log, &gone(4)), Err(SuffixRefusal::Capacity));
     assert_eq!(
         step(&mut log, &insert(50_001)),
-        Err(SuffixRefusal::Exhausted)
+        Err(SuffixRefusal::Capacity)
     );
     written(&mut log, &mut parts);
     assert_eq!((parts, log.head()), (42_576 * 96 + 2 * 73, 42_578));
+}
+
+#[test]
+fn a_settled_floor_releases_the_bytes_below_each_cut_it_reaches_and_no_others() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    assert_eq!((room(), super::delta::payload_cap()), (3_980, 4_087_460));
+    let mut serial = 0_u64;
+    // A block takes 41 INSERTs of 96 bytes, 3,936 of its 3,980, so each record lies whole in one block.
+    let mut fill = |log: &mut SuffixLog, count: u64| {
+        for taken in 0..count {
+            let insert = Record::Insert(wide(serial as usize, 8 * serial, 1));
+            if let Err(refusal) = log.append(1, &insert) {
+                return (taken, Some(refusal));
+            }
+            serial += 1;
+            if serial.is_multiple_of(41) {
+                log.flush_due(2);
+                while let Some((lsn, _)) = take(log) {
+                    log.written(lsn);
+                }
+            }
+        }
+        (count, None)
+    };
+    let full = Some(SuffixRefusal::Capacity);
+
+    // 40,000 INSERTs leave 247,460 bytes: 2,577 INSERTs and 68 bytes.
+    let mut log = opened((limits, 16_387), (0, 16_387), 0);
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    let cut = log.seal_cut();
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    assert_eq!(fill(&mut log, 3_000), (2_577, full));
+    assert!(log.publication_due(1) && !log.handoff_due(1));
+    log.covered(cut - 1);
+    assert_eq!(fill(&mut log, 1), (0, full), "a floor below the cut");
+    log.covered(cut);
+    assert_eq!(fill(&mut log, 30_000), (20_000, full), "the cut's 20,000");
+    log.covered(cut);
+    assert_eq!(fill(&mut log, 1), (0, full), "the cut a second time");
+    let head = log.seal_cut();
+    log.covered(head);
+    assert_eq!(fill(&mut log, 50_000), (42_577, full), "a cut at the head");
+
+    let mut log = opened((limits, 16_387), (0, 16_387), 0);
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    let first = log.seal_cut();
+    assert_eq!(fill(&mut log, 20_000), (20_000, None));
+    let second = log.seal_cut();
+    assert_eq!(fill(&mut log, 3_000), (2_577, full));
+    log.covered(first);
+    assert_eq!(
+        fill(&mut log, 1),
+        (0, full),
+        "the second cut replaced the first"
+    );
+    log.covered(second);
+    assert_eq!(
+        fill(&mut log, 50_000),
+        (40_000, full),
+        "the second cut's 40,000"
+    );
 }
