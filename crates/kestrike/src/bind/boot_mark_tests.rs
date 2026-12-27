@@ -579,9 +579,9 @@ fn an_entry_returned_to_the_mark_s_name_behind_the_listing_is_read_there() {
 }
 
 /// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
-/// period, a process's id as a process writes it and `.aside`. The running boot's id under the mark's staging
-/// name, under a name with no id, with the id 0, which no process has, with an id of a leading zero, of a
-/// sign or past a `u32`, under an aside
+/// period, a process's id as a process writes it and `.aside`. The running boot's id under the mark's name
+/// with the record writer's staging suffix behind it, under a name with no id, with the id 0, which no
+/// process has, with an id of a leading zero, of a sign or past a `u32`, under an aside
 /// name with a suffix behind it and under another record's aside name refuses no start, whether the boot's id
 /// was read or not, and each entry stands. An admission that takes every name that opens with the mark's name
 /// for a mark fails it, and so does one that reads the id by a parse that takes a sign or a leading zero, or
